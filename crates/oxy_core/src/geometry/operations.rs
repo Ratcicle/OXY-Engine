@@ -404,7 +404,22 @@ pub fn flip(mesh: &EditableMesh, selection: &Selection) -> Result<Output, String
     let mut data = mesh.data().clone();
     for face in &mut data.faces {
         if ids.contains(&face.id) {
+            // Reversing the list would start it at another corner and move the fold of the face.
+            let first = if mesh.prepared().folded.contains(&face.id) {
+                let points: Vec<_> = face
+                    .corners
+                    .iter()
+                    .map(|c| mesh.position(c.vertex).unwrap())
+                    .collect();
+                super::triangulate::real_corners(&points)?.first().copied()
+            } else {
+                None
+            };
             face.corners.reverse();
+            if let Some(first) = first {
+                let last = face.corners.len() - 1;
+                face.corners.rotate_left(last - first);
+            }
             for c in &mut face.corners {
                 c.normal = c.normal.map(|n| (-Vec3::from(n)).to_array());
             }

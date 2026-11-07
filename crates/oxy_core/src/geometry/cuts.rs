@@ -229,7 +229,11 @@ pub fn knife(mesh: &EditableMesh, segments: &[Segment]) -> Result<Cut, String> {
     };
     let old = area(mesh);
     let new = area(&output.mesh);
-    if (old - new).abs() > 1e-5 * (1. + old) {
+    // Each part of a cut folded face bends on its own, so its surface legitimately changes.
+    let folded = segments
+        .iter()
+        .any(|segment| mesh.prepared().folded.contains(&segment.face));
+    if !folded && (old - new).abs() > 1e-5 * (1. + old) {
         return Err("O traçado atravessaria a região externa de uma face côncava. Use um caminho contido na superfície.".into());
     }
     Ok(Cut {

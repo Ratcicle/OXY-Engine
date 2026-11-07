@@ -160,6 +160,8 @@ pub struct PreparedMesh {
     pub triangles: Vec<Triangle>,
     pub face_normals: Vec<Vec3>,
     pub smooth_normals: Vec<Vec3>,
+    /// Faces whose corners leave their plane. They bend along a diagonal of their triangles.
+    pub folded: HashSet<ComponentId>,
     pub bounds: Option<(Vec3, Vec3)>,
 }
 #[derive(Debug)]
@@ -284,6 +286,7 @@ impl EditableMesh {
                 .sum::<usize>()
             + (self.prepared().face_normals.capacity() + self.prepared().smooth_normals.capacity())
                 * std::mem::size_of::<Vec3>()
+            + self.prepared().folded.capacity() * (std::mem::size_of::<ComponentId>() + 1)
     }
 }
 
@@ -304,9 +307,7 @@ fn prepare(data: &MeshData) -> Result<PreparedMesh, String> {
         .chain(data.faces.iter().map(|f| f.id))
     {
         if id == 0 || id >= data.next_id || !ids.insert(id) {
-            return Err(format!(
-                "Identificador de componente inválido ou duplicado: {id}"
-            ));
+            return Err("A malha tem um identificador de componente inválido ou repetido.".into());
         }
     }
     let vertices: HashMap<_, _> = data
@@ -319,10 +320,9 @@ fn prepare(data: &MeshData) -> Result<PreparedMesh, String> {
     for v in &data.vertices {
         let p = Vec3::from(v.position);
         if !p.is_finite() || p.abs().max_element() > 1e7 {
-            return Err(format!(
-                "Vértice {}: posição inválida; limite de 10 milhões de unidades.",
-                v.id
-            ));
+            return Err(
+                "Um vértice tem posição inválida; o limite é de 10 milhões de unidades.".into(),
+            );
         }
         bounds = Some(bounds.map_or((p, p), |(min, max)| (min.min(p), max.max(p))));
     }
@@ -330,15 +330,15 @@ fn prepare(data: &MeshData) -> Result<PreparedMesh, String> {
     for (i, e) in data.edges.iter().enumerate() {
         if e.vertices[0] == e.vertices[1] || e.vertices.iter().any(|id| !vertices.contains_key(id))
         {
-            return Err(format!("Aresta {}: vértices ausentes ou iguais.", e.id));
+            return Err("Uma aresta aponta para vértices ausentes ou iguais.".into());
         }
         if edge_pairs.insert(pair(e.vertices), i).is_some() {
-            return Err(format!("Aresta {} duplicada.", e.id));
+            return Err("A malha tem uma aresta duplicada.".into());
         }
         let a = Vec3::from(data.vertices[vertices[&e.vertices[0]]].position);
         let b = Vec3::from(data.vertices[vertices[&e.vertices[1]]].position);
         if a.distance_squared(b) < 1e-16 {
-            return Err(format!("Aresta {} tem comprimento nulo.", e.id));
+            return Err("Uma aresta ficaria com comprimento nulo.".into());
         }
     }
     let mut incident_faces = vec![Vec::new(); data.edges.len()];
@@ -346,18 +346,16 @@ fn prepare(data: &MeshData) -> Result<PreparedMesh, String> {
     let mut face_normals = Vec::new();
     let mut smooth_normals = vec![Vec3::ZERO; data.vertices.len()];
     let mut face_sets = HashSet::new();
+    let mut folded = HashSet::new();
     for (fi, face) in data.faces.iter().enumerate() {
         if !(3..=MAX_FACE_CORNERS).contains(&face.corners.len()) {
-            return Err(format!("Face {}: use de 3 a 512 cantos.", face.id));
+            return Err("Cada face precisa ter de 3 a 512 cantos.".into());
         }
         let mut points = Vec::with_capacity(face.corners.len());
         let mut unique = HashSet::new();
         for corner in &face.corners {
             let Some(&vi) = vertices.get(&corner.vertex) else {
-                return Err(format!(
-                    "Face {}: vértice {} ausente.",
-                    face.id, corner.vertex
-                ));
+                return Err("Uma face aponta para um vértice ausente.".into());
             };
             if !unique.insert(corner.vertex)
                 || !Vec2::from(corner.uv).is_finite()
@@ -365,22 +363,22 @@ fn prepare(data: &MeshData) -> Result<PreparedMesh, String> {
                     !Vec3::from(n).is_finite() || (Vec3::from(n).length() - 1.).abs() > 0.001
                 })
             {
-                return Err(format!(
-                    "Face {}: canto repetido, UV ou normal inválida.",
-                    face.id
-                ));
+                return Err("Uma face tem canto repetido, UV ou normal inválida.".into());
             }
             points.push(Vec3::from(data.vertices[vi].position));
         }
         let mut signature: Vec<_> = unique.into_iter().collect();
         signature.sort_unstable();
         if !face_sets.insert(signature) {
-            return Err(format!("Face {} duplicada.", face.id));
+            return Err("A malha tem uma face duplicada.".into());
         }
-        let (normal, indices) =
-            triangulate::polygon(&points).map_err(|e| format!("Face {}: {e}", face.id))?;
+        let outline = triangulate::polygon(&points)?;
+        let normal = outline.normal;
         face_normals.push(normal);
-        for triangle in indices {
+        if outline.folded {
+            folded.insert(face.id);
+        }
+        for triangle in outline.triangles {
             triangles.push(Triangle {
                 face: face.id,
                 corners: triangle,
@@ -390,14 +388,11 @@ fn prepare(data: &MeshData) -> Result<PreparedMesh, String> {
             smooth_normals[vertices[&corner.vertex]] += normal;
             let next = &face.corners[(ci + 1) % face.corners.len()];
             let Some(&ei) = edge_pairs.get(&pair([corner.vertex, next.vertex])) else {
-                return Err(format!("Face {}: aresta de contorno ausente.", face.id));
+                return Err("Falta uma aresta no contorno de uma face.".into());
             };
             incident_faces[ei].push((fi, ci));
             if incident_faces[ei].len() > 2 {
-                return Err(format!(
-                    "Aresta {} teria mais de duas faces.",
-                    data.edges[ei].id
-                ));
+                return Err("Uma aresta teria mais de duas faces.".into());
             }
         }
     }
@@ -433,6 +428,7 @@ fn prepare(data: &MeshData) -> Result<PreparedMesh, String> {
         triangles,
         face_normals,
         smooth_normals,
+        folded,
         bounds,
     })
 }

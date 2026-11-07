@@ -58,17 +58,26 @@ pub fn apply(
             "Arredonde até 64 componentes por operação para manter a prévia responsiva.".into(),
         );
     }
-    if let Some((ei, _)) = mesh
+    if mesh
         .prepared()
         .incident_faces
         .iter()
-        .enumerate()
-        .find(|(_, f)| f.len() == 1)
+        .any(|faces| faces.len() == 1)
     {
-        return Err(format!(
-            "Arredondar requer uma superfície fechada nesta versão. A aresta {} pertence a uma abertura; feche essa borda antes de continuar. Componentes soltos não serão removidos.",
-            mesh.data().edges[ei].id
-        ));
+        return Err(
+            "Arredondar requer uma superfície fechada nesta versão. Uma aresta pertence a uma abertura; feche essa borda antes de continuar. Componentes soltos não serão removidos."
+                .into(),
+        );
+    }
+    let touched: HashSet<_> = selection.vertices(mesh).into_iter().collect();
+    if mesh.data().faces.iter().any(|face| {
+        mesh.prepared().folded.contains(&face.id)
+            && face.corners.iter().any(|c| touched.contains(&c.vertex))
+    }) {
+        return Err(
+            "Arredondar precisa de faces planas em volta da quina. Triangule as faces dobradas ou desfaça a dobra."
+                .into(),
+        );
     }
     // Provenance is captured before clipping: an authored loose component must never be
     // mistaken for a disposable point/edge created or replaced by this surface operation.
@@ -111,9 +120,10 @@ pub fn apply(
             let b = mesh.position(edge.vertices[1]).unwrap();
             let uses = &mesh.prepared().incident_faces[ei];
             if uses.len() != 2 {
-                return Err(format!(
-                    "A aresta {id} está solta; arredondar requer uma quina entre duas faces."
-                ));
+                return Err(
+                    "Uma aresta selecionada está solta; arredondar requer uma quina entre duas faces."
+                        .into(),
+                );
             }
             let n0 = face_normal(mesh, uses[0].0);
             let n1 = face_normal(mesh, uses[1].0);

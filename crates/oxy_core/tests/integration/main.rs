@@ -20,6 +20,7 @@ mod mesh_bevel;
 mod mesh_bevel_preservation;
 mod mesh_cuts;
 mod mesh_edge_strips;
+mod mesh_folded;
 mod mesh_history;
 mod mesh_inset;
 mod mesh_inset_dense;

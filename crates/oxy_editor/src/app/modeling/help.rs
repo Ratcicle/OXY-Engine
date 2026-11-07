@@ -41,8 +41,9 @@ const TOPICS: &[Topic] = &[
             (&["Esc"], "Cancela o gesto inteiro, mesmo com Alt ou Shift"),
             (&["Ctrl", "Z"], "Durante o gesto, só cancela"),
         ],
-        note: "Armar uma ferramenta não altera a peça. Faces não planas precisam ser \
-               trianguladas antes de deformar.",
+        note: "Armar uma ferramenta não altera a peça. Mover um vértice ou uma aresta pode \
+               dobrar as faces em volta numa diagonal; borda interna e arredondar pedem faces \
+               planas.",
     },
     Topic {
         title: "Extrudir e borda interna",

@@ -171,10 +171,27 @@ pub fn from_editable(source: &oxy_core::geometry::EditableMesh) -> Mesh {
             );
         }
     }
+    let flat = source.data().shading == oxy_core::geometry::Shading::Flat;
     for triangle in &source.prepared().triangles {
-        let start = starts[&triangle.face];
-        mesh.indices
-            .extend(triangle.corners.map(|i| start + i as u32));
+        if flat && source.prepared().folded.contains(&triangle.face) {
+            // Each side of a fold faces its own way: with one normal the bend would not show.
+            let face = source.face(triangle.face).expect("Validated face");
+            let [a, b, c] = source.triangle_points(triangle);
+            let normal = (b - a).cross(c - a).normalize_or_zero();
+            for i in triangle.corners {
+                let corner = &face.corners[i];
+                let index = mesh.vertex(
+                    source.position(corner.vertex).expect("Validated vertex"),
+                    corner.normal.map_or(normal, Vec3::from),
+                    Vec2::from(corner.uv),
+                );
+                mesh.indices.push(index);
+            }
+        } else {
+            let start = starts[&triangle.face];
+            mesh.indices
+                .extend(triangle.corners.map(|i| start + i as u32));
+        }
     }
     mesh
 }
@@ -507,6 +524,33 @@ mod tests {
                 assert!(vertex.uv.cmpge(Vec2::ZERO).all() && vertex.uv.cmple(Vec2::ONE).all());
             }
         }
+    }
+
+    #[test]
+    fn each_side_of_a_folded_face_is_lit_on_its_own() {
+        use oxy_core::geometry::{Corner, EditableMesh, MeshData};
+        let mut data = MeshData::default();
+        let corners = [[0., 0., 0.], [1., 0., 0.], [1., 1., 0.5], [0., 1., 0.]]
+            .into_iter()
+            .map(|p| Corner {
+                vertex: data.add_vertex(Vec3::from_array(p)).unwrap(),
+                uv: [p[0], p[1]],
+                normal: None,
+            })
+            .collect();
+        data.add_face(corners).unwrap();
+        data.complete_edges().unwrap();
+        let mesh = from_editable(&EditableMesh::new(data).unwrap());
+        assert_eq!(mesh.indices.len(), 6);
+        let normal = |i: usize| mesh.vertices[mesh.indices[i] as usize].normal;
+        assert!(
+            normal(0).abs_diff_eq(normal(2), 1e-6),
+            "one side, one normal"
+        );
+        assert!(
+            normal(0).dot(normal(3)) < 0.999,
+            "the two sides of the fold must not share a normal"
+        );
     }
 
     #[test]
