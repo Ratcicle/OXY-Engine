@@ -5,6 +5,8 @@ use crate::app::{Editor, Tab};
 pub use animation::AnimationState;
 
 use oxy_core::document::{Entity, Id, Scene};
+use oxy_core::geometry::ComponentId;
+use oxy_core::painting::StrokeMask;
 use oxy_render::CameraState;
 use std::collections::HashSet;
 
@@ -48,6 +50,10 @@ pub struct Studio {
     pub shared_edit: Option<Id>,
     pub hover_uv: Option<[f32; 2]>,
     last_pixel: Option<[f32; 2]>,
+    /// What the current stroke already painted.
+    stroke_mask: Option<StrokeMask>,
+    /// UV island the current stroke is on, when it runs over the piece in the 3D view.
+    stroke_island: Option<HashSet<ComponentId>>,
     texture: Option<egui::TextureHandle>,
     pub(crate) texture_key: Option<(Id, usize)>,
     pub(crate) canvas_uploads: u64,
@@ -75,6 +81,8 @@ impl Default for Studio {
             shared_edit: None,
             hover_uv: None,
             last_pixel: None,
+            stroke_mask: None,
+            stroke_island: None,
             texture: None,
             texture_key: None,
             canvas_uploads: 0,

@@ -188,12 +188,20 @@ impl Editor {
             )
         });
         let ui_pick = object_point.and_then(|p| oxy_render::pick_ui(&scene, rect, p));
+        // In the Studio the box of the selected piece would only cover what is being edited. It
+        // shows with its own tool, or with Colisores in Visualização.
+        let boxed: &[Id] =
+            if self.tab == Tab::Studio && self.spatial.mode != Tool::Collider && !self.view.debug {
+                &[]
+            } else {
+                &self.selection.ids
+            };
         let overlays = self.renderer.draw_colliders(
             ui,
             &scene,
             &self.camera,
             rect,
-            &self.selection.ids,
+            boxed,
             self.view.show_disabled_colliders,
         );
         let contour_pick = point.and_then(|p| overlays.pick(p, &self.selection.ids));
@@ -212,31 +220,33 @@ impl Editor {
             }
             if (response.dragged_by(egui::PointerButton::Primary) || response.clicked())
                 && !self.studio.stroke_blocked
-                && let Some(hit) = pick.as_ref()
             {
-                if self.selected.as_ref() == Some(&hit.entity) {
-                    if self.paint_selecting() {
-                        if response.clicked() {
-                            self.select_paint_face(
-                                hit.face,
-                                hit.uv,
-                                ui.input(|i| i.modifiers.ctrl),
-                            );
+                match pick.as_ref() {
+                    Some(hit) if self.selected.as_ref() == Some(&hit.entity) => {
+                        if self.paint_selecting() {
+                            if response.clicked() {
+                                self.select_paint_face(
+                                    hit.face,
+                                    hit.uv,
+                                    ui.input(|i| i.modifiers.ctrl),
+                                );
+                            }
+                        } else {
+                            self.paint_on_surface(hit.uv, hit.face);
                         }
-                    } else {
-                        self.paint_at_uv(hit.uv);
                     }
-                } else if response.clicked() {
-                    self.select(Some(hit.entity.clone()));
+                    Some(hit) if response.clicked() => self.select(Some(hit.entity.clone())),
+                    // Off the piece the stroke stops, and starts again where the pointer returns.
+                    _ => self.end_stroke_line(),
                 }
             }
+            self.studio.hover_uv = None;
             if let Some(hit) = &pick
                 && self.selected.as_ref() == Some(&hit.entity)
             {
                 self.studio.hover_uv = Some(hit.uv);
                 if let Some(p) = point {
-                    ui.painter()
-                        .circle_stroke(p, 8., egui::Stroke::new(1., Color32::WHITE));
+                    self.draw_brush_on_surface(ui, rect, hit, p);
                 }
             }
         } else {

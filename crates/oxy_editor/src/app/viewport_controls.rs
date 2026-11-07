@@ -161,7 +161,7 @@ impl Editor {
             );
         }
         crate::widgets::menu_label(ui, "Depuração");
-        ui.checkbox(&mut self.view.debug,"Colisores").on_hover_text("Mostra as caixas reais usadas pela simulação. O colisor selecionado continua visível mesmo com a opção desligada.");
+        ui.checkbox(&mut self.view.debug,"Colisores").on_hover_text("Mostra as caixas reais usadas pela simulação. Na Cena, o colisor selecionado continua visível mesmo com a opção desligada; no Estúdio, ele só aparece com esta opção ou com a ferramenta Colisor.");
         ui.checkbox(
             &mut self.view.show_disabled_colliders,
             "Mostrar desativados",

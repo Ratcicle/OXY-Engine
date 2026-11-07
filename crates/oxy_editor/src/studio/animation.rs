@@ -604,7 +604,7 @@ impl Editor {
             return (
                 theme::SUCCESS,
                 "Reproduzindo".into(),
-                "clique na linha do tempo para pausar",
+                "Espaço ou clique na linha do tempo para pausar",
             );
         }
         match self
@@ -949,13 +949,71 @@ impl Editor {
             })
             .inner;
         icons::register_qa(ui, name, response.rect);
-        if response.on_disabled_hover_text(blocked).clicked() {
-            self.studio.playing = !self.studio.playing;
-            self.studio.animation.preview = true;
-            if self.studio.animation.time >= clip.duration {
-                self.studio.animation.time = 0.0;
-            }
+        if response
+            .on_hover_text(
+                "Espaço reproduz ou pausa. ← e → andam um quadro, com Shift dez, e Home e End vão ao início e ao fim.",
+            )
+            .on_disabled_hover_text(blocked)
+            .clicked()
+        {
+            self.toggle_animation_playback(clip.duration);
         }
+    }
+    fn toggle_animation_playback(&mut self, duration: f32) {
+        self.studio.playing = !self.studio.playing;
+        self.studio.animation.preview = true;
+        if self.studio.animation.time >= duration {
+            self.studio.animation.time = 0.0;
+        }
+    }
+    /// Keys of the timeline. A pending pose holds the cursor, so they ask for it to be settled.
+    pub(crate) fn animation_shortcuts(&mut self, ctx: &egui::Context) {
+        if self.spatial.base_pose || ctx.memory(|memory| memory.focused().is_some()) {
+            return;
+        }
+        let Some(duration) = self.chosen_animation().map(|clip| clip.duration) else {
+            return;
+        };
+        let (play, step, jump) = ctx.input_mut(|input| {
+            let mut key = |modifiers, key| input.consume_key(modifiers, key);
+            let (none, shift) = (egui::Modifiers::NONE, egui::Modifiers::SHIFT);
+            let play = key(none, egui::Key::Space);
+            let step = if key(none, egui::Key::ArrowLeft) {
+                -1.
+            } else if key(none, egui::Key::ArrowRight) {
+                1.
+            } else if key(shift, egui::Key::ArrowLeft) {
+                -10.
+            } else if key(shift, egui::Key::ArrowRight) {
+                10.
+            } else {
+                0.
+            };
+            let jump = if key(none, egui::Key::Home) {
+                Some(0.0)
+            } else if key(none, egui::Key::End) {
+                Some(duration)
+            } else {
+                None
+            };
+            (play, step, jump)
+        });
+        if !play && step == 0. && jump.is_none() {
+            return;
+        }
+        if !self.studio.animation.drafts.is_empty() {
+            self.studio.animation.message =
+                "Grave ou descarte as poses alteradas antes de mudar o cursor.".into();
+            return;
+        }
+        if play {
+            self.toggle_animation_playback(duration);
+            return;
+        }
+        self.studio.animation.time =
+            jump.unwrap_or_else(|| stepped_time(self.studio.animation.time, step, duration));
+        self.studio.animation.preview = true;
+        self.studio.playing = false;
     }
     fn animation_cursor_control(&mut self, ui: &mut egui::Ui, clip: &Clip) {
         ui.label(
@@ -2025,6 +2083,10 @@ fn hierarchy_depth(scene: &Scene, root: &str, target: &str) -> usize {
 fn track_indent(depth: usize, width: f32) -> f32 {
     (depth as f32 * 14.0).min((width - 100.0).clamp(14.0, 56.0))
 }
+/// Some frames away from `time`, on the same grid of frames as a click on the timeline.
+fn stepped_time(time: f32, frames: f32, duration: f32) -> f32 {
+    (((time * 60.0).round() + frames) / 60.0).clamp(0.0, duration)
+}
 fn timeline_time(x: f32, rect: Rect, duration: f32) -> f32 {
     (((x - rect.left()) / rect.width().max(1.0) * duration * 60.0).round() / 60.0)
         .clamp(0.0, duration)
@@ -2094,6 +2156,16 @@ fn draw_flag(ui: &egui::Ui, at: Pos2, name: &str, selected: bool) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn frame_steps_land_on_the_timeline_grid_and_stay_inside_the_clip() {
+        assert!((stepped_time(0.0, 1.0, 1.0) - 1.0 / 60.0).abs() < 1e-6);
+        assert!((stepped_time(1.0 / 60.0, 10.0, 1.0) - 11.0 / 60.0).abs() < 1e-6);
+        // A cursor between two frames goes to the frame next to the nearest one.
+        assert!((stepped_time(0.1234, 1.0, 1.0) - 8.0 / 60.0).abs() < 1e-6);
+        assert_eq!(stepped_time(0.0, -1.0, 1.0), 0.0);
+        assert_eq!(stepped_time(1.0, 10.0, 1.0), 1.0);
+    }
+
     #[test]
     fn collective_drafts_are_time_bound_and_one_reversible_delta() {
         use super::*;

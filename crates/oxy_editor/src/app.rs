@@ -1990,6 +1990,9 @@ impl eframe::App for Editor {
                 self.undo(true);
             }
             let animation = self.tab == Tab::Studio && self.studio.tab == StudioTab::Animation;
+            if animation && !self.playing() && !self.library_focused() {
+                self.animation_shortcuts(ctx);
+            }
             if self.library_focused() {
                 // The last click was in the Library: its items take the keys.
                 self.library_keys(ctx);

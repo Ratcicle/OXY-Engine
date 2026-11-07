@@ -9,6 +9,10 @@ impl Editor {
     pub(crate) fn paint_selecting(&self) -> bool {
         self.studio.tool == PaintTool::Select
     }
+    /// The next stamp of the stroke does not connect to the last one.
+    pub(crate) fn end_stroke_line(&mut self) {
+        self.studio.last_pixel = None;
+    }
     pub(crate) fn select_paint_face(&mut self, face: Option<u32>, uv: [f32; 2], toggle: bool) {
         let Ok(mesh) = self.model_source() else {
             return;

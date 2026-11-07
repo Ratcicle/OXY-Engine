@@ -1073,6 +1073,9 @@ pub struct PickHit {
     pub position: Vec3,
     pub distance: f32,
     pub face: Option<oxy_core::geometry::ComponentId>,
+    /// How far, in the world, one whole texture width and height reach at the hit, along the
+    /// surface. None where the hit triangle has no usable UV map.
+    pub uv_axes: Option<[Vec3; 2]>,
 }
 
 pub fn pick(
@@ -1092,6 +1095,7 @@ pub fn pick(
 
 struct PickEntry<'a> {
     entity: &'a Entity,
+    world: Mat4,
     inverse: Mat4,
     mesh: Arc<mesh::Mesh>,
 }
@@ -1126,6 +1130,7 @@ impl<'a> ScenePicker<'a> {
             }
             entries.push(PickEntry {
                 entity,
+                world,
                 inverse,
                 mesh,
             });
@@ -1140,6 +1145,7 @@ impl<'a> ScenePicker<'a> {
         let mut best_layer = i32::MIN;
         for PickEntry {
             entity,
+            world,
             inverse,
             mesh,
         } in &self.entries
@@ -1173,6 +1179,8 @@ impl<'a> ScenePicker<'a> {
                             .mesh
                             .as_ref()
                             .map(|m| m.prepared().triangles[triangle_index].face),
+                        uv_axes: uv_axes(vertices)
+                            .map(|axes| axes.map(|axis| world.transform_vector3(axis))),
                     });
                     best_layer = entity.layer;
                 }
@@ -1180,6 +1188,19 @@ impl<'a> ScenePicker<'a> {
         }
         best
     }
+}
+
+/// Solves position = origin + u * first + v * second over one triangle.
+fn uv_axes([a, b, c]: [&mesh::MeshVertex; 3]) -> Option<[Vec3; 2]> {
+    let (edge_b, edge_c) = (b.position - a.position, c.position - a.position);
+    let (uv_b, uv_c) = (b.uv - a.uv, c.uv - a.uv);
+    let determinant = uv_b.perp_dot(uv_c);
+    (determinant.abs() > 1e-12).then(|| {
+        [
+            (edge_b * uv_c.y - edge_c * uv_b.y) / determinant,
+            (edge_c * uv_b.x - edge_b * uv_c.x) / determinant,
+        ]
+    })
 }
 
 trait TriangleVertices {
@@ -1351,6 +1372,22 @@ pub fn prepare_scene<'a>(scene: &'a Scene, camera: &CameraState) -> Vec<Prepared
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn uv_axes_measure_the_whole_texture_along_the_surface() {
+        let vertex = |position, uv| mesh::MeshVertex {
+            position,
+            normal: Vec3::Z,
+            uv,
+        };
+        let a = vertex(Vec3::ZERO, Vec2::ZERO);
+        let b = vertex(Vec3::new(2., 0., 0.), Vec2::new(0.5, 0.));
+        let c = vertex(Vec3::new(0., 3., 0.), Vec2::new(0., 0.25));
+        let [u, v] = uv_axes([&a, &b, &c]).unwrap();
+        assert!(u.abs_diff_eq(Vec3::new(4., 0., 0.), 1e-5), "{u}");
+        assert!(v.abs_diff_eq(Vec3::new(0., 12., 0.), 1e-5), "{v}");
+        let same_uv = vertex(Vec3::X, Vec2::ZERO);
+        assert!(uv_axes([&a, &same_uv, &c]).is_none());
+    }
     #[test]
     fn picking_obeys_2d_layers_and_returns_texture_coordinates() {
         let mut scene = Scene::new("Teste", SceneKind::TwoD);

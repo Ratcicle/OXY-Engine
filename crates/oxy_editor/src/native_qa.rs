@@ -7,6 +7,7 @@ mod camera_authoring;
 mod cameras;
 mod cuts;
 mod direct;
+mod estudio;
 mod export;
 mod final_flow;
 mod focus;
@@ -691,6 +692,9 @@ impl NativeQa {
         }
         if label.starts_with("m6_") {
             return self.check_paint_mesh(label);
+        }
+        if label.starts_with("est_") {
+            return self.check_studio(label);
         }
         if label.starts_with("r6_") {
             return self.check_recipes(label);

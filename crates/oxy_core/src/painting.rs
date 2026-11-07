@@ -3,6 +3,37 @@ use image::{ImageEncoder, ImageFormat};
 use serde::{Deserialize, Serialize};
 use std::{collections::VecDeque, io::Cursor, path::Path};
 
+/// What one stroke already painted. However many stamps of the brush touch a pixel, the stroke
+/// colours it once, so a translucent colour keeps its strength from one end to the other.
+#[derive(Clone, Debug)]
+pub struct StrokeMask {
+    width: u32,
+    height: u32,
+    words: Vec<u64>,
+}
+impl StrokeMask {
+    pub fn new(image: &PaintImage) -> Self {
+        let pixels = u64::from(image.width) * u64::from(image.height);
+        Self {
+            width: image.width,
+            height: image.height,
+            words: vec![0; pixels.div_ceil(64) as usize],
+        }
+    }
+    /// A mask only serves the image size it was made for.
+    pub fn fits(&self, image: &PaintImage) -> bool {
+        self.width == image.width && self.height == image.height
+    }
+    /// True the first time the stroke reaches this pixel.
+    fn first_touch(&mut self, x: u32, y: u32) -> bool {
+        let pixel = u64::from(y) * u64::from(self.width) + u64::from(x);
+        let word = &mut self.words[(pixel / 64) as usize];
+        let bit = 1u64 << (pixel % 64);
+        let first = *word & bit == 0;
+        *word |= bit;
+        first
+    }
+}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PaintImage {
     pub width: u32,
@@ -122,7 +153,17 @@ impl PaintImage {
             color,
         )
     }
+    /// One stamp of the brush. A fully transparent colour erases.
     pub fn brush(&mut self, center: [f32; 2], radius: f32, color: [u8; 4]) -> bool {
+        self.stamp(center, radius, color, None)
+    }
+    fn stamp(
+        &mut self,
+        center: [f32; 2],
+        radius: f32,
+        color: [u8; 4],
+        mut mask: Option<&mut StrokeMask>,
+    ) -> bool {
         if !center.iter().all(|v| v.is_finite()) || !radius.is_finite() {
             return false;
         }
@@ -136,14 +177,34 @@ impl PaintImage {
             for x in min_x..max_x {
                 let dx = x as f32 + 0.5 - center[0];
                 let dy = y as f32 + 0.5 - center[1];
-                if dx * dx + dy * dy <= radius * radius {
-                    changed |= self.set_pixel(x, y, over(color, self.pixel(x, y)));
+                if dx * dx + dy * dy <= radius * radius
+                    && mask.as_mut().is_none_or(|mask| mask.first_touch(x, y))
+                {
+                    let painted = if color[3] == 0 {
+                        [0; 4]
+                    } else {
+                        over(color, self.pixel(x, y))
+                    };
+                    changed |= self.set_pixel(x, y, painted);
                 }
             }
         }
         changed
     }
+    /// One whole stroke from `from` to `to`.
     pub fn stroke(&mut self, from: [f32; 2], to: [f32; 2], radius: f32, color: [u8; 4]) -> bool {
+        let mut mask = StrokeMask::new(self);
+        self.stroke_part(&mut mask, from, to, radius, color)
+    }
+    /// One part of a stroke drawn over many frames; `mask` lasts the whole stroke.
+    pub fn stroke_part(
+        &mut self,
+        mask: &mut StrokeMask,
+        from: [f32; 2],
+        to: [f32; 2],
+        radius: f32,
+        color: [u8; 4],
+    ) -> bool {
         if !from.iter().chain(&to).all(|v| v.is_finite()) || !radius.is_finite() {
             return false;
         }
@@ -155,7 +216,12 @@ impl PaintImage {
         let mut changed = false;
         for i in 0..=steps {
             let t = i as f32 / steps as f32;
-            changed |= self.brush([from[0] + dx * t, from[1] + dy * t], radius, color)
+            changed |= self.stamp(
+                [from[0] + dx * t, from[1] + dy * t],
+                radius,
+                color,
+                Some(&mut *mask),
+            );
         }
         changed
     }
@@ -223,6 +289,63 @@ mod tests {
         assert_eq!(p, decoded);
         assert_eq!(decoded.pixel(128, 128), [240, 20, 50, 255]);
         assert_eq!(decoded.pixel(0, 0), [0; 4]);
+    }
+    #[test]
+    fn a_transparent_colour_erases_with_the_brush_and_the_fill() {
+        let mut brushed = PaintImage::new(16, 16, [200, 10, 10, 255]).unwrap();
+        assert!(brushed.brush([8.5, 8.5], 2., [0; 4]));
+        assert_eq!(brushed.pixel(8, 8), [0; 4]);
+        assert_eq!(brushed.pixel(0, 0), [200, 10, 10, 255]);
+        let mut stroked = PaintImage::new(16, 16, [200, 10, 10, 255]).unwrap();
+        assert!(stroked.stroke([2.5, 8.5], [13.5, 8.5], 1., [0; 4]));
+        assert_eq!(stroked.pixel(8, 8), [0; 4]);
+        let mut filled = PaintImage::new(16, 16, [200, 10, 10, 255]).unwrap();
+        assert!(filled.flood_fill(8, 8, [0; 4]));
+        assert_eq!(filled.pixel(8, 8), [0; 4]);
+    }
+    #[test]
+    fn a_translucent_colour_keeps_its_strength_along_the_stroke() {
+        let red = [255, 0, 0, 128];
+        let mut stamp = PaintImage::new(64, 64, [255; 4]).unwrap();
+        stamp.brush([32.5, 32.5], 7., red);
+        let once = stamp.pixel(32, 32);
+        assert_eq!(once, [255, 127, 127, 255]);
+
+        let mut whole = PaintImage::new(64, 64, [255; 4]).unwrap();
+        whole.stroke([10.5, 32.5], [54.5, 32.5], 7., red);
+        assert_eq!(whole.pixel(32, 32), once);
+
+        // Over many frames, as the editor draws it, and back over its own path.
+        let mut frames = PaintImage::new(64, 64, [255; 4]).unwrap();
+        let mut mask = StrokeMask::new(&frames);
+        frames.stroke_part(&mut mask, [10.5, 32.5], [32.5, 32.5], 7., red);
+        frames.stroke_part(&mut mask, [32.5, 32.5], [54.5, 32.5], 7., red);
+        frames.stroke_part(&mut mask, [54.5, 32.5], [20.5, 32.5], 7., red);
+        assert_eq!(frames.pixel(32, 32), once);
+        assert!(
+            frames
+                .pixels
+                .chunks_exact(4)
+                .all(|p| p == once || p == [255; 4]),
+            "no pixel got more than one coat"
+        );
+
+        // A new stroke over the old one does darken it.
+        let mut second = StrokeMask::new(&frames);
+        frames.stroke_part(&mut second, [30.5, 32.5], [34.5, 32.5], 7., red);
+        assert_ne!(frames.pixel(32, 32), once);
+    }
+    #[test]
+    fn an_opaque_stroke_paints_what_it_always_did() {
+        let mut p = PaintImage::new(64, 64, [0; 4]).unwrap();
+        p.stroke([10.5, 10.5], [50.5, 40.5], 3., [12, 34, 56, 255]);
+        let mut stamps = PaintImage::new(64, 64, [0; 4]).unwrap();
+        let steps = ((40f32 * 40. + 30. * 30.).sqrt() / (3. * 0.3)).ceil() as usize;
+        for i in 0..=steps {
+            let t = i as f32 / steps as f32;
+            stamps.brush([10.5 + 40. * t, 10.5 + 30. * t], 3., [12, 34, 56, 255]);
+        }
+        assert_eq!(p, stamps);
     }
     #[test]
     fn flood_fill_is_bounded_by_pixels() {

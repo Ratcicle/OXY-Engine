@@ -2,7 +2,13 @@
 use super::PaintTool;
 use crate::app::Editor;
 use egui::{Color32, Pos2, Rect, Sense, Vec2};
-use oxy_core::{document::*, painting::PaintImage, persistence};
+use oxy_core::{
+    document::*,
+    geometry::{ComponentId, uv},
+    painting::{PaintImage, StrokeMask},
+    persistence,
+};
+use oxy_render::PickHit;
 
 impl Editor {
     fn texture_id(&self) -> Option<Id> {
@@ -119,7 +125,38 @@ impl Editor {
         self.refresh_texture(&copy);
         self.studio.shared_edit = Some(copy);
     }
+    #[cfg(test)]
+    pub(crate) fn qa_paint_color(&mut self, color: [u8; 4]) {
+        self.studio.color = color;
+    }
+    /// Paints from the texture panel, where the pointer already moves over the image.
     pub fn paint_at_uv(&mut self, uv: [f32; 2]) {
+        self.paint_pixels(uv, false);
+    }
+    /// Paints from the piece in the 3D view, where the next face may be elsewhere on the image.
+    pub(crate) fn paint_on_surface(&mut self, uv: [f32; 2], face: Option<ComponentId>) {
+        let crossed = self.stroke_changed_island(uv, face);
+        self.paint_pixels(uv, crossed);
+    }
+    /// Whether the stroke just reached another UV island. Its last point is then somewhere else
+    /// on the image, and a line to it would cross whatever is painted between the two.
+    fn stroke_changed_island(&mut self, at: [f32; 2], face: Option<ComponentId>) -> bool {
+        let Ok(mesh) = self.model_source() else {
+            return false;
+        };
+        let Some(face) = face.or_else(|| uv::pick(&mesh, glam::Vec2::from(at), &[])) else {
+            return false;
+        };
+        match &self.studio.stroke_island {
+            Some(island) if island.contains(&face) => false,
+            current => {
+                let started = current.is_some();
+                self.studio.stroke_island = Some(uv::island(&mesh, face));
+                started
+            }
+        }
+    }
+    fn paint_pixels(&mut self, uv: [f32; 2], new_island: bool) {
         if self.studio.tool == PaintTool::Select {
             return;
         }
@@ -143,15 +180,20 @@ impl Editor {
         let point = [x as f32 + 0.5, y as f32 + 0.5];
         let changed = match self.studio.tool {
             PaintTool::Brush => {
-                let previous = self.studio.last_pixel.unwrap_or(point);
-                self.studio.last_pixel = Some(point);
-                if (previous[0] - point[0]).abs() > image.width as f32 * 0.3
-                    || (previous[1] - point[1]).abs() > image.height as f32 * 0.3
-                {
-                    image.brush(point, self.studio.radius, self.studio.color)
+                let previous = if new_island {
+                    point
                 } else {
-                    image.stroke(previous, point, self.studio.radius, self.studio.color)
-                }
+                    self.studio.last_pixel.unwrap_or(point)
+                };
+                self.studio.last_pixel = Some(point);
+                let mask = self
+                    .studio
+                    .stroke_mask
+                    .take()
+                    .filter(|mask| mask.fits(image))
+                    .unwrap_or_else(|| StrokeMask::new(image));
+                let mask = self.studio.stroke_mask.insert(mask);
+                image.stroke_part(mask, previous, point, self.studio.radius, self.studio.color)
             }
             PaintTool::Fill => image.flood_fill(x, y, self.studio.color),
             PaintTool::Sample => {
@@ -455,8 +497,11 @@ impl Editor {
     }
     pub(super) fn paint_ui(&mut self, ui: &mut egui::Ui) {
         let compact = ui.available_width() < 620. || ui.available_height() < 340.;
-        if !ui.input(|i| i.pointer.primary_down()) {
+        // The frame of the release still belongs to the stroke: a click paints on it.
+        if !ui.input(|i| i.pointer.primary_down() || i.pointer.primary_released()) {
             self.studio.last_pixel = None;
+            self.studio.stroke_mask = None;
+            self.studio.stroke_island = None;
         }
         if let Some(id) = self.texture_id() {
             self.ensure_texture(&id);
@@ -587,10 +632,18 @@ impl Editor {
                     {
                         self.draw_uv_islands(ui, rect, mesh);
                     }
-                    if let Some(uv) = self.studio.hover_uv {
-                        let p = rect.min + Vec2::new(uv[0] * rect.width(), uv[1] * rect.height());
-                        ui.painter()
-                            .circle_stroke(p, 5., egui::Stroke::new(1.5, Color32::WHITE));
+                    let ring = if self.studio.tool == PaintTool::Brush {
+                        (self.studio.radius * rect.width() / image.width as f32).max(2.)
+                    } else {
+                        5.
+                    };
+                    let on_surface = self.studio.hover_uv.map(|uv| {
+                        rect.min + Vec2::new(uv[0] * rect.width(), uv[1] * rect.height())
+                    });
+                    let painter = ui.painter_at(rect);
+                    for p in on_surface.into_iter().chain(response.hover_pos()) {
+                        painter.circle_stroke(p, ring, RING_SHADOW);
+                        painter.circle_stroke(p, ring, RING);
                     }
                     // Menus may overlap the UV image. Only the image's own hit target can
                     // start a stroke, so a popup click cannot leave a hidden brush origin.
@@ -650,6 +703,43 @@ impl Editor {
             .show_inside(ui, |ui| {
                 self.viewport(ui, true);
             });
+    }
+    /// Outline of the brush where the pointer is on the piece: what a stamp would cover there.
+    pub(crate) fn draw_brush_on_surface(
+        &self,
+        ui: &egui::Ui,
+        rect: Rect,
+        hit: &PickHit,
+        pointer: Pos2,
+    ) {
+        const POINTS: usize = 48;
+        let painter = ui.painter_at(rect);
+        let size = self
+            .texture_id()
+            .and_then(|id| self.state.images.get(&id))
+            .map(|image| [image.width as f32, image.height as f32]);
+        if self.studio.tool == PaintTool::Brush
+            && let (Some([u, v]), Some([width, height])) = (hit.uv_axes, size)
+        {
+            let (along_u, along_v) = (
+                u * self.studio.radius / width,
+                v * self.studio.radius / height,
+            );
+            let outline: Vec<_> = (0..POINTS)
+                .filter_map(|i| {
+                    let angle = i as f32 / POINTS as f32 * std::f32::consts::TAU;
+                    let point = hit.position + along_u * angle.cos() + along_v * angle.sin();
+                    oxy_render::collider_debug::project(&self.camera, rect, point)
+                })
+                .collect();
+            if outline.len() == POINTS {
+                painter.add(egui::Shape::closed_line(outline.clone(), RING_SHADOW));
+                painter.add(egui::Shape::closed_line(outline, RING));
+                return;
+            }
+        }
+        painter.circle_stroke(pointer, 8., RING_SHADOW);
+        painter.circle_stroke(pointer, 8., RING);
     }
     /// Tool, colour and next step for the viewport status line.
     pub(crate) fn paint_status(&self) -> (Color32, String, &'static str) {
@@ -841,6 +931,16 @@ impl Editor {
         }
     }
 }
+
+/// The outline of the brush reads over any texture: light, on a dark edge.
+const RING: egui::Stroke = egui::Stroke {
+    width: 1.,
+    color: Color32::WHITE,
+};
+const RING_SHADOW: egui::Stroke = egui::Stroke {
+    width: 3.,
+    color: Color32::from_black_alpha(130),
+};
 
 /// Colour square; transparency shows over a checkerboard.
 fn paint_swatch(ui: &egui::Ui, rect: Rect, color: [u8; 4], highlight: bool) {
