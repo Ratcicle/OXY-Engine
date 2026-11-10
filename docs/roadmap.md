@@ -105,14 +105,14 @@ Cada jogo constrói sistemas que o seguinte reaproveita. Combate, IA e animaçã
 
    **Para a 0.7.1:** painel de código no editor, "Configurar VS Code", Console completo, inspetor da memória dos scripts no teste, Guia dividido, tela inicial com o parkour em scripts primeiro, "Tocar ao iniciar" nas animações, scripts no Desempenho, "Criar atributos que faltam", o luau-lsp no pacote para conferir os tipos e as receitas 01, 05, 13 e 14 em script.
 6. **Estúdio: ferramentas de criação** (em andamento, decidido em 07/11/2026). Antes da rede, Modelagem, Pintura e Animação chegam perto das ferramentas do Blockbench, ou além delas. O Blockbench é referência de comportamento: nenhum código dele entra na OXY, porque a licença dele é GPL e a da OXY é MIT. Pacotes:
-   1. **Destravar** (em andamento): mover vértices e arestas dobrando a face, pincel que apaga e não acumula transparência, contorno real do pincel, câmera ortográfica e vistas prontas, fundo neutro e atalhos da linha do tempo;
+   1. **Destravar** (feito em 10/11/2026): mover vértices e arestas dobrando a face, pincel que apaga e não acumula transparência, contorno real do pincel, câmera ortográfica e vistas prontas, fundo neutro e atalhos da linha do tempo;
    2. **Modelagem:** mesclar vértices, seleção em loop, duplicar, separar e unir peças, modos de exibição e imagem de referência;
    3. **Pintura:** zoom na textura, borracha, preencher por face, opacidade, cor secundária, paleta salva, tamanhos livres e atalhos;
    4. **Editor de UV:** mover, girar e escalar ilhas, espelhar, projetar da vista e encaixar em pixels;
    5. **Animação fluida:** zoom na linha do tempo, seleção de vários quadros, gravar ao mover, copiar e espelhar poses; depois, curvas suaves e canais separados;
    6. **Agentes:** malha, UV, pintura e animação pelo MCP, com conferência por captura.
 
-   Quantos desses pacotes entram antes da rede ainda vai ser combinado.
+   Decidido em 10/11/2026: os pacotes 2 a 6 entram antes da rede, nesta ordem.
 7. **0.8: rede e parkour online.** Corrida em tempo real com colisão entre jogadores. Ferramentas genéricas, que o FPS e o Shadow Duel reaproveitam:
    - servidor com autoridade sobre a física: um `oxy-server` sem janela, sobre a simulação headless, e o mesmo servidor rodando dentro do jogo de quem hospeda;
    - entradas por jogador (cada personagem controlado por um jogador);
