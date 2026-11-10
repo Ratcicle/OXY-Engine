@@ -2,13 +2,18 @@
 pub mod atlas;
 pub mod bevel;
 pub mod cuts;
+pub mod dissolve;
+pub mod duplicate;
 pub mod edit;
 pub mod inset;
+pub mod merge;
+pub mod mirror;
 pub mod operations;
 pub mod primitives;
 pub mod ray;
 pub mod selection;
 pub mod snap;
+pub mod solidify;
 mod triangulate;
 pub mod uv;
 
