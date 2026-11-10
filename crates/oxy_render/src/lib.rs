@@ -109,11 +109,12 @@ pub struct RendererStats {
     pub component_buffer_bytes: u64,
 }
 
-/// A flat backdrop in place of the scene's own background. The colors are the ones the screen
+/// What an editor view draws in place of the scene's own background and grid. `color` is a flat
+/// backdrop; without it the scene keeps its background. The colors are the ones the screen
 /// shows: the target is Rgba8Unorm and egui draws its bytes as they are.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BackgroundOverride {
-    pub color: egui::Color32,
+    pub color: Option<egui::Color32>,
     pub grid: egui::Color32,
 }
 
@@ -565,7 +566,7 @@ impl Renderer {
         if self.show_grid {
             let color = self
                 .background_override
-                .map(|background| background.grid.to_normalized_gamma_f32());
+                .map(|background| grid_rgba(background.grid));
             grid_lines(&mut grid, camera, scene.kind, size, color);
         }
         let mut overlays = Vec::new();
@@ -865,8 +866,8 @@ fn backdrop(
     size: [u32; 2],
     replaced: Option<BackgroundOverride>,
 ) -> ([f32; 4], Option<Mat4>) {
-    if let Some(background) = replaced {
-        return (background.color.to_normalized_gamma_f32(), None);
+    if let Some(color) = replaced.and_then(|background| background.color) {
+        return (color.to_normalized_gamma_f32(), None);
     }
     match scene.shown_background() {
         Background::Color(color) => (color, None),
@@ -1263,6 +1264,11 @@ const GRID_LINES: i32 = 40;
 /// the view sees: a far-away piece keeps its grid.
 const GRID_PLANE_REACH: f32 = 400.;
 
+/// A grid colour as the line pipeline wants it: it blends by alpha, and `Color32` is premultiplied.
+fn grid_rgba(color: egui::Color32) -> [f32; 4] {
+    color.to_srgba_unmultiplied().map(|c| c as f32 / 255.)
+}
+
 fn grid_lines(
     vertices: &mut Vec<Vertex>,
     camera: &CameraState,
@@ -1530,7 +1536,7 @@ mod tests {
     }
 
     const NEUTRAL: BackgroundOverride = BackgroundOverride {
-        color: egui::Color32::from_rgb(46, 46, 50),
+        color: Some(egui::Color32::from_rgb(46, 46, 50)),
         grid: egui::Color32::from_rgb(68, 68, 74),
     };
     const SIZE: [u32; 2] = [800, 600];
@@ -1551,6 +1557,22 @@ mod tests {
                 assert!((channel * 255. - byte).abs() < 0.01, "{color:?}");
             }
         }
+    }
+
+    #[test]
+    fn an_override_without_a_color_keeps_the_sky_and_a_see_through_grid() {
+        let scene = sky_scene();
+        let camera = CameraState::for_scene(&scene);
+        let grid = egui::Color32::from_rgba_unmultiplied(30, 30, 40, 140);
+        let only_grid = BackgroundOverride { color: None, grid };
+        assert_eq!(
+            backdrop(&scene, &camera, SIZE, Some(only_grid)),
+            backdrop(&scene, &camera, SIZE, None)
+        );
+        let [r, g, b, a] = grid_rgba(grid).map(|channel| channel * 255.);
+        // Premultiplied values would darken the line a second time when it blends.
+        assert!((r - 30.).abs() < 2. && (g - 30.).abs() < 2. && (b - 40.).abs() < 2.);
+        assert!((a - 140.).abs() < 0.01);
     }
 
     #[test]

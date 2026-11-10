@@ -141,6 +141,8 @@ pub fn menu_button(
         .align_alternatives(&[])
         .show(|ui| {
             ui.set_max_width(330.);
+            // An area starts at egui's default 400 points, which would cap the scroll area.
+            ui.set_max_height(below.max(120.));
             egui::ScrollArea::vertical()
                 .id_salt(("tool_menu", label))
                 .max_height(below.max(120.))

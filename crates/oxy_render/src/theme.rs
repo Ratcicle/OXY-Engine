@@ -40,6 +40,8 @@ pub const AXES: [Color32; 3] = [AXIS_X, AXIS_Y, AXIS_Z];
 /// The Studio's neutral stage and its grid.
 pub const STUDIO_STAGE: Color32 = Color32::from_rgb(46, 46, 50);
 pub const STUDIO_GRID: Color32 = Color32::from_rgb(68, 68, 74);
+/// Grid of the Studio over the scene's own background, which may be bright: see-through.
+pub const STUDIO_SKY_GRID: Color32 = Color32::from_rgba_unmultiplied_const(30, 30, 40, 140);
 /// Orientation disc in the corner of the Studio's view.
 pub const ORIENTATION_DISC: Color32 = Color32::from_rgba_unmultiplied_const(20, 20, 22, 140);
 pub const ORIENTATION_X: Color32 = Color32::from_rgb(224, 102, 102);

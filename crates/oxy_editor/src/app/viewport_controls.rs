@@ -396,16 +396,21 @@ impl Editor {
             None => {}
         }
     }
-    /// The flat backdrop of this frame's render, when the Studio shows its neutral stage. 2D
-    /// scenes keep theirs: the choice is offered for 3D scenes only.
+    /// The Studio's background and grid for this frame's render. 2D scenes keep theirs: the
+    /// choice is offered for 3D scenes only.
     pub(super) fn studio_backdrop(&self) -> Option<oxy_render::BackgroundOverride> {
-        (self.tab == Tab::Studio
-            && self.scene().kind == SceneKind::ThreeD
-            && self.view.studio_backdrop == StudioBackdrop::Neutral)
-            .then_some(oxy_render::BackgroundOverride {
-                color: crate::theme::STUDIO_STAGE,
-                grid: crate::theme::STUDIO_GRID,
-            })
+        (self.tab == Tab::Studio && self.scene().kind == SceneKind::ThreeD).then_some(
+            match self.view.studio_backdrop {
+                StudioBackdrop::Neutral => oxy_render::BackgroundOverride {
+                    color: Some(crate::theme::STUDIO_STAGE),
+                    grid: crate::theme::STUDIO_GRID,
+                },
+                StudioBackdrop::Scene => oxy_render::BackgroundOverride {
+                    color: None,
+                    grid: crate::theme::STUDIO_SKY_GRID,
+                },
+            },
+        )
     }
     /// Projection and ready-made view of the Studio camera, for the status line.
     pub(super) fn view_state_hint(&self) -> String {
