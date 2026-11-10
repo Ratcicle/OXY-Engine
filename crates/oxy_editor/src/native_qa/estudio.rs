@@ -250,10 +250,25 @@ impl NativeQa {
                     &format!("O fundo neutro não aparece na tela: {stage} de {total} pixels"),
                 )?;
                 ensure(
-                    grid > 100,
-                    &format!("A grade neutra não aparece na tela: {grid} pixels"),
+                    grid < 100,
+                    &format!("A grade deveria começar oculta: {grid} pixels"),
                 )
             }
+            "est_grid_pixels" => {
+                let (_, grid, _) = self.studio_stage_pixels("neutral-grid.png")?;
+                ensure(
+                    grid > 100,
+                    &format!("Mostrar grade não mostra a grade: {grid} pixels"),
+                )
+            }
+            "est_grid_moving" => ensure(
+                self.editor.renderer.show_grid,
+                "A grade deveria aparecer enquanto a peça se move",
+            ),
+            "est_grid_hidden" => ensure(
+                !self.editor.renderer.show_grid,
+                "A grade deveria sumir ao soltar a peça",
+            ),
             "est_alt_front" => self.studio_view(
                 Some(CameraView::Front),
                 true,
@@ -547,6 +562,16 @@ fn native_estudio_unlocked_workflow() {
                 Action::Check("est_neutral_default"),
                 Action::Screenshot("neutral-stage.png"),
                 Action::Check("est_neutral_pixels"),
+                Action::Click("Visualização"),
+                Action::Wait(2),
+                Action::Click("Mostrar grade"),
+                Action::Wait(3),
+                Action::Screenshot("neutral-grid.png"),
+                Action::Check("est_grid_pixels"),
+                Action::Click("Visualização"),
+                Action::Wait(2),
+                Action::Click("Mostrar grade"),
+                Action::Wait(3),
                 Action::Chord(Key::Num1, Modifiers::ALT),
                 Action::Wait(3),
                 Action::Check("est_alt_front"),
@@ -589,6 +614,14 @@ fn native_estudio_unlocked_workflow() {
                 Action::Click("Neutro"),
                 Action::Wait(3),
                 Action::Check("est_backdrop_neutral"),
+                Action::Check("est_grid_hidden"),
+                Action::GizmoHold(60.),
+                Action::Wait(3),
+                Action::Check("est_grid_moving"),
+                Action::Screenshot("grid-moving.png"),
+                Action::Release,
+                Action::Wait(3),
+                Action::Check("est_grid_hidden"),
             ]);
             Ok(Box::new(qa))
         }),

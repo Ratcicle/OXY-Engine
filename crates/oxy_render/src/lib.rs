@@ -127,6 +127,7 @@ pub struct Renderer {
     pipeline_3d: wgpu::RenderPipeline,
     pipeline_2d: wgpu::RenderPipeline,
     pipeline_lines: wgpu::RenderPipeline,
+    pipeline_lines_tested: wgpu::RenderPipeline,
     uniform: wgpu::Buffer,
     last_view: [f32; 16],
     uniform_group: wgpu::BindGroup,
@@ -145,6 +146,9 @@ pub struct Renderer {
     errors: Vec<String>,
     /// Grid is normally visible for editing and disabled for gameplay.
     pub show_grid: bool,
+    /// Whether what stands in front of the selection box hides it, as the piece hides its own
+    /// far edges. Off, the box shows through everything so that a selection is never lost.
+    pub hide_selection_behind: bool,
     /// Set only around the render that wants it: previews, tests and captures see the scene.
     background_override: Option<BackgroundOverride>,
     debug_colliders: bool,
@@ -216,9 +220,10 @@ impl Renderer {
             label: Some("OXY material shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shader.wgsl").into()),
         });
-        let pipeline_3d = make_pipeline(device, &layout, &shader, true, false);
-        let pipeline_2d = make_pipeline(device, &layout, &shader, false, false);
-        let pipeline_lines = make_pipeline(device, &layout, &shader, false, true);
+        let pipeline_3d = make_pipeline(device, &layout, &shader, DepthUse::Written, false);
+        let pipeline_2d = make_pipeline(device, &layout, &shader, DepthUse::Ignored, false);
+        let pipeline_lines = make_pipeline(device, &layout, &shader, DepthUse::Ignored, true);
+        let pipeline_lines_tested = make_pipeline(device, &layout, &shader, DepthUse::Tested, true);
         let white = upload_texture(rs, &texture_layout, 1, 1, &[255; 4], true);
         let target = make_target(rs, [1, 1], None);
         Self {
@@ -234,6 +239,7 @@ impl Renderer {
             pipeline_3d,
             pipeline_2d,
             pipeline_lines,
+            pipeline_lines_tested,
             uniform,
             last_view: Mat4::IDENTITY.to_cols_array(),
             uniform_group,
@@ -254,6 +260,7 @@ impl Renderer {
             project_root: PathBuf::new(),
             errors: Vec::new(),
             show_grid: true,
+            hide_selection_behind: false,
             background_override: None,
             debug_colliders: false,
             physics_debug: Default::default(),
@@ -592,6 +599,9 @@ impl Renderer {
                 }
             }
         }
+        if self.hide_selection_behind {
+            pull_toward_eye(&mut overlays, camera);
+        }
         let (allocated, uploaded) = self.instances.update(rs, bytemuck::cast_slice(&instances));
         self.stats.buffer_allocations += u64::from(allocated);
         self.stats.instance_uploads += u64::from(uploaded);
@@ -664,7 +674,11 @@ impl Renderer {
                 );
             }
             if !overlays.is_empty() {
-                pass.set_pipeline(&self.pipeline_lines);
+                pass.set_pipeline(if self.hide_selection_behind {
+                    &self.pipeline_lines_tested
+                } else {
+                    &self.pipeline_lines
+                });
                 pass.set_bind_group(1, &self.white.bind_group, &[]);
                 pass.set_vertex_buffer(0, self.overlays.buffer.slice(..));
                 pass.draw(0..overlays.len() as u32, 0..1);
@@ -875,11 +889,20 @@ fn backdrop(
     }
 }
 
+/// What a pipeline does with the depth buffer.
+#[derive(Clone, Copy, PartialEq)]
+enum DepthUse {
+    Ignored,
+    /// Hidden by what is in front, without hiding what comes after.
+    Tested,
+    Written,
+}
+
 fn make_pipeline(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
     shader: &wgpu::ShaderModule,
-    depth: bool,
+    depth: DepthUse,
     lines: bool,
 ) -> wgpu::RenderPipeline {
     const MESH_ATTRIBUTES: [wgpu::VertexAttribute; 3] =
@@ -927,11 +950,11 @@ fn make_pipeline(
         },
         depth_stencil: Some(wgpu::DepthStencilState {
             format: wgpu::TextureFormat::Depth32Float,
-            depth_write_enabled: depth,
-            depth_compare: if depth {
-                wgpu::CompareFunction::LessEqual
-            } else {
+            depth_write_enabled: depth == DepthUse::Written,
+            depth_compare: if depth == DepthUse::Ignored {
                 wgpu::CompareFunction::Always
+            } else {
+                wgpu::CompareFunction::LessEqual
             },
             stencil: Default::default(),
             bias: Default::default(),
@@ -1264,6 +1287,26 @@ const GRID_LINES: i32 = 40;
 /// the view sees: a far-away piece keeps its grid.
 const GRID_PLANE_REACH: f32 = 400.;
 
+/// How far lines come off a surface they lie on, as a fraction of the distance to the eye (of
+/// the half height in orthographic), and at least this many units.
+const LINE_LIFT: f32 = 0.002;
+const LINE_LIFT_MIN: f32 = 0.001;
+
+/// Moves lines a hair toward the eye along the ray through each point: the same pixels, but they
+/// win the depth test against the surface they lie on. Wgpu has no depth bias for lines.
+fn pull_toward_eye(vertices: &mut [Vertex], camera: &CameraState) {
+    let eye = camera.eye();
+    for vertex in vertices {
+        let point = Vec3::from(vertex.position);
+        let (toward, scale) = if camera.orthographic_3d() {
+            (-camera.forward(), camera.orthographic_half_height())
+        } else {
+            ((eye - point).normalize_or_zero(), eye.distance(point))
+        };
+        vertex.position = (point + toward * (scale * LINE_LIFT).max(LINE_LIFT_MIN)).to_array();
+    }
+}
+
 /// A grid colour as the line pipeline wants it: it blends by alpha, and `Color32` is premultiplied.
 fn grid_rgba(color: egui::Color32) -> [f32; 4] {
     color.to_srgba_unmultiplied().map(|c| c as f32 / 255.)
@@ -1556,6 +1599,26 @@ mod tests {
             for (channel, byte) in color.iter().zip([46., 46., 50., 255.]) {
                 assert!((channel * 255. - byte).abs() < 0.01, "{color:?}");
             }
+        }
+    }
+
+    #[test]
+    fn pulled_lines_keep_their_pixels_and_come_closer() {
+        let mut camera = CameraState::for_scene(&Scene::new("Linhas", SceneKind::ThreeD));
+        for orthographic in [false, true] {
+            camera.orthographic = orthographic;
+            let point = Vec3::new(1.5, -0.5, 2.);
+            let mut vertices = [Vertex::line(point, [1.; 4])];
+            pull_toward_eye(&mut vertices, &camera);
+            let pulled = Vec3::from(vertices[0].position);
+            let before = camera.world_to_screen(point, SIZE).unwrap();
+            let after = camera.world_to_screen(pulled, SIZE).unwrap();
+            assert!(
+                (before[0] - after[0]).abs() < 0.01 && (before[1] - after[1]).abs() < 0.01,
+                "{before:?} {after:?}"
+            );
+            let along = (point - pulled).dot(camera.forward());
+            assert!(along > 0.001, "{along}");
         }
     }
 

@@ -115,6 +115,8 @@ pub(crate) struct Rename {
 /// Viewport display options. Session state, not part of the project document.
 pub(crate) struct ViewOptions {
     pub(crate) grid: bool,
+    /// Keeps the grid on in the Studio's 3D view; off, it shows only during a move.
+    pub(crate) studio_grid: bool,
     pub(crate) snap_grid: bool,
     pub(crate) grid_size: f32,
     pub(crate) show_disabled_colliders: bool,
@@ -126,6 +128,7 @@ impl Default for ViewOptions {
     fn default() -> Self {
         Self {
             grid: true,
+            studio_grid: false,
             snap_grid: true,
             grid_size: 0.25,
             show_disabled_colliders: false,

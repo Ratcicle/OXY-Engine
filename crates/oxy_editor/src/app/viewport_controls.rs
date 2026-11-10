@@ -321,10 +321,17 @@ impl Editor {
                 self.studio_view_options(ui);
             }
             crate::widgets::menu_label(ui, "Grade");
-            ui.checkbox(&mut self.view.grid, "Mostrar grade")
-                .on_hover_text(
-                    "A grade é somente uma referência visual; ocultá-la não desativa o encaixe.",
-                );
+            if studio_views {
+                ui.checkbox(&mut self.view.studio_grid, "Mostrar grade")
+                    .on_hover_text(
+                        "Desmarcada, a grade só aparece enquanto você move uma peça ou um componente. Ocultá-la não desativa o encaixe.",
+                    );
+            } else {
+                ui.checkbox(&mut self.view.grid, "Mostrar grade")
+                    .on_hover_text(
+                        "A grade é somente uma referência visual; ocultá-la não desativa o encaixe.",
+                    );
+            }
             ui.checkbox(&mut self.view.snap_grid,"Encaixe na grade").on_hover_text("Arredonda movimento e ferramentas ao intervalo escolhido. Alt suspende o encaixe durante o gesto.");
             ui.add(
                 egui::DragValue::new(&mut self.view.grid_size)
@@ -395,6 +402,23 @@ impl Editor {
             Some(ViewKey::ToggleProjection) => self.camera.orthographic = !self.camera.orthographic,
             None => {}
         }
+    }
+    fn studio_3d(&self) -> bool {
+        self.tab == Tab::Studio && self.scene().kind == SceneKind::ThreeD
+    }
+    /// Whether this frame's view draws the grid. The Studio's 3D stage stays clear of it, except
+    /// while a move needs something to be measured against.
+    pub(super) fn grid_shown(&self) -> bool {
+        if !self.studio_3d() {
+            return self.view.grid;
+        }
+        let object_moving =
+            self.transform_ui.gizmo == Gizmo::Move && self.transform_ui.gizmo_drag.is_some();
+        self.view.studio_grid || object_moving || self.mesh_move_dragging()
+    }
+    /// In the Studio a piece hides its own far edges, unless selection goes through it.
+    pub(super) fn studio_box_is_solid(&self) -> bool {
+        self.studio_3d() && !self.modeling.selection.through
     }
     /// The Studio's background and grid for this frame's render. 2D scenes keep theirs: the
     /// choice is offered for 3D scenes only.
@@ -665,6 +689,7 @@ mod tests {
             ViewOptions::default().studio_backdrop,
             StudioBackdrop::Neutral
         );
+        assert!(!ViewOptions::default().studio_grid);
     }
 
     fn camera() -> CameraState {

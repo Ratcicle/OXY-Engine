@@ -528,7 +528,8 @@ impl Editor {
             );
         }
         let scene = self.view_scene();
-        self.renderer.show_grid = self.view.grid;
+        self.renderer.show_grid = self.grid_shown();
+        self.renderer.hide_selection_behind = self.studio_box_is_solid();
         // The stage the person sees in the Studio, only around this capture as in `viewport`.
         self.renderer
             .set_background_override(self.studio_backdrop());
@@ -551,6 +552,7 @@ impl Editor {
             },
         );
         self.renderer.set_background_override(None);
+        self.renderer.hide_selection_behind = false;
         capture
     }
 }

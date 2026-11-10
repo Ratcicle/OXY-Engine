@@ -100,6 +100,8 @@ enum Action {
     GizmoUniform,
     GizmoZ,
     GizmoDelta(f32),
+    /// Drags the X handle and keeps holding it; `Release` lets go.
+    GizmoHold(f32),
     GizmoCancel(f32),
     SpatialDrag {
         face: Option<usize>,
@@ -2400,6 +2402,15 @@ impl NativeQa {
                     }]);
                 }
                 description = format!("Atalho {key:?} com {modifiers:?}");
+            }
+            Action::GizmoHold(delta) => {
+                let from = self
+                    .surface
+                    .gizmo_x
+                    .ok_or("Controle visual vermelho do eixo X não encontrado")?;
+                self.drag(from, from + Vec2::new(delta, 0.));
+                self.events.pop_back();
+                description = "Segurar o eixo X".into();
             }
             Action::GizmoX | Action::GizmoDelta(_) | Action::GizmoCancel(_) => {
                 let from = self

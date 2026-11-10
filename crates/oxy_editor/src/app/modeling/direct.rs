@@ -143,6 +143,11 @@ impl Editor {
             .as_ref()
             .is_some_and(|p| p.drag.is_some() || p.numeric_edit)
     }
+    pub(in crate::app) fn mesh_move_dragging(&self) -> bool {
+        self.modeling.preview.as_ref().is_some_and(|p| {
+            p.drag.is_some() && matches!(p.operation, Operation::Transform(Gizmo::Move))
+        })
+    }
     pub(in crate::app) fn forget_last_mesh_operation(&mut self) {
         self.modeling.last_operation = None;
     }

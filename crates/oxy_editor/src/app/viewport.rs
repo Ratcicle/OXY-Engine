@@ -164,7 +164,8 @@ impl Editor {
             (rect.width() * ui.ctx().pixels_per_point()).max(1.) as u32,
             (rect.height() * ui.ctx().pixels_per_point()).max(1.) as u32,
         ];
-        self.renderer.show_grid = self.view.grid;
+        self.renderer.show_grid = self.grid_shown();
+        self.renderer.hide_selection_behind = self.studio_box_is_solid();
         // Only around this render: previews, tests and captures keep the scene's background.
         self.renderer
             .set_background_override(self.studio_backdrop());
@@ -179,6 +180,7 @@ impl Editor {
             self.view.debug,
         );
         self.renderer.set_background_override(None);
+        self.renderer.hide_selection_behind = false;
         ui.painter().image(
             texture,
             rect,
