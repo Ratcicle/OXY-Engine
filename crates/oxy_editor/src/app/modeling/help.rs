@@ -18,7 +18,28 @@ const TOPICS: &[Topic] = &[
             (&["1", "2", "3", "4"], "Objeto · Face · Aresta · Vértice"),
             (&["Clique"], "Seleciona um componente"),
             (&["Ctrl", "Clique"], "Adiciona ou tira da seleção"),
+            (&["Shift", "Clique"], "Soma à seleção, sem tirar nada"),
+            (
+                &["Alt", "Clique"],
+                "Loop: as arestas em sequência, a faixa de faces ou os vértices do loop",
+            ),
+            (
+                &["Ctrl", "Alt", "Clique"],
+                "Anel: as arestas lado a lado ao longo da faixa de faces",
+            ),
+            (
+                &["Duplo clique"],
+                "Tudo o que está ligado ao componente clicado",
+            ),
+            (
+                &["Ctrl", "L"],
+                "Leva a seleção a tudo o que está ligado a ela",
+            ),
             (&["Arrastar"], "Caixa: substitui pelos componentes visíveis"),
+            (
+                &["Shift", "Arrastar"],
+                "Caixa: soma os componentes visíveis",
+            ),
             (
                 &["Ctrl", "Arrastar"],
                 "Caixa: soma todos os tocados, inclusive ocultos",
@@ -26,7 +47,13 @@ const TOPICS: &[Topic] = &[
             (&["Shift", "X"], "Selecionar através da peça"),
             (&["Shift", "I"], "Inverter a seleção"),
         ],
-        note: "A tecla Ctrl é lida no início do gesto de caixa.",
+        note: "Ctrl, Shift e Alt são lidos no início do gesto. O loop sai da aresta mais \
+               próxima do ponteiro: nas arestas, para nos cantos onde não se encontram quatro \
+               arestas e, numa borda aberta, contorna a abertura; nas faces, atravessa essa \
+               aresta e segue pela faixa de faces de quatro lados. Com Shift, o loop, o anel \
+               e o duplo clique somam à seleção. O menu Malha tem Selecionar conectado, loop \
+               e anel; os dois últimos partem de uma única aresta selecionada. Sobre uma \
+               alça, Alt continua suspendendo o encaixe do arrasto.",
     },
     Topic {
         title: "Transformar",
@@ -102,6 +129,65 @@ const TOPICS: &[Topic] = &[
         ],
         note: "Inverter orientação, triangular, trocar a diagonal, criar face ou aresta e \
                excluir são aplicados na hora.",
+    },
+    Topic {
+        title: "Mesclar, dissolver e duplicar",
+        lead: "Juntar vértices, tirar arestas sem abrir buraco e copiar faces.",
+        rows: &[
+            (
+                &["Shift", "M"],
+                "Mescla os vértices selecionados no centro deles",
+            ),
+            (
+                &["Mesclar vértices"],
+                "No menu Malha: no centro, no primeiro ou no último selecionado",
+            ),
+            (
+                &["Por distância"],
+                "Junta os vértices mais próximos que a distância; sem seleção, na peça inteira",
+            ),
+            (
+                &["Ctrl", "Delete"],
+                "Dissolve arestas, vértices ou faces vizinhas: as faces em volta viram uma",
+            ),
+            (
+                &["Ctrl", "D"],
+                "No modo Face, duplica as faces e deixa as cópias selecionadas, com Mover",
+            ),
+        ],
+        note: "Mesclar pede dois vértices ou mais (uma aresta ou uma face já tem os seus) e a \
+               linha de status diz quantos foram mesclados. A mescla é recusada quando \
+               deixaria uma aresta com mais de duas faces ou um volume achatado. Dissolver \
+               tira arestas que ficam entre duas faces e vértices cercados de faces ou no \
+               meio de uma borda; o que está numa ponta sai com Excluir (Delete). As faces \
+               duplicadas ficam no mesmo lugar e dividem a pintura com as originais. Fora do \
+               modo Face, Ctrl+D continua duplicando a peça.",
+    },
+    Topic {
+        title: "Espelhar e dar espessura",
+        lead: "Operações da peça, no menu Malha.",
+        rows: &[
+            (
+                &["Espelhar geometria"],
+                "Cria a outra metade do outro lado do pivô, no eixo X, Y ou Z da peça",
+            ),
+            (
+                &["Soldar no plano"],
+                "Junta as metades nos vértices sobre o plano e tira as faces deitadas nele",
+            ),
+            (
+                &["Dar espessura"],
+                "Dá paredes a uma superfície aberta: positiva cresce para dentro, negativa para fora",
+            ),
+            (&["Enter"], "Aplica o cartão; Esc cancela"),
+        ],
+        note: "Esses cartões, e o de Mesclar por distância, abrem em prévia e só aplicam com \
+               Aplicar ou Enter; aplicados, Última operação ainda ajusta os valores. Com a \
+               solda, a peça precisa ficar de um lado só do plano do espelho: leve o pivô (P) \
+               até a borda onde as metades se encontram. Dar espessura vale para as faces \
+               selecionadas, quando a seleção termina em bordas abertas, e para a peça \
+               inteira no modo Objeto. A cópia do espelho divide a pintura com o original; o \
+               verso e as paredes da espessura recebem espaço novo na textura.",
     },
     Topic {
         title: "Última operação",
@@ -260,9 +346,11 @@ impl Editor {
                         .max_rect(nav)
                         .layout(Layout::top_down(Align::Min)),
                 );
-                {
-                    let ui = &mut left;
-                    {
+                // In a short window the topics scroll instead of running over the footer.
+                egui::ScrollArea::vertical()
+                    .id_salt("mesh_help_topics")
+                    .max_height(height)
+                    .show(&mut left, |ui| {
                         for (i, t) in TOPICS.iter().enumerate() {
                             let selected = i == topic;
                             let text = RichText::new(t.title).size(12.5).color(if selected {
@@ -286,8 +374,7 @@ impl Editor {
                                 topic = i;
                             }
                         }
-                    }
-                }
+                    });
             }
             widgets::dialog_footer(ui, |ui| {
                 close |= widgets::secondary_button(ui, "Fechar ajuda").clicked();

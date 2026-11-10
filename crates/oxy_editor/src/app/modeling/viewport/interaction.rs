@@ -14,9 +14,20 @@ impl Editor {
             && ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| {
                 self.viewport_free_at(rect, p) && ui.ctx().layer_id_at(p) == Some(ui.layer_id())
             });
+        // A card with Cancelar and Aplicar keeps its preview: only its buttons, Enter and Esc
+        // end it, never a click in the scene.
+        let waiting = self
+            .modeling
+            .preview
+            .as_ref()
+            .is_some_and(Preview::waits_for_apply);
         // A same-layer gizmo must not hide the initial Ctrl press from selection.
         // Popups/notices live on other layers and continue to own their pointer.
-        if self.components_active() && primary_on_viewport && ui.input(|i| i.modifiers.ctrl) {
+        if self.components_active()
+            && primary_on_viewport
+            && !waiting
+            && ui.input(|i| i.modifiers.ctrl)
+        {
             self.cancel_mesh_operation();
         }
         if self.snap_viewport(ui, scene, rect, response) {
@@ -32,7 +43,9 @@ impl Editor {
             self.cancel_box_selection();
             self.modeling.projection_cache.clear();
             self.renderer.clear_mesh_components();
-            return false;
+            // A card open in Object mode owns the view: a click must not pick another piece
+            // under the preview.
+            return waiting;
         }
         if !ui.input(|i| i.focused) || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.cancel_box_selection();
@@ -92,6 +105,8 @@ impl Editor {
             );
         }
         let mut hovered = None;
+        // The edge an Alt+click starts its loop from.
+        let mut loop_edge = None;
         if hovering && let Some(p) = pointer {
             let mode = self.modeling.selection.mode;
             let through = self.modeling.selection.through;
@@ -219,21 +234,41 @@ impl Editor {
             if self.modeling.preview.is_none() {
                 self.modeling.hovered_edge = edge;
             }
+            if press {
+                loop_edge = match mode {
+                    Mode::Edge => hit,
+                    Mode::Face => hit.and_then(|face| {
+                        selection::nearest_side(self.modeling.projection_cache.projected(), face, p)
+                    }),
+                    _ => edge,
+                };
+            }
         }
         // Before the gizmo, which stays on top of the line.
         self.draw_fold_lines(ui, &view, rect, &mesh, world);
         let reserve_box = ctrl_press || self.modeling.selection_gesture.is_some();
         let gizmo_owned = !reserve_box && self.mesh_gizmo(ui, rect, &mesh, world);
-        if !gizmo_owned && press && self.modeling.selection_gesture.is_none() {
+        if !gizmo_owned && press && !waiting && self.modeling.selection_gesture.is_none() {
             if self.modeling.preview.is_some() {
                 self.cancel_mesh_operation();
             }
-            self.modeling.selection_gesture = Some(selection::BoxGesture::new(
-                pointer.unwrap(),
-                self.modeling.selection.clone(),
-                ctrl_press,
-                hovered,
-            ));
+            // Alt is the loop and Ctrl+Alt the ring; Shift adds what the gesture takes. On a
+            // handle the press never gets here, so Alt goes on suspending the snap of a drag.
+            let (alt, shift) = ui.input(|i| (i.modifiers.alt, i.modifiers.shift));
+            let pick = match (alt, ctrl_press) {
+                (true, true) => selection::Pick::Ring,
+                (true, false) => selection::Pick::Loop,
+                _ => selection::Pick::Component,
+            };
+            self.modeling.selection_gesture = Some(
+                selection::BoxGesture::new(
+                    pointer.unwrap(),
+                    self.modeling.selection.clone(),
+                    ctrl_press,
+                    hovered,
+                )
+                .with_pick(pick, shift, loop_edge),
+            );
         }
         if let Some(mut gesture) = self.modeling.selection_gesture.take() {
             let end = ui
@@ -276,7 +311,11 @@ impl Editor {
             if ui.input(|i| i.pointer.primary_down()) {
                 self.modeling.selection_gesture = Some(gesture);
             } else {
-                gesture.finish(&mut self.modeling.selection);
+                let double = ui.input(|i| {
+                    i.pointer
+                        .button_double_clicked(egui::PointerButton::Primary)
+                });
+                gesture.release(&mut self.modeling.selection, &mesh, double);
             }
         }
         self.renderer.draw_mesh_components(

@@ -4,6 +4,16 @@ use oxy_core::scene_view::SceneView;
 use oxy_render::mesh_selection::{OccluderKey, Occlusion, ProjectedMesh, occluder_keys};
 
 pub(super) const BOX_THRESHOLD: f32 = 4.;
+/// What a click takes besides the component under the pointer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Pick {
+    #[default]
+    Component,
+    /// Alt: the loop through the edge nearest the pointer.
+    Loop,
+    /// Ctrl+Alt: the ring of that edge.
+    Ring,
+}
 pub(super) struct BoxGesture {
     pub start: Pos2,
     pub initial: Components,
@@ -11,6 +21,11 @@ pub(super) struct BoxGesture {
     pub through: bool,
     pub dragging: bool,
     pub hit: Option<u32>,
+    /// Shift: what the gesture takes joins the selection, and nothing leaves it.
+    pub extend: bool,
+    pub pick: Pick,
+    /// The edge a loop or a ring starts from.
+    pub edge: Option<u32>,
 }
 impl BoxGesture {
     pub fn new(start: Pos2, initial: Components, ctrl: bool, hit: Option<u32>) -> Self {
@@ -22,7 +37,17 @@ impl BoxGesture {
             through,
             dragging: false,
             hit,
+            extend: false,
+            pick: Pick::Component,
+            edge: None,
         }
+    }
+    /// The modifiers of the press besides Ctrl. They are read once, as Ctrl is.
+    pub fn with_pick(mut self, pick: Pick, extend: bool, edge: Option<u32>) -> Self {
+        self.pick = pick;
+        self.extend = extend;
+        self.edge = edge;
+        self
     }
     pub fn update(
         &mut self,
@@ -34,7 +59,7 @@ impl BoxGesture {
         if !self.dragging {
             return;
         }
-        let mut ids = if self.additive {
+        let mut ids = if self.additive || self.extend {
             self.initial.ids.clone()
         } else {
             Vec::new()
@@ -44,10 +69,101 @@ impl BoxGesture {
         selection.ids = ids;
     }
     pub fn finish(self, selection: &mut Components) {
-        if !self.dragging {
+        if self.dragging {
+            return;
+        }
+        if self.extend && !self.additive {
+            take(selection, self.hit, true);
+        } else {
             selection.click(self.hit, self.additive);
         }
     }
+    /// The release of a press that never became a box. `double` is the second click of a double
+    /// click: it takes everything connected to the component the first one took.
+    pub fn release(self, selection: &mut Components, mesh: &EditableMesh, double: bool) {
+        if self.dragging {
+            return;
+        }
+        match self.pick {
+            Pick::Component if double && self.hit.is_some() => {
+                let seeds: Vec<u32> = self.hit.into_iter().collect();
+                let ids = oxy_core::geometry::selection::linked(mesh, selection.mode, &seeds);
+                // The first click already replaced, added or toggled: the piece only joins.
+                take(selection, ids, true);
+            }
+            Pick::Component => self.finish(selection),
+            pick => {
+                let ids = pick_ids(mesh, selection.mode, pick, self.hit, self.edge);
+                take(selection, ids, self.extend);
+            }
+        }
+    }
+}
+
+/// Puts `ids` in the selection, in their order: after what is there with `extend`, in its place
+/// without it.
+fn take(selection: &mut Components, ids: impl IntoIterator<Item = u32>, extend: bool) {
+    if !extend {
+        selection.ids.clear();
+    }
+    let mut seen: std::collections::HashSet<_> = selection.ids.iter().copied().collect();
+    selection
+        .ids
+        .extend(ids.into_iter().filter(|id| seen.insert(*id)));
+}
+
+/// What an Alt+click takes in `mode`: the loop through `edge` or its ring. Edges in Edge mode
+/// and their ends in Vertex mode. In Face mode both are the strip of faces that crosses `edge`,
+/// a side of the face `hit`.
+pub(super) fn pick_ids(
+    mesh: &EditableMesh,
+    mode: Mode,
+    pick: Pick,
+    hit: Option<u32>,
+    edge: Option<u32>,
+) -> Vec<u32> {
+    use oxy_core::geometry::selection::{edge_loop, edge_ring, face_loop};
+    let Some(edge) = edge else {
+        return vec![];
+    };
+    let edges: fn(&EditableMesh, u32) -> Vec<u32> = match pick {
+        Pick::Component => return vec![],
+        Pick::Loop => edge_loop,
+        Pick::Ring => edge_ring,
+    };
+    match mode {
+        Mode::Object => vec![],
+        Mode::Edge => edges(mesh, edge),
+        Mode::Vertex => Components {
+            mode: Mode::Edge,
+            ids: edges(mesh, edge),
+            through: false,
+        }
+        .vertices(mesh),
+        Mode::Face => hit.map_or(vec![], |face| face_loop(mesh, face, edge)),
+    }
+}
+
+/// The side of `face` closest to `pointer` on the screen: where the face loop of an Alt+click
+/// leaves the face.
+pub(super) fn nearest_side(projected: &ProjectedMesh, face: u32, pointer: Pos2) -> Option<u32> {
+    let mesh = &projected.mesh;
+    let prepared = mesh.prepared();
+    let corners = &mesh.face(face)?.corners;
+    (0..corners.len())
+        .filter_map(|i| {
+            let ends = [corners[i].vertex, corners[(i + 1) % corners.len()].vertex];
+            let &edge = prepared.edge_pairs.get(&oxy_core::geometry::pair(ends))?;
+            let [a, b] = projected.edges[edge]?;
+            let distance = oxy_render::collider_debug::segment_distance(
+                pointer,
+                Pos2::new(a.x as f32, a.y as f32),
+                Pos2::new(b.x as f32, b.y as f32),
+            );
+            Some((distance, mesh.data().edges[edge].id))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, edge)| edge)
 }
 #[derive(Clone, PartialEq)]
 struct Key {
@@ -281,6 +397,218 @@ mod tests {
         gesture.update(Pos2::new(4., 0.), [3], &mut selected);
         assert_eq!(selected.ids, vec![3]);
         assert!(!gesture.through);
+    }
+    /// A cube: every face a quad, every edge between two of them.
+    fn cube() -> EditableMesh {
+        primitives::generate(Primitive::Cube, 8, Default::default()).unwrap()
+    }
+    fn components(mode: Mode, ids: &[u32]) -> Components {
+        Components {
+            mode,
+            ids: ids.to_vec(),
+            through: false,
+        }
+    }
+    #[test]
+    fn shift_click_adds_without_ever_taking_away_and_shift_box_keeps_what_was_selected() {
+        let mut selected = selection();
+        BoxGesture::new(Pos2::ZERO, selected.clone(), false, Some(4))
+            .with_pick(Pick::Component, true, None)
+            .finish(&mut selected);
+        assert_eq!(selected.ids, vec![9, 4]);
+        // On a selected component, and on nothing, the selection stays as it is.
+        for hit in [Some(9), None] {
+            BoxGesture::new(Pos2::ZERO, selected.clone(), false, hit)
+                .with_pick(Pick::Component, true, None)
+                .finish(&mut selected);
+            assert_eq!(selected.ids, vec![9, 4]);
+        }
+        let mut gesture = BoxGesture::new(Pos2::ZERO, selected.clone(), false, None).with_pick(
+            Pick::Component,
+            true,
+            None,
+        );
+        gesture.update(Pos2::new(20., 20.), [4, 2], &mut selected);
+        assert_eq!(selected.ids, vec![9, 4, 2]);
+        // Only Ctrl reaches what is hidden.
+        assert!(!gesture.through);
+    }
+    /// A cube with one loop cut around it, and an edge of that cut: the corners of a plain cube
+    /// are poles, where a loop of edges stops.
+    fn cut_cube() -> (EditableMesh, u32) {
+        let source = cube();
+        let old: std::collections::HashSet<u32> =
+            source.data().vertices.iter().map(|v| v.id).collect();
+        let mesh = oxy_core::geometry::cuts::loop_cut(&source, source.data().edges[0].id, 1, 0.)
+            .unwrap()
+            .output
+            .mesh;
+        let edge = mesh
+            .data()
+            .edges
+            .iter()
+            .find(|e| e.vertices.iter().all(|v| !old.contains(v)))
+            .unwrap()
+            .id;
+        (mesh, edge)
+    }
+    #[test]
+    fn alt_click_takes_the_loop_and_ctrl_alt_the_ring_in_each_mode() {
+        use oxy_core::geometry::selection::{edge_loop, edge_ring, face_loop};
+        let (mesh, edge) = cut_cube();
+        let (around, across) = (edge_loop(&mesh, edge), edge_ring(&mesh, edge));
+        // The cut goes round the four sides; the ring crosses the six quads beside it.
+        assert_eq!((around.len(), across.len()), (4, 6));
+        assert_eq!(
+            pick_ids(&mesh, Mode::Edge, Pick::Loop, Some(edge), Some(edge)),
+            around
+        );
+        assert_eq!(
+            pick_ids(&mesh, Mode::Edge, Pick::Ring, Some(edge), Some(edge)),
+            across
+        );
+        // The ends of the loop's edges, each once.
+        let ends = pick_ids(&mesh, Mode::Vertex, Pick::Loop, None, Some(edge));
+        assert_eq!(ends, components(Mode::Edge, &around).vertices(&mesh));
+        assert_eq!(ends.len(), 4);
+        assert_eq!(
+            pick_ids(&mesh, Mode::Vertex, Pick::Ring, None, Some(edge)).len(),
+            12
+        );
+        let prepared = mesh.prepared();
+        let (face, _) = prepared.incident_faces[prepared.edges[&edge]][0];
+        let face = mesh.data().faces[face].id;
+        let strip = face_loop(&mesh, face, edge);
+        assert_eq!(strip.len(), 6);
+        for pick in [Pick::Loop, Pick::Ring] {
+            assert_eq!(
+                pick_ids(&mesh, Mode::Face, pick, Some(face), Some(edge)),
+                strip
+            );
+        }
+        // Nothing to start from, nothing taken.
+        assert!(pick_ids(&mesh, Mode::Edge, Pick::Loop, None, None).is_empty());
+        assert!(pick_ids(&mesh, Mode::Face, Pick::Loop, None, Some(edge)).is_empty());
+        assert!(pick_ids(&mesh, Mode::Edge, Pick::Component, Some(edge), Some(edge)).is_empty());
+    }
+    #[test]
+    fn the_release_replaces_with_the_loop_and_shift_adds_it() {
+        let (mesh, edge) = cut_cube();
+        let around = oxy_core::geometry::selection::edge_loop(&mesh, edge);
+        assert_eq!(around.len(), 4);
+        let other = mesh
+            .data()
+            .edges
+            .iter()
+            .map(|e| e.id)
+            .find(|id| !around.contains(id))
+            .unwrap();
+        let mut selected = components(Mode::Edge, &[other]);
+        let press = |selected: &Components, extend| {
+            BoxGesture::new(Pos2::ZERO, selected.clone(), false, Some(edge)).with_pick(
+                Pick::Loop,
+                extend,
+                Some(edge),
+            )
+        };
+        press(&selected, true).release(&mut selected, &mesh, false);
+        assert_eq!(selected.ids[0], other);
+        assert_eq!(selected.ids[1..], around);
+        press(&selected, false).release(&mut selected, &mesh, false);
+        assert_eq!(selected.ids, around);
+        // Away from every edge an Alt+click clears, as a click on nothing does.
+        BoxGesture::new(Pos2::ZERO, selected.clone(), false, None)
+            .with_pick(Pick::Loop, false, None)
+            .release(&mut selected, &mesh, false);
+        assert!(selected.ids.is_empty());
+        // A press that became a box is the box's, whatever the modifiers.
+        let mut gesture = press(&selected, false);
+        gesture.update(Pos2::new(20., 0.), [other], &mut selected);
+        gesture.release(&mut selected, &mesh, false);
+        assert_eq!(selected.ids, vec![other]);
+    }
+    #[test]
+    fn a_double_click_takes_everything_connected_to_what_the_first_click_took() {
+        // Two cubes in one mesh: the copy of every face is a piece of its own.
+        let source = cube();
+        let all = components(
+            Mode::Face,
+            &source.data().faces.iter().map(|f| f.id).collect::<Vec<_>>(),
+        );
+        let copy = oxy_core::geometry::duplicate::apply(&source, &all).unwrap();
+        let mesh = copy.mesh;
+        let (first, second) = (all.ids, copy.selection.ids);
+        let click = |selected: &mut Components, hit: u32, ctrl: bool, shift: bool, double| {
+            BoxGesture::new(Pos2::ZERO, selected.clone(), ctrl, Some(hit))
+                .with_pick(Pick::Component, shift, None)
+                .release(selected, &mesh, double);
+        };
+        let sorted = |ids: &[u32]| {
+            let mut ids = ids.to_vec();
+            ids.sort_unstable();
+            ids
+        };
+        let mut selected = components(Mode::Face, &[second[3]]);
+        click(&mut selected, first[2], false, false, false);
+        assert_eq!(selected.ids, vec![first[2]]);
+        click(&mut selected, first[2], false, false, true);
+        assert_eq!(selected.ids[0], first[2]);
+        assert_eq!(sorted(&selected.ids), sorted(&first));
+        // With Shift the other piece joins what is selected.
+        click(&mut selected, second[0], false, true, false);
+        click(&mut selected, second[0], false, true, true);
+        assert_eq!(selected.ids.len(), 12);
+        // With Ctrl the first click toggles and the second still takes the whole piece.
+        let mut selected = components(Mode::Face, &[first[0]]);
+        click(&mut selected, first[0], true, false, false);
+        assert!(selected.ids.is_empty());
+        click(&mut selected, first[0], true, false, true);
+        assert_eq!(sorted(&selected.ids), sorted(&first));
+        // A double click on nothing leaves the empty selection of its first click.
+        BoxGesture::new(Pos2::ZERO, selected.clone(), false, None).release(
+            &mut selected,
+            &mesh,
+            true,
+        );
+        assert!(selected.ids.is_empty());
+    }
+    #[test]
+    fn the_face_loop_leaves_by_the_side_nearest_the_pointer() {
+        let mesh = cube();
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(600., 400.));
+        let scene = Scene::new("Teste", SceneKind::ThreeD);
+        let mut camera = CameraState::for_scene(&scene);
+        camera.target = Vec3::ZERO;
+        camera.distance = 3.;
+        let projected = ProjectedMesh::new(&mesh, camera.matrix([600, 400]), rect);
+        let prepared = mesh.prepared();
+        for (index, face) in mesh.data().faces.iter().enumerate() {
+            let sides: Vec<usize> = (0..prepared.incident_faces.len())
+                .filter(|&edge| {
+                    prepared.incident_faces[edge]
+                        .iter()
+                        .any(|&(f, _)| f == index)
+                })
+                .collect();
+            assert_eq!(sides.len(), 4);
+            for &side in &sides {
+                let [a, b] = projected.edges[side].unwrap();
+                let middle = a.lerp(b, 0.5);
+                let pointer = Pos2::new(middle.x as f32, middle.y as f32);
+                // Seen edge-on two sides of a face share pixels: either is the nearest.
+                let found = nearest_side(&projected, face.id, pointer).unwrap();
+                let found = prepared.edges[&found];
+                assert!(sides.contains(&found));
+                let [a, b] = projected.edges[found].unwrap();
+                let distance = oxy_render::collider_debug::segment_distance(
+                    pointer,
+                    Pos2::new(a.x as f32, a.y as f32),
+                    Pos2::new(b.x as f32, b.y as f32),
+                );
+                assert!(distance < 1e-3, "{distance}");
+            }
+        }
+        assert_eq!(nearest_side(&projected, u32::MAX, Pos2::ZERO), None);
     }
     #[test]
     fn projection_cache_invalidation_and_through_selection_skip_occlusion() {

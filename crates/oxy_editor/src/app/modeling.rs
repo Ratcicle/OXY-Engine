@@ -15,7 +15,7 @@ mod topology;
 mod viewport;
 use glam::Mat4;
 use oxy_core::geometry::{
-    EditableMesh, primitives,
+    EditableMesh, merge, mirror, primitives,
     selection::{Mode, Selection as Components},
 };
 
@@ -41,6 +41,15 @@ pub(super) struct ModelState {
     global: bool,
     snap: Option<snapping::Snap>,
     hovered_edge: Option<u32>,
+    note: Option<Note>,
+}
+/// What the last weld did, told in the status line while its result is what the person sees:
+/// the same piece, mesh and selection.
+struct Note {
+    text: String,
+    entity: Id,
+    revision: u64,
+    selection: Components,
 }
 pub(super) struct Creation {
     candidate: Entity,
@@ -64,6 +73,180 @@ enum Operation {
     Loop,
     Knife,
     Bevel,
+    Merge(merge::Target),
+    MergeDistance,
+    Dissolve,
+    DuplicateFaces,
+    Mirror,
+    Solidify,
+}
+/// How the Malha menu grows the selection.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Grow {
+    Linked,
+    Loop,
+    Ring,
+}
+/// What the keys that came with the selection and weld operations ask for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ComponentKey {
+    SelectLinked,
+    MergeCenter,
+    Dissolve,
+    DuplicateFaces,
+}
+const SWAP_REFUSAL: &str =
+    "Selecione uma face dobrada no modo Face; termine ou cancele o gesto atual.";
+
+/// Why `operation` cannot apply to this mode and selection, in the person's words; nothing when
+/// it can. Whether a face is folded, and what the mesh itself refuses, is not seen from here.
+fn refusal(operation: Operation, selection: &Components) -> Option<&'static str> {
+    let (mode, count) = (selection.mode, selection.ids.len());
+    let components = mode != Mode::Object;
+    match operation {
+        Operation::Merge(_) => {
+            let enough = if mode == Mode::Vertex { 2 } else { 1 };
+            (!components || count < enough)
+                .then_some("Selecione pelo menos dois vértices, ou uma aresta ou face, para mesclar.")
+        }
+        Operation::MergeDistance if !components => {
+            Some("Mesclar por distância usa o modo Face, Aresta ou Vértice.")
+        }
+        Operation::MergeDistance => (mode == Mode::Vertex && count == 1).then_some(
+            "Selecione pelo menos dois vértices, ou nenhum para valer a peça inteira.",
+        ),
+        Operation::Dissolve if !components || count == 0 => {
+            Some("Selecione arestas, vértices ou faces vizinhas para dissolver.")
+        }
+        Operation::Dissolve => (mode == Mode::Face && count < 2).then_some(
+            "Selecione pelo menos duas faces vizinhas: dissolver une as faces que dividem uma aresta.",
+        ),
+        Operation::DuplicateFaces => (mode != Mode::Face || count == 0)
+            .then_some("Selecione as faces a duplicar, no modo Face."),
+        Operation::Solidify => match mode {
+            Mode::Object => None,
+            Mode::Face if count > 0 => None,
+            Mode::Face => Some(
+                "Selecione as faces que vão ganhar espessura, ou use o modo Objeto para a peça inteira.",
+            ),
+            _ => Some("Dar espessura usa faces selecionadas, ou o modo Objeto para a peça inteira."),
+        },
+        Operation::Delete => {
+            (!components || count == 0).then_some("Selecione os componentes a excluir.")
+        }
+        Operation::Triangulate => (mode != Mode::Face || count == 0)
+            .then_some("Selecione as faces a triangular, no modo Face."),
+        Operation::SwapDiagonal => (mode != Mode::Face || count == 0).then_some(SWAP_REFUSAL),
+        _ => None,
+    }
+}
+
+/// Why the Malha menu and Ctrl+L cannot grow this selection; nothing when they can.
+fn grow_refusal(grow: Grow, selection: &Components) -> Option<&'static str> {
+    let one_edge = selection.mode == Mode::Edge && selection.ids.len() == 1;
+    match grow {
+        Grow::Linked => selection.ids.is_empty().then_some(
+            "Selecione um componente: a seleção cresce até tudo o que está ligado a ele. Na cena, o duplo clique faz o mesmo.",
+        ),
+        Grow::Loop | Grow::Ring if one_edge => None,
+        Grow::Loop if selection.mode == Mode::Edge => {
+            Some("Selecione uma só aresta: o loop sai dela. Na cena, use Alt+clique.")
+        }
+        Grow::Loop => Some(
+            "Pelo menu, o loop sai de uma aresta selecionada no modo Aresta. Neste modo, use Alt+clique na cena.",
+        ),
+        Grow::Ring if selection.mode == Mode::Edge => {
+            Some("Selecione uma só aresta: o anel sai dela. Na cena, use Ctrl+Alt+clique.")
+        }
+        Grow::Ring => Some(
+            "Pelo menu, o anel sai de uma aresta selecionada no modo Aresta. Na cena, use Ctrl+Alt+clique.",
+        ),
+    }
+}
+
+/// What a weld did or would do, for the card and the status line: of `total` vertices in its
+/// reach, `removed` are gone. `done` tells it as something that happened.
+fn merge_summary(total: usize, removed: usize, done: bool) -> String {
+    let left = total.saturating_sub(removed);
+    match (removed, done) {
+        (0, _) => "Nenhum vértice mais perto de outro que a distância".to_owned(),
+        (_, false) => format!("{total} vértices viram {left}"),
+        (_, true) => format!("{total} vértices mesclados em {left}"),
+    }
+}
+
+/// Title and next step of the status line for `n` components of `mode` selected, `folds` of
+/// them folded faces.
+fn selection_status(mode: Mode, n: usize, folds: usize) -> (String, &'static str) {
+    let (one, many, female, hint) = match mode {
+        Mode::Face => (
+            "face",
+            "faces",
+            true,
+            "Alt+clique seleciona o loop de faces · duplo clique, o conectado",
+        ),
+        Mode::Edge => (
+            "aresta",
+            "arestas",
+            true,
+            "Alt+clique seleciona o loop · duplo clique, o conectado",
+        ),
+        _ => (
+            "vértice",
+            "vértices",
+            false,
+            "Alt+clique seleciona os vértices do loop · duplo clique, o conectado",
+        ),
+    };
+    if n == 0 {
+        let none = if female { "Nenhuma" } else { "Nenhum" };
+        let chosen = if female { "selecionada" } else { "selecionado" };
+        return (
+            format!("{none} {one} {chosen}"),
+            "clique ou arraste um retângulo para selecionar",
+        );
+    }
+    let word = match (folds == n, n == 1) {
+        (true, true) => "face dobrada",
+        (true, false) => "faces dobradas",
+        (false, true) => one,
+        (false, false) => many,
+    };
+    let chosen = match (female, n == 1) {
+        (true, true) => "selecionada",
+        (true, false) => "selecionadas",
+        (false, true) => "selecionado",
+        (false, false) => "selecionados",
+    };
+    let hint = if folds > 0 {
+        "Shift+D troca a diagonal · Shift+E extrudir"
+    } else {
+        hint
+    };
+    (format!("{n} {word} {chosen}"), hint)
+}
+
+/// The keys of the component modes that came with the selection and weld operations. Each one
+/// acts once per press: held down, it must not repeat step after step in the undo.
+fn component_key(input: &egui::InputState, mode: Mode) -> Option<ComponentKey> {
+    use egui::{Key, Modifiers};
+    if mode == Mode::Object {
+        return None;
+    }
+    let once = |key| crate::widgets::pressed_once(input, key);
+    let command = input.modifiers.matches_exact(Modifiers::COMMAND);
+    if command && once(Key::L) {
+        Some(ComponentKey::SelectLinked)
+    } else if input.modifiers.matches_exact(Modifiers::SHIFT) && once(Key::M) {
+        Some(ComponentKey::MergeCenter)
+    } else if command && once(Key::Delete) {
+        Some(ComponentKey::Dissolve)
+    } else if command && mode == Mode::Face && once(Key::D) {
+        // In the other modes Ctrl+D is still the piece's own, as in Object mode.
+        Some(ComponentKey::DuplicateFaces)
+    } else {
+        None
+    }
 }
 #[derive(Clone)]
 pub(super) struct Preview {
@@ -95,6 +278,11 @@ pub(super) struct Preview {
     rollback_selection: Option<Components>,
     inner_size: f32,
     direction: direct::Direction,
+    /// Espelhar geometria: the axis and whether the halves are welded on the plane.
+    axis: mirror::Axis,
+    weld: bool,
+    /// The vertices in reach of the last weld previewed and how many of them it removes.
+    merged: Option<(usize, usize)>,
 }
 #[derive(Clone)]
 struct Drag {
@@ -106,6 +294,67 @@ struct Drag {
     plane_normal: Vec3,
     world_axis: Vec3,
     start_world: Vec3,
+}
+impl Preview {
+    /// `operation` armed on `original` with its first values, nothing previewed yet. Where the
+    /// piece is, its texture and the edge under the pointer are for the caller to fill in.
+    fn armed(
+        original: Entity,
+        source: EditableMesh,
+        selection: Components,
+        operation: Operation,
+    ) -> Self {
+        Self {
+            entity: original.id.clone(),
+            original,
+            source,
+            selection,
+            operation,
+            values: match operation {
+                Operation::Transform(Gizmo::Scale) => [1.; 3],
+                // The distance and the thickness the cards open with, in metres.
+                Operation::MergeDistance => [0.01, 0., 0.],
+                Operation::Solidify => [0.05, 0., 0.],
+                _ => [0.; 3],
+            },
+            previous: [f32::NAN; 3],
+            world: Mat4::IDENTITY,
+            center: Vec3::ZERO,
+            global: false,
+            keep_edges: true,
+            error: None,
+            drag: None,
+            per_face: false,
+            texture: None,
+            expanded_texture: None,
+            allow_expansion: false,
+            needs_space: false,
+            count: 1,
+            cut_edge: None,
+            path: cutting::Path::default(),
+            notes: Vec::new(),
+            started: false,
+            numeric_edit: false,
+            amendment: None,
+            rollback_selection: None,
+            inner_size: if operation == Operation::Inset {
+                75.
+            } else {
+                100.
+            },
+            direction: direct::Direction::Normal,
+            axis: mirror::Axis::X,
+            weld: true,
+            merged: None,
+        }
+    }
+    /// A preview on a piece of its own, for the tests of the cards and of what they compute.
+    #[cfg(test)]
+    fn sample(source: EditableMesh, selection: Components, operation: Operation) -> Self {
+        let mut original = Entity::new("Fonte", None);
+        original.mesh = Some(source.clone());
+        Self::armed(original, source, selection, operation)
+    }
 }
 
 impl Editor {
@@ -291,33 +540,118 @@ impl Editor {
                 self.modeling.selection.invert(&mesh);
                 ui.close();
             }
-            if menu_item(ui, "Excluir componentes", "Delete").clicked() {
-                self.begin_mesh_operation(Operation::Delete);
-                ui.close();
+            for (label, shortcut, tip, grow) in [
+                (
+                    "Selecionar conectado",
+                    "Ctrl+L",
+                    "Leva a seleção a tudo o que está ligado a ela por arestas.",
+                    Grow::Linked,
+                ),
+                (
+                    "Selecionar loop",
+                    "Alt+clique",
+                    "As arestas que continuam a aresta selecionada, ponta com ponta.",
+                    Grow::Loop,
+                ),
+                (
+                    "Selecionar anel",
+                    "Ctrl+Alt+clique",
+                    "As arestas lado a lado com a selecionada, ao longo da faixa de faces.",
+                    Grow::Ring,
+                ),
+            ] {
+                let reason = grow_refusal(grow, &self.modeling.selection);
+                let response = ui
+                    .add_enabled(
+                        reason.is_none(),
+                        egui::Button::new(label).shortcut_text(shortcut),
+                    )
+                    .on_hover_text(tip)
+                    .on_disabled_hover_text(reason.unwrap_or_default());
+                if response.clicked() {
+                    self.grow_selection(grow);
+                    ui.close();
+                }
             }
-            if ui.button("Triangular faces").clicked() {
-                self.begin_mesh_operation(Operation::Triangulate);
-                ui.close();
-            }
-            let enabled = !self.mesh_operation_active()
-                && self
-                    .model_source()
-                    .is_ok_and(|mesh| self.selected_folds(&mesh) > 0);
-            if ui
-                .add_enabled_ui(enabled, |ui| menu_item(ui, "Trocar diagonal", "Shift+D"))
-                .inner
-                .on_disabled_hover_text(
-                    "Selecione uma face dobrada no modo Face; termine ou cancele o gesto atual.",
-                )
-                .clicked()
-            {
-                self.begin_mesh_operation(Operation::SwapDiagonal);
-                ui.close();
+            menu_label(ui, "Editar");
+            crate::icons::menu_button(
+                ui,
+                crate::icons::Icon::Vertex,
+                "Mesclar vértices",
+                "Junta num só os vértices selecionados, ou os que estão perto uns dos outros.",
+                true,
+                |ui| {
+                    ui.set_min_width(220.);
+                    for (label, shortcut, tip, target) in [
+                        (
+                            "No centro",
+                            "Shift+M",
+                            "O vértice que sobra fica no meio dos selecionados.",
+                            merge::Target::Center,
+                        ),
+                        (
+                            "No primeiro selecionado",
+                            "",
+                            "O vértice que sobra fica onde está o primeiro que você selecionou.",
+                            merge::Target::First,
+                        ),
+                        (
+                            "No último selecionado",
+                            "",
+                            "O vértice que sobra fica onde está o último que você selecionou.",
+                            merge::Target::Last,
+                        ),
+                    ] {
+                        self.operation_item(ui, label, shortcut, tip, Operation::Merge(target));
+                    }
+                    self.operation_item(
+                        ui,
+                        "Por distância…",
+                        "",
+                        "Junta os vértices mais próximos que uma distância; sem seleção, na peça inteira.",
+                        Operation::MergeDistance,
+                    );
+                },
+            );
+            for (label, shortcut, tip, operation) in [
+                (
+                    "Dissolver",
+                    "Ctrl+Delete",
+                    "Tira arestas ou vértices sem abrir buraco: as faces em volta viram uma só.",
+                    Operation::Dissolve,
+                ),
+                (
+                    "Duplicar faces",
+                    "Ctrl+D",
+                    "Copia as faces selecionadas no mesmo lugar, prontas para mover. As cópias dividem a pintura com as originais.",
+                    Operation::DuplicateFaces,
+                ),
+                ("Excluir componentes", "Delete", "", Operation::Delete),
+                ("Triangular faces", "", "", Operation::Triangulate),
+                ("Trocar diagonal", "Shift+D", "", Operation::SwapDiagonal),
+            ] {
+                self.operation_item(ui, label, shortcut, tip, operation);
             }
         } else if menu_item(ui, "Encaixar vértices", "Shift+V").clicked() {
             self.begin_snap();
             ui.close();
         }
+        // Both work on the whole piece, so Object mode offers them too.
+        menu_label(ui, "Peça");
+        self.operation_item(
+            ui,
+            "Espelhar geometria…",
+            "",
+            "Cria a outra metade da peça do outro lado do pivô.",
+            Operation::Mirror,
+        );
+        self.operation_item(
+            ui,
+            "Dar espessura…",
+            "",
+            "Transforma uma superfície aberta numa peça com paredes.",
+            Operation::Solidify,
+        );
         menu_label(ui, "Todas as operações");
         self.topology_menu(ui);
         ui.separator();
@@ -325,6 +659,71 @@ impl Editor {
             self.modeling.help = true;
             ui.close();
         }
+    }
+    /// A menu entry that starts `operation`, disabled with the reason when it cannot start.
+    fn operation_item(
+        &mut self,
+        ui: &mut egui::Ui,
+        label: &str,
+        shortcut: &str,
+        tip: &str,
+        operation: Operation,
+    ) {
+        let reason = self.operation_refusal(operation);
+        let mut button = egui::Button::new(label);
+        if !shortcut.is_empty() {
+            button = button.shortcut_text(shortcut);
+        }
+        let mut response = ui
+            .add_enabled(reason.is_none(), button)
+            .on_disabled_hover_text(reason.unwrap_or_default());
+        if !tip.is_empty() {
+            response = response.on_hover_text(tip);
+        }
+        if response.clicked() {
+            self.begin_mesh_operation(operation);
+            ui.close();
+        }
+    }
+    /// Why `operation` cannot start now, for the menu; nothing when it can.
+    fn operation_refusal(&mut self, operation: Operation) -> Option<&'static str> {
+        if self.mesh_operation_active() {
+            return Some("Termine ou cancele a operação em curso.");
+        }
+        if let Some(reason) = refusal(operation, &self.modeling.selection) {
+            return Some(reason);
+        }
+        let folded = |editor: &mut Self| {
+            editor
+                .model_source()
+                .is_ok_and(|mesh| editor.selected_folds(&mesh) > 0)
+        };
+        (operation == Operation::SwapDiagonal && !folded(self)).then_some(SWAP_REFUSAL)
+    }
+    /// Selecionar conectado, loop and anel of the Malha menu, and Ctrl+L.
+    fn grow_selection(&mut self, grow: Grow) {
+        if let Some(reason) = grow_refusal(grow, &self.modeling.selection) {
+            self.warn(reason);
+            return;
+        }
+        let mesh = match self.model_source() {
+            Ok(mesh) => mesh,
+            Err(error) => {
+                self.warn(error);
+                return;
+            }
+        };
+        let selected = &mut self.modeling.selection;
+        let pick = match grow {
+            Grow::Linked => {
+                selected.select_linked(&mesh);
+                return;
+            }
+            Grow::Loop => selection::Pick::Loop,
+            Grow::Ring => selection::Pick::Ring,
+        };
+        let edge = selected.ids.first().copied();
+        selected.ids = selection::pick_ids(&mesh, Mode::Edge, pick, edge, edge);
     }
     /// How many faces of the current selection are folded; none outside Face mode.
     fn selected_folds(&self, mesh: &EditableMesh) -> usize {
@@ -433,6 +832,9 @@ impl Editor {
                 Operation::Loop => {
                     "clique na aresta apontada · arraste para deslizar · Esc cancela"
                 }
+                _ if p.waits_for_apply() => {
+                    "ajuste os valores nas Propriedades · Enter aplica · Esc cancela"
+                }
                 _ => "arraste a alça ou digite um valor · Enter aplica · Esc cancela",
             };
             return (
@@ -465,64 +867,28 @@ impl Editor {
             },
             mode => {
                 let n = self.modeling.selection.ids.len();
-                let folds = self
+                let mesh = self
                     .selected
                     .as_deref()
                     .and_then(|id| self.scene().entity(id))
-                    .and_then(|e| e.mesh.as_ref())
-                    .map_or(0, |mesh| self.selected_folds(mesh));
-                let (one, many, female, hint) = match mode {
-                    Mode::Face => (
-                        "face",
-                        "faces",
-                        true,
-                        "Shift+E extrudir · Shift+U borda interna",
-                    ),
-                    Mode::Edge => (
-                        "aresta",
-                        "arestas",
-                        true,
-                        "Shift+R corte em loop · Shift+B arredondar",
-                    ),
-                    _ => (
-                        "vértice",
-                        "vértices",
-                        false,
-                        "Shift+B arredondar · Shift+F criar face",
-                    ),
-                };
-                if n == 0 {
-                    let none = if female { "Nenhuma" } else { "Nenhum" };
-                    let chosen = if female { "selecionada" } else { "selecionado" };
-                    (
-                        theme::TEXT_MUTED,
-                        format!("{none} {one} {chosen}"),
-                        "clique ou arraste um retângulo para selecionar".into(),
-                    )
-                } else {
-                    let word = match (folds == n, n == 1) {
-                        (true, true) => "face dobrada",
-                        (true, false) => "faces dobradas",
-                        (false, true) => one,
-                        (false, false) => many,
-                    };
-                    let hint = if folds > 0 {
-                        "Shift+D troca a diagonal · Shift+E extrudir"
+                    .and_then(|e| e.mesh.as_ref());
+                let folds = mesh.map_or(0, |mesh| self.selected_folds(mesh));
+                let (title, hint) = selection_status(mode, n, folds);
+                // What a weld just did, until the person selects or edits something else.
+                let note = self.modeling.note.as_ref().filter(|note| {
+                    self.selected.as_ref() == Some(&note.entity)
+                        && mesh.map(EditableMesh::revision) == Some(note.revision)
+                        && note.selection == self.modeling.selection
+                });
+                (
+                    if n == 0 {
+                        theme::TEXT_MUTED
                     } else {
-                        hint
-                    };
-                    let chosen = match (female, n == 1) {
-                        (true, true) => "selecionada",
-                        (true, false) => "selecionadas",
-                        (false, true) => "selecionado",
-                        (false, false) => "selecionados",
-                    };
-                    (
-                        theme::HIGHLIGHT,
-                        format!("{n} {word} {chosen}"),
-                        hint.into(),
-                    )
-                }
+                        theme::HIGHLIGHT
+                    },
+                    title,
+                    note.map_or(hint.into(), |note| note.text.clone().into()),
+                )
             }
         }
     }
@@ -569,8 +935,20 @@ impl Editor {
             self.warn("Pause e grave ou descarte a pose provisória antes de editar a geometria na pose-base.");
             return;
         }
+        if let Some(reason) = refusal(operation, &self.modeling.selection) {
+            self.warn(reason);
+            return;
+        }
+        // These work on the whole piece when nothing is selected.
         if self.modeling.selection.ids.is_empty()
-            && !matches!(operation, Operation::Knife | Operation::Loop)
+            && !matches!(
+                operation,
+                Operation::Knife
+                    | Operation::Loop
+                    | Operation::MergeDistance
+                    | Operation::Mirror
+                    | Operation::Solidify
+            )
         {
             self.warn("Selecione componentes da malha.");
             return;
@@ -616,44 +994,13 @@ impl Editor {
         };
         self.finish_history(true);
         let original = self.scene().entity(&id).unwrap().clone();
-        let values = if operation == Operation::Transform(Gizmo::Scale) {
-            [1.; 3]
-        } else {
-            [0.; 3]
-        };
         self.modeling.preview = Some(Preview {
-            entity: id,
-            original,
-            source,
-            selection: self.modeling.selection.clone(),
-            operation,
-            values,
-            previous: [f32::NAN; 3],
             world,
             center,
             global: self.modeling.global,
-            keep_edges: true,
-            error: None,
-            drag: None,
-            per_face: false,
             texture,
-            expanded_texture: None,
-            allow_expansion: false,
-            needs_space: false,
-            count: 1,
             cut_edge,
-            path: cutting::Path::default(),
-            notes: Vec::new(),
-            started: false,
-            numeric_edit: false,
-            amendment: None,
-            rollback_selection: None,
-            inner_size: if operation == Operation::Inset {
-                75.
-            } else {
-                100.
-            },
-            direction: direct::Direction::Normal,
+            ..Preview::armed(original, source, self.modeling.selection.clone(), operation)
         });
         if operation == Operation::Knife {
             self.modeling.selection.mode = Mode::Edge;
@@ -665,9 +1012,23 @@ impl Editor {
                 | Operation::SwapDiagonal
                 | Operation::Create
                 | Operation::Flip
+                | Operation::Merge(_)
+                | Operation::Dissolve
+                | Operation::DuplicateFaces
         ) {
             self.update_mesh_preview();
             self.confirm_mesh_operation();
+        } else if self
+            .modeling
+            .preview
+            .as_ref()
+            .is_some_and(Preview::waits_for_apply)
+        {
+            // The card opens on the preview of its first values.
+            self.update_mesh_preview();
+            if self.modeling.preview.as_ref().is_some_and(|p| !p.started) {
+                self.cancel_mesh_operation();
+            }
         }
     }
     fn update_mesh_preview(&mut self) {
@@ -693,6 +1054,12 @@ impl Editor {
                 | Operation::Loop
                 | Operation::Knife
                 | Operation::Bevel
+                | Operation::Merge(_)
+                | Operation::MergeDistance
+                | Operation::Dissolve
+                | Operation::DuplicateFaces
+                | Operation::Mirror
+                | Operation::Solidify
         ) {
             self.update_topology_preview();
             return;
@@ -863,6 +1230,29 @@ impl Editor {
                     return true;
                 }
             }
+            let mode = self.modeling.selection.mode;
+            // With the last click in the Library, Ctrl+A, Delete and Ctrl+D act on its items.
+            let library = self.library_focused();
+            match ctx.input(|i| component_key(i, mode)) {
+                Some(ComponentKey::SelectLinked) => {
+                    self.grow_selection(Grow::Linked);
+                    return true;
+                }
+                Some(ComponentKey::MergeCenter) => {
+                    self.begin_mesh_operation(Operation::Merge(merge::Target::Center));
+                    return true;
+                }
+                Some(ComponentKey::Dissolve) if !library => {
+                    self.begin_mesh_operation(Operation::Dissolve);
+                    return true;
+                }
+                Some(ComponentKey::DuplicateFaces) if !library => {
+                    ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::D));
+                    self.begin_mesh_operation(Operation::DuplicateFaces);
+                    return true;
+                }
+                _ => {}
+            }
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::I)) {
                 if let Ok(mesh) = self.model_source() {
                     self.modeling.selection.invert(&mesh);
@@ -873,8 +1263,7 @@ impl Editor {
                 self.modeling.selection.through = !self.modeling.selection.through;
                 return true;
             }
-            // With the last click in the Library, Ctrl+A and Delete act on its items.
-            if !self.library_focused() {
+            if !library {
                 if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::A)) {
                     if let Ok(mesh) = self.model_source() {
                         self.modeling.selection.ids = self.modeling.selection.available(&mesh);
@@ -882,7 +1271,18 @@ impl Editor {
                     return true;
                 }
                 if ctx.input(|i| i.key_pressed(egui::Key::Delete)) {
-                    self.begin_mesh_operation(Operation::Delete);
+                    // Ctrl+Delete dissolved above, on its first press. Its repeats stop here
+                    // too: let through, they would delete the components or the piece itself.
+                    if !ctx.input(|i| i.modifiers.command) {
+                        self.begin_mesh_operation(Operation::Delete);
+                    }
+                    return true;
+                }
+                // In Face mode Ctrl+D duplicated faces above: a repeat must not go on to
+                // duplicate the piece.
+                if mode == Mode::Face
+                    && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::D))
+                {
                     return true;
                 }
             }
@@ -892,5 +1292,264 @@ impl Editor {
             return true;
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn selected(mode: Mode, count: u32) -> Components {
+        Components {
+            mode,
+            ids: (0..count).collect(),
+            through: false,
+        }
+    }
+
+    #[test]
+    fn each_operation_says_why_it_cannot_start_on_a_mode_or_selection() {
+        use Mode::{Edge, Face, Object, Vertex};
+        let center = Operation::Merge(merge::Target::Center);
+        let allowed = |operation, mode, count| refusal(operation, &selected(mode, count)).is_none();
+        // One vertex has nothing to meet; one edge or one face already has two.
+        assert!(!allowed(center, Vertex, 1));
+        assert!(allowed(center, Vertex, 2));
+        assert!(allowed(center, Edge, 1));
+        assert!(allowed(center, Face, 1));
+        assert!(!allowed(center, Edge, 0));
+        assert!(!allowed(center, Object, 0));
+        // By distance nothing selected is the whole piece, but one vertex alone is a mistake.
+        assert!(allowed(Operation::MergeDistance, Vertex, 0));
+        assert!(!allowed(Operation::MergeDistance, Vertex, 1));
+        assert!(allowed(Operation::MergeDistance, Edge, 1));
+        assert!(!allowed(Operation::MergeDistance, Object, 0));
+        assert!(allowed(Operation::Dissolve, Edge, 1));
+        assert!(allowed(Operation::Dissolve, Vertex, 1));
+        assert!(!allowed(Operation::Dissolve, Face, 1));
+        assert!(allowed(Operation::Dissolve, Face, 2));
+        assert!(!allowed(Operation::Dissolve, Edge, 0));
+        assert!(allowed(Operation::DuplicateFaces, Face, 1));
+        assert!(!allowed(Operation::DuplicateFaces, Face, 0));
+        assert!(!allowed(Operation::DuplicateFaces, Edge, 3));
+        // The whole piece in Object mode, or the selected faces.
+        assert!(allowed(Operation::Solidify, Object, 0));
+        assert!(allowed(Operation::Solidify, Face, 1));
+        assert!(!allowed(Operation::Solidify, Face, 0));
+        assert!(!allowed(Operation::Solidify, Vertex, 4));
+        for mode in [Object, Face, Edge, Vertex] {
+            assert!(allowed(Operation::Mirror, mode, 0));
+        }
+        assert!(!allowed(Operation::Delete, Edge, 0));
+        assert!(allowed(Operation::Delete, Edge, 1));
+        assert!(!allowed(Operation::Triangulate, Edge, 1));
+        assert!(allowed(Operation::Triangulate, Face, 1));
+        assert!(!allowed(Operation::SwapDiagonal, Vertex, 1));
+        // The older operations keep the checks they had.
+        for operation in [Operation::Extrude, Operation::Bevel, Operation::Knife] {
+            assert!(allowed(operation, Object, 0));
+        }
+        // Every reason is a sentence for the person.
+        for (operation, mode) in [
+            (center, Vertex),
+            (Operation::MergeDistance, Object),
+            (Operation::Dissolve, Face),
+            (Operation::DuplicateFaces, Edge),
+            (Operation::Solidify, Edge),
+            (Operation::Delete, Face),
+            (Operation::Triangulate, Vertex),
+        ] {
+            let reason = refusal(operation, &selected(mode, 0)).unwrap();
+            assert!(
+                reason.ends_with('.') && reason.chars().count() > 20,
+                "{reason}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_menu_grows_the_selection_from_one_edge_or_says_what_to_select() {
+        assert!(grow_refusal(Grow::Linked, &selected(Mode::Face, 1)).is_none());
+        assert!(grow_refusal(Grow::Linked, &selected(Mode::Vertex, 0)).is_some());
+        for grow in [Grow::Loop, Grow::Ring] {
+            assert!(grow_refusal(grow, &selected(Mode::Edge, 1)).is_none());
+            let many = grow_refusal(grow, &selected(Mode::Edge, 2)).unwrap();
+            assert!(many.contains("uma só aresta"), "{many}");
+            for mode in [Mode::Face, Mode::Vertex] {
+                let other = grow_refusal(grow, &selected(mode, 1)).unwrap();
+                assert!(other.contains("modo Aresta"), "{other}");
+            }
+        }
+        let face = grow_refusal(Grow::Loop, &selected(Mode::Face, 1)).unwrap();
+        assert!(face.contains("Alt+clique"), "{face}");
+        let ring = grow_refusal(Grow::Ring, &selected(Mode::Edge, 0)).unwrap();
+        assert!(ring.contains("Ctrl+Alt+clique"), "{ring}");
+    }
+
+    #[test]
+    fn a_weld_tells_how_many_vertices_became_how_many() {
+        assert_eq!(merge_summary(6, 4, false), "6 vértices viram 2");
+        assert_eq!(merge_summary(6, 4, true), "6 vértices mesclados em 2");
+        assert_eq!(merge_summary(3, 2, true), "3 vértices mesclados em 1");
+        for done in [false, true] {
+            assert_eq!(
+                merge_summary(8, 0, done),
+                "Nenhum vértice mais perto de outro que a distância"
+            );
+        }
+    }
+
+    #[test]
+    fn the_status_line_counts_the_selection_and_teaches_the_loop_and_the_connected() {
+        assert_eq!(
+            selection_status(Mode::Edge, 4, 0),
+            (
+                "4 arestas selecionadas".to_owned(),
+                "Alt+clique seleciona o loop · duplo clique, o conectado"
+            )
+        );
+        assert_eq!(
+            selection_status(Mode::Face, 1, 0),
+            (
+                "1 face selecionada".to_owned(),
+                "Alt+clique seleciona o loop de faces · duplo clique, o conectado"
+            )
+        );
+        assert_eq!(
+            selection_status(Mode::Vertex, 2, 0),
+            (
+                "2 vértices selecionados".to_owned(),
+                "Alt+clique seleciona os vértices do loop · duplo clique, o conectado"
+            )
+        );
+        // Folded faces keep the hint of their own.
+        assert_eq!(
+            selection_status(Mode::Face, 1, 1),
+            (
+                "1 face dobrada selecionada".to_owned(),
+                "Shift+D troca a diagonal · Shift+E extrudir"
+            )
+        );
+        assert_eq!(
+            selection_status(Mode::Face, 3, 3).0,
+            "3 faces dobradas selecionadas"
+        );
+        assert_eq!(
+            selection_status(Mode::Face, 3, 1),
+            (
+                "3 faces selecionadas".to_owned(),
+                "Shift+D troca a diagonal · Shift+E extrudir"
+            )
+        );
+        for (mode, title) in [
+            (Mode::Face, "Nenhuma face selecionada"),
+            (Mode::Edge, "Nenhuma aresta selecionada"),
+            (Mode::Vertex, "Nenhum vértice selecionado"),
+        ] {
+            assert_eq!(
+                selection_status(mode, 0, 0),
+                (
+                    title.to_owned(),
+                    "clique ou arraste um retângulo para selecionar"
+                )
+            );
+        }
+    }
+
+    /// What a key press asks for in `mode`; `held` looks at the frame after it, while it repeats.
+    fn key(
+        key: egui::Key,
+        modifiers: egui::Modifiers,
+        mode: Mode,
+        held: bool,
+    ) -> Option<ComponentKey> {
+        let ctx = egui::Context::default();
+        let mut result = None;
+        for _ in 0..=u32::from(held) {
+            let input = egui::RawInput {
+                modifiers,
+                events: vec![egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                }],
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                result = Some(ctx.input(|i| component_key(i, mode)));
+            });
+        }
+        result.unwrap()
+    }
+
+    #[test]
+    fn the_new_keys_act_once_per_press_and_only_in_the_component_modes() {
+        use egui::{Key, Modifiers};
+        // Ctrl as Windows reports it: the command modifier with it.
+        let ctrl = Modifiers::CTRL | Modifiers::COMMAND;
+        for (pressed, modifiers, asked) in [
+            (Key::L, ctrl, ComponentKey::SelectLinked),
+            (Key::M, Modifiers::SHIFT, ComponentKey::MergeCenter),
+            (Key::Delete, ctrl, ComponentKey::Dissolve),
+        ] {
+            for mode in [Mode::Face, Mode::Edge, Mode::Vertex] {
+                assert_eq!(key(pressed, modifiers, mode, false), Some(asked));
+                // Held down, the key must not go on repeating the operation.
+                assert_eq!(key(pressed, modifiers, mode, true), None);
+            }
+            assert_eq!(key(pressed, modifiers, Mode::Object, false), None);
+            // Another modifier is another shortcut.
+            assert_eq!(key(pressed, Modifiers::NONE, Mode::Edge, false), None);
+            assert_eq!(
+                key(pressed, modifiers | Modifiers::ALT, Mode::Edge, false),
+                None
+            );
+        }
+        // Ctrl+D duplicates faces in Face mode only: elsewhere it is the piece's own.
+        assert_eq!(
+            key(Key::D, ctrl, Mode::Face, false),
+            Some(ComponentKey::DuplicateFaces)
+        );
+        assert_eq!(key(Key::D, ctrl, Mode::Face, true), None);
+        for mode in [Mode::Object, Mode::Edge, Mode::Vertex] {
+            assert_eq!(key(Key::D, ctrl, mode, false), None);
+        }
+        // Shift+D stays the diagonal swap and plain Delete the deletion.
+        assert_eq!(key(Key::D, Modifiers::SHIFT, Mode::Face, false), None);
+        assert_eq!(key(Key::Delete, Modifiers::NONE, Mode::Face, false), None);
+        assert_eq!(key(Key::M, ctrl, Mode::Vertex, false), None);
+        assert_eq!(key(Key::L, Modifiers::SHIFT, Mode::Vertex, false), None);
+    }
+
+    #[test]
+    fn each_card_opens_with_the_values_of_the_board() {
+        let cube = primitives::generate(Primitive::Cube, 8, Default::default()).unwrap();
+        let armed = |operation| Preview::sample(cube.clone(), selected(Mode::Object, 0), operation);
+        let distance = armed(Operation::MergeDistance);
+        assert_eq!(distance.values, [0.01, 0., 0.]);
+        let mirrored = armed(Operation::Mirror);
+        assert!(mirrored.axis == mirror::Axis::X && mirrored.weld);
+        let thickness = armed(Operation::Solidify);
+        assert_eq!(thickness.values, [0.05, 0., 0.]);
+        for card in [&distance, &mirrored, &thickness] {
+            assert!(card.waits_for_apply());
+            assert!(!card.neutral());
+        }
+        // The ones that apply at once, and the older cards, never wait.
+        for operation in [
+            Operation::Merge(merge::Target::Center),
+            Operation::Dissolve,
+            Operation::DuplicateFaces,
+            Operation::Bevel,
+            Operation::Extrude,
+        ] {
+            assert!(!armed(operation).waits_for_apply());
+        }
+        // Adjusted as the last operation, a card applies at the end of each edit like the others.
+        let mut adjusting = armed(Operation::Mirror);
+        adjusting.amendment = Some(7);
+        assert!(!adjusting.waits_for_apply());
     }
 }

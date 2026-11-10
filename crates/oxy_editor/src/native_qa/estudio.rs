@@ -1,6 +1,7 @@
 //! The Studio without its old blocks: a vertex moves, the brush erases and keeps its strength,
 //! the collider stays out of the way, the timeline answers to the keyboard and the piece can be
-//! seen from each side with no perspective.
+//! seen from each side with no perspective. A second flow selects loops and connected parts and
+//! welds, dissolves, copies, mirrors and thickens the mesh from the Malha menu and its keys.
 use super::*;
 use crate::app::StudioBackdrop;
 use oxy_core::{
@@ -13,6 +14,16 @@ use oxy_render::CameraView;
 
 const TRANSLUCENT: [u8; 4] = [255, 0, 0, 128];
 const TEXTURE_BASE: [u8; 4] = [235, 231, 218, 255];
+/// Vertices, edges and faces of the piece of the modeling flow: a cube with one loop cut.
+const CUT_CUBE: (usize, usize, usize) = (12, 20, 10);
+/// The middle of the edge of that cut on the top of the cube, in the piece's coordinates.
+const TOP_CUT: [f32; 3] = [0., 0.5, 0.];
+/// A corner of the top and the end of the cut beside it, half a metre apart.
+const CORNER: [f32; 3] = [0.5, 0.5, 0.5];
+const CUT_END: [f32; 3] = [0., 0.5, 0.5];
+/// The face on the +X side, and the half of the top away from it.
+const SIDE_FACE: [f32; 3] = [0.5, -0.2, -0.2];
+const TOP_FACE: [f32; 3] = [-0.25, 0.5, 0.];
 
 impl NativeQa {
     fn studio_pixels(&self) -> Result<&PaintImage, String> {
@@ -60,6 +71,107 @@ impl NativeQa {
         triangles.sort_unstable();
         Ok(triangles)
     }
+    fn studio_mesh(&self) -> Result<&geometry::EditableMesh, String> {
+        let selected = self.editor.selected.as_ref().ok_or("Seleção ausente")?;
+        let entity = self.editor.scene().entity(selected).ok_or("Peça ausente")?;
+        entity
+            .mesh
+            .as_ref()
+            .ok_or("A peça deveria ser uma malha".into())
+    }
+    /// Vertices, edges and faces of the piece as the scene shows it now, a preview included.
+    fn studio_counts(&self) -> Result<(usize, usize, usize), String> {
+        let data = self.studio_mesh()?.data();
+        Ok((data.vertices.len(), data.edges.len(), data.faces.len()))
+    }
+    /// Whether a text with exactly these words is on the screen.
+    fn studio_shown(&self, text: &str) -> bool {
+        self.surface.texts.iter().any(|t| t.text == text)
+    }
+    /// Whether some text on the screen has these words in it.
+    fn studio_shows(&self, part: &str) -> bool {
+        self.surface.texts.iter().any(|t| t.text.contains(part))
+    }
+    /// The selection is `count` components of `mode`, and the status line counts them as `title`.
+    fn studio_selected(&self, mode: Mode, count: usize, title: &str) -> Result<(), String> {
+        let (found, selected, preview, _) = self.editor.qa_mesh_info();
+        ensure(
+            found == mode && selected == count && !preview,
+            &format!("Esperados {count} componentes em {mode:?}, há {selected} em {found:?}"),
+        )?;
+        ensure(
+            self.studio_shown(title),
+            &format!("A linha de status deveria dizer: {title}"),
+        )
+    }
+    /// An operation applied in one step of the undo since `est_mark`, with no preview left, gave
+    /// the piece these vertices, edges and faces.
+    fn studio_applied(&self, counts: (usize, usize, usize), steps: usize) -> Result<(), String> {
+        let (_, _, preview, undo) = self.editor.qa_mesh_info();
+        ensure(!preview, "Não deveria sobrar prévia")?;
+        ensure(
+            undo == self.undo_mark + steps,
+            &format!(
+                "Esperados {steps} passos de desfazer desde a marca {}: há {undo}",
+                self.undo_mark
+            ),
+        )?;
+        let found = self.studio_counts()?;
+        ensure(
+            found == counts,
+            &format!("Vértices, arestas e faces: {found:?}, esperados {counts:?}"),
+        )
+    }
+    /// A card open on its preview, with this title, and the piece previewed with these vertices
+    /// and faces. Nothing is in the undo yet.
+    fn studio_card(&self, title: &str, vertices: usize, faces: usize) -> Result<(), String> {
+        let (_, _, preview, _) = self.editor.qa_mesh_info();
+        ensure(
+            preview && self.editor.mesh_operation_active(),
+            &format!("O cartão {title} deveria estar em prévia"),
+        )?;
+        ensure(
+            self.studio_shown(title) && self.studio_shown("Em prévia"),
+            &format!("O cartão deveria mostrar {title} e Em prévia"),
+        )?;
+        ensure(
+            self.studio_shown("Aplicar") && self.studio_shown("Cancelar"),
+            "O cartão deveria ter Cancelar e Aplicar",
+        )?;
+        let (found_vertices, _, found_faces) = self.studio_counts()?;
+        ensure(
+            (found_vertices, found_faces) == (vertices, faces),
+            &format!(
+                "Prévia com {found_vertices} vértices e {found_faces} faces, esperados {vertices} e {faces}"
+            ),
+        )
+    }
+    /// The entries of the open Malha menu are these, from top to bottom. The menu's captions are
+    /// in capitals, and its entries start within a few points of them.
+    fn studio_menu_order(&self, entries: &[&str]) -> Result<(), String> {
+        let left = self
+            .surface
+            .texts
+            .iter()
+            .find(|t| t.text == entries[0])
+            .ok_or_else(|| format!("O menu deveria mostrar {}", entries[0]))?
+            .rect
+            .left();
+        let mut above = f32::NEG_INFINITY;
+        for entry in entries {
+            let top = self
+                .surface
+                .texts
+                .iter()
+                .filter(|t| t.text == *entry && (t.rect.left() - left).abs() < 48.)
+                .map(|t| t.rect.top())
+                .fold(f32::INFINITY, f32::min);
+            ensure(top.is_finite(), &format!("O menu deveria mostrar {entry}"))?;
+            ensure(top > above, &format!("{entry} está fora de ordem no menu"))?;
+            above = top;
+        }
+        Ok(())
+    }
     pub(super) fn check_studio(&mut self, label: &str) -> Result<(), String> {
         let collider_shown = self
             .surface
@@ -67,6 +179,258 @@ impl NativeQa {
             .iter()
             .any(|t| t.text.contains("Colisor sólido"));
         match label {
+            "est_mark" => {
+                self.undo_mark = self.editor.qa_mesh_info().3;
+                Ok(())
+            }
+            "est_base" => self.studio_applied(CUT_CUBE, 0),
+            "est_loop" | "est_ring" => {
+                type Around = fn(&geometry::EditableMesh, u32) -> Vec<u32>;
+                let (count, title, around): (_, _, Around) = if label == "est_loop" {
+                    (4, "4 arestas selecionadas", geometry::selection::edge_loop)
+                } else {
+                    (6, "6 arestas selecionadas", geometry::selection::edge_ring)
+                };
+                self.studio_selected(Mode::Edge, count, title)?;
+                let sorted = |mut ids: Vec<u32>| {
+                    ids.sort_unstable();
+                    ids
+                };
+                let ids = self.editor.mesh_components().ids.clone();
+                let expected = around(self.studio_mesh()?, ids[0]);
+                ensure(
+                    sorted(ids) == sorted(expected),
+                    "A seleção não é o loop (ou o anel) da aresta clicada",
+                )?;
+                ensure(
+                    self.studio_shown("Alt+clique seleciona o loop · duplo clique, o conectado"),
+                    "A linha de status deveria ensinar o loop e o conectado",
+                )
+            }
+            // Shift+Alt on half of the front edge of the top: its loop is the two halves.
+            "est_ring_plus" => self.studio_selected(Mode::Edge, 8, "8 arestas selecionadas"),
+            "est_menu" => {
+                self.studio_menu_order(&[
+                    "SELEÇÃO",
+                    "Inverter seleção",
+                    "Selecionar conectado",
+                    "Selecionar loop",
+                    "Selecionar anel",
+                    "EDITAR",
+                    "Mesclar vértices",
+                    "Dissolver",
+                    "Duplicar faces",
+                    "Excluir componentes",
+                    "Triangular faces",
+                    "Trocar diagonal",
+                    "PEÇA",
+                    "Espelhar geometria…",
+                    "Dar espessura…",
+                    "TODAS AS OPERAÇÕES",
+                    "Extrudir",
+                    "Ajuda da modelagem",
+                ])?;
+                for shortcut in [
+                    "Shift+I",
+                    "Ctrl+L",
+                    "Alt+clique",
+                    "Ctrl+Alt+clique",
+                    "Ctrl+Delete",
+                    "Ctrl+D",
+                    "Delete",
+                    "Shift+D",
+                ] {
+                    ensure(
+                        self.studio_shown(shortcut),
+                        &format!("O menu deveria mostrar o atalho {shortcut}"),
+                    )?;
+                }
+                // The later stages of the package are not on the screen yet.
+                for absent in ["Separar em nova peça", "Unir peças"] {
+                    ensure(
+                        !self.studio_shows(absent),
+                        &format!("{absent} ainda não faz parte do menu"),
+                    )?;
+                }
+                Ok(())
+            }
+            "est_merge_menu" => {
+                self.studio_menu_order(&[
+                    "No centro",
+                    "No primeiro selecionado",
+                    "No último selecionado",
+                    "Por distância…",
+                ])?;
+                ensure(
+                    self.studio_shown("Shift+M"),
+                    "No centro deveria mostrar Shift+M",
+                )
+            }
+            "est_hover_duplicate" => {
+                let entry = self
+                    .surface
+                    .texts
+                    .iter()
+                    .find(|t| t.text == "Duplicar faces")
+                    .ok_or("O menu deveria mostrar Duplicar faces")?
+                    .rect
+                    .center();
+                self.events.push_back(vec![Event::PointerMoved(entry)]);
+                Ok(())
+            }
+            "est_disabled_reason" => ensure(
+                self.studio_shown("Selecione as faces a duplicar, no modo Face."),
+                "Duplicar faces, desligado no modo Aresta, deveria dizer o motivo",
+            ),
+            "est_menu_refused" => {
+                self.studio_applied(CUT_CUBE, 0)?;
+                ensure(
+                    !self
+                        .editor
+                        .console
+                        .messages
+                        .last()
+                        .is_some_and(|m| m.contains("Selecione as faces a duplicar")),
+                    "O item desligado não deveria começar a operação",
+                )
+            }
+            "est_duplicated" => {
+                self.studio_selected(Mode::Face, 1, "1 face selecionada")?;
+                self.studio_applied((16, 24, 11), 1)?;
+                ensure(
+                    self.editor.scene().entities.len() == self.initial_entities,
+                    "Ctrl+D no modo Face não pode duplicar a peça",
+                )?;
+                ensure(
+                    self.editor.transform_ui.gizmo == crate::app::Gizmo::Move,
+                    "As cópias deveriam ficar com a ferramenta Mover",
+                )?;
+                ensure(
+                    !self.studio_shows("Última operação"),
+                    "Duplicar faces não tem ajuste de última operação",
+                )
+            }
+            "est_copy_moved" => {
+                self.studio_applied((16, 24, 11), 2)?;
+                let (_, max) = self.studio_mesh()?.prepared().bounds.ok_or("Malha vazia")?;
+                ensure(
+                    max.x > 0.51,
+                    &format!("A cópia deveria ter saído do lugar: até x = {}", max.x),
+                )
+            }
+            // The copy is a part of its own: the ten faces of the cube, without it.
+            "est_connected" => {
+                self.studio_selected(Mode::Face, 10, "10 faces selecionadas")?;
+                let (_, _, faces) = self.studio_counts()?;
+                ensure(faces == 11, &format!("Esperadas 11 faces, há {faces}"))
+            }
+            "est_merged" => {
+                self.studio_selected(Mode::Vertex, 1, "1 vértice selecionado")?;
+                self.studio_applied((11, 19, 10), 1)?;
+                ensure(
+                    self.studio_shown("2 vértices mesclados em 1"),
+                    "A linha de status deveria dizer quantos vértices foram mesclados",
+                )?;
+                ensure(
+                    !self.studio_shows("Última operação"),
+                    "Mesclar no centro não tem ajuste de última operação",
+                )
+            }
+            "est_distance_card" => {
+                self.studio_card("Mesclar por distância", 12, 10)?;
+                ensure(
+                    self.studio_shown("Vértices selecionados"),
+                    "O alcance deveria ser o dos vértices selecionados",
+                )?;
+                ensure(
+                    self.studio_shown("Nenhum vértice mais perto de outro que a distância"),
+                    "A 0,01 m o cartão deveria dizer que nada se junta",
+                )
+            }
+            "est_distance_applied" => {
+                self.studio_applied((11, 19, 10), 1)?;
+                ensure(
+                    self.studio_shows("Última operação · Mesclar por distância"),
+                    "Mesclar por distância deveria ficar como última operação",
+                )?;
+                ensure(
+                    self.studio_shown("2 vértices mesclados em 1"),
+                    "A linha de status deveria dizer quantos vértices foram mesclados",
+                )
+            }
+            "est_dissolved" => {
+                self.studio_selected(Mode::Edge, 0, "Nenhuma aresta selecionada")?;
+                self.studio_applied((8, 12, 6), 1)
+            }
+            "est_mirror_refused" => {
+                self.studio_card("Espelhar geometria", 12, 10)?;
+                ensure(
+                    self.studio_shows("de um lado só do plano"),
+                    "O cartão deveria mostrar a recusa da solda",
+                )?;
+                ensure(
+                    self.editor.qa_mesh_info().3 == self.undo_mark,
+                    "Uma prévia recusada não entra no histórico",
+                )
+            }
+            "est_mirror_preview" => {
+                self.studio_card("Espelhar geometria", 24, 20)?;
+                ensure(
+                    self.studio_shown("Desligado"),
+                    "A solda deveria aparecer desligada",
+                )
+            }
+            "est_mirror_applied" => {
+                self.studio_applied((24, 40, 20), 1)?;
+                ensure(
+                    self.editor.qa_mesh_info().0 == Mode::Object,
+                    "Espelhar a peça não troca o modo Objeto",
+                )?;
+                ensure(
+                    self.studio_shows("Última operação · Espelhar geometria"),
+                    "Espelhar geometria deveria ficar como última operação",
+                )
+            }
+            "est_open" => {
+                let (_, _, faces) = self.studio_counts()?;
+                ensure(faces == 9, &format!("Esperadas 9 faces, há {faces}"))
+            }
+            // The nine faces, their backs and a wall on each of the four edges of the opening.
+            "est_thick_preview" => self.studio_card("Dar espessura", 24, 22),
+            "est_thick_applied" => {
+                let (_, _, preview, undo) = self.editor.qa_mesh_info();
+                ensure(
+                    !preview && undo == self.undo_mark + 1,
+                    "Dar espessura deveria ser um passo de desfazer, sem prévia",
+                )?;
+                let (vertices, _, faces) = self.studio_counts()?;
+                ensure(
+                    (vertices, faces) == (24, 22),
+                    &format!("{vertices} vértices e {faces} faces, esperados 24 e 22"),
+                )?;
+                // A corner of three faces goes in by 0,1 m along their mean normal.
+                let inner = 0.5 - 0.1 / 3f32.sqrt();
+                ensure(
+                    self.studio_mesh()?
+                        .data()
+                        .vertices
+                        .iter()
+                        .any(|v| (v.position[0] - inner).abs() < 1e-3),
+                    "O verso deveria ficar a 0,1 m da superfície",
+                )?;
+                ensure(
+                    self.studio_shows("Última operação · Dar espessura"),
+                    "Dar espessura deveria ficar como última operação",
+                )
+            }
+            "est_thick_undone" => {
+                let (_, _, preview, undo) = self.editor.qa_mesh_info();
+                let (_, _, faces) = self.studio_counts()?;
+                ensure(
+                    !preview && undo == self.undo_mark && faces == 9,
+                    &format!("Ctrl+Z deveria devolver as 9 faces: há {faces}"),
+                )
+            }
             "est_no_collider" => ensure(
                 !collider_shown,
                 "O colisor da peça não deveria cobrir a modelagem",
@@ -636,5 +1000,311 @@ fn native_estudio_unlocked_workflow() {
         r.screenshots
     );
     std::fs::write(output.join("native-estudio-1.txt"), &text).unwrap();
+    assert!(r.done && r.error.is_none(), "{text}");
+}
+
+#[test]
+#[ignore = "Native WGPU window: loop, ring and connected selection, weld, dissolve, face copies, mirror and thickness"]
+#[cfg(target_os = "windows")]
+fn native_estudio_modeling_workflow() {
+    use winit::platform::windows::EventLoopBuilderExtWindows;
+    let output = oxy_core::qa::output_dir("estudio/pacote-2");
+    std::fs::create_dir_all(&output).unwrap();
+    let root = std::env::temp_dir().join(format!("oxy-estudio-2-{}", new_id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("project.oxy.json");
+    let mut project =
+        oxy_core::editing::blank_project("Estúdio: malha", SceneKind::ThreeD).unwrap();
+    // A cube cut once around, across its edges along X: the cut is a loop of four edges, where
+    // the corners of a plain cube would stop every loop at one edge.
+    let cube = geometry::primitives::generate(Primitive::Cube, 8, Default::default()).unwrap();
+    let along_x = cube
+        .data()
+        .edges
+        .iter()
+        .find(|edge| {
+            let [a, b] = edge.vertices.map(|v| cube.position(v).unwrap());
+            (a.x - b.x).abs() > 0.5
+        })
+        .unwrap()
+        .id;
+    let mut piece = Entity::new("Peça", None);
+    piece.mesh = Some(
+        geometry::cuts::loop_cut(&cube, along_x, 1, 0.)
+            .unwrap()
+            .output
+            .mesh,
+    );
+    project.scenes[0].entities.push(piece);
+    oxy_core::persistence::save_project(&path, &project).unwrap();
+    let report = Arc::new(Mutex::new(Report::default()));
+    let shared = report.clone();
+    let artifacts = output.clone();
+    eframe::run_native(
+        "OXY Engine — QA Estúdio: malha",
+        eframe::NativeOptions {
+            persist_window: false,
+            renderer: eframe::Renderer::Wgpu,
+            viewport: egui::ViewportBuilder::default()
+                .with_inner_size([1440., 900.])
+                .with_active(false),
+            event_loop_builder: Some(Box::new(|b| {
+                b.with_any_thread(true);
+            })),
+            ..Default::default()
+        },
+        Box::new(move |cc| {
+            let mut qa = NativeQa::new(cc, path, artifacts, shared);
+            // Ctrl as Windows reports it.
+            let ctrl = Modifiers::CTRL | Modifiers::COMMAND;
+            qa.actions = VecDeque::from([
+                Action::SelectEntity("Peça"),
+                Action::Click("Estúdio"),
+                Action::Click("Visualização"),
+                Action::Click("Enquadrar seleção"),
+                Action::Wait(3),
+                // The loop, the ring and what Shift adds, in the scene and from the Malha menu.
+                Action::Key(Key::Num3, false),
+                Action::Wait(2),
+                Action::ComponentGesture(TOP_CUT, Modifiers::ALT, false),
+                Action::Wait(3),
+                Action::Check("est_loop"),
+                Action::Screenshot("edge-loop.png"),
+                Action::ComponentGesture(TOP_CUT, ctrl | Modifiers::ALT, false),
+                Action::Wait(3),
+                Action::Check("est_ring"),
+                Action::ComponentGesture(
+                    [0.25, 0.5, 0.5],
+                    Modifiers::ALT | Modifiers::SHIFT,
+                    false,
+                ),
+                Action::Wait(3),
+                Action::Check("est_ring_plus"),
+                // Another mode and back empties the selection: no handle is left in the way
+                // of the next plain click.
+                Action::Key(Key::Num4, false),
+                Action::Key(Key::Num3, false),
+                Action::Wait(2),
+                Action::ComponentClick(TOP_CUT, false),
+                Action::Wait(2),
+                Action::Click("Malha"),
+                Action::Wait(3),
+                Action::Check("est_menu"),
+                Action::Screenshot("malha-menu.png"),
+                Action::Click("Selecionar loop"),
+                Action::Wait(3),
+                Action::Check("est_loop"),
+                Action::Key(Key::Num4, false),
+                Action::Key(Key::Num3, false),
+                Action::Wait(2),
+                Action::ComponentClick(TOP_CUT, false),
+                Action::Wait(2),
+                Action::Click("Malha"),
+                Action::Wait(3),
+                Action::Click("Selecionar anel"),
+                Action::Wait(3),
+                Action::Check("est_ring"),
+                // An entry that does not fit the mode is off, says why and does nothing.
+                Action::Check("est_mark"),
+                Action::Click("Malha"),
+                Action::Wait(3),
+                Action::Check("est_hover_duplicate"),
+                Action::WaitSeconds(1.),
+                Action::Check("est_disabled_reason"),
+                Action::Screenshot("menu-disabled.png"),
+                Action::Click("Duplicar faces"),
+                Action::Wait(3),
+                Action::Check("est_menu_refused"),
+                Action::Key(Key::Escape, false),
+                Action::Wait(3),
+                // Duplicar faces: the copy comes selected with Mover, even from Girar. Then a
+                // double click and Ctrl+L take the cube without the copy.
+                Action::Key(Key::Num2, false),
+                Action::Wait(2),
+                Action::Key(Key::E, false),
+                Action::Wait(2),
+                Action::ComponentClick(SIDE_FACE, false),
+                Action::Wait(3),
+                Action::Check("est_mark"),
+                Action::Key(Key::D, true),
+                Action::Wait(3),
+                Action::Check("est_duplicated"),
+                Action::Screenshot("faces-duplicated.png"),
+                Action::GizmoDelta(70.),
+                Action::Wait(3),
+                Action::Check("est_copy_moved"),
+                Action::ComponentGesture(TOP_FACE, Modifiers::NONE, true),
+                Action::Wait(3),
+                Action::Check("est_connected"),
+                Action::Screenshot("connected.png"),
+                Action::ComponentClick(TOP_FACE, false),
+                Action::Wait(2),
+                Action::Key(Key::L, true),
+                Action::Wait(3),
+                Action::Check("est_connected"),
+                Action::Key(Key::Z, true),
+                Action::Wait(3),
+                Action::Key(Key::Z, true),
+                Action::Wait(3),
+                Action::Check("est_base"),
+                Action::ComponentClick(SIDE_FACE, false),
+                Action::Wait(3),
+                Action::Click("Malha"),
+                Action::Wait(3),
+                Action::Click("Duplicar faces"),
+                Action::Wait(3),
+                Action::Check("est_duplicated"),
+                Action::Key(Key::Z, true),
+                Action::Wait(3),
+                Action::Check("est_base"),
+                // Mesclar: in the centre by the key and by the menu, then by distance.
+                Action::Key(Key::Num4, false),
+                Action::Wait(2),
+                Action::ComponentClick(CORNER, false),
+                Action::ComponentClick(CUT_END, true),
+                Action::Wait(3),
+                Action::Check("est_mark"),
+                Action::Chord(Key::M, Modifiers::SHIFT),
+                Action::Wait(3),
+                Action::Check("est_merged"),
+                Action::Screenshot("merged.png"),
+                Action::Key(Key::Z, true),
+                Action::Wait(3),
+                Action::Check("est_base"),
+                Action::ComponentClick(CORNER, false),
+                Action::ComponentClick(CUT_END, true),
+                Action::Wait(3),
+                Action::Click("Malha"),
+                Action::Wait(3),
+                Action::Click("Mesclar vértices"),
+                Action::Wait(3),
+                Action::Check("est_merge_menu"),
+                Action::Screenshot("merge-menu.png"),
+                Action::Click("No centro"),
+                Action::Wait(3),
+                Action::Check("est_merged"),
+                Action::Key(Key::Z, true),
+                Action::Wait(3),
+                Action::Check("est_base"),
+                Action::ComponentClick(CORNER, false),
+                Action::ComponentClick(CUT_END, true),
+                Action::Wait(3),
+                Action::Click("Malha"),
+                Action::Wait(3),
+                Action::Click("Mesclar vértices"),
+                Action::Wait(3),
+                Action::Click("Por distância…"),
+                Action::Wait(4),
+                Action::Check("est_distance_card"),
+                Action::Screenshot("merge-distance.png"),
+                // Half a metre apart: at 0,6 m the two meet, and Enter applies the card.
+                Action::EditValue("Distância", "0.6"),
+                Action::Wait(4),
+                Action::Check("est_distance_applied"),
+                Action::Screenshot("merge-distance-applied.png"),
+                Action::Key(Key::Z, true),
+                Action::Wait(3),
+                Action::Check("est_base"),
+                // Dissolver: the whole cut comes out and the cube is as before it.
+                Action::Key(Key::Num3, false),
+                Action::Wait(2),
+                Action::ComponentGesture(TOP_CUT, Modifiers::ALT, false),
+                Action::Wait(3),
+                Action::Check("est_loop"),
+                Action::Check("est_mark"),
+                Action::Chord(Key::Delete, ctrl),
+                Action::Wait(3),
+                Action::Check("est_dissolved"),
+                Action::Screenshot("dissolved.png"),
+                Action::Key(Key::Z, true),
+                Action::Wait(3),
+                Action::Check("est_base"),
+                Action::ComponentGesture(TOP_CUT, Modifiers::ALT, false),
+                Action::Wait(3),
+                Action::Click("Malha"),
+                Action::Wait(3),
+                Action::Click("Dissolver"),
+                Action::Wait(3),
+                Action::Check("est_dissolved"),
+                Action::Key(Key::Z, true),
+                Action::Wait(3),
+                Action::Check("est_base"),
+                // Espelhar geometria, in Object mode. The cut lies on the mirror, so the weld
+                // is refused: the card says why and stays, Enter included, until the weld goes.
+                Action::Key(Key::Num1, false),
+                Action::Wait(3),
+                Action::Check("est_mark"),
+                Action::Click("Malha"),
+                Action::Wait(3),
+                Action::Click("Espelhar geometria…"),
+                Action::Wait(4),
+                Action::Check("est_mirror_refused"),
+                Action::Screenshot("mirror-refused.png"),
+                Action::Key(Key::Enter, false),
+                Action::Wait(3),
+                Action::Check("est_mirror_refused"),
+                Action::ClickControl("Soldar no plano"),
+                Action::Wait(3),
+                Action::Check("est_mirror_preview"),
+                Action::ClickControl("Z"),
+                Action::Wait(3),
+                Action::Check("est_mirror_preview"),
+                Action::Screenshot("mirror-card.png"),
+                Action::Click("Aplicar"),
+                Action::Wait(4),
+                Action::Check("est_mirror_applied"),
+                Action::Screenshot("mirror-applied.png"),
+                Action::Key(Key::Z, true),
+                Action::Wait(3),
+                Action::Check("est_base"),
+                // Cancelar leaves the piece and the undo as they were.
+                Action::Click("Malha"),
+                Action::Wait(3),
+                Action::Click("Espelhar geometria…"),
+                Action::Wait(4),
+                Action::ClickControl("Soldar no plano"),
+                Action::Wait(3),
+                Action::Check("est_mirror_preview"),
+                Action::Click("Cancelar"),
+                Action::Wait(3),
+                Action::Check("est_base"),
+                // Dar espessura: without a face of its top the cube is an open surface.
+                Action::Key(Key::Num2, false),
+                Action::Wait(2),
+                Action::ComponentClick([0.25, 0.5, 0.], false),
+                Action::Wait(2),
+                Action::Key(Key::Delete, false),
+                Action::Wait(3),
+                Action::Check("est_open"),
+                Action::Key(Key::Num1, false),
+                Action::Wait(3),
+                Action::Check("est_mark"),
+                Action::Click("Malha"),
+                Action::Wait(3),
+                Action::Click("Dar espessura…"),
+                Action::Wait(4),
+                Action::Check("est_thick_preview"),
+                Action::Screenshot("thickness-card.png"),
+                Action::EditValue("Espessura", "0.1"),
+                Action::Wait(4),
+                Action::Check("est_thick_applied"),
+                Action::Screenshot("thickness-applied.png"),
+                Action::Key(Key::Z, true),
+                Action::Wait(3),
+                Action::Check("est_thick_undone"),
+            ]);
+            Ok(Box::new(qa))
+        }),
+    )
+    .unwrap();
+    let r = report.lock().unwrap();
+    let text = format!(
+        "Concluído: {}\nErro: {:?}\n{}\nCapturas: {:?}",
+        r.done,
+        r.error,
+        r.steps.join("\n"),
+        r.screenshots
+    );
+    std::fs::write(output.join("native-estudio-2.txt"), &text).unwrap();
     assert!(r.done && r.error.is_none(), "{text}");
 }

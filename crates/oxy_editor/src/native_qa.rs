@@ -71,6 +71,12 @@ enum Action {
     Key(Key, bool),
     Chord(Key, Modifiers),
     ComponentClick([f32; 3], bool),
+    /// A click on the selected piece at this local point with these modifiers held; a double
+    /// click with `true`.
+    ComponentGesture([f32; 3], Modifiers, bool),
+    /// The control registered for QA under this label, whatever text is painted with the same
+    /// words elsewhere.
+    ClickControl(&'static str),
     WorldClick([f32; 3]),
     ComponentBox,
     Hold(Key, usize),
@@ -256,6 +262,8 @@ struct NativeQa {
     fold_before: Option<(Vec<[u32; 3]>, usize)>,
     /// The piece and the selection before the orientation disc is clicked.
     selection_before_views: Option<(Option<Id>, Vec<Id>)>,
+    /// The undo depth before the mesh operation being checked.
+    undo_mark: usize,
 }
 
 impl NativeQa {
@@ -579,6 +587,7 @@ impl NativeQa {
             qa_root: None,
             fold_before: None,
             selection_before_views: None,
+            undo_mark: 0,
         }
     }
 
@@ -630,6 +639,19 @@ impl NativeQa {
             modifiers,
         }]);
         self.events.push_back(vec![]);
+    }
+
+    /// Where the point `local` of the selected piece is drawn in the window.
+    fn component_point(&self, local: [f32; 3]) -> Result<Pos2, String> {
+        let rect = self.surface.native_viewport.ok_or("Viewport ausente")?;
+        let id = self.editor.selected.as_ref().ok_or("Peça ausente")?;
+        let world = self.editor.scene().world_matrix(id)?;
+        oxy_render::collider_debug::project(
+            &self.editor.camera,
+            rect,
+            world.transform_point3(glam::Vec3::from(local)),
+        )
+        .ok_or("Ponto fora da projeção".into())
     }
 
     /// Hierarchy rows register their rect under "Objeto: <name>".
@@ -2349,15 +2371,7 @@ impl NativeQa {
                 description = "Escalar seleção pela alça central uniforme".into();
             }
             Action::ComponentClick(local, toggle) => {
-                let rect = self.surface.native_viewport.ok_or("Viewport ausente")?;
-                let id = self.editor.selected.as_ref().ok_or("Peça ausente")?;
-                let world = self.editor.scene().world_matrix(id)?;
-                let point = oxy_render::collider_debug::project(
-                    &self.editor.camera,
-                    rect,
-                    world.transform_point3(glam::Vec3::from(local)),
-                )
-                .ok_or("Ponto fora da projeção")?;
+                let point = self.component_point(local)?;
                 let modifiers = if toggle {
                     Modifiers::CTRL
                 } else {
@@ -2373,6 +2387,33 @@ impl NativeQa {
                     }]);
                 }
                 description = "Selecionar componente pelo ponto projetado na janela".into();
+            }
+            Action::ComponentGesture(local, modifiers, double) => {
+                let point = self.component_point(local)?;
+                self.events.push_back(vec![Event::PointerMoved(point)]);
+                for _ in 0..=usize::from(double) {
+                    for pressed in [true, false] {
+                        self.events.push_back(vec![Event::PointerButton {
+                            pos: point,
+                            button: PointerButton::Primary,
+                            pressed,
+                            modifiers,
+                        }]);
+                    }
+                }
+                description = format!(
+                    "{} no componente pelo ponto projetado, com {modifiers:?}",
+                    if double { "Duplo clique" } else { "Clique" }
+                );
+            }
+            Action::ClickControl(label) => {
+                let position = self
+                    .editor
+                    .qa_icon_rect(label)
+                    .ok_or_else(|| format!("Controle registrado não encontrado: {label}"))?
+                    .center();
+                self.click(position);
+                description = format!("Clique no controle {label} em {position:?}");
             }
             Action::WorldClick(world) => {
                 let rect = self.surface.native_viewport.ok_or("Viewport ausente")?;

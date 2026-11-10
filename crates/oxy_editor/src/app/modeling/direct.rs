@@ -31,6 +31,11 @@ impl Preview {
             Operation::Loop => Icon::Loop,
             Operation::Knife => Icon::Knife,
             Operation::Bevel => Icon::Bevel,
+            Operation::Merge(_) | Operation::MergeDistance => Icon::Vertex,
+            Operation::Dissolve => Icon::Edge,
+            Operation::DuplicateFaces => Icon::Face,
+            Operation::Mirror => Icon::Flip,
+            Operation::Solidify => Icon::Extrude,
         }
     }
     pub(super) fn title(&self) -> &'static str {
@@ -48,7 +53,41 @@ impl Preview {
             Operation::Loop => "Corte em loop",
             Operation::Knife => "Bisturi",
             Operation::Bevel => "Arredondar",
+            Operation::Merge(_) => "Mesclar vértices",
+            Operation::MergeDistance => "Mesclar por distância",
+            Operation::Dissolve => "Dissolver",
+            Operation::DuplicateFaces => "Duplicar faces",
+            Operation::Mirror => "Espelhar geometria",
+            Operation::Solidify => "Dar espessura",
         }
+    }
+    /// Operations whose card opens on a preview and keeps it until Aplicar, Enter or Cancelar:
+    /// an edited field does not apply them by itself. Adjusting one already applied, as the
+    /// last operation, applies at the end of each edit like the others.
+    pub(super) fn waits_for_apply(&self) -> bool {
+        self.amendment.is_none()
+            && matches!(
+                self.operation,
+                Operation::MergeDistance | Operation::Mirror | Operation::Solidify
+            )
+    }
+    /// A weld by distance that found nothing to weld: applying it would change nothing.
+    fn welds_nothing(&self) -> bool {
+        self.operation == Operation::MergeDistance
+            && self.error.is_none()
+            && self.merged.is_none_or(|(_, removed)| removed == 0)
+    }
+    /// Why such a card cannot be applied as it stands. It stays open: another value may do.
+    pub(super) fn blocked(&self) -> Option<String> {
+        if !self.waits_for_apply() {
+            return None;
+        }
+        self.error.clone().or_else(|| {
+            self.welds_nothing().then(|| {
+                "Nenhum vértice está mais perto de outro que a distância. Aumente a distância ou cancele."
+                    .to_owned()
+            })
+        })
     }
     pub(super) fn neutral(&self) -> bool {
         match self.operation {
@@ -244,6 +283,10 @@ impl Editor {
             self.warn("Autorize a cópia ampliada da textura nas propriedades ou pressione Esc.");
             return;
         }
+        if let Some(reason) = p.blocked() {
+            self.warn(reason);
+            return;
+        }
         if let Some(error) = p.error.clone() {
             self.cancel_mesh_operation();
             self.warn(format!("Operação cancelada: {error}"));
@@ -253,7 +296,18 @@ impl Editor {
             self.cancel_mesh_operation();
             return;
         }
+        // Adjusted until nothing is welded, the last operation stays as it was applied: an
+        // empty step would leave nothing in the undo to adjust.
+        if p.welds_nothing() {
+            self.cancel_mesh_operation();
+            self.warn("Nenhum vértice ficaria mais perto de outro que a distância: a mescla anterior foi mantida.");
+            return;
+        }
         let mut p = self.modeling.preview.take().unwrap();
+        let welded = p
+            .merged
+            .filter(|_| matches!(p.operation, Operation::Merge(_) | Operation::MergeDistance));
+        let (operation, entity) = (p.operation, p.entity.clone());
         self.modeling.source = None;
         self.finish_history(true);
         if let Some(command) = self.history.last_command_id()
@@ -265,6 +319,9 @@ impl Editor {
                     | Operation::Inset
                     | Operation::Bevel
                     | Operation::Loop
+                    | Operation::MergeDistance
+                    | Operation::Mirror
+                    | Operation::Solidify
             )
         {
             p.started = false;
@@ -282,6 +339,25 @@ impl Editor {
             self.forget_last_mesh_operation();
         }
         let _ = self.model_source();
+        if operation == Operation::DuplicateFaces {
+            // The copies sit on the faces they copy: Mover is at hand to take them away.
+            self.transform_ui.gizmo = Gizmo::Move;
+        }
+        self.modeling.note = None;
+        if let Some((total, removed)) = welded {
+            let text = merge_summary(total, removed, true);
+            let revision = self
+                .scene()
+                .entity(&entity)
+                .and_then(|e| e.mesh.as_ref())
+                .map_or(0, EditableMesh::revision);
+            self.modeling.note = Some(Note {
+                text,
+                entity,
+                revision,
+                selection: self.modeling.selection.clone(),
+            });
+        }
     }
     pub(in crate::app) fn mesh_preview_panel(&mut self, ui: &mut egui::Ui) {
         self.validate_last_mesh_operation();
@@ -304,7 +380,7 @@ impl Editor {
         };
         let mut action = None;
         crate::widgets::panel_card(ui, candidate.icon(), &title, trailing, armed, |ui| {
-            if armed && !candidate.started {
+            if armed && !candidate.started && !candidate.waits_for_apply() {
                 crate::widgets::hint(ui, "Arraste a alça na cena ou informe um valor.");
             } else if !armed {
                 crate::widgets::hint(
@@ -341,9 +417,10 @@ impl Editor {
                     row,
                     egui::Layout::right_to_left(egui::Align::Center),
                     |ui| {
+                        let blocked = candidate.blocked().is_some();
                         if ui
                             .add_enabled(
-                                candidate.started,
+                                candidate.started && !blocked,
                                 egui::Button::new(
                                     egui::RichText::new("Aplicar").color(egui::Color32::WHITE),
                                 )
@@ -354,7 +431,11 @@ impl Editor {
                                 ),
                             )
                             .on_hover_text("Aplica a operação com os valores atuais.")
-                            .on_disabled_hover_text("Arraste a alça ou informe um valor primeiro.")
+                            .on_disabled_hover_text(if blocked {
+                                "Ajuste os valores até a prévia ser aceita, ou cancele."
+                            } else {
+                                "Arraste a alça ou informe um valor primeiro."
+                            })
                             .clicked()
                         {
                             action = Some(true);
@@ -394,12 +475,19 @@ impl Editor {
             controls.apply(candidate);
             if edit.changed {
                 candidate.previous = [f32::NAN; 3];
-                candidate.numeric_edit = true;
+                // A card that waits for Aplicar is no gesture in progress: the window may lose
+                // the focus and find it open when it comes back.
+                candidate.numeric_edit = !candidate.waits_for_apply();
             }
             if edit.changed {
                 self.update_mesh_preview();
             }
-            if edit.ended || enter && self.modeling.preview.as_ref().is_some_and(|p| p.started) {
+            // A card that waits for Aplicar is not applied by the end of an edit, only by
+            // Enter. While it is refused Enter leaves it open: the reason is on the card.
+            let (waits, ready) = self.modeling.preview.as_ref().map_or((false, false), |p| {
+                (p.waits_for_apply(), p.started && p.blocked().is_none())
+            });
+            if edit.ended && !waits || enter && ready {
                 self.confirm_mesh_operation();
             }
         } else if edit.changed {
@@ -612,6 +700,8 @@ struct Controls {
     per_face: bool,
     direction: Direction,
     allow_expansion: bool,
+    axis: mirror::Axis,
+    weld: bool,
 }
 impl From<&Preview> for Controls {
     fn from(p: &Preview) -> Self {
@@ -622,6 +712,8 @@ impl From<&Preview> for Controls {
             per_face: p.per_face,
             direction: p.direction,
             allow_expansion: p.allow_expansion,
+            axis: p.axis,
+            weld: p.weld,
         }
     }
 }
@@ -633,6 +725,8 @@ impl Controls {
         p.per_face = self.per_face;
         p.direction = self.direction;
         p.allow_expansion = self.allow_expansion;
+        p.axis = self.axis;
+        p.weld = self.weld;
     }
 }
 fn vector_direction(world: Mat4, global: bool, axis: Vec3) -> Vec3 {
@@ -661,6 +755,11 @@ impl Edit {
             self.changed |= applied;
             self.ended |= applied;
         }
+    }
+    /// A choice of a card that is always on its preview: one click is the whole edit.
+    fn choice(&mut self, changed: bool) {
+        self.changed |= changed;
+        self.ended |= changed;
     }
 }
 /// Field IDs independent of what comes before them. The hint above the fields disappears
@@ -695,6 +794,10 @@ fn parameters(
             "Segmentos",
             "Quantidade de cortes",
             "Deslizamento",
+            "Alcance",
+            "Eixo",
+            "Soldar no plano",
+            "Espessura",
         ],
     );
     // Numeric fields fill the field column, as in the other inspector rows.
@@ -921,9 +1024,117 @@ fn parameters(
                 "Clique nas bordas para traçar. Duplo clique ou Enter aplica o percurso uma única vez.",
             );
         }
+        Operation::MergeDistance => {
+            property_row_with(
+                ui,
+                column,
+                "Distância",
+                "Vértices mais próximos que esta distância, em metros, se juntam.",
+                |ui| {
+                    fill(ui, 1.);
+                    edit.numeric(super::numeric::float(
+                        ui,
+                        "",
+                        &mut controls.values[0],
+                        0.001,
+                        Some(0.0001..=100.),
+                        &mut invalid,
+                    ));
+                },
+            );
+            property_row_with(
+                ui,
+                column,
+                "Alcance",
+                "Os vértices da seleção; sem seleção, todos os da peça.",
+                |ui| {
+                    ui.label(egui::RichText::new(merge_reach(&p.selection)).size(12.5));
+                },
+            );
+            if let Some((total, removed)) = p.merged.filter(|_| p.error.is_none()) {
+                ui.colored_label(
+                    crate::theme::HIGHLIGHT,
+                    merge_summary(total, removed, !p.started && adjusting),
+                );
+            }
+            hint(
+                ui,
+                "Vértices mais próximos que a distância se juntam no meio deles. Sem seleção, vale para a peça inteira.",
+            );
+        }
+        Operation::Mirror => {
+            property_row_with(
+                ui,
+                column,
+                "Eixo",
+                "Eixo local da peça ao longo do qual a cópia é virada. O plano do espelho passa pelo pivô.",
+                |ui| {
+                    let changed = crate::widgets::segmented_columns(
+                        ui,
+                        &mut controls.axis,
+                        &[
+                            (mirror::Axis::X, "X"),
+                            (mirror::Axis::Y, "Y"),
+                            (mirror::Axis::Z, "Z"),
+                        ],
+                        ui.available_width(),
+                    );
+                    edit.choice(changed);
+                },
+            );
+            property_row_with(
+                ui,
+                column,
+                "Soldar no plano",
+                "Junta as duas metades nos vértices que estão sobre o plano e tira as faces deitadas nele.",
+                |ui| {
+                    let response = toggle(ui, &mut controls.weld, "Soldar no plano");
+                    edit.choice(response.changed());
+                    ui.label(
+                        egui::RichText::new(if controls.weld { "Ligado" } else { "Desligado" })
+                            .size(12.5),
+                    );
+                },
+            );
+            hint(
+                ui,
+                "Cria a outra metade do outro lado do pivô da peça. Com a solda, os vértices sobre o plano juntam as duas metades numa peça fechada. A cópia divide a pintura com o original.",
+            );
+        }
+        Operation::Solidify => {
+            property_row_with(
+                ui,
+                column,
+                "Espessura",
+                "Distância entre a superfície e a cópia, em metros.",
+                |ui| {
+                    fill(ui, 1.);
+                    edit.numeric(super::numeric::float(
+                        ui,
+                        "",
+                        &mut controls.values[0],
+                        0.01,
+                        None,
+                        &mut invalid,
+                    ));
+                },
+            );
+            hint(
+                ui,
+                "Transforma uma superfície aberta numa peça com paredes. Valor positivo cresce para dentro; negativo, para fora. No modo Objeto vale para a peça inteira.",
+            );
+        }
         _ => (),
     }
     edit.invalid = invalid;
+}
+/// Which vertices a weld by distance looks at, as the card says it.
+fn merge_reach(selection: &Components) -> &'static str {
+    if selection.ids.is_empty() {
+        "Peça inteira"
+    } else {
+        "Vértices selecionados"
+    }
 }
 
 #[cfg(test)]
@@ -931,45 +1142,20 @@ mod tests {
     use super::*;
     fn preview() -> Preview {
         let source = primitives::generate(Primitive::Cube, 8, Default::default()).unwrap();
-        let mut original = Entity::new("Fonte", None);
-        original.mesh = Some(source.clone());
+        let selection = Components {
+            mode: Mode::Face,
+            ids: vec![source.data().faces[0].id],
+            through: false,
+        };
         Preview {
-            entity: original.id.clone(),
-            original,
-            source: source.clone(),
-            selection: Components {
-                mode: Mode::Face,
-                ids: vec![source.data().faces[0].id],
-                through: false,
-            },
-            operation: Operation::Extrude,
             values: [0.3, 0., 0.],
-            previous: [f32::NAN; 3],
             world: Mat4::from_scale_rotation_translation(
                 Vec3::new(-2., 3., 0.75),
                 glam::Quat::from_rotation_z(0.7),
                 Vec3::new(4., -2., 1.),
             ),
-            center: Vec3::ZERO,
-            global: false,
-            keep_edges: true,
-            error: None,
-            drag: None,
-            per_face: false,
-            texture: None,
-            expanded_texture: None,
-            allow_expansion: false,
-            needs_space: false,
-            count: 1,
-            cut_edge: None,
-            path: Default::default(),
-            notes: vec![],
-            started: false,
-            numeric_edit: false,
-            amendment: None,
-            rollback_selection: None,
             inner_size: 70.,
-            direction: Direction::Normal,
+            ..Preview::sample(source, selection, Operation::Extrude)
         }
     }
     #[test]
@@ -1125,6 +1311,231 @@ mod tests {
         );
         assert!(controls.values[0] > 0.05, "Largura did not follow the drag");
         assert_eq!(controls.count, 3, "The drag moved to Segmentos");
+    }
+
+    /// Every text a frame painted, with the middle of where it sits.
+    fn painted(output: &egui::FullOutput) -> Vec<(String, egui::Pos2)> {
+        fn collect(shape: &egui::Shape, found: &mut Vec<(String, egui::Pos2)>) {
+            match shape {
+                egui::Shape::Text(text) => found.push((
+                    text.galley.text().to_owned(),
+                    text.pos + text.galley.size() * 0.5,
+                )),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, found)),
+                _ => {}
+            }
+        }
+        let mut found = Vec::new();
+        for shape in &output.shapes {
+            collect(&shape.shape, &mut found);
+        }
+        found
+    }
+    /// One frame of the card of `p` in a window of its own, as the Properties panel draws it.
+    fn card(
+        ctx: &egui::Context,
+        p: &Preview,
+        controls: &mut Controls,
+        events: Vec<egui::Event>,
+    ) -> (Edit, egui::FullOutput) {
+        card_as(ctx, p, controls, events, false)
+    }
+    /// `card`, as the last operation when `adjusting`.
+    fn card_as(
+        ctx: &egui::Context,
+        p: &Preview,
+        controls: &mut Controls,
+        events: Vec<egui::Event>,
+        adjusting: bool,
+    ) -> (Edit, egui::FullOutput) {
+        let mut edit = Edit::default();
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(320., 400.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    parameters_scope(ui, |ui| {
+                        parameters(ui, p, controls, &mut edit, adjusting);
+                    });
+                });
+            },
+        );
+        (edit, output)
+    }
+    fn click(ctx: &egui::Context, p: &Preview, controls: &mut Controls, at: egui::Pos2) -> Edit {
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        card(
+            ctx,
+            p,
+            controls,
+            vec![egui::Event::PointerMoved(at), button(true)],
+        );
+        card(ctx, p, controls, vec![button(false)]).0
+    }
+    fn card_of(operation: Operation, selection: Components) -> Preview {
+        let source = primitives::generate(Primitive::Cube, 8, Default::default()).unwrap();
+        let mut p = Preview::sample(source, selection, operation);
+        p.started = true;
+        p
+    }
+    fn whole() -> Components {
+        Components {
+            mode: Mode::Face,
+            ids: vec![],
+            through: false,
+        }
+    }
+
+    #[test]
+    fn the_merge_card_shows_its_reach_and_what_the_preview_welds() {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let mut p = card_of(Operation::MergeDistance, whole());
+        p.merged = Some((6, 4));
+        let mut controls = Controls::from(&p);
+        let texts = |p: &Preview, controls: &mut Controls| -> Vec<String> {
+            card(&ctx, p, controls, vec![]);
+            let (_, output) = card(&ctx, p, controls, vec![]);
+            painted(&output).into_iter().map(|(text, _)| text).collect()
+        };
+        let shown = texts(&p, &mut controls);
+        for text in [
+            "Distância",
+            "0.010",
+            "Alcance",
+            "Peça inteira",
+            "6 vértices viram 2",
+            "Vértices mais próximos que a distância se juntam no meio deles. Sem seleção, vale para a peça inteira.",
+        ] {
+            assert!(shown.iter().any(|t| t == text), "{text}: {shown:?}");
+        }
+        // With a selection the reach is its vertices; a refusal takes the count away.
+        p.selection.ids = vec![p.source.data().faces[0].id];
+        p.error = Some("Recusada.".into());
+        let shown = texts(&p, &mut controls);
+        assert!(
+            shown.iter().any(|t| t == "Vértices selecionados"),
+            "{shown:?}"
+        );
+        assert!(!shown.iter().any(|t| t.contains("viram")), "{shown:?}");
+        // Applied, the last operation tells what it welded.
+        p.error = None;
+        p.started = false;
+        let (_, output) = card_as(&ctx, &p, &mut controls, vec![], true);
+        assert!(
+            painted(&output)
+                .iter()
+                .any(|(text, _)| text == "6 vértices mesclados em 2")
+        );
+    }
+
+    #[test]
+    fn the_mirror_card_changes_axis_and_weld_with_one_click_each() {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let p = card_of(Operation::Mirror, whole());
+        let mut controls = Controls::from(&p);
+        card(&ctx, &p, &mut controls, vec![]);
+        let (edit, output) = card(&ctx, &p, &mut controls, vec![]);
+        assert!(!edit.changed && !edit.ended);
+        let shown = painted(&output);
+        let at = |label: &str| {
+            shown
+                .iter()
+                .find(|(text, _)| text == label)
+                .unwrap_or_else(|| panic!("{label}: {shown:?}"))
+                .1
+        };
+        for text in [
+            "Eixo",
+            "X",
+            "Y",
+            "Z",
+            "Soldar no plano",
+            "Ligado",
+            "Cria a outra metade do outro lado do pivô da peça. Com a solda, os vértices sobre o plano juntam as duas metades numa peça fechada. A cópia divide a pintura com o original.",
+        ] {
+            at(text);
+        }
+        let edit = click(&ctx, &p, &mut controls, at("Y"));
+        assert!(controls.axis == mirror::Axis::Y);
+        // One click is a whole edit: the preview follows, and the card decides when to apply.
+        assert!(edit.changed && edit.ended && !edit.invalid);
+        // The switch sits at the left of its state.
+        let edit = click(&ctx, &p, &mut controls, at("Ligado") - egui::vec2(40., 0.));
+        assert!(!controls.weld);
+        assert!(edit.changed && edit.ended);
+        let (_, output) = card(&ctx, &p, &mut controls, vec![]);
+        assert!(painted(&output).iter().any(|(text, _)| text == "Desligado"));
+        let mut applied = p.clone();
+        controls.apply(&mut applied);
+        assert!(applied.axis == mirror::Axis::Y && !applied.weld);
+    }
+
+    #[test]
+    fn the_thickness_card_takes_any_number_and_explains_its_sign() {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let p = card_of(
+            Operation::Solidify,
+            Components {
+                mode: Mode::Object,
+                ..whole()
+            },
+        );
+        let mut controls = Controls::from(&p);
+        card(&ctx, &p, &mut controls, vec![]);
+        let (_, output) = card(&ctx, &p, &mut controls, vec![]);
+        let shown = painted(&output);
+        for text in [
+            "Espessura",
+            "0.05",
+            "Transforma uma superfície aberta numa peça com paredes. Valor positivo cresce para dentro; negativo, para fora. No modo Objeto vale para a peça inteira.",
+        ] {
+            assert!(shown.iter().any(|(t, _)| t == text), "{text}: {shown:?}");
+        }
+        // Dragged to the left the thickness goes below zero: the piece grows outwards.
+        let start = shown.iter().find(|(t, _)| t == "0.05").unwrap().1;
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        card(
+            &ctx,
+            &p,
+            &mut controls,
+            vec![egui::Event::PointerMoved(start), button(start, true)],
+        );
+        let mut changed = false;
+        for step in 1..=6 {
+            let position = start - egui::vec2(step as f32 * 15., 0.);
+            let (edit, _) = card(
+                &ctx,
+                &p,
+                &mut controls,
+                vec![egui::Event::PointerMoved(position)],
+            );
+            changed |= edit.changed;
+            // A drag in progress never ends the edit.
+            assert!(!edit.ended);
+        }
+        let end = start - egui::vec2(90., 0.);
+        let (edit, _) = card(&ctx, &p, &mut controls, vec![button(end, false)]);
+        assert!(changed && edit.ended);
+        assert!(controls.values[0] < 0., "{}", controls.values[0]);
     }
 
     #[test]
