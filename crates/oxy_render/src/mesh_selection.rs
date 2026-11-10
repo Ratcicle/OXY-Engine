@@ -15,6 +15,10 @@ pub const VERTEX_TOLERANCE: f32 = 0.25;
 const AREA_EPSILON: f64 = 0.00001;
 // Double precision avoids turning a shared silhouette into a selectable hidden sliver.
 const DEPTH_EPSILON: f64 = 0.00000000000001;
+// What rounding can leave in an orthographic view, in pixels. The matrix of a piece turned 90
+// degrees is not exact: a side seen edge-on keeps a sliver thinner than this, and what lies
+// exactly behind the border of a face pokes out by less. Short of anything visible.
+const ORTHOGRAPHIC_BORDER: f64 = 0.01;
 
 fn rect_polygon(rect: Rect) -> [DVec3; 4] {
     [
@@ -38,6 +42,20 @@ fn area(points: &[DVec3]) -> f64 {
         .sum::<f64>()
         .abs()
         * 0.5
+}
+/// Area over the longest side: how wide a long thin polygon is on screen, in pixels.
+fn thickness(points: &[DVec3]) -> f64 {
+    let longest = points
+        .iter()
+        .zip(points.iter().cycle().skip(1))
+        .map(|(a, b)| a.truncate().distance_squared(b.truncate()))
+        .fold(0., f64::max)
+        .sqrt();
+    area(points) / longest.max(1e-12)
+}
+/// How far inside the side from `a` to `b` the point is, in pixels.
+fn inside_side(a: DVec3, b: DVec3, point: DVec3, orientation: f64) -> f64 {
+    cross(a, b, point) * orientation / (b - a).truncate().length().max(1e-12)
 }
 fn bounds(points: &[DVec3]) -> Rect {
     points.iter().fold(Rect::NOTHING, |mut r, p| {
@@ -225,6 +243,12 @@ impl Surface {
             .collect();
         let points = points?;
         if area(&points) <= AREA_EPSILON {
+            return None;
+        }
+        // Without perspective w is the same at every corner. The slope of an edge-on sliver is
+        // so steep that its noise would pass for depth and hide what is really in front.
+        let orthographic = clips.iter().all(|c| (c.w - clips[0].w).abs() < 1e-9);
+        if orthographic && thickness(&points) < ORTHOGRAPHIC_BORDER {
             return None;
         }
         let a = points[0];
@@ -522,6 +546,7 @@ pub struct Occlusion {
     grid: ScreenGrid,
     layers: HashMap<Id, (i32, usize)>,
     kind: SceneKind,
+    border: f64,
 }
 impl Occlusion {
     pub fn new(
@@ -563,6 +588,11 @@ impl Occlusion {
             grid: ScreenGrid::default(),
             layers: HashMap::new(),
             kind: scene.kind,
+            border: if camera.orthographic_3d() {
+                ORTHOGRAPHIC_BORDER
+            } else {
+                0.
+            },
         };
         for (order, entity) in scene.entities.iter().enumerate() {
             if !entity.has_geometry()
@@ -645,17 +675,12 @@ impl Occlusion {
         }
     }
     fn point_visible(&self, point: DVec3, owner: &str) -> bool {
-        let rect = Rect::from_center_size(
-            Pos2::new(point.x as f32, point.y as f32),
-            egui::Vec2::splat(0.001),
-        );
+        let at = Pos2::new(point.x as f32, point.y as f32);
+        let reach = self.border as f32;
+        let rect = Rect::from_center_size(at, egui::Vec2::splat(0.001 + reach * 2.));
         !self.grid.query(rect).into_iter().any(|i| {
             let o = &self.surfaces[i];
-            if !o
-                .surface
-                .rect
-                .contains(Pos2::new(point.x as f32, point.y as f32))
-            {
+            if !o.surface.rect.expand(reach).contains(at) {
                 return false;
             }
             let orientation = signed_area(&o.surface.points).signum();
@@ -666,12 +691,12 @@ impl Occlusion {
                     .iter()
                     .zip(o.surface.points.iter().cycle().skip(1))
                     .take(o.surface.points.len())
-                    .all(|(&a, &b)| cross(a, b, point) * orientation >= 0.)
+                    .all(|(&a, &b)| inside_side(a, b, point, orientation) >= -self.border)
         })
     }
     fn segment_visible(&self, points: [DVec3; 2], owner: &str) -> bool {
         let mut pieces = vec![points];
-        let segment_bounds = bounds(&points);
+        let segment_bounds = bounds(&points).expand(self.border as f32);
         for index in self.grid.query(segment_bounds) {
             let o = &self.surfaces[index];
             if !self.eligible(o, owner) || !o.surface.rect.intersects(segment_bounds) {
@@ -688,7 +713,12 @@ impl Occlusion {
                     .iter()
                     .zip(o.surface.points.iter().cycle().skip(1))
                     .take(o.surface.points.len())
-                    .map(|(&x, &y)| (cross(x, y, a) * orientation, cross(x, y, b) * orientation))
+                    .map(|(&x, &y)| {
+                        (
+                            inside_side(x, y, a, orientation) + self.border,
+                            inside_side(x, y, b, orientation) + self.border,
+                        )
+                    })
                     .collect();
                 distances.push((self.front(o, a), self.front(o, b)));
                 for (da, db) in distances {
@@ -749,7 +779,9 @@ impl Occlusion {
             }
             pieces = next;
         }
-        pieces.iter().any(|p| area(p) > AREA_EPSILON)
+        pieces
+            .iter()
+            .any(|p| area(p) > AREA_EPSILON && thickness(p) > self.border)
     }
 }
 

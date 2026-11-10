@@ -5,7 +5,6 @@ use crate::app::{Editor, Tab};
 pub use animation::AnimationState;
 
 use oxy_core::document::{Entity, Id, Scene};
-use oxy_core::geometry::ComponentId;
 use oxy_core::painting::StrokeMask;
 use oxy_render::CameraState;
 use std::collections::HashSet;
@@ -19,6 +18,7 @@ pub enum StudioTab {
 #[derive(Clone, Copy, PartialEq)]
 enum PaintTool {
     Brush,
+    Eraser,
     Fill,
     Sample,
     Select,
@@ -50,10 +50,11 @@ pub struct Studio {
     pub shared_edit: Option<Id>,
     pub hover_uv: Option<[f32; 2]>,
     last_pixel: Option<[f32; 2]>,
-    /// What the current stroke already painted.
-    stroke_mask: Option<StrokeMask>,
-    /// UV island the current stroke is on, when it runs over the piece in the 3D view.
-    stroke_island: Option<HashSet<ComponentId>>,
+    /// Where on the piece the current stroke last was, when it runs over the 3D view, and the
+    /// width and height on the image of the triangle there.
+    last_hit: Option<(glam::Vec3, [f32; 2])>,
+    /// What the current stroke already painted, and on which texture.
+    stroke_mask: Option<(Id, StrokeMask)>,
     texture: Option<egui::TextureHandle>,
     pub(crate) texture_key: Option<(Id, usize)>,
     pub(crate) canvas_uploads: u64,
@@ -81,12 +82,26 @@ impl Default for Studio {
             shared_edit: None,
             hover_uv: None,
             last_pixel: None,
+            last_hit: None,
             stroke_mask: None,
-            stroke_island: None,
             texture: None,
             texture_key: None,
             canvas_uploads: 0,
         }
+    }
+}
+impl Studio {
+    /// Exchanges the camera on screen with the parked one, on a change between the Studio and
+    /// the other modes.
+    fn swap_camera(&mut self, camera: &mut CameraState) {
+        let parked = self.parked_camera.take().unwrap_or_else(|| {
+            let mut other = camera.clone();
+            // Nothing is parked after a change of scene. The projection only has controls in
+            // the Studio, so the other modes could not turn it off.
+            other.orthographic = false;
+            other
+        });
+        self.parked_camera = Some(std::mem::replace(camera, parked));
     }
 }
 /// Display copy of `scene` with only `focus` and its descendants. Ancestors stay as
@@ -173,12 +188,7 @@ impl Editor {
             return;
         }
         if (tab == Tab::Studio) != (self.tab == Tab::Studio) {
-            let parked = self
-                .studio
-                .parked_camera
-                .take()
-                .unwrap_or_else(|| self.camera.clone());
-            self.studio.parked_camera = Some(std::mem::replace(&mut self.camera, parked));
+            self.studio.swap_camera(&mut self.camera);
         }
         self.tab = tab;
         if tab == Tab::Studio {
@@ -285,6 +295,24 @@ pub(crate) const ROW_HEIGHT: f32 = crate::theme::CONTROL_HEIGHT + 6.;
 mod tests {
     use super::*;
     use oxy_core::document::{Primitive, SceneKind};
+
+    #[test]
+    fn with_nothing_parked_the_studio_projection_stays_in_the_studio() {
+        let scene = Scene::new("Cena", SceneKind::ThreeD);
+        let mut studio = Studio::default();
+        let mut camera = CameraState::for_scene(&scene);
+        camera.apply_view(oxy_render::CameraView::Top);
+        let (yaw, pitch) = (camera.yaw, camera.pitch);
+        // The scene changed while in the Studio, then the person goes back to the Scene.
+        studio.swap_camera(&mut camera);
+        assert!(!camera.orthographic);
+        assert_eq!((camera.yaw, camera.pitch), (yaw, pitch), "the pose carries");
+        assert!(studio.parked_camera.as_ref().unwrap().orthographic);
+        // Coming back finds the camera it left, projection included.
+        studio.swap_camera(&mut camera);
+        assert!(camera.orthographic);
+        assert!(!studio.parked_camera.as_ref().unwrap().orthographic);
+    }
 
     #[test]
     fn isolation_keeps_subtree_and_world_matrices() {

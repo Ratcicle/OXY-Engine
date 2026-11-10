@@ -968,36 +968,15 @@ impl Editor {
     }
     /// Keys of the timeline. A pending pose holds the cursor, so they ask for it to be settled.
     pub(crate) fn animation_shortcuts(&mut self, ctx: &egui::Context) {
-        if self.spatial.base_pose || ctx.memory(|memory| memory.focused().is_some()) {
+        if self.spatial.base_pose
+            || ctx.memory(|memory| memory.focused().is_some() || memory.top_modal_layer().is_some())
+        {
             return;
         }
         let Some(duration) = self.chosen_animation().map(|clip| clip.duration) else {
             return;
         };
-        let (play, step, jump) = ctx.input_mut(|input| {
-            let mut key = |modifiers, key| input.consume_key(modifiers, key);
-            let (none, shift) = (egui::Modifiers::NONE, egui::Modifiers::SHIFT);
-            let play = key(none, egui::Key::Space);
-            let step = if key(none, egui::Key::ArrowLeft) {
-                -1.
-            } else if key(none, egui::Key::ArrowRight) {
-                1.
-            } else if key(shift, egui::Key::ArrowLeft) {
-                -10.
-            } else if key(shift, egui::Key::ArrowRight) {
-                10.
-            } else {
-                0.
-            };
-            let jump = if key(none, egui::Key::Home) {
-                Some(0.0)
-            } else if key(none, egui::Key::End) {
-                Some(duration)
-            } else {
-                None
-            };
-            (play, step, jump)
-        });
+        let (play, step, jump) = ctx.input_mut(|input| timeline_keys(input, duration));
         if !play && step == 0. && jump.is_none() {
             return;
         }
@@ -2083,6 +2062,38 @@ fn hierarchy_depth(scene: &Scene, root: &str, target: &str) -> usize {
 fn track_indent(depth: usize, width: f32) -> f32 {
     (depth as f32 * 14.0).min((width - 100.0).clamp(14.0, 56.0))
 }
+/// Whether to toggle playback, the frames to step and the time to jump to, from this frame's keys.
+fn timeline_keys(input: &mut egui::InputState, duration: f32) -> (bool, f32, Option<f32>) {
+    // Alt with the keypad and NumLock off arrives as these very keys.
+    if input.modifiers.alt {
+        return (false, 0., None);
+    }
+    // Held down, Space would repeat and leave playback decided by parity. The arrows may repeat.
+    let first_press = widgets::pressed_once(input, egui::Key::Space);
+    let mut key = |modifiers, key| input.consume_key(modifiers, key);
+    let (none, shift) = (egui::Modifiers::NONE, egui::Modifiers::SHIFT);
+    let play = key(none, egui::Key::Space) && first_press;
+    // Shift first: egui lets a pattern without it match a press with it.
+    let step = if key(shift, egui::Key::ArrowLeft) {
+        -10.
+    } else if key(shift, egui::Key::ArrowRight) {
+        10.
+    } else if key(none, egui::Key::ArrowLeft) {
+        -1.
+    } else if key(none, egui::Key::ArrowRight) {
+        1.
+    } else {
+        0.
+    };
+    let jump = if key(none, egui::Key::Home) {
+        Some(0.0)
+    } else if key(none, egui::Key::End) {
+        Some(duration)
+    } else {
+        None
+    };
+    (play, step, jump)
+}
 /// Some frames away from `time`, on the same grid of frames as a click on the timeline.
 fn stepped_time(time: f32, frames: f32, duration: f32) -> f32 {
     (((time * 60.0).round() + frames) / 60.0).clamp(0.0, duration)
@@ -2156,6 +2167,63 @@ fn draw_flag(ui: &egui::Ui, at: Pos2, name: &str, selected: bool) {
 
 #[cfg(test)]
 mod tests {
+    fn keys(key: egui::Key, modifiers: egui::Modifiers, held: bool) -> (bool, f32, Option<f32>) {
+        let ctx = egui::Context::default();
+        let mut result = None;
+        // egui itself tells a repeat, by the key being down already.
+        for _ in 0..=u32::from(held) {
+            let input = egui::RawInput {
+                modifiers,
+                events: vec![egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                }],
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                result = Some(ctx.input_mut(|input| super::timeline_keys(input, 1.0)));
+            });
+        }
+        result.unwrap()
+    }
+
+    #[test]
+    fn the_arrows_step_one_frame_and_ten_with_shift_also_held_down() {
+        use egui::{Key, Modifiers};
+        assert_eq!(keys(Key::ArrowRight, Modifiers::NONE, false).1, 1.);
+        assert_eq!(keys(Key::ArrowLeft, Modifiers::NONE, false).1, -1.);
+        assert_eq!(keys(Key::ArrowRight, Modifiers::SHIFT, false).1, 10.);
+        assert_eq!(keys(Key::ArrowLeft, Modifiers::SHIFT, false).1, -10.);
+        assert_eq!(keys(Key::ArrowRight, Modifiers::SHIFT, true).1, 10.);
+    }
+
+    #[test]
+    fn space_toggles_once_however_long_it_is_held() {
+        use egui::{Key, Modifiers};
+        assert!(keys(Key::Space, Modifiers::NONE, false).0);
+        assert!(!keys(Key::Space, Modifiers::NONE, true).0);
+    }
+
+    #[test]
+    fn alt_leaves_the_timeline_keys_to_the_views() {
+        use egui::{Key, Modifiers};
+        let nothing = (false, 0., None);
+        for key in [
+            Key::End,
+            Key::Home,
+            Key::ArrowLeft,
+            Key::ArrowRight,
+            Key::Space,
+        ] {
+            assert_eq!(keys(key, Modifiers::ALT, false), nothing, "{key:?}");
+        }
+        assert_eq!(keys(Key::End, Modifiers::NONE, false).2, Some(1.));
+        assert_eq!(keys(Key::Home, Modifiers::NONE, false).2, Some(0.));
+    }
+
     #[test]
     fn frame_steps_land_on_the_timeline_grid_and_stay_inside_the_clip() {
         assert!((stepped_time(0.0, 1.0, 1.0) - 1.0 / 60.0).abs() < 1e-6);

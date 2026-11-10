@@ -74,6 +74,83 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, current: &mut T, items: &[(T,
     changed
 }
 
+/// Margin of a [`segmented_columns`] track around its buttons, and the gap between them.
+const COLUMN_INSET: f32 = 2.;
+
+/// The `count` equal columns inside the track `rect`.
+fn column_rects(rect: Rect, count: usize) -> Vec<Rect> {
+    let inner = rect.shrink(COLUMN_INSET);
+    let columns = count.max(1) as f32;
+    let width = (inner.width() - COLUMN_INSET * (columns - 1.)) / columns;
+    (0..count)
+        .map(|i| {
+            Rect::from_min_size(
+                inner.min + Vec2::new(i as f32 * (width + COLUMN_INSET), 0.),
+                Vec2::new(width, inner.height()),
+            )
+        })
+        .collect()
+}
+
+/// [`segmented`] split into equal columns across `width`, with the labels centred.
+pub fn segmented_columns<T: PartialEq + Copy>(
+    ui: &mut Ui,
+    current: &mut T,
+    items: &[(T, &str)],
+    width: f32,
+) -> bool {
+    let size = Vec2::new(width, theme::CONTROL_HEIGHT + 2. * COLUMN_INSET);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    ui.painter().rect_filled(rect, 5., theme::VIEW_TRACK);
+    let mut changed = false;
+    for ((value, label), cell) in items.iter().zip(column_rects(rect, items.len())) {
+        let id = ui.id().with(("segmented_columns", *label));
+        let response = ui.interact(cell, id, Sense::click());
+        icons::register_qa(ui, label, cell);
+        let active = *current == *value;
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(
+                egui::WidgetType::SelectableLabel,
+                ui.is_enabled(),
+                active,
+                *label,
+            )
+        });
+        if active {
+            ui.painter().rect_filled(cell, 3., theme::BG_HEADER);
+        } else if response.hovered() && ui.is_enabled() {
+            ui.painter().rect_filled(cell, 3., theme::BG_RAISED);
+        }
+        ui.painter().text(
+            cell.center(),
+            egui::Align2::CENTER_CENTER,
+            *label,
+            egui::FontId::proportional(12.),
+            if active {
+                Color32::WHITE
+            } else {
+                theme::VIEW_SHORTCUT
+            },
+        );
+        if response.clicked() && !active {
+            *current = *value;
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// A key that went down this frame, not the repeat of one held: for what toggles or applies at
+/// once. `key_pressed` and `consume_key` also answer to the repeats.
+pub fn pressed_once(input: &egui::InputState, key: egui::Key) -> bool {
+    input.events.iter().any(|event| {
+        matches!(
+            event,
+            egui::Event::Key { key: down, pressed: true, repeat: false, .. } if *down == key
+        )
+    })
+}
+
 /// Segmented choice whose items carry an icon. Without `names` only icons are shown; the
 /// label stays the accessible name and the tooltip carries the full description.
 pub fn segmented_icons<T: PartialEq + Copy>(
@@ -1184,4 +1261,51 @@ pub fn reference_row(ui: &mut Ui, icon: Icon, object: &str, detail: &str) {
                 });
             });
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::pos2;
+
+    #[test]
+    fn the_columns_are_equal_and_fill_the_track() {
+        let track = Rect::from_min_size(pos2(10., 20.), Vec2::new(254., 28.));
+        let cells = column_rects(track, 2);
+        assert_eq!(cells.len(), 2);
+        assert_eq!(cells[0].width(), cells[1].width());
+        assert_eq!(cells[0].left(), track.left() + COLUMN_INSET);
+        assert_eq!(cells[1].right(), track.right() - COLUMN_INSET);
+        assert_eq!(cells[1].left() - cells[0].right(), COLUMN_INSET);
+        assert!(cells.iter().all(|c| c.height() == theme::CONTROL_HEIGHT));
+    }
+
+    #[test]
+    fn a_held_key_counts_once() {
+        let ctx = egui::Context::default();
+        // egui itself tells a repeat, by the key being down already.
+        let frame = |key, pressed| {
+            let event = egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let input = egui::RawInput {
+                events: vec![event],
+                ..Default::default()
+            };
+            let mut once = false;
+            let _ = ctx.run(input, |ctx| {
+                once = ctx.input(|i| pressed_once(i, egui::Key::Space));
+            });
+            once
+        };
+        assert!(frame(egui::Key::Space, true));
+        assert!(!frame(egui::Key::Space, true), "the repeat");
+        assert!(!frame(egui::Key::Space, false), "the release");
+        assert!(frame(egui::Key::Space, true), "pressed again");
+        assert!(!frame(egui::Key::Enter, true), "another key");
+    }
 }

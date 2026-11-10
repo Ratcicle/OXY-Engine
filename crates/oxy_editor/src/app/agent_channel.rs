@@ -529,7 +529,10 @@ impl Editor {
         }
         let scene = self.view_scene();
         self.renderer.show_grid = self.view.grid;
-        self.renderer.capture(
+        // The stage the person sees in the Studio, only around this capture as in `viewport`.
+        self.renderer
+            .set_background_override(self.studio_backdrop());
+        let capture = self.renderer.capture(
             &self.render_state,
             &self.state.project,
             &scene,
@@ -546,6 +549,8 @@ impl Editor {
                 }),
                 pixels_per_point,
             },
-        )
+        );
+        self.renderer.set_background_override(None);
+        capture
     }
 }

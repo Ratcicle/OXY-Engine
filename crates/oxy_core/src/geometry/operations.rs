@@ -200,10 +200,14 @@ pub fn extrude(
                 }
                 if per_face {
                     copies.clear();
-                    for c in &face.corners {
+                    // In the order of the ids, not of the outline: which end of the outline has
+                    // the lower id sets the folds, and the moved copy must keep them.
+                    let mut vertices: Vec<_> = face.corners.iter().map(|c| c.vertex).collect();
+                    vertices.sort_unstable();
+                    for vertex in vertices {
                         copies.insert(
-                            c.vertex,
-                            data.add_vertex(mesh.position(c.vertex).unwrap() + delta)?,
+                            vertex,
+                            data.add_vertex(mesh.position(vertex).unwrap() + delta)?,
                         );
                     }
                 }

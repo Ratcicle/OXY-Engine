@@ -241,9 +241,8 @@ impl Editor {
         let painter = ui.painter_at(rect);
         let pointer = ui
             .input(|i| i.pointer.hover_pos())
-            .filter(|p| rect.contains(*p));
-        let mut nearest = 11.;
-        let mut hovered = None;
+            .filter(|p| self.viewport_free_at(rect, *p));
+        let mut nearest = super::viewport::Nearest::new(11., self.camera.orthographic_3d());
         for (i, p) in state.points.iter().enumerate() {
             if (state.source.is_none()) != p.moving {
                 continue;
@@ -257,19 +256,19 @@ impl Editor {
             let depth = (p.position - o).dot(d);
             if picker
                 .ray(o, d)
-                .is_some_and(|hit| hit.distance < depth - 0.0001 * (1. + depth.abs()))
+                .is_some_and(|hit| hit.distance < depth - self.camera.ray_tolerance(depth))
             {
                 continue;
             }
             painter.circle_filled(screen, 3., crate::theme::ACCENT_BRIGHT);
             if let Some(pointer) = pointer {
                 let distance = screen.distance(pointer);
-                if distance < nearest {
-                    nearest = distance;
-                    hovered = Some(i);
+                if nearest.beats(distance, screen, f64::from(depth)) {
+                    nearest.take(distance, screen, f64::from(depth), i);
                 }
             }
         }
+        let hovered = nearest.into_value();
         for index in [state.source, state.target].into_iter().flatten() {
             if let Some(screen) = project(&self.camera, rect, state.points[index].position) {
                 painter.circle_stroke(screen, 8., egui::Stroke::new(2., crate::theme::HIGHLIGHT));

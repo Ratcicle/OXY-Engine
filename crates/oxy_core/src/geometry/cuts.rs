@@ -197,6 +197,7 @@ pub fn knife(mesh: &EditableMesh, segments: &[Segment]) -> Result<Cut, String> {
     let (mut data, splits) = subdivide(mesh, &points)?;
     let mut previous = None;
     let mut cuts = Vec::new();
+    let mut folded_cuts = Vec::new();
     for segment in segments {
         let a = resolve(mesh, &splits, segment.from)?;
         let b = resolve(mesh, &splits, segment.to)?;
@@ -211,16 +212,25 @@ pub fn knife(mesh: &EditableMesh, segments: &[Segment]) -> Result<Cut, String> {
                 return Err("O traçado precisa continuar no último ponto, atravessando faces adjacentes; não faça pontes pelo vazio.".into());
             }
         }
-        partition(&mut data, mesh.prepared().faces[&segment.face], a, b)?;
+        let part = partition(&mut data, mesh.prepared().faces[&segment.face], a, b)?;
+        if mesh.prepared().folded.contains(&segment.face) {
+            folded_cuts.push((segment.face, data.faces[part].id));
+        }
         cuts.push([a, b]);
         previous = Some((b, segment.face));
     }
     let output = finish(data, &cuts)?;
-    // Independent area conservation catches chords outside concave polygons.
+    // Independent area conservation catches chords outside concave polygons. Each part of a cut
+    // folded face bends on its own, so its surface legitimately changes: those are judged apart.
+    let bent: HashSet<Id> = folded_cuts
+        .iter()
+        .flat_map(|&(face, part)| [face, part])
+        .collect();
     let area = |m: &EditableMesh| {
         m.prepared()
             .triangles
             .iter()
+            .filter(|t| !bent.contains(&t.face))
             .map(|t| {
                 let [a, b, c] = m.triangle_points(t);
                 (b - a).cross(c - a).length() * 0.5
@@ -229,17 +239,54 @@ pub fn knife(mesh: &EditableMesh, segments: &[Segment]) -> Result<Cut, String> {
     };
     let old = area(mesh);
     let new = area(&output.mesh);
-    // Each part of a cut folded face bends on its own, so its surface legitimately changes.
-    let folded = segments
-        .iter()
-        .any(|segment| mesh.prepared().folded.contains(&segment.face));
-    if !folded && (old - new).abs() > 1e-5 * (1. + old) {
+    if (old - new).abs() > 1e-5 * (1. + old) || chord_left_a_fold(mesh, &output.mesh, &folded_cuts)
+    {
         return Err("O traçado atravessaria a região externa de uma face côncava. Use um caminho contido na superfície.".into());
     }
     Ok(Cut {
         output,
         notes: vec![],
     })
+}
+/// Whether a cut through a folded face ran outside it. Seen along the normal of the whole face,
+/// two parts of it add up to it; a chord outside the outline turns one of them over.
+fn chord_left_a_fold(mesh: &EditableMesh, cut: &EditableMesh, folded: &[(Id, Id)]) -> bool {
+    let normal = |face: Id| mesh.prepared().face_normals[mesh.prepared().faces[&face]];
+    // Past the perpendicular a fold overlaps itself along that normal and areas say nothing.
+    let overlapping: HashSet<Id> = mesh
+        .prepared()
+        .triangles
+        .iter()
+        .filter(|t| {
+            mesh.prepared().folded.contains(&t.face) && {
+                let [a, b, c] = mesh.triangle_points(t);
+                (b - a).cross(c - a).dot(normal(t.face)) <= 0.
+            }
+        })
+        .map(|t| t.face)
+        .collect();
+    let along = |m: &EditableMesh, face: Id, normal: Vec3| {
+        let points: Vec<_> = m.face(face).map_or(vec![], |f| {
+            f.corners
+                .iter()
+                .filter_map(|c| m.position(c.vertex))
+                .collect()
+        });
+        let area: Vec3 = points
+            .iter()
+            .zip(points.iter().cycle().skip(1))
+            .map(|(a, b)| (*a - points[0]).cross(*b - points[0]))
+            .sum();
+        area.dot(normal).abs() * 0.5
+    };
+    folded
+        .iter()
+        .filter(|(face, _)| !overlapping.contains(face))
+        .any(|&(face, part)| {
+            let n = normal(face);
+            let whole = along(mesh, face, n);
+            (along(cut, face, n) + along(cut, part, n) - whole).abs() > 1e-5 * (1. + whole)
+        })
 }
 pub fn loop_cut(mesh: &EditableMesh, start: Id, count: u32, slide: f32) -> Result<Cut, String> {
     if !(1..=64).contains(&count) || !slide.is_finite() || !(-1. ..=1.).contains(&slide) {

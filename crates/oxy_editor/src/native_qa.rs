@@ -64,6 +64,9 @@ enum Action {
     ScrollAt(&'static str, f32),
     DeleteTextureAsset,
     OptionalClick(&'static str),
+    /// The text nearest the left edge: a menu over the viewport, against the same words in the
+    /// side panel, which may stand higher.
+    ClickLeftmost(&'static str),
     Text(&'static str),
     Key(Key, bool),
     Chord(Key, Modifiers),
@@ -137,6 +140,7 @@ struct Surface {
     canvas: Option<Rect>,
     png: Option<Rect>,
     native_viewport: Option<Rect>,
+    pixels_per_point: f32,
     ports: Vec<Pos2>,
     /// Content of the open modal dialog: egui sends clicks only there and to its popups.
     modal: Option<Rect>,
@@ -145,6 +149,8 @@ struct Surface {
     gizmo_z: Option<Pos2>,
     /// The open bottom dock as egui keeps it (the collapsed dock is a panel of its own).
     dock: Option<Rect>,
+    /// Dashes painted in the colour of a fold line.
+    fold_dashes: usize,
 }
 
 /// The middle of the text `label` names on `surface` (only on the logic canvas with
@@ -244,6 +250,10 @@ struct NativeQa {
     focus_time: Option<f64>,
     /// The folder of the project the flow checks, kept once the editor leaves it.
     qa_root: Option<PathBuf>,
+    /// The triangles of the folded face and the undo depth before its diagonal is swapped.
+    fold_before: Option<(Vec<[u32; 3]>, usize)>,
+    /// The piece and the selection before the orientation disc is clicked.
+    selection_before_views: Option<(Option<Id>, Vec<Id>)>,
 }
 
 impl NativeQa {
@@ -565,6 +575,8 @@ impl NativeQa {
             told_focused: true,
             focus_time: None,
             qa_root: None,
+            fold_before: None,
+            selection_before_views: None,
         }
     }
 
@@ -2073,6 +2085,20 @@ impl NativeQa {
                 };
                 description = format!("Clique: {label} em {position:?}{menu}");
             }
+            Action::ClickLeftmost(label) => {
+                let Some(position) = self
+                    .surface
+                    .texts
+                    .iter()
+                    .filter(|target| target.text == label)
+                    .min_by(|a, b| a.rect.left().total_cmp(&b.rect.left()))
+                    .map(|target| target.rect.center())
+                else {
+                    return Err(format!("Controle visível não encontrado: {label}"));
+                };
+                self.click(position);
+                description = format!("Clique: {label} em {position:?}, o mais à esquerda");
+            }
             Action::Text(text) => {
                 self.events.push_back(vec![Event::Text(text.into())]);
                 description = format!("Digitar: {text}");
@@ -2685,6 +2711,7 @@ fn capture_surface(ctx: &egui::Context) -> Surface {
         modal,
         dock: egui::containers::panel::PanelState::load(ctx, egui::Id::new("dock"))
             .map(|state| state.rect),
+        pixels_per_point: ctx.pixels_per_point(),
         ..Default::default()
     };
     /// `in_modal`: from the open modal's layer or one above it.
@@ -2748,6 +2775,9 @@ fn capture_surface(ctx: &egui::Context) -> Surface {
                 if circle.fill == crate::theme::AXIS_X && (circle.radius - 6.).abs() < 0.1 =>
             {
                 surface.gizmo_x = Some(circle.center)
+            }
+            egui::Shape::LineSegment { stroke, .. } if stroke.color == crate::theme::FOLD_LINE => {
+                surface.fold_dashes += 1;
             }
             egui::Shape::Mesh(mesh) if matches!(mesh.texture_id, egui::TextureId::Managed(_)) => {
                 let rect = mesh.calc_bounds().intersect(clip);

@@ -129,10 +129,12 @@ pub fn swap_diagonal(mesh: &EditableMesh, selection: &Selection) -> Result<Edita
     };
     let mut data = mesh.data().clone();
     let mut candidates = Vec::new();
+    let mut any_folded = false;
     for face in &mut data.faces {
         if !ids.contains(&face.id) || !mesh.prepared().folded.contains(&face.id) {
             continue;
         }
+        any_folded = true;
         let points: Vec<Vec3> = face
             .corners
             .iter()
@@ -144,10 +146,12 @@ pub fn swap_diagonal(mesh: &EditableMesh, selection: &Selection) -> Result<Edita
         }
     }
     if candidates.is_empty() {
-        return Err(
+        return Err(if any_folded {
+            "Só faces de quatro cantos têm outra diagonal. Triangule a face para controlar onde ela dobra."
+        } else {
             "Nenhuma face selecionada está dobrada: numa face plana, a diagonal não muda a forma."
-                .into(),
-        );
+        }
+        .into());
     }
     let swapped = EditableMesh::new(data)?;
     if candidates

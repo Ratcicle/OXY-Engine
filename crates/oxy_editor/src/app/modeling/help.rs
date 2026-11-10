@@ -40,10 +40,36 @@ const TOPICS: &[Topic] = &[
             ),
             (&["Esc"], "Cancela o gesto inteiro, mesmo com Alt ou Shift"),
             (&["Ctrl", "Z"], "Durante o gesto, só cancela"),
+            (
+                &["Shift", "D"],
+                "Troca a diagonal das faces dobradas selecionadas",
+            ),
         ],
         note: "Armar uma ferramenta não altera a peça. Mover um vértice ou uma aresta pode \
                dobrar as faces em volta numa diagonal; borda interna e arredondar pedem faces \
                planas.",
+    },
+    Topic {
+        title: "Vistas e projeção",
+        lead: "Olhar a peça de frente, de lado ou de cima, sem perspectiva.",
+        rows: &[
+            (
+                &["Alt", "1 a 6"],
+                "Frente · Trás · Direita · Esquerda · Topo · Base",
+            ),
+            (&["Alt", "0"], "Alterna entre Perspectiva e Ortográfica"),
+            (
+                &["Disco dos eixos"],
+                "Clique num eixo para ver a peça daquele lado",
+            ),
+            (
+                &["Visualização"],
+                "Projeção, vistas prontas e Fundo do Estúdio",
+            ),
+        ],
+        note: "Uma vista pronta liga a projeção ortográfica. Girar a câmera sai da vista, e \
+               trocar a projeção mantém o enquadramento. Com o NumLock ligado, o teclado \
+               numérico também funciona com Alt.",
     },
     Topic {
         title: "Extrudir e borda interna",
@@ -74,8 +100,8 @@ const TOPICS: &[Topic] = &[
             (&["Bisturi"], "Trace entre bordas da malha"),
             (&["Duplo clique"], "Termina o bisturi (Enter também)"),
         ],
-        note: "Inverter orientação, triangular, criar face ou aresta e excluir são aplicados \
-               na hora.",
+        note: "Inverter orientação, triangular, trocar a diagonal, criar face ou aresta e \
+               excluir são aplicados na hora.",
     },
     Topic {
         title: "Última operação",

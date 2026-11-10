@@ -207,7 +207,7 @@ impl Editor {
         let mut nearest_handle = 10_f32;
         let pointer = ui
             .input(|i| i.pointer.interact_pos())
-            .filter(|p| rect.contains(*p));
+            .filter(|p| self.viewport_free_at(rect, *p));
         for entity in scene.entities.iter().filter(|e| e.camera.is_some()) {
             let selected = self.selected.as_ref() == Some(&entity.id);
             if !selected

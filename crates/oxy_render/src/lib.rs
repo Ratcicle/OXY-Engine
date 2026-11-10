@@ -13,7 +13,7 @@ pub mod mesh_selection;
 pub mod offscreen;
 pub mod sky;
 pub mod theme;
-pub use camera::CameraState;
+pub use camera::{CameraState, CameraView};
 pub use game_ui::GameUi;
 pub use game_ui::pick_ui;
 #[cfg(test)]
@@ -109,6 +109,14 @@ pub struct RendererStats {
     pub component_buffer_bytes: u64,
 }
 
+/// A flat backdrop in place of the scene's own background. The colors are the ones the screen
+/// shows: the target is Rgba8Unorm and egui draws its bytes as they are.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BackgroundOverride {
+    pub color: egui::Color32,
+    pub grid: egui::Color32,
+}
+
 pub struct Renderer {
     components: component_overlay::ComponentOverlay,
     last_draws: Vec<Draw>,
@@ -136,6 +144,8 @@ pub struct Renderer {
     errors: Vec<String>,
     /// Grid is normally visible for editing and disabled for gameplay.
     pub show_grid: bool,
+    /// Set only around the render that wants it: previews, tests and captures see the scene.
+    background_override: Option<BackgroundOverride>,
     debug_colliders: bool,
     physics_debug: std::cell::RefCell<Option<oxy_core::physics3d::PhysicsWorld>>,
     /// Draws the game interface and the collider view on captures; created by the first one
@@ -243,6 +253,7 @@ impl Renderer {
             project_root: PathBuf::new(),
             errors: Vec::new(),
             show_grid: true,
+            background_override: None,
             debug_colliders: false,
             physics_debug: Default::default(),
             capture_painter: None,
@@ -357,6 +368,10 @@ impl Renderer {
 
     pub fn take_errors(&mut self) -> Vec<String> {
         std::mem::take(&mut self.errors)
+    }
+
+    pub fn set_background_override(&mut self, background: Option<BackgroundOverride>) {
+        self.background_override = background;
     }
 
     fn texture(
@@ -548,7 +563,10 @@ impl Renderer {
         }
         let mut grid = Vec::new();
         if self.show_grid {
-            grid_lines(&mut grid, camera, scene.kind);
+            let color = self
+                .background_override
+                .map(|background| background.grid.to_normalized_gamma_f32());
+            grid_lines(&mut grid, camera, scene.kind, size, color);
         }
         let mut overlays = Vec::new();
         if let Some(selected) = selected.as_deref() {
@@ -655,9 +673,7 @@ impl Renderer {
         self.last_draws = draws;
         self.target.id
     }
-    /// What the frame shows behind the scene: the color the target is cleared to, and whether
-    /// the sky is drawn over it. The sky needs a perspective camera; through an orthographic
-    /// one it is its horizon color ([`sky::HORIZON`]). Backgrounds are opaque.
+    /// The color the target is cleared to, and whether the sky is drawn over it.
     fn background(
         &mut self,
         rs: &RenderState,
@@ -665,28 +681,21 @@ impl Renderer {
         camera: &CameraState,
         size: [u32; 2],
     ) -> (wgpu::Color, bool) {
-        let (color, drawn) = match scene.shown_background() {
-            Background::Color(color) => (color, false),
-            Background::Sky => match sky::directions(camera, size) {
-                Some(directions) => {
-                    if self.sky.is_none() {
-                        let made = sky::SkyPass::new(rs, &self.texture_layout);
-                        self.sky = Some(made.map_err(|error| self.errors.push(error)));
-                    }
-                    match &mut self.sky {
-                        Some(Ok(pass)) => {
-                            if pass.aim(rs, directions) {
-                                self.stats.uniform_uploads += 1;
-                            }
-                            self.stats.draw_calls += 1;
-                            (sky::HORIZON, true)
-                        }
-                        _ => (sky::HORIZON, false),
-                    }
+        let (color, directions) = backdrop(scene, camera, size, self.background_override);
+        let mut drawn = false;
+        if let Some(directions) = directions {
+            if self.sky.is_none() {
+                let made = sky::SkyPass::new(rs, &self.texture_layout);
+                self.sky = Some(made.map_err(|error| self.errors.push(error)));
+            }
+            if let Some(Ok(pass)) = &mut self.sky {
+                if pass.aim(rs, directions) {
+                    self.stats.uniform_uploads += 1;
                 }
-                None => (sky::HORIZON, false),
-            },
-        };
+                self.stats.draw_calls += 1;
+                drawn = true;
+            }
+        }
         let [r, g, b, _] = color.map(f64::from);
         (wgpu::Color { r, g, b, a: 1. }, drawn)
     }
@@ -844,6 +853,24 @@ impl Renderer {
             self.physics_debug.borrow_mut().take();
         }
         overlay
+    }
+}
+
+/// What the frame shows behind the scene: an opaque color and, when the sky shows, the
+/// directions it is drawn along. The sky needs a perspective camera; through an orthographic
+/// one it is its horizon color ([`sky::HORIZON`]).
+fn backdrop(
+    scene: &Scene,
+    camera: &CameraState,
+    size: [u32; 2],
+    replaced: Option<BackgroundOverride>,
+) -> ([f32; 4], Option<Mat4>) {
+    if let Some(background) = replaced {
+        return (background.color.to_normalized_gamma_f32(), None);
+    }
+    match scene.shown_background() {
+        Background::Color(color) => (color, None),
+        Background::Sky => (sky::HORIZON, sky::directions(camera, size)),
     }
 }
 
@@ -1076,6 +1103,8 @@ pub struct PickHit {
     /// How far, in the world, one whole texture width and height reach at the hit, along the
     /// surface. None where the hit triangle has no usable UV map.
     pub uv_axes: Option<[Vec3; 2]>,
+    /// How much of the image the hit triangle spans, as fractions of its width and height.
+    pub uv_extent: [f32; 2],
 }
 
 pub fn pick(
@@ -1181,6 +1210,7 @@ impl<'a> ScenePicker<'a> {
                             .map(|m| m.prepared().triangles[triangle_index].face),
                         uv_axes: uv_axes(vertices)
                             .map(|axes| axes.map(|axis| world.transform_vector3(axis))),
+                        uv_extent: uv_extent(vertices),
                     });
                     best_layer = entity.layer;
                 }
@@ -1203,6 +1233,11 @@ fn uv_axes([a, b, c]: [&mesh::MeshVertex; 3]) -> Option<[Vec3; 2]> {
     })
 }
 
+/// Width and height of a triangle on the image.
+fn uv_extent([a, b, c]: [&mesh::MeshVertex; 3]) -> [f32; 2] {
+    (a.uv.max(b.uv).max(c.uv) - a.uv.min(b.uv).min(c.uv)).to_array()
+}
+
 trait TriangleVertices {
     fn map_indices<'a>(&self, vertices: &'a [mesh::MeshVertex]) -> [&'a mesh::MeshVertex; 3];
 }
@@ -1216,7 +1251,30 @@ impl TriangleVertices for [u32] {
     }
 }
 
-fn grid_lines(vertices: &mut Vec<Vertex>, camera: &CameraState, kind: SceneKind) {
+/// Colors of the X, Y and Z lines of the grid.
+const AXIS_LINES: [[f32; 4]; 3] = [
+    [0.48, 0.22, 0.24, 1.],
+    [0.26, 0.44, 0.28, 1.],
+    [0.24, 0.38, 0.48, 1.],
+];
+/// Lines at each side of the middle of the grid.
+const GRID_LINES: i32 = 40;
+/// How far from the focus along the view the grid of an orthographic view may go. Inside what
+/// the view sees: a far-away piece keeps its grid.
+const GRID_PLANE_REACH: f32 = 400.;
+
+fn grid_lines(
+    vertices: &mut Vec<Vertex>,
+    camera: &CameraState,
+    kind: SceneKind,
+    size: [u32; 2],
+    color: Option<[f32; 4]>,
+) {
+    let color = color.unwrap_or([0.135, 0.135, 0.145, 1.]);
+    if camera.orthographic_3d() {
+        orthographic_grid(vertices, camera, size, color);
+        return;
+    }
     let span = if kind == SceneKind::TwoD {
         camera.orthographic_size * 3.
     } else {
@@ -1227,7 +1285,6 @@ fn grid_lines(vertices: &mut Vec<Vertex>, camera: &CameraState, kind: SceneKind)
     let extent = step * 40.;
     for index in -40..=40 {
         let offset = index as f32 * step;
-        let color = [0.135, 0.135, 0.145, 1.];
         if kind == SceneKind::TwoD {
             line(
                 vertices,
@@ -1272,6 +1329,70 @@ fn grid_lines(vertices: &mut Vec<Vertex>, camera: &CameraState, kind: SceneKind)
         -axis * extent,
         axis * extent,
         [0.24, 0.38, 0.48, 1.],
+    );
+}
+/// Without perspective a ground plane seen from the front is a line, so the grid lies in the
+/// world plane most perpendicular to the view, with square cells sized from what is visible.
+fn orthographic_grid(
+    vertices: &mut Vec<Vertex>,
+    camera: &CameraState,
+    size: [u32; 2],
+    color: [f32; 4],
+) {
+    let forward = camera.forward();
+    let normal = forward.abs().max_position();
+    let (first, second) = match normal {
+        0 => (2, 1),
+        1 => (0, 2),
+        _ => (0, 1),
+    };
+    let aspect = size[0].max(1) as f32 / size[1].max(1) as f32;
+    // The corner of the view, stretched by the most a plane can lean from it.
+    let reach = camera.orthographic_half_height() * aspect.max(1.) * 2.45;
+    let step = 10f32
+        .powf((reach / (GRID_LINES - 1) as f32).log10().ceil())
+        .max(0.01);
+    let extent = step * GRID_LINES as f32;
+    let plane = 0f32
+        .max(camera.target[normal] - GRID_PLANE_REACH)
+        .min(camera.target[normal] + GRID_PLANE_REACH);
+    // Around what the middle of the view shows on that plane, not above the focus: with the view
+    // leaning, a focus far from the plane looks at a place far from the point under it.
+    let seen = camera.target + forward * ((plane - camera.target[normal]) / forward[normal]);
+    let center = (seen / step).round() * step;
+    let point = |along_first: f32, along_second: f32| {
+        let mut point = Vec3::ZERO;
+        point[normal] = plane;
+        point[first] = along_first;
+        point[second] = along_second;
+        point
+    };
+    for index in -GRID_LINES..=GRID_LINES {
+        let offset = index as f32 * step;
+        line(
+            vertices,
+            point(center[first] + offset, center[second] - extent),
+            point(center[first] + offset, center[second] + extent),
+            color,
+        );
+        line(
+            vertices,
+            point(center[first] - extent, center[second] + offset),
+            point(center[first] + extent, center[second] + offset),
+            color,
+        );
+    }
+    line(
+        vertices,
+        point(center[first] - extent, 0.),
+        point(center[first] + extent, 0.),
+        AXIS_LINES[first],
+    );
+    line(
+        vertices,
+        point(0., center[second] - extent),
+        point(0., center[second] + extent),
+        AXIS_LINES[second],
     );
 }
 fn line(vertices: &mut Vec<Vertex>, a: Vec3, b: Vec3, color: [f32; 4]) {
@@ -1338,6 +1459,8 @@ pub fn prepare_scene<'a>(scene: &'a Scene, camera: &CameraState) -> Vec<Prepared
     if scene.kind == SceneKind::TwoD {
         entities.sort_by_key(|entity| entity.layer);
     } else {
+        // Without perspective far means along the view: the eye may even be among the pieces.
+        let along_view = camera.orthographic_3d().then(|| camera.forward());
         // Opaque geometry first; alpha materials far-to-near. Depth still handles occlusion.
         entities.sort_by(|a, b| {
             let aa = a.material.color[3] < 1.;
@@ -1349,8 +1472,11 @@ pub fn prepare_scene<'a>(scene: &'a Scene, camera: &CameraState) -> Vec<Prepared
                 let distance = |e: &Entity| {
                     view.world_matrix(&e.id)
                         .map(|w| {
-                            w.transform_point3(Vec3::ZERO)
-                                .distance_squared(camera.eye())
+                            let position = w.transform_point3(Vec3::ZERO);
+                            along_view.map_or_else(
+                                || position.distance_squared(camera.eye()),
+                                |forward| position.dot(forward),
+                            )
                         })
                         .unwrap_or(0.)
                 };
@@ -1401,5 +1527,155 @@ mod tests {
         let hit = pick(&scene, &camera, [640, 480], [320., 240.]).unwrap();
         assert_eq!(hit.entity, id);
         assert!((hit.uv[0] - 0.5).abs() < 0.001 && (hit.uv[1] - 0.5).abs() < 0.001);
+    }
+
+    const NEUTRAL: BackgroundOverride = BackgroundOverride {
+        color: egui::Color32::from_rgb(46, 46, 50),
+        grid: egui::Color32::from_rgb(68, 68, 74),
+    };
+    const SIZE: [u32; 2] = [800, 600];
+
+    fn sky_scene() -> Scene {
+        let mut scene = Scene::new("Céu", SceneKind::ThreeD);
+        scene.background = Some(Background::Sky);
+        scene
+    }
+
+    #[test]
+    fn the_override_replaces_the_background_with_the_bytes_the_screen_shows() {
+        for scene in [sky_scene(), Scene::new("Cor", SceneKind::ThreeD)] {
+            let camera = CameraState::for_scene(&scene);
+            let (color, sky) = backdrop(&scene, &camera, SIZE, Some(NEUTRAL));
+            assert!(sky.is_none());
+            for (channel, byte) in color.iter().zip([46., 46., 50., 255.]) {
+                assert!((channel * 255. - byte).abs() < 0.01, "{color:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_sky_takes_a_perspective_camera() {
+        let scene = sky_scene();
+        let mut camera = CameraState::for_scene(&scene);
+        let (color, sky) = backdrop(&scene, &camera, SIZE, None);
+        assert_eq!(color, sky::HORIZON);
+        assert!(sky.is_some());
+        camera.orthographic = true;
+        let (color, sky) = backdrop(&scene, &camera, SIZE, None);
+        assert_eq!(color, sky::HORIZON);
+        assert!(sky.is_none());
+    }
+
+    fn grid_of(camera: &CameraState) -> Vec<Vertex> {
+        let mut vertices = Vec::new();
+        grid_lines(&mut vertices, camera, camera.kind, SIZE, None);
+        vertices
+    }
+
+    #[test]
+    fn an_orthographic_grid_lies_across_the_view_in_square_cells() {
+        let mut camera = CameraState::for_scene(&Scene::new("Grade", SceneKind::ThreeD));
+        camera.target = Vec3::new(0.4, 1., -0.3);
+        for (view, normal) in [
+            (camera::CameraView::Front, 2),
+            (camera::CameraView::Back, 2),
+            (camera::CameraView::Right, 0),
+            (camera::CameraView::Left, 0),
+            (camera::CameraView::Top, 1),
+            (camera::CameraView::Bottom, 1),
+        ] {
+            camera.apply_view(view);
+            let vertices = grid_of(&camera);
+            assert!(
+                vertices.iter().all(|v| v.position[normal] == 0.),
+                "{view:?}"
+            );
+            let axes: Vec<_> = (0..3).filter(|axis| *axis != normal).collect();
+            let spacing = |along: usize, across: usize| {
+                let mut values: Vec<f32> = vertices
+                    .chunks_exact(2)
+                    .filter(|l| l[0].position[across] != l[1].position[across])
+                    .map(|l| l[0].position[along])
+                    .collect();
+                values.sort_by(f32::total_cmp);
+                values.dedup();
+                values[1] - values[0]
+            };
+            let (a, b) = (spacing(axes[0], axes[1]), spacing(axes[1], axes[0]));
+            assert!((a - b).abs() < 1e-4 && a > 0., "{view:?}: {a} {b}");
+            // It covers the corners of the view.
+            let half = camera.orthographic_half_height() * SIZE[0] as f32 / SIZE[1] as f32;
+            let reach = vertices
+                .iter()
+                .map(|v| (Vec3::from(v.position) - camera.target)[axes[0]].abs())
+                .fold(0., f32::max);
+            assert!(reach > half, "{view:?}");
+        }
+    }
+
+    #[test]
+    fn a_leaning_orthographic_view_keeps_the_grid_of_a_far_piece_in_sight() {
+        let mut camera = CameraState::for_scene(&Scene::new("Grade", SceneKind::ThreeD));
+        camera.target = Vec3::new(0., 0., 60.);
+        camera.distance = 2.17;
+        camera.orthographic = true;
+        let vertices = grid_of(&camera);
+        let forward = camera.forward();
+        let seen = camera.target + forward * (-camera.target.z / forward.z);
+        // The lines of the grid are around what the middle of the view shows on it, in reach of
+        // the view however far the focus is.
+        let half = camera.orthographic_half_height();
+        for axis in [0, 1] {
+            let (low, high) = vertices
+                .iter()
+                .fold((f32::MAX, f32::MIN), |(low, high), v| {
+                    (low.min(v.position[axis]), high.max(v.position[axis]))
+                });
+            assert!(
+                low < seen[axis] - half && high > seen[axis] + half,
+                "{axis}"
+            );
+        }
+        let center = camera.world_to_screen(seen, SIZE).unwrap();
+        assert!((center[0] - SIZE[0] as f32 * 0.5).abs() < 1.);
+        assert!((center[1] - SIZE[1] as f32 * 0.5).abs() < 1.);
+        // In a ready-made view the focus is what the middle of the view shows.
+        camera.apply_view(camera::CameraView::Front);
+        camera.target = Vec3::new(3., -2., 60.);
+        let reach = grid_of(&camera)
+            .iter()
+            .map(|v| Vec3::from(v.position))
+            .fold(Vec3::splat(f32::MAX), Vec3::min);
+        assert_eq!(reach.z, 0.);
+        assert!(reach.x < 3. - half && reach.y < -2. - half);
+    }
+
+    #[test]
+    fn the_perspective_grid_stays_on_the_ground() {
+        let camera = CameraState::for_scene(&Scene::new("Grade", SceneKind::ThreeD));
+        assert!(grid_of(&camera).iter().all(|v| v.position[1] == 0.));
+    }
+
+    #[test]
+    fn translucent_pieces_sort_along_an_orthographic_view() {
+        let mut scene = Scene::new("Ordem", SceneKind::ThreeD);
+        let mut piece = |name: &str, z: f32| {
+            let mut entity = Entity::new(name, Some(Primitive::Cube));
+            entity.material.color[3] = 0.5;
+            entity.transform.position = [0., 0., z];
+            scene.entities.push(entity);
+        };
+        // Zoomed in, the eye is between them: by distance from it the order would flip.
+        piece("Perto", 30.);
+        piece("Longe", -20.);
+        let mut camera = CameraState::for_scene(&scene);
+        camera.target = Vec3::ZERO;
+        camera.apply_view(camera::CameraView::Front);
+        camera.distance = 1.;
+        let names: Vec<_> = prepare_scene(&scene, &camera)
+            .iter()
+            .map(|e| e.name.clone())
+            .collect();
+        assert_eq!(names, ["Longe", "Perto"]);
     }
 }

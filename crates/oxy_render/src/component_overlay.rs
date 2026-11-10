@@ -36,6 +36,7 @@ pub(crate) struct ComponentOverlay {
     uniform: wgpu::Buffer,
     previous: Option<Uniform>,
     visible: wgpu::RenderPipeline,
+    chosen: wgpu::RenderPipeline,
     hidden: wgpu::RenderPipeline,
     depth_2d: wgpu::RenderPipeline,
     geometry: Option<Geometry>,
@@ -86,8 +87,9 @@ impl ComponentOverlay {
             label: Some("OXY component shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("component_overlay.wgsl").into()),
         });
-        let visible = component_pipeline(device, &pipeline_layout, &shader, false);
-        let hidden = component_pipeline(device, &pipeline_layout, &shader, true);
+        let visible = component_pipeline(device, &pipeline_layout, &shader, Pass::Visible);
+        let chosen = component_pipeline(device, &pipeline_layout, &shader, Pass::Chosen);
+        let hidden = component_pipeline(device, &pipeline_layout, &shader, Pass::Hidden);
         let depth_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("OXY private 2D depth layout"),
             bind_group_layouts: &[camera, texture, &layout],
@@ -103,6 +105,7 @@ impl ComponentOverlay {
             uniform,
             previous: None,
             visible,
+            chosen,
             hidden,
             depth_2d,
             geometry: None,
@@ -367,7 +370,9 @@ impl Renderer {
             pass.draw(0..6, 0..geometry.count);
             pass.set_pipeline(&self.components.visible);
             pass.draw(0..6, 0..geometry.count);
-            self.stats.component_draw_calls += 2;
+            pass.set_pipeline(&self.components.chosen);
+            pass.draw(0..6, 0..geometry.count);
+            self.stats.component_draw_calls += 3;
         }
         rs.queue.submit([encoder.finish()]);
     }
@@ -377,24 +382,34 @@ impl Renderer {
     }
 }
 
+/// The draws of the overlay, in the order they paint.
+#[derive(Clone, Copy, PartialEq)]
+enum Pass {
+    Hidden,
+    Visible,
+    Chosen,
+}
+
 fn component_pipeline(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
     shader: &wgpu::ShaderModule,
-    hidden: bool,
+    pass: Pass,
 ) -> wgpu::RenderPipeline {
     const ATTR: [wgpu::VertexAttribute; 4] =
         wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x3,3=>Uint32];
+    let hidden = pass == Pass::Hidden;
+    let (label, entry) = match pass {
+        Pass::Hidden => ("OXY hidden component pass", "vs_component"),
+        Pass::Visible => ("OXY visible component pass", "vs_unchosen"),
+        Pass::Chosen => ("OXY chosen component pass", "vs_chosen"),
+    };
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some(if hidden {
-            "OXY hidden component pass"
-        } else {
-            "OXY visible component pass"
-        }),
+        label: Some(label),
         layout: Some(layout),
         vertex: wgpu::VertexState {
             module: shader,
-            entry_point: Some("vs_component"),
+            entry_point: Some(entry),
             compilation_options: Default::default(),
             buffers: &[wgpu::VertexBufferLayout {
                 array_stride: 40,

@@ -21,7 +21,8 @@ pub(super) struct Navigation {
     owner: Option<(Id, Tab, StudioTab)>,
     pointer: Option<Pos2>,
     held: HashSet<Key>,
-    // Repeats/releases belonging to a finished gesture must not become editor shortcuts.
+    // Repeats/releases belonging to a finished gesture must not become editor shortcuts. A key
+    // stays here until its key-up: winit reports every repeat as a new press.
     consumed: HashSet<Key>,
     look: Vec2,
     wheel: f32,
@@ -76,7 +77,13 @@ impl Navigation {
         let mut priority_pointer = false;
         input.events.retain(|event| {
             match event {
-                Event::WindowFocused(false) | Event::PointerGone => self.stop(),
+                Event::WindowFocused(false) => {
+                    self.stop();
+                    // The key-ups go to the other window now. Leaving with the pointer is not
+                    // the same: the keyboard still reports to this one.
+                    self.consumed.clear();
+                }
+                Event::PointerGone => self.stop(),
                 Event::PointerMoved(pos) => {
                     if self.active {
                         if !over_viewport(*pos) {
@@ -140,9 +147,6 @@ impl Navigation {
                     repeat,
                     ..
                 } => {
-                    if *pressed && !repeat && !self.active {
-                        self.consumed.remove(key);
-                    }
                     let was_consumed = self.consumed.contains(key);
                     if !pressed {
                         self.held.remove(key);

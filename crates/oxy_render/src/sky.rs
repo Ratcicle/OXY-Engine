@@ -1,7 +1,7 @@
 //! Céu da OXY, the engine's sky: a panorama drawn behind a scene by the direction the camera
 //! looks along, one full-screen triangle over one texture. Orthographic views look along a
 //! single direction, so there the sky is its horizon color: captures from above or from the
-//! side of a 3D scene (2D scenes take a color, not the sky).
+//! side of a 3D scene and the Studio's orthographic views (2D scenes take a color, not the sky).
 use super::*;
 use glam::Vec4;
 
@@ -17,7 +17,7 @@ pub const HORIZON: [f32; 4] = [0.6808, 0.766, 0.9488, 1.];
 /// `camera` looks along through it: the inverse of the projection times the view's rotation.
 /// None for an orthographic camera.
 pub fn directions(camera: &CameraState, size: [u32; 2]) -> Option<Mat4> {
-    if camera.kind != SceneKind::ThreeD {
+    if camera.is_orthographic() {
         return None;
     }
     let mut rotation = camera.view();
@@ -238,6 +238,9 @@ mod tests {
         // Picking rounds the camera's place into its rays; the sky leaves it out.
         let (_, ray) = camera.ray(size, [700., 50.]);
         assert!(along(0.75, 0.75).abs_diff_eq(ray, 1e-3), "{ray}");
+        camera.orthographic = true;
+        assert!(super::directions(&camera, size).is_none());
+        camera.orthographic = false;
         camera.kind = SceneKind::TwoD;
         assert!(super::directions(&camera, size).is_none());
     }

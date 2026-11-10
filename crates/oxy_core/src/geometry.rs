@@ -233,6 +233,35 @@ impl EditableMesh {
                 .expect("Validated vertex")
         })
     }
+    /// The lines `face` bends along, as the vertices at their ends: the inner sides of its
+    /// triangles that join two planes. None for a planar face, or a planar part of a folded one.
+    pub fn fold_segments(&self, face: ComponentId) -> Vec<[ComponentId; 2]> {
+        let prepared = self.prepared();
+        let Some(&index) = prepared.faces.get(&face) else {
+            return Vec::new();
+        };
+        if !prepared.folded.contains(&face) {
+            return Vec::new();
+        }
+        // `prepare` lists the triangles face after face, so one face is a run of them.
+        let first = prepared
+            .triangles
+            .partition_point(|t| prepared.faces[&t.face] < index);
+        let triangles = prepared.triangles[first..]
+            .iter()
+            .take_while(|t| t.face == face)
+            .map(|t| t.corners);
+        let corners = &self.data().faces[index].corners;
+        let points: Vec<_> = corners
+            .iter()
+            .map(|c| self.position(c.vertex).expect("Validated vertex"))
+            .collect();
+        triangulate::bends(&points, triangles)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|[a, b]| pair([corners[a].vertex, corners[b].vertex]))
+            .collect()
+    }
     pub fn corner_normal(&self, face_index: usize, corner: &Corner) -> Vec3 {
         corner
             .normal
@@ -372,7 +401,8 @@ fn prepare(data: &MeshData) -> Result<PreparedMesh, String> {
         if !face_sets.insert(signature) {
             return Err("A malha tem uma face duplicada.".into());
         }
-        let outline = triangulate::polygon(&points)?;
+        let ids: Vec<_> = face.corners.iter().map(|c| c.vertex).collect();
+        let outline = triangulate::polygon(&points, &ids)?;
         let normal = outline.normal;
         face_normals.push(normal);
         if outline.folded {

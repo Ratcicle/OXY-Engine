@@ -28,6 +28,7 @@ pub enum Icon {
     More,
     Help,
     Brush,
+    Eraser,
     Fill,
     Sample,
     PaintSelect,
@@ -331,6 +332,22 @@ fn draw(ui: &Ui, r: Rect, icon: Icon, color: Color32) {
                 color,
                 Stroke::NONE,
             ));
+        }
+        Icon::Eraser => {
+            // The slanted block with its band, over the clean line it leaves; 16-unit grid.
+            let unit = |x: f32, y: f32| at(x / 16., y / 16.);
+            p.add(egui::Shape::closed_line(
+                vec![
+                    unit(3.5, 9.5),
+                    unit(8.5, 3.),
+                    unit(13., 6.5),
+                    unit(8., 13.),
+                    unit(5.5, 13.),
+                ],
+                Stroke::new(1.4, color),
+            ));
+            line(unit(6., 6.5), unit(10.5, 10.));
+            line(unit(6., 13.), unit(13., 13.));
         }
         Icon::Fill => {
             p.add(egui::Shape::closed_line(

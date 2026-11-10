@@ -28,12 +28,31 @@ pub const ERROR: Color32 = Color32::from_rgb(232, 112, 112);
 pub const SUCCESS: Color32 = Color32::from_rgb(122, 196, 140);
 /// Hovered or active handle, marker or edge. Distinct from selection.
 pub const HIGHLIGHT: Color32 = Color32::from_rgb(240, 196, 92);
+/// Dashed fold of a selected face, a shade lighter so it reads over the selection tint.
+pub const FOLD_LINE: Color32 = Color32::from_rgb(255, 210, 122);
 
 // Spatial axes: X red, Y green, Z blue.
 pub const AXIS_X: Color32 = Color32::from_rgb(232, 104, 108);
 pub const AXIS_Y: Color32 = Color32::from_rgb(124, 206, 144);
 pub const AXIS_Z: Color32 = Color32::from_rgb(110, 156, 236);
 pub const AXES: [Color32; 3] = [AXIS_X, AXIS_Y, AXIS_Z];
+
+/// The Studio's neutral stage and its grid.
+pub const STUDIO_STAGE: Color32 = Color32::from_rgb(46, 46, 50);
+pub const STUDIO_GRID: Color32 = Color32::from_rgb(68, 68, 74);
+/// Orientation disc in the corner of the Studio's view.
+pub const ORIENTATION_DISC: Color32 = Color32::from_rgba_unmultiplied_const(20, 20, 22, 140);
+pub const ORIENTATION_X: Color32 = Color32::from_rgb(224, 102, 102);
+pub const ORIENTATION_Y: Color32 = Color32::from_rgb(124, 192, 124);
+pub const ORIENTATION_Z: Color32 = Color32::from_rgb(111, 159, 224);
+pub const ORIENTATION_INK: Color32 = Color32::from_rgb(20, 20, 22);
+/// The ready-made view the camera is in, in the view menu.
+pub const VIEW_ACTIVE: Color32 = Color32::from_rgb(47, 91, 140);
+/// Track behind the two-way choices of the view menu.
+pub const VIEW_TRACK: Color32 = Color32::from_rgb(30, 30, 32);
+pub const VIEW_SHORTCUT: Color32 = Color32::from_rgb(180, 180, 186);
+/// Note under the paint palette: it warns of a consequence, so it reads above the muted hints.
+pub const PALETTE_NOTE: Color32 = Color32::from_rgb(196, 196, 202);
 
 /// Collapsible blocks in the inspector.
 pub const CARD_FILL: Color32 = Color32::from_rgb(42, 42, 45);

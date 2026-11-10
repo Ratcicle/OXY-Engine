@@ -373,6 +373,9 @@ impl Editor {
                 }
             } else {
                 for axis in 0..3 {
+                    if self.camera.along_orthographic_view(Vec3::AXES[axis]) {
+                        continue;
+                    }
                     for sign in [-1, 1] {
                         let mut p = center;
                         p[axis] = if sign < 0 { b.min[axis] } else { b.max[axis] };
@@ -386,8 +389,11 @@ impl Editor {
         // Translation axes have constant projected length. Center uses a view-facing plane.
         if !flat {
             for axis in 0..3 {
-                let mut unit = Vec3::ZERO;
-                unit[axis] = 1.;
+                let unit = Vec3::AXES[axis];
+                // Its drag plane would lie almost in the ray: a pixel would be units of depth.
+                if self.camera.along_orthographic_view(unit) {
+                    continue;
+                }
                 if let (Some(a), Some(b)) = (
                     project(&self.camera, rect, center),
                     project(&self.camera, rect, center + unit),
@@ -427,8 +433,9 @@ impl Editor {
                     color,
                 );
             }
-            let hot =
-                ui.rect_contains_pointer(rect) && pointer.is_some_and(|p| p.distance(screen) < 10.);
+            let hot = ui.rect_contains_pointer(rect)
+                && pointer
+                    .is_some_and(|p| p.distance(screen) < 10. && self.viewport_free_at(rect, p));
             if hot && hovered.is_none() {
                 hovered = Some(index);
             }
@@ -468,8 +475,7 @@ impl Editor {
                 [rect.width() * 0.5, rect.height() * 0.5],
             );
             let normal = if let Some(axis) = axis {
-                let mut unit = Vec3::ZERO;
-                unit[axis] = 1.;
+                let unit = Vec3::AXES[axis];
                 (view - unit * view.dot(unit)).normalize_or_zero()
             } else {
                 view

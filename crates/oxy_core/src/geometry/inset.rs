@@ -194,7 +194,8 @@ pub fn apply_directions(
                     .iter()
                     .map(|c| pool.position(c.vertex))
                     .collect();
-                for indices in super::triangulate::polygon(&points)?.triangles {
+                let vertices: Vec<_> = piece.corners.iter().map(|c| c.vertex).collect();
+                for indices in super::triangulate::polygon(&points, &vertices)?.triangles {
                     sweeps.push(Sweep::new(indices.map(|i| points[i]), delta, region)?);
                 }
             }

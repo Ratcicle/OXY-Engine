@@ -286,6 +286,93 @@ fn closed_cube_only_exposes_three_sides_from_oblique_view() {
     assert_eq!(p.select(Mode::Face, r, Some((&o, &id))).len(), 3);
 }
 #[test]
+fn a_ready_made_view_of_a_cube_exposes_only_the_side_it_looks_at() {
+    let mesh = primitives::generate(Primitive::Cube, 8, Default::default()).unwrap();
+    let mut scene = Scene::new("Cubo", SceneKind::ThreeD);
+    let mut e = Entity::new("Cubo", None);
+    e.mesh = Some(mesh.clone());
+    let id = e.id.clone();
+    scene.entities.push(e);
+    let r = Rect::from_min_size(Pos2::ZERO, egui::Vec2::new(600., 400.));
+    for view in crate::CameraView::ALL {
+        let mut camera = CameraState::for_scene(&scene);
+        camera.target = Vec3::ZERO;
+        camera.distance = 3.;
+        camera.apply_view(view);
+        let p = ProjectedMesh::new(&mesh, camera.matrix([600, 400]), r);
+        let o = Occlusion::new(&scene, &SceneView::new(&scene), &camera, r, 1.);
+        for (mode, visible, through) in [
+            (Mode::Face, 1, 2),
+            (Mode::Vertex, 4, 8),
+            (Mode::Edge, 4, 12),
+        ] {
+            let seen = p.select(mode, r, Some((&o, &id))).len();
+            assert_eq!(seen, visible, "{view:?} {mode:?}");
+            assert_eq!(p.select(mode, r, None).len(), through, "{view:?} {mode:?}");
+        }
+    }
+}
+#[test]
+fn a_piece_turned_by_right_angles_exposes_only_the_side_it_looks_at() {
+    let mesh = primitives::generate(Primitive::Cube, 8, Default::default()).unwrap();
+    let (quarter, half) = (90f32.to_radians(), 180f32.to_radians());
+    for rotation in [
+        [0., quarter, 0.],
+        [0., half, 0.],
+        [0., -quarter, 0.],
+        [quarter, 0., 0.],
+        [half, 0., 0.],
+        [0., 0., quarter],
+        [0., 0., half],
+    ] {
+        let mut scene = Scene::new("Cubo", SceneKind::ThreeD);
+        let mut e = Entity::new("Cubo", None);
+        e.mesh = Some(mesh.clone());
+        e.transform.rotation = rotation;
+        let id = e.id.clone();
+        scene.entities.push(e);
+        let view = SceneView::new(&scene);
+        let world = view.world_matrix(&id).unwrap();
+        let r = Rect::from_min_size(Pos2::ZERO, egui::Vec2::new(600., 400.));
+        for distance in [3., 0.3] {
+            for side in crate::CameraView::ALL {
+                let mut camera = CameraState::for_scene(&scene);
+                camera.target = Vec3::ZERO;
+                camera.distance = distance;
+                camera.apply_view(side);
+                let p = ProjectedMesh::new(&mesh, camera.matrix([600, 400]) * world, r);
+                let o = Occlusion::with_target(&scene, &view, &camera, r, 1., (&id, &p));
+                for (mode, visible, through) in [
+                    (Mode::Face, 1, 2),
+                    (Mode::Vertex, 4, 8),
+                    (Mode::Edge, 4, 12),
+                ] {
+                    // Zoomed in the piece overflows the view and fewer corners are on screen.
+                    let seen = p.select(mode, r, Some((&o, &id))).len();
+                    let all = p.select(mode, r, None).len();
+                    if distance == 3. {
+                        assert_eq!(seen, visible, "{rotation:?} {side:?} {mode:?}");
+                        assert_eq!(all, through, "{rotation:?} {side:?} {mode:?}");
+                    } else if mode == Mode::Face {
+                        assert_eq!(seen, 1, "{rotation:?} {side:?} zoomed in");
+                    }
+                }
+            }
+        }
+    }
+}
+#[test]
+fn zoomed_in_past_a_cover_it_still_hides_what_is_behind_it() {
+    let (scene, id, mut camera, mesh) = scene_with_target_and_occluder(1.1);
+    camera.apply_view(crate::CameraView::Front);
+    // The eye is now between the piece and the cover, and the cover is still in the way.
+    camera.distance = 0.05;
+    let p = ProjectedMesh::new(&mesh, camera.matrix([100, 100]), rect());
+    let o = Occlusion::new(&scene, &SceneView::new(&scene), &camera, rect(), 1.);
+    assert!(p.select(Mode::Face, rect(), Some((&o, &id))).is_empty());
+    assert_eq!(p.select(Mode::Face, rect(), None).len(), 1);
+}
+#[test]
 fn parametric_dimensions_do_not_make_a_plane_occlude_itself() {
     for n in 0..12 {
         let mut scene = Scene::new("Plano paramétrico", SceneKind::ThreeD);

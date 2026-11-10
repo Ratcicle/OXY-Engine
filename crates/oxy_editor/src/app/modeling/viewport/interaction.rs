@@ -12,7 +12,7 @@ impl Editor {
     ) -> bool {
         let primary_on_viewport = ui.input(|i| i.pointer.primary_pressed())
             && ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| {
-                rect.contains(p) && ui.ctx().layer_id_at(p) == Some(ui.layer_id())
+                self.viewport_free_at(rect, p) && ui.ctx().layer_id_at(p) == Some(ui.layer_id())
             });
         // A same-layer gizmo must not hide the initial Ctrl press from selection.
         // Popups/notices live on other layers and continue to own their pointer.
@@ -65,7 +65,7 @@ impl Editor {
         let scale = ui.ctx().pixels_per_point();
         let pointer = ui
             .input(|i| i.pointer.interact_pos())
-            .filter(|p| rect.contains(*p));
+            .filter(|p| self.viewport_free_at(rect, *p));
         let press = primary_on_viewport && pointer.is_some();
         let ctrl_press = press && ui.input(|i| i.modifiers.ctrl);
         let navigating = ui.input(|i| {
@@ -111,6 +111,9 @@ impl Editor {
                 let ray = |p: Pos2| {
                     let x = (p.x - rect.min.x) / rect.width() * 2. - 1.;
                     let y = 1. - (p.y - rect.min.y) / rect.height() * 2.;
+                    if let Some(ray) = self.camera.orthographic_ray(size, x, y) {
+                        return ray;
+                    }
                     let near = inverse.project_point3(Vec3::new(x, y, 0.));
                     let far = inverse.project_point3(Vec3::new(x, y, 1.));
                     (near, (far - near).normalize_or_zero())
@@ -121,13 +124,17 @@ impl Editor {
                         return true;
                     }
                     let (origin, direction) = ray(Pos2::new(point.x as f32, point.y as f32));
-                    let ndc = Vec3::new(
-                        (point.x as f32 - rect.min.x) / rect.width() * 2. - 1.,
-                        1. - (point.y as f32 - rect.min.y) / rect.height() * 2.,
-                        point.z as f32,
-                    );
-                    let world_point = inverse.project_point3(ndc);
-                    let distance = (world_point - origin).dot(direction);
+                    let distance = self
+                        .camera
+                        .orthographic_depth(point.z as f32)
+                        .unwrap_or_else(|| {
+                            let ndc = Vec3::new(
+                                (point.x as f32 - rect.min.x) / rect.width() * 2. - 1.,
+                                1. - (point.y as f32 - rect.min.y) / rect.height() * 2.,
+                                point.z as f32,
+                            );
+                            (inverse.project_point3(ndc) - origin).dot(direction)
+                        });
                     picker
                         .as_ref()
                         .unwrap()
@@ -136,46 +143,47 @@ impl Editor {
                             if scene.kind == SceneKind::TwoD {
                                 hit.entity == id
                             } else {
-                                hit.distance >= distance - 0.0001 * (1. + distance.abs())
+                                hit.distance >= distance - self.camera.ray_tolerance(distance)
                             }
                         })
                 };
-                let mut nearest_edge = 10f32;
-                let mut edge = None;
+                let orthographic = self.camera.orthographic_3d();
+                let mut nearest_edge = Nearest::new(10., orthographic);
                 for i in projected.edge_candidates(p, 10.) {
                     let Some([a, b]) = projected.edges[i] else {
                         continue;
                     };
                     let a2 = Pos2::new(a.x as f32, a.y as f32);
                     let b2 = Pos2::new(b.x as f32, b.y as f32);
+                    if orthographic && a2.distance(b2) < END_ON {
+                        continue;
+                    }
                     let distance = segment_distance(p, a2, b2);
-                    if distance < nearest_edge {
-                        let delta = b2 - a2;
-                        let t =
-                            ((p - a2).dot(delta) / delta.length_sq().max(0.000001)).clamp(0., 1.);
-                        if visible(a.lerp(b, t as f64)) {
-                            nearest_edge = distance;
-                            edge = Some(mesh.data().edges[i].id);
-                        }
+                    let delta = b2 - a2;
+                    let t = ((p - a2).dot(delta) / delta.length_sq().max(0.000001)).clamp(0., 1.);
+                    let point = a.lerp(b, t as f64);
+                    let at = Pos2::new(point.x as f32, point.y as f32);
+                    if nearest_edge.beats(distance, at, point.z) && visible(point) {
+                        nearest_edge.take(distance, at, point.z, mesh.data().edges[i].id);
                     }
                 }
+                let edge = nearest_edge.into_value();
                 let hit = match mode {
                     Mode::Object => None,
                     Mode::Edge => edge,
                     Mode::Vertex => {
-                        let mut nearest = 10f32;
-                        let mut found = None;
+                        let mut nearest = Nearest::new(10., orthographic);
                         for i in projected.vertex_candidates(p, 10.) {
                             let Some(v) = projected.vertices[i] else {
                                 continue;
                             };
-                            let distance = p.distance(Pos2::new(v.x as f32, v.y as f32));
-                            if distance < nearest && visible(v) {
-                                nearest = distance;
-                                found = Some(mesh.data().vertices[i].id);
+                            let at = Pos2::new(v.x as f32, v.y as f32);
+                            let distance = p.distance(at);
+                            if nearest.beats(distance, at, v.z) && visible(v) {
+                                nearest.take(distance, at, v.z, mesh.data().vertices[i].id);
                             }
                         }
-                        found
+                        nearest.into_value()
                     }
                     Mode::Face => {
                         let (origin, direction) = ray(p);
@@ -193,7 +201,7 @@ impl Editor {
                                         if scene.kind == SceneKind::TwoD {
                                             hit.entity == id
                                         } else {
-                                            hit.distance + 0.0001 * (1. + distance.abs())
+                                            hit.distance + self.camera.ray_tolerance(*distance)
                                                 >= *distance
                                         }
                                     })
@@ -212,6 +220,8 @@ impl Editor {
                 self.modeling.hovered_edge = edge;
             }
         }
+        // Before the gizmo, which stays on top of the line.
+        self.draw_fold_lines(ui, &view, rect, &mesh, world);
         let reserve_box = ctrl_press || self.modeling.selection_gesture.is_some();
         let gizmo_owned = !reserve_box && self.mesh_gizmo(ui, rect, &mesh, world);
         if !gizmo_owned && press && self.modeling.selection_gesture.is_none() {

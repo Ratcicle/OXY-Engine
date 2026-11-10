@@ -26,7 +26,7 @@ fn clip_near(a0: vec4<f32>, b0: vec4<f32>) -> mat2x4<f32> {
     if b.z < 0.0 && a.z >= 0.0 { b = mix(b, a, b.z / (b.z - a.z)); }
     return mat2x4<f32>(a, b);
 }
-@vertex fn vs_component(input: Component, @builtin(vertex_index) vertex: u32) -> Output {
+fn place_component(input: Component, vertex: u32) -> Output {
     var output: Output;
     output.kind = select(1u, 0u, input.ordinal < overlay.ranges.y);
     if input.ordinal >= overlay.ranges.y + overlay.ranges.z { output.kind = 2u; }
@@ -68,6 +68,21 @@ fn clip_near(a0: vec4<f32>, b0: vec4<f32>) -> mat2x4<f32> {
     // Small slope-independent offset keeps on-surface outlines readable without writing depth.
     a.z -= 0.0000002 * a.w;
     output.position = a;
+    return output;
+}
+@vertex fn vs_component(input: Component, @builtin(vertex_index) vertex: u32) -> Output {
+    return place_component(input, vertex);
+}
+// In an exact view what is behind lands on the same pixels as what is in front, and past the
+// silhouette no depth tells them apart: the selection is drawn on its own, last.
+@vertex fn vs_unchosen(input: Component, @builtin(vertex_index) vertex: u32) -> Output {
+    var output = place_component(input, vertex);
+    if output.chosen != 0u { output.position = vec4<f32>(2.0, 2.0, 2.0, 1.0); }
+    return output;
+}
+@vertex fn vs_chosen(input: Component, @builtin(vertex_index) vertex: u32) -> Output {
+    var output = place_component(input, vertex);
+    if output.chosen == 0u { output.position = vec4<f32>(2.0, 2.0, 2.0, 1.0); }
     return output;
 }
 fn component_color(input: Output, hidden: bool) -> vec4<f32> {

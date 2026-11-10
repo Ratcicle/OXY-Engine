@@ -150,7 +150,9 @@ impl Editor {
     }
     pub(super) fn operation_available(&self, op: Operation) -> bool {
         match op {
-            Operation::Flip | Operation::Inset => self.modeling.selection.mode == Mode::Face,
+            Operation::Flip | Operation::Inset | Operation::SwapDiagonal => {
+                self.modeling.selection.mode == Mode::Face
+            }
             Operation::Bevel => matches!(self.modeling.selection.mode, Mode::Edge | Mode::Vertex),
             Operation::Loop => matches!(self.modeling.selection.mode, Mode::Edge | Mode::Face),
             _ => true,

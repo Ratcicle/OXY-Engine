@@ -120,6 +120,7 @@ pub(crate) struct ViewOptions {
     pub(crate) show_disabled_colliders: bool,
     pub(crate) view_global: bool,
     pub(crate) debug: bool,
+    pub(crate) studio_backdrop: StudioBackdrop,
 }
 impl Default for ViewOptions {
     fn default() -> Self {
@@ -130,8 +131,15 @@ impl Default for ViewOptions {
             show_disabled_colliders: false,
             view_global: false,
             debug: false,
+            studio_backdrop: StudioBackdrop::Neutral,
         }
     }
+}
+/// What the Studio's 3D view shows behind the piece.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StudioBackdrop {
+    Neutral,
+    Scene,
 }
 /// Who plays the test: the person, with their mouse and keyboard, or an AI agent through its
 /// channel, which never takes the mouse or reads the keyboard and plays on while the window is
@@ -1216,6 +1224,8 @@ impl Editor {
         self.cancel_body_drag();
         self.cancel_spatial_drag();
         self.finish_history(true);
+        // A stroke still under the pointer ended with that step, and what it painted goes back.
+        self.studio.end_stroke();
         // A step that moved files: what changed outside OXY is told first, and the walk then
         // follows the files OXY moves back. The test keeps the paths it started with.
         let files = self.history.next_has_files(redo);
@@ -1961,6 +1971,16 @@ impl eframe::App for Editor {
             self.save_requested = true;
         }
         self.follow_library_focus(ctx);
+        // Apart from the keys below: a view can change in the middle of an armed operation.
+        if !dialog_open
+            && !self.navigation.active
+            && !self.play.capture
+            && ctx.input(|i| i.focused && !i.pointer.any_down())
+            && !crate::graph_ui::text_input_active(ctx)
+            && ctx.memory(|m| m.top_modal_layer().is_none())
+        {
+            self.studio_view_shortcuts(ctx);
+        }
         if !dialog_open
             && !self.navigation.active
             && !self.play.capture

@@ -56,6 +56,7 @@ enum Operation {
     Transform(Gizmo),
     Delete,
     Triangulate,
+    SwapDiagonal,
     Extrude,
     Inset,
     Create,
@@ -298,6 +299,21 @@ impl Editor {
                 self.begin_mesh_operation(Operation::Triangulate);
                 ui.close();
             }
+            let enabled = !self.mesh_operation_active()
+                && self
+                    .model_source()
+                    .is_ok_and(|mesh| self.selected_folds(&mesh) > 0);
+            if ui
+                .add_enabled_ui(enabled, |ui| menu_item(ui, "Trocar diagonal", "Shift+D"))
+                .inner
+                .on_disabled_hover_text(
+                    "Selecione uma face dobrada no modo Face; termine ou cancele o gesto atual.",
+                )
+                .clicked()
+            {
+                self.begin_mesh_operation(Operation::SwapDiagonal);
+                ui.close();
+            }
         } else if menu_item(ui, "Encaixar vértices", "Shift+V").clicked() {
             self.begin_snap();
             ui.close();
@@ -309,6 +325,15 @@ impl Editor {
             self.modeling.help = true;
             ui.close();
         }
+    }
+    /// How many faces of the current selection are folded; none outside Face mode.
+    fn selected_folds(&self, mesh: &EditableMesh) -> usize {
+        let folded = &mesh.prepared().folded;
+        if self.modeling.selection.mode != Mode::Face || folded.is_empty() {
+            return 0;
+        }
+        let ids = &self.modeling.selection.ids;
+        ids.iter().filter(|id| folded.contains(id)).count()
     }
     /// Counts of the edited mesh and of the current selection, shown in the inspector.
     pub(super) fn mesh_info_card(&mut self, ui: &mut egui::Ui) {
@@ -340,6 +365,14 @@ impl Editor {
             data.faces.len()
         );
         let triangles = mesh.prepared().triangles.len().to_string();
+        let folds = match mesh.prepared().folded.len() {
+            1 => "1 face da malha".to_owned(),
+            n => format!("{n} faces da malha"),
+        };
+        let any_fold = !mesh.prepared().folded.is_empty();
+        let can_swap = self.selected_folds(&mesh) > 0;
+        let idle = !self.mesh_operation_active();
+        let mut swap = false;
         crate::widgets::open_card(ui, "mesh_info", "Malha", |ui| {
             let muted = |text: &str| egui::RichText::new(text).size(12.5);
             crate::widgets::property_row(ui, "Tipo", "", |ui| {
@@ -363,10 +396,34 @@ impl Editor {
             crate::widgets::property_row(ui, "Selecionado", "", |ui| {
                 ui.label(muted(&selected).color(crate::theme::HIGHLIGHT));
             });
+            if any_fold {
+                crate::widgets::property_row(ui, "Dobra", "", |ui| {
+                    ui.label(muted(&folds));
+                });
+            }
+            if can_swap {
+                let shortcut = egui::RichText::new("Shift+D")
+                    .monospace()
+                    .size(11.)
+                    .color(crate::theme::VIEW_SHORTCUT);
+                let button = egui::Button::new("Trocar diagonal")
+                    .shortcut_text(shortcut)
+                    .fill(crate::theme::BG_HEADER)
+                    .min_size(egui::vec2(ui.available_width(), 28.));
+                swap = ui
+                    .add_enabled(idle, button)
+                    .on_hover_text("Dobra as faces selecionadas na outra diagonal.")
+                    .on_disabled_hover_text("Termine ou cancele o gesto atual.")
+                    .clicked();
+                crate::widgets::hint(ui, "Borda interna e arredondar pedem faces planas.");
+            }
         });
+        if swap {
+            self.begin_mesh_operation(Operation::SwapDiagonal);
+        }
     }
     /// Short description of the Modelagem state for the viewport status line.
-    pub(super) fn model_status(&self) -> (egui::Color32, String, &'static str) {
+    pub(super) fn model_status(&self) -> (egui::Color32, String, std::borrow::Cow<'static, str>) {
         use crate::theme;
         if let Some(p) = &self.modeling.preview {
             let hint = match p.operation {
@@ -381,7 +438,7 @@ impl Editor {
             return (
                 theme::ACCENT_BRIGHT,
                 format!("{} em prévia", p.title()),
-                hint,
+                hint.into(),
             );
         }
         let name = self
@@ -394,16 +451,26 @@ impl Editor {
                 Some(name) => (
                     theme::ACCENT_BRIGHT,
                     format!("{name} selecionado"),
-                    "W mover · E girar · R escalar · duplo clique enquadra",
+                    if self.scene().kind == SceneKind::ThreeD {
+                        self.view_state_hint().into()
+                    } else {
+                        "W mover · E girar · R escalar · duplo clique enquadra".into()
+                    },
                 ),
                 None => (
                     theme::TEXT_MUTED,
                     "Nenhuma peça selecionada".into(),
-                    "clique numa peça para editar",
+                    "clique numa peça para editar".into(),
                 ),
             },
             mode => {
                 let n = self.modeling.selection.ids.len();
+                let folds = self
+                    .selected
+                    .as_deref()
+                    .and_then(|id| self.scene().entity(id))
+                    .and_then(|e| e.mesh.as_ref())
+                    .map_or(0, |mesh| self.selected_folds(mesh));
                 let (one, many, female, hint) = match mode {
                     Mode::Face => (
                         "face",
@@ -430,17 +497,31 @@ impl Editor {
                     (
                         theme::TEXT_MUTED,
                         format!("{none} {one} {chosen}"),
-                        "clique ou arraste um retângulo para selecionar",
+                        "clique ou arraste um retângulo para selecionar".into(),
                     )
                 } else {
-                    let word = if n == 1 { one } else { many };
+                    let word = match (folds == n, n == 1) {
+                        (true, true) => "face dobrada",
+                        (true, false) => "faces dobradas",
+                        (false, true) => one,
+                        (false, false) => many,
+                    };
+                    let hint = if folds > 0 {
+                        "Shift+D troca a diagonal · Shift+E extrudir"
+                    } else {
+                        hint
+                    };
                     let chosen = match (female, n == 1) {
                         (true, true) => "selecionada",
                         (true, false) => "selecionadas",
                         (false, true) => "selecionado",
                         (false, false) => "selecionados",
                     };
-                    (theme::HIGHLIGHT, format!("{n} {word} {chosen}"), hint)
+                    (
+                        theme::HIGHLIGHT,
+                        format!("{n} {word} {chosen}"),
+                        hint.into(),
+                    )
                 }
             }
         }
@@ -481,7 +562,7 @@ impl Editor {
             self.cancel_mesh_operation();
         }
         if !self.operation_available(operation) {
-            self.warn("A ferramenta não está disponível neste modo. Arredondar usa Aresta/Vértice; orientação usa Face; corte em loop usa Face/Aresta.");
+            self.warn("A ferramenta não está disponível neste modo. Arredondar usa Aresta/Vértice; orientação e diagonal usam Face; corte em loop usa Face/Aresta.");
             return;
         }
         if !self.studio.animation.drafts.is_empty() || self.studio.playing {
@@ -579,7 +660,11 @@ impl Editor {
         }
         if matches!(
             operation,
-            Operation::Delete | Operation::Triangulate | Operation::Create | Operation::Flip
+            Operation::Delete
+                | Operation::Triangulate
+                | Operation::SwapDiagonal
+                | Operation::Create
+                | Operation::Flip
         ) {
             self.update_mesh_preview();
             self.confirm_mesh_operation();
@@ -651,6 +736,9 @@ impl Editor {
             ),
             Operation::Triangulate => {
                 oxy_core::geometry::edit::triangulate(&preview.source, &preview.selection)
+            }
+            Operation::SwapDiagonal => {
+                oxy_core::geometry::edit::swap_diagonal(&preview.source, &preview.selection)
             }
             _ => unreachable!(),
         };
@@ -750,7 +838,8 @@ impl Editor {
                 (egui::Key::Num3, Mode::Edge),
                 (egui::Key::Num4, Mode::Vertex),
             ] {
-                if ctx.input(|i| i.key_pressed(key)) {
+                // A repeat is no new choice: Alt let go first, Alt+3 goes on repeating as a bare 3.
+                if ctx.input(|i| crate::widgets::pressed_once(i, key)) {
                     self.model_mode(mode);
                     return true;
                 }
@@ -764,8 +853,12 @@ impl Editor {
                 (egui::Key::N, Operation::Flip),
                 (egui::Key::R, Operation::Loop),
                 (egui::Key::B, Operation::Bevel),
+                (egui::Key::D, Operation::SwapDiagonal),
             ] {
-                if ctx.input(|i| i.modifiers == egui::Modifiers::SHIFT && i.key_pressed(key)) {
+                // Some apply at once: a held key would repeat them, and step by step in the undo.
+                if ctx.input(|i| {
+                    i.modifiers == egui::Modifiers::SHIFT && crate::widgets::pressed_once(i, key)
+                }) {
                     self.begin_mesh_operation(operation);
                     return true;
                 }

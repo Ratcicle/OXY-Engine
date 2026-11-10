@@ -23,7 +23,7 @@ impl Preview {
             Operation::Transform(Gizmo::Move) => Icon::Move,
             Operation::Transform(Gizmo::Rotate) => Icon::Rotate,
             Operation::Transform(Gizmo::Scale) => Icon::Scale,
-            Operation::Delete | Operation::Triangulate => Icon::Face,
+            Operation::Delete | Operation::Triangulate | Operation::SwapDiagonal => Icon::Face,
             Operation::Extrude => Icon::Extrude,
             Operation::Inset => Icon::Inset,
             Operation::Create => Icon::Create,
@@ -40,6 +40,7 @@ impl Preview {
             Operation::Transform(Gizmo::Scale) => "Escalar componentes",
             Operation::Delete => "Excluir componentes",
             Operation::Triangulate => "Triangular faces",
+            Operation::SwapDiagonal => "Trocar diagonal",
             Operation::Extrude => "Extrudir",
             Operation::Inset => "Borda interna",
             Operation::Create => "Criar face ou aresta",
@@ -450,10 +451,13 @@ impl Editor {
             return false;
         };
         let projected = project(&self.camera, rect, center + axis).map_or(Vec2::X, |p| p - origin);
-        let direction = if projected.length() > 0.5 {
-            projected.normalized()
-        } else {
+        // A nudge off an orthographic view measures like the view itself: the plane through the
+        // axis would lie almost in the ray and throw the face away.
+        let along_view = self.camera.along_orthographic_view(axis) || projected.length() <= 0.5;
+        let direction = if along_view {
             Vec2::new(0.7, -0.7)
+        } else {
+            projected.normalized()
         };
         // Keep the operation handle outside the transform handles' ring. Both
         // remain available after applying, without competing for egui hit testing.
@@ -477,14 +481,14 @@ impl Editor {
             && response.contains_pointer()
             && let Some(pointer) = ui
                 .input(|i| i.pointer.interact_pos())
-                .filter(|p| handle.contains(*p))
+                .filter(|p| handle.contains(*p) && self.viewport_free_at(rect, *p))
         {
             let (_, view) = self.camera.ray(
                 [rect.width() as u32, rect.height() as u32],
                 [(origin.x - rect.min.x), (origin.y - rect.min.y)],
             );
             let normal = (view - axis * view.dot(axis)).normalize_or_zero();
-            let parallel = projected.length() < 0.5 || normal.length_squared() < 0.5;
+            let parallel = along_view || normal.length_squared() < 0.5;
             let normal = if parallel { view } else { normal };
             let measure_axis = if parallel {
                 super::viewport::plane(&self.camera, rect, origin + direction * 60., center, normal)
