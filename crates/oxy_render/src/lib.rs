@@ -5,6 +5,7 @@ mod cache;
 pub mod camera;
 pub mod collider_debug;
 mod component_overlay;
+mod display;
 pub mod game_ui;
 pub mod input;
 pub mod labels;
@@ -14,12 +15,13 @@ pub mod offscreen;
 pub mod sky;
 pub mod theme;
 pub use camera::{CameraState, CameraView};
+pub use display::{Display, DisplayMode, ReferencePlane, seen_side};
 pub use game_ui::GameUi;
 pub use game_ui::pick_ui;
 #[cfg(test)]
 mod gpu_test;
 
-use cache::{DynamicBuffer, GeometryCache, GpuMesh, InstanceData, MeshVertex};
+use cache::{DynamicBuffer, EdgeCache, GeometryCache, GpuMesh, InstanceData, MeshVertex};
 pub use egui_wgpu::RenderState;
 use egui_wgpu::wgpu;
 use glam::{Mat4, Vec2, Vec3};
@@ -96,6 +98,8 @@ pub struct RendererStats {
     pub texture_cache_hits: u64,
     pub texture_uploads: u64,
     pub instance_uploads: u64,
+    /// Edge lists built for an editor view that shows the edges of the pieces.
+    pub edge_uploads: u64,
     pub line_uploads: u64,
     pub uniform_uploads: u64,
     /// Vertex, index, instance, line and camera buffers; excludes egui and readback buffers.
@@ -151,6 +155,17 @@ pub struct Renderer {
     pub hide_selection_behind: bool,
     /// Set only around the render that wants it: previews, tests and captures see the scene.
     background_override: Option<BackgroundOverride>,
+    /// How this render draws the pieces. Set around the render of an editor view that asks for
+    /// another way and put back after it: everything else draws them as the game does.
+    pub display: Display,
+    /// A picture behind the pieces, set and taken away around the same render.
+    pub reference: Option<ReferencePlane>,
+    reference_images: HashMap<u64, TextureEntry>,
+    edges: EdgeCache,
+    /// For the pipelines only an editor view asks for, made when one first does.
+    pipeline_layout: wgpu::PipelineLayout,
+    shader: wgpu::ShaderModule,
+    display_pipelines: Option<display::DisplayPipelines>,
     debug_colliders: bool,
     physics_debug: std::cell::RefCell<Option<oxy_core::physics3d::PhysicsWorld>>,
     /// Draws the game interface and the collider view on captures; created by the first one
@@ -220,10 +235,13 @@ impl Renderer {
             label: Some("OXY material shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shader.wgsl").into()),
         });
-        let pipeline_3d = make_pipeline(device, &layout, &shader, DepthUse::Written, false);
-        let pipeline_2d = make_pipeline(device, &layout, &shader, DepthUse::Ignored, false);
-        let pipeline_lines = make_pipeline(device, &layout, &shader, DepthUse::Ignored, true);
-        let pipeline_lines_tested = make_pipeline(device, &layout, &shader, DepthUse::Tested, true);
+        let make = |depth, shape| {
+            make_pipeline(device, &layout, &shader, depth, shape, Default::default())
+        };
+        let pipeline_3d = make(DepthUse::Written, Shape::Pieces);
+        let pipeline_2d = make(DepthUse::Ignored, Shape::Pieces);
+        let pipeline_lines = make(DepthUse::Ignored, Shape::Lines);
+        let pipeline_lines_tested = make(DepthUse::Tested, Shape::Lines);
         let white = upload_texture(rs, &texture_layout, 1, 1, &[255; 4], true);
         let target = make_target(rs, [1, 1], None);
         Self {
@@ -262,6 +280,13 @@ impl Renderer {
             show_grid: true,
             hide_selection_behind: false,
             background_override: None,
+            display: Display::default(),
+            reference: None,
+            reference_images: HashMap::new(),
+            edges: EdgeCache::default(),
+            pipeline_layout: layout,
+            shader,
+            display_pipelines: None,
             debug_colliders: false,
             physics_debug: Default::default(),
             capture_painter: None,
@@ -467,7 +492,12 @@ impl Renderer {
         let grid = self.show_grid;
         let debug = self.debug_colliders;
         self.show_grid = false;
+        // A preview shows the scene as the game draws it, whatever the view beside it asks for.
+        let display = std::mem::take(&mut self.display);
+        let reference = self.reference.take();
         let result = self.render(rs, project, scene, root, camera, size, None, false);
+        self.display = display;
+        self.reference = reference;
         self.show_grid = grid;
         self.debug_colliders = debug;
         std::mem::swap(&mut self.target, &mut target);
@@ -521,8 +551,10 @@ impl Renderer {
         self.stats.draw_calls = 0;
         self.stats.vertices = 0;
         self.stats.triangles = 0;
+        let display = self.display;
         let mut instances = Vec::new();
         let mut draws = Vec::new();
+        let mut edge_draws = Vec::new();
         let entities = prepare_scene(scene, camera);
         self.last_entity_count = entities.len();
         for (order, entity) in entities.iter().enumerate() {
@@ -539,13 +571,15 @@ impl Renderer {
             self.stats.mesh_uploads += u64::from(!hit);
             self.stats.buffer_allocations += 2 * u64::from(!hit);
             self.stats.visible_objects += 1;
-            self.stats.vertices += u64::from(mesh.vertex_count);
-            self.stats.triangles += u64::from(mesh.index_count / 3);
+            if display.fills() {
+                self.stats.vertices += u64::from(mesh.vertex_count);
+                self.stats.triangles += u64::from(mesh.index_count / 3);
+            }
             let instance = instances.len() as u32;
             instances.push(InstanceData {
                 world: world.to_cols_array_2d(),
                 normal: world.inverse().transpose().to_cols_array_2d(),
-                color: entity.material.color,
+                color: display.piece_color(entity.material.color),
                 parameters: [
                     if scene.kind == SceneKind::ThreeD {
                         1.
@@ -564,12 +598,40 @@ impl Renderer {
                     rs,
                     project,
                     root,
-                    entity.material.texture.as_deref(),
+                    entity
+                        .material
+                        .texture
+                        .as_deref()
+                        .filter(|_| display.textured()),
                     entity.material.nearest,
                 ),
             });
+            if display.shows_edges() {
+                let (edges, hit) = self.edges.get(&rs.device, entity);
+                self.stats.edge_uploads += u64::from(!hit);
+                self.stats.buffer_allocations += 2 * u64::from(!hit);
+                if edges.index_count > 0 {
+                    self.stats.vertices += u64::from(edges.index_count);
+                    // The piece's own place, in the colour of the lines and with no shading.
+                    let instance = instances.len() as u32;
+                    instances.push(InstanceData {
+                        world: world.to_cols_array_2d(),
+                        normal: Mat4::IDENTITY.to_cols_array_2d(),
+                        color: display.edge_color(),
+                        parameters: [0., 0., 0., order as f32],
+                    });
+                    edge_draws.push(display::EdgeDraw { edges, instance });
+                }
+            }
         }
+        let reference = self.reference_draw();
+        self.prepare_display(rs, display, reference.is_some());
+        // The picture leads the buffer of the grid: both are drawn behind the pieces.
         let mut grid = Vec::new();
+        if let Some((vertices, _)) = &reference {
+            grid.extend(vertices);
+        }
+        let reference_vertices = grid.len() as u32;
         if self.show_grid {
             let color = self
                 .background_override
@@ -614,7 +676,14 @@ impl Renderer {
                 self.stats.vertices += vertices.len() as u64;
             }
         }
-        self.stats.draw_calls += draws.len() as u64;
+        if reference_vertices > 0 && grid.len() as u32 > reference_vertices {
+            // The picture and the grid share a buffer, not a draw.
+            self.stats.draw_calls += 1;
+        }
+        if display.fills() {
+            self.stats.draw_calls += draws.len() as u64;
+        }
+        self.stats.draw_calls += edge_draws.len() as u64;
         let (clear, sky) = self.background(rs, scene, camera, size);
         let mut encoder = rs
             .device
@@ -650,28 +719,54 @@ impl Renderer {
             }
             pass.set_bind_group(0, &self.uniform_group, &[]);
             pass.set_bind_group(1, &self.white.bind_group, &[]);
-            if !grid.is_empty() {
+            if let (Some((_, picture)), Some(pipelines)) = (&reference, &self.display_pipelines) {
+                pass.set_pipeline(pipelines.reference());
+                pass.set_bind_group(1, picture, &[]);
+                pass.set_vertex_buffer(0, self.grid.buffer.slice(..));
+                pass.draw(0..reference_vertices, 0..1);
+                pass.set_bind_group(1, &self.white.bind_group, &[]);
+            }
+            if grid.len() as u32 > reference_vertices {
                 pass.set_pipeline(&self.pipeline_lines);
                 pass.set_vertex_buffer(0, self.grid.buffer.slice(..));
-                pass.draw(0..grid.len() as u32, 0..1);
+                pass.draw(reference_vertices..grid.len() as u32, 0..1);
             }
-            pass.set_pipeline(if scene.kind == SceneKind::ThreeD {
-                &self.pipeline_3d
-            } else {
-                &self.pipeline_2d
-            });
             pass.set_vertex_buffer(1, self.instances.buffer.slice(..));
-            for draw in &draws {
-                pass.set_vertex_buffer(0, draw.mesh.vertices.slice(..));
-                pass.set_index_buffer(draw.mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-                pass.set_bind_group(1, &draw.texture, &[]);
-                // Keep material/layer ordering. Adjacent compatible draws can later be batched
-                // simply by widening this instance range, without another vertex format change.
-                pass.draw_indexed(
-                    0..draw.mesh.index_count,
-                    0,
-                    draw.instance..draw.instance + 1,
-                );
+            if display.fills() {
+                pass.set_pipeline(match &self.display_pipelines {
+                    _ if scene.kind != SceneKind::ThreeD => &self.pipeline_2d,
+                    Some(pipelines) if display.shows_edges() => pipelines.faces_under_edges(),
+                    _ => &self.pipeline_3d,
+                });
+                for draw in &draws {
+                    pass.set_vertex_buffer(0, draw.mesh.vertices.slice(..));
+                    pass.set_index_buffer(draw.mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.set_bind_group(1, &draw.texture, &[]);
+                    // Keep material/layer ordering. Adjacent compatible draws can later be
+                    // batched simply by widening this instance range, without another vertex
+                    // format change.
+                    pass.draw_indexed(
+                        0..draw.mesh.index_count,
+                        0,
+                        draw.instance..draw.instance + 1,
+                    );
+                }
+            }
+            if !edge_draws.is_empty()
+                && let Some(pipelines) = &self.display_pipelines
+            {
+                // After every face, so a piece hides the edges of the pieces behind it too.
+                pass.set_pipeline(pipelines.edges(display));
+                pass.set_bind_group(1, &self.white.bind_group, &[]);
+                for draw in &edge_draws {
+                    pass.set_vertex_buffer(0, draw.edges.vertices.slice(..));
+                    pass.set_index_buffer(draw.edges.indices.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(
+                        0..draw.edges.index_count,
+                        0,
+                        draw.instance..draw.instance + 1,
+                    );
+                }
             }
             if !overlays.is_empty() {
                 pass.set_pipeline(if self.hide_selection_behind {
@@ -898,13 +993,29 @@ enum DepthUse {
     Written,
 }
 
+/// What a pipeline draws, which says the vertex stream it reads.
+#[derive(Clone, Copy, PartialEq)]
+enum Shape {
+    /// The triangles of the cached meshes, one instance for each piece.
+    Pieces,
+    /// The lines of the cached edges, placed by the same instances.
+    PieceEdges,
+    /// Lines given in the world.
+    Lines,
+    /// Triangles given in the world, in the stream of the lines.
+    Surface,
+}
+
 fn make_pipeline(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
     shader: &wgpu::ShaderModule,
     depth: DepthUse,
-    lines: bool,
+    shape: Shape,
+    bias: wgpu::DepthBiasState,
 ) -> wgpu::RenderPipeline {
+    let lines = matches!(shape, Shape::PieceEdges | Shape::Lines);
+    let pieces = matches!(shape, Shape::Pieces | Shape::PieceEdges);
     const MESH_ATTRIBUTES: [wgpu::VertexAttribute; 3] =
         wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2];
     const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 10] = wgpu::vertex_attr_array![
@@ -935,9 +1046,9 @@ fn make_pipeline(
         layout: Some(layout),
         vertex: wgpu::VertexState {
             module: shader,
-            entry_point: Some(if lines { "vs_line" } else { "vs_main" }),
+            entry_point: Some(if pieces { "vs_main" } else { "vs_line" }),
             compilation_options: Default::default(),
-            buffers: if lines { &line_layouts } else { &mesh_layouts },
+            buffers: if pieces { &mesh_layouts } else { &line_layouts },
         },
         primitive: wgpu::PrimitiveState {
             topology: if lines {
@@ -957,7 +1068,7 @@ fn make_pipeline(
                 wgpu::CompareFunction::LessEqual
             },
             stencil: Default::default(),
-            bias: Default::default(),
+            bias,
         }),
         multisample: Default::default(),
         fragment: Some(wgpu::FragmentState {

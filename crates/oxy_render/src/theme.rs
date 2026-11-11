@@ -42,6 +42,12 @@ pub const STUDIO_STAGE: Color32 = Color32::from_rgb(46, 46, 50);
 pub const STUDIO_GRID: Color32 = Color32::from_rgb(68, 68, 74);
 /// Grid of the Studio over the scene's own background, which may be bright: see-through.
 pub const STUDIO_SKY_GRID: Color32 = Color32::from_rgba_unmultiplied_const(30, 30, 40, 140);
+/// Every piece in the Studio's Sólido, before the usual shading: the form without the painting.
+pub const STUDIO_SOLID: Color32 = Color32::from_rgb(194, 199, 196);
+/// Edges drawn over the pieces in the Studio: dark, to read on a painting and on Sólido.
+pub const STUDIO_EDGE: Color32 = Color32::from_rgb(42, 45, 43);
+/// Edges of the Studio's Aramado, alone on the stage.
+pub const STUDIO_WIRE: Color32 = Color32::from_rgb(230, 230, 234);
 /// Orientation disc in the corner of the Studio's view.
 pub const ORIENTATION_DISC: Color32 = Color32::from_rgba_unmultiplied_const(20, 20, 22, 140);
 pub const ORIENTATION_X: Color32 = Color32::from_rgb(224, 102, 102);

@@ -60,6 +60,18 @@ impl CameraView {
             Self::Bottom => Vec3::NEG_Y,
         }
     }
+
+    /// The directions that run to the right and up on the screen, seen from here.
+    pub fn screen_axes(self) -> [Vec3; 2] {
+        match self {
+            Self::Front => [Vec3::X, Vec3::Y],
+            Self::Back => [Vec3::NEG_X, Vec3::Y],
+            Self::Right => [Vec3::NEG_Z, Vec3::Y],
+            Self::Left => [Vec3::Z, Vec3::Y],
+            Self::Top => [Vec3::X, Vec3::NEG_Z],
+            Self::Bottom => [Vec3::X, Vec3::Z],
+        }
+    }
 }
 
 fn same_angle(a: f32, b: f32) -> bool {
@@ -730,6 +742,27 @@ mod tests {
         camera.apply_view(CameraView::Front);
         camera.orthographic = false;
         assert_eq!(camera.current_view(), Some(CameraView::Front));
+    }
+
+    #[test]
+    fn the_screen_axes_of_a_view_are_where_its_camera_draws_right_and_up() {
+        let mut camera = scene_camera();
+        for view in CameraView::ALL {
+            let [right, up] = view.screen_axes();
+            for orthographic in [true, false] {
+                camera.apply_view(view);
+                camera.orthographic = orthographic;
+                let seen = camera.view();
+                assert!(
+                    seen.row(0).truncate().abs_diff_eq(right, 1e-5)
+                        && seen.row(1).truncate().abs_diff_eq(up, 1e-5),
+                    "{view:?}, orthographic {orthographic}"
+                );
+            }
+            // Across the view: neither goes into the screen.
+            assert_eq!(right.dot(view.axis()), 0., "{view:?}");
+            assert_eq!(up.dot(view.axis()), 0., "{view:?}");
+        }
     }
 
     #[test]

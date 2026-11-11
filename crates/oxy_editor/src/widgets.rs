@@ -99,7 +99,18 @@ pub fn segmented_columns<T: PartialEq + Copy>(
     items: &[(T, &str)],
     width: f32,
 ) -> bool {
-    let size = Vec2::new(width, theme::CONTROL_HEIGHT + 2. * COLUMN_INSET);
+    segmented_columns_sized(ui, current, items, width, theme::CONTROL_HEIGHT)
+}
+
+/// [`segmented_columns`] with buttons `height` tall.
+pub fn segmented_columns_sized<T: PartialEq + Copy>(
+    ui: &mut Ui,
+    current: &mut T,
+    items: &[(T, &str)],
+    width: f32,
+    height: f32,
+) -> bool {
+    let size = Vec2::new(width, height + 2. * COLUMN_INSET);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     ui.painter().rect_filled(rect, 5., theme::VIEW_TRACK);
     let mut changed = false;

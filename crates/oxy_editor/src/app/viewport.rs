@@ -166,9 +166,12 @@ impl Editor {
         ];
         self.renderer.show_grid = self.grid_shown();
         self.renderer.hide_selection_behind = self.studio_box_is_solid();
-        // Only around this render: previews, tests and captures keep the scene's background.
+        // Only around this render: previews, tests and captures keep the scene's background,
+        // draw the pieces as the game does and show no reference picture.
         self.renderer
             .set_background_override(self.studio_backdrop());
+        self.renderer.display = self.studio_display();
+        self.renderer.reference = self.studio_reference();
         let texture = self.renderer.render(
             &self.render_state,
             &self.state.project,
@@ -181,6 +184,8 @@ impl Editor {
         );
         self.renderer.set_background_override(None);
         self.renderer.hide_selection_behind = false;
+        self.renderer.display = Default::default();
+        self.renderer.reference = None;
         ui.painter().image(
             texture,
             rect,

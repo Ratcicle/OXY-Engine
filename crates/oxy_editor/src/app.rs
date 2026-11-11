@@ -18,6 +18,7 @@ mod notices;
 mod physics;
 mod preferences;
 mod properties;
+mod reference_image;
 mod scenes;
 mod script_status;
 mod script_watch;
@@ -123,6 +124,14 @@ pub(crate) struct ViewOptions {
     pub(crate) view_global: bool,
     pub(crate) debug: bool,
     pub(crate) studio_backdrop: StudioBackdrop,
+    /// How the Studio's 3D view draws the pieces: as the game does, without their painting or
+    /// as their edges alone.
+    pub(crate) studio_display: oxy_render::DisplayMode,
+    /// Draws the edges of the pieces over them in the Studio. Aramado shows them whatever this
+    /// says, and leaves it as it was.
+    pub(crate) studio_edges: bool,
+    /// The reference pictures of the Studio's ready-made views.
+    pub(crate) references: reference_image::ReferenceImages,
 }
 impl Default for ViewOptions {
     fn default() -> Self {
@@ -135,6 +144,9 @@ impl Default for ViewOptions {
             view_global: false,
             debug: false,
             studio_backdrop: StudioBackdrop::Neutral,
+            studio_display: oxy_render::DisplayMode::Textured,
+            studio_edges: false,
+            references: Default::default(),
         }
     }
 }

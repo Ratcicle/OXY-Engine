@@ -2,6 +2,8 @@
 //! the collider stays out of the way, the timeline answers to the keyboard and the piece can be
 //! seen from each side with no perspective. A second flow selects loops and connected parts and
 //! welds, dissolves, copies, mirrors and thickens the mesh from the Malha menu and its keys.
+//! A third draws the piece without its painting, as its edges and with them over it, and puts
+//! a reference image behind it in a ready-made view.
 use super::*;
 use crate::app::StudioBackdrop;
 use oxy_core::{
@@ -10,7 +12,7 @@ use oxy_core::{
     geometry::{self, selection::Mode},
     painting::PaintImage,
 };
-use oxy_render::CameraView;
+use oxy_render::{CameraView, DisplayMode};
 
 const TRANSLUCENT: [u8; 4] = [255, 0, 0, 128];
 const TEXTURE_BASE: [u8; 4] = [235, 231, 218, 255];
@@ -693,7 +695,436 @@ impl NativeQa {
                 self.editor.view.studio_backdrop == StudioBackdrop::Neutral,
                 "Neutro deveria voltar ao fundo neutro",
             ),
+            "est_display_default" => {
+                self.studio_display(DisplayMode::Textured, false)?;
+                self.studio_view(None, false, "Perspectiva · Alt+0 alterna a projeção")
+            }
+            "est_texture_pixels" => {
+                let seen = self.studio_display_pixels("display-texture.png")?;
+                ensure(
+                    seen.painted > FILLED
+                        && seen.grey < STRAY
+                        && seen.wire < FEW
+                        && seen.edge < FEW,
+                    &format!("Textura deveria mostrar só a pintura: {seen:?}"),
+                )
+            }
+            "est_display_menu" => {
+                self.studio_menu_order(&[
+                    "VISTA",
+                    "EXIBIÇÃO",
+                    "FUNDO DO ESTÚDIO",
+                    "IMAGEM DE REFERÊNCIA",
+                ])?;
+                ensure(
+                    self.studio_shown("Arestas sobre a peça"),
+                    "O menu deveria ter a caixa Arestas sobre a peça",
+                )?;
+                for (first, second) in [("Textura", "Sólido"), ("Sólido", "Aramado")] {
+                    let rect = |label: &str| {
+                        self.editor
+                            .qa_icon_rect(label)
+                            .ok_or_else(|| format!("O menu deveria ter o botão {label}"))
+                    };
+                    let (first, second) = (rect(first)?, rect(second)?);
+                    ensure(
+                        first.right() < second.left() && (first.top() - second.top()).abs() < 0.5,
+                        "Textura, Sólido e Aramado ficam lado a lado, nessa ordem",
+                    )?;
+                    ensure(
+                        (first.width() - second.width()).abs() < 0.5
+                            && (first.height() - 26.).abs() < 0.5,
+                        "Os três botões de exibição são colunas iguais, de 26 pontos de altura",
+                    )?;
+                }
+                ensure(
+                    self.studio_shown(
+                        "Sólido mostra a forma sem a pintura. Aramado mostra só as arestas. Vale só no Estúdio e não muda o jogo.",
+                    ),
+                    "O menu deveria explicar os modos de exibição",
+                )?;
+                ensure(
+                    self.studio_shown(REFERENCE_NO_VIEW) && !self.studio_shows("Vai aparecer"),
+                    "Fora de uma vista pronta o menu pede para escolher uma vista",
+                )?;
+                // Without a ready-made view there is nowhere to put a picture.
+                let path = self.studio_file("referencia.png")?;
+                ensure(
+                    self.editor.qa_reference_image(&path).is_err(),
+                    "Fora de uma vista pronta nenhuma imagem deveria ser posta",
+                )
+            }
+            "est_solid" => {
+                self.studio_display(DisplayMode::Solid, false)?;
+                self.studio_view(
+                    None,
+                    false,
+                    "Perspectiva · Sólido · Alt+0 alterna a projeção",
+                )
+            }
+            "est_solid_pixels" | "est_edges_off_pixels" => {
+                let seen = self.studio_display_pixels(if label == "est_solid_pixels" {
+                    "display-solid.png"
+                } else {
+                    "display-solid-plain.png"
+                })?;
+                ensure(
+                    seen.grey > FILLED
+                        && seen.painted < STRAY
+                        && seen.wire < FEW
+                        && seen.edge < FEW,
+                    &format!(
+                        "Sólido deveria mostrar a forma em cinza, sem pintura nem arestas: {seen:?}"
+                    ),
+                )
+            }
+            "est_wire" => {
+                self.studio_display(DisplayMode::Wireframe, false)?;
+                self.studio_view(
+                    None,
+                    false,
+                    "Perspectiva · Aramado · Alt+0 alterna a projeção",
+                )
+            }
+            "est_wire_pixels" => {
+                let seen = self.studio_display_pixels("display-wire.png")?;
+                ensure(
+                    seen.wire > LINES
+                        && seen.painted < STRAY
+                        && seen.grey < STRAY
+                        && seen.edge < FEW,
+                    &format!("Aramado deveria mostrar só as arestas claras: {seen:?}"),
+                )
+            }
+            // The box is marked and locked in Aramado: a click leaves the choice as it was.
+            "est_edges_locked" => self.studio_display(DisplayMode::Wireframe, false),
+            "est_edges_on" => self.studio_display(DisplayMode::Solid, true),
+            "est_edges_pixels" => {
+                let seen = self.studio_display_pixels("display-solid-edges.png")?;
+                ensure(
+                    seen.edge > LINES && seen.grey > FILLED && seen.wire < FEW,
+                    &format!(
+                        "As arestas escuras deveriam aparecer sobre a peça em Sólido: {seen:?}"
+                    ),
+                )
+            }
+            // The cube and the cone: one list of edges each, however many frames went by and
+            // whichever mode drew them.
+            "est_edges_cached" => {
+                let uploads = self.editor.renderer.stats().edge_uploads;
+                ensure(
+                    uploads == 2,
+                    &format!("As arestas das duas peças deveriam ser montadas uma vez: {uploads}"),
+                )
+            }
+            "est_texture_edges" => self.studio_display(DisplayMode::Textured, true),
+            "est_texture_edges_pixels" => {
+                let seen = self.studio_display_pixels("display-texture-edges.png")?;
+                ensure(
+                    seen.edge > LINES && seen.painted > FILLED && seen.wire < FEW,
+                    &format!("As arestas escuras deveriam aparecer sobre a pintura: {seen:?}"),
+                )
+            }
+            "est_edges_off" => self.studio_display(DisplayMode::Solid, false),
+            "est_chip_front_solid" => {
+                self.studio_display(DisplayMode::Solid, false)?;
+                self.studio_view(
+                    Some(CameraView::Front),
+                    true,
+                    "Ortográfica · Frente · Sólido · Alt+0 alterna a projeção",
+                )
+            }
+            "est_reference_empty" | "est_reference_empty_right" => {
+                let line = if label == "est_reference_empty" {
+                    "Vai aparecer na vista Frente."
+                } else {
+                    "Vai aparecer na vista Direita."
+                };
+                ensure(
+                    self.studio_shown("Escolher imagem…") && self.studio_shown(line),
+                    &format!("O menu deveria oferecer Escolher imagem… e dizer: {line}"),
+                )?;
+                ensure(
+                    self.studio_shown(REFERENCE_HINT) && !self.studio_shown(REFERENCE_NO_VIEW),
+                    "O menu deveria explicar a imagem de referência",
+                )?;
+                ensure(
+                    !self.studio_shown("Remover") && !self.studio_shown("Opacidade"),
+                    "Sem imagem na vista não há o que mostrar, esmaecer ou remover",
+                )
+            }
+            "est_reference_refused" => {
+                let path = self.studio_file("anotacoes.png")?;
+                self.editor.qa_reference_image(&path)?;
+                ensure(
+                    self.editor.qa_reference(CameraView::Front).is_none(),
+                    "Um arquivo que não é PNG não vira imagem de referência",
+                )?;
+                ensure(
+                    self.editor
+                        .console
+                        .messages
+                        .last()
+                        .is_some_and(|m| m.starts_with("Imagem de referência: PNG inválido")),
+                    "A recusa deveria dizer que o PNG é inválido",
+                )
+            }
+            "est_reference_choose" => {
+                let path = self.studio_file("referencia.png")?;
+                let project = self.editor.state.project.clone();
+                let undo = self.editor.qa_mesh_info().3;
+                self.editor.qa_reference_image(&path)?;
+                // The picture belongs to the session: the project and its undo never see it.
+                ensure(
+                    self.editor.state.project == project && self.editor.qa_mesh_info().3 == undo,
+                    "A imagem de referência não pode mudar o projeto nem o histórico",
+                )
+            }
+            "est_reference_shown" => {
+                self.studio_reference(60, true)?;
+                let (plane, ..) = self
+                    .editor
+                    .qa_reference(CameraView::Front)
+                    .ok_or("A vista Frente deveria ter a imagem")?;
+                let focus = self.editor.studio.focus.clone().ok_or("Estúdio vazio")?;
+                let bounds = oxy_render::offscreen::framed_bounds(self.editor.scene(), &[focus])?;
+                let center = (bounds.min + bounds.max) * 0.5;
+                // The picture is square: both its sides are 1.2 times the taller side of the piece.
+                let side = oxy_render::seen_side(CameraView::Front, bounds.min, bounds.max) * 1.2;
+                ensure(
+                    plane.center.abs_diff_eq(center, 1e-4)
+                        && plane.right.abs_diff_eq(glam::Vec3::X * side * 0.5, 1e-4)
+                        && plane.up.abs_diff_eq(glam::Vec3::Y * side * 0.5, 1e-4),
+                    &format!(
+                        "A imagem deveria ficar em volta da peça, 1,2 vez o lado maior: {plane:?}"
+                    ),
+                )
+            }
+            "est_reference_pixels_60" => self.studio_reference_pixels("reference-60.png", Some(60)),
+            "est_reference_menu" => {
+                self.studio_menu_order(&["IMAGEM DE REFERÊNCIA", "Opacidade", "Trocar imagem…"])?;
+                for text in [
+                    "referencia.png",
+                    "aparece na vista Frente",
+                    "Mostrar",
+                    "60%",
+                    "Remover",
+                    REFERENCE_HINT,
+                ] {
+                    ensure(
+                        self.studio_shown(text),
+                        &format!("O menu da imagem deveria mostrar: {text}"),
+                    )?;
+                }
+                ensure(
+                    !self.studio_shown("Escolher imagem…"),
+                    "Com imagem na vista, o botão é Trocar imagem…",
+                )
+            }
+            // The person drags the slider from 60% to 30%; the menu stays open under the drag.
+            "est_reference_opacity_drag" => {
+                let slider = self
+                    .editor
+                    .qa_icon_rect("Opacidade da imagem de referência")
+                    .ok_or("O controle de opacidade não foi desenhado")?;
+                // egui's handle rides inside the track, its radius from each end.
+                let radius = slider.height() / 2.5;
+                let at = |percent: f32| {
+                    Pos2::new(
+                        egui::lerp(
+                            (slider.left() + radius)..=(slider.right() - radius),
+                            (percent - 10.) / 90.,
+                        ),
+                        slider.center().y,
+                    )
+                };
+                self.drag(at(60.), at(30.));
+                Ok(())
+            }
+            "est_reference_opacity_30" => {
+                self.studio_reference(30, true)?;
+                ensure(
+                    self.studio_shown("30%") && self.studio_shown("Opacidade"),
+                    "O menu deveria continuar aberto, com a opacidade em 30%",
+                )
+            }
+            "est_reference_pixels_30" => self.studio_reference_pixels("reference-30.png", Some(30)),
+            // The view is the angles: the picture stays with perspective on.
+            "est_reference_perspective" => {
+                self.studio_reference(30, true)?;
+                ensure(
+                    self.editor.camera.current_view() == Some(CameraView::Front)
+                        && !self.editor.camera.orthographic,
+                    "Alt+0 deveria manter a vista Frente, em perspectiva",
+                )
+            }
+            "est_reference_pixels_perspective" => {
+                self.studio_reference_pixels("reference-perspective.png", Some(30))
+            }
+            "est_reference_other_view" => {
+                ensure(
+                    self.editor.camera.current_view() == Some(CameraView::Right),
+                    "Alt+3 deveria levar à vista Direita",
+                )?;
+                ensure(
+                    self.editor.qa_reference(CameraView::Front).is_some()
+                        && self.editor.qa_reference(CameraView::Right).is_none(),
+                    "A imagem é da vista Frente, e continua lá",
+                )?;
+                self.studio_reference_pixels("reference-other-view.png", None)
+            }
+            "est_reference_hidden" => {
+                self.studio_reference(30, false)?;
+                self.studio_reference_pixels("reference-hidden.png", None)
+            }
+            "est_reference_visible" => self.studio_reference(30, true),
+            // Through the wireframe the whole picture shows, the light edges over it.
+            "est_reference_wire_pixels" => {
+                self.studio_reference_pixels("reference-wire.png", Some(30))?;
+                let seen = self.studio_display_pixels("reference-wire.png")?;
+                ensure(
+                    seen.wire > LINES,
+                    &format!("O Aramado deveria continuar sobre a imagem: {seen:?}"),
+                )
+            }
+            "est_reference_removed" => {
+                ensure(
+                    CameraView::ALL
+                        .iter()
+                        .all(|view| self.editor.qa_reference(*view).is_none()),
+                    "Remover deveria tirar a imagem da vista",
+                )?;
+                ensure(
+                    self.editor.renderer.reference.is_none(),
+                    "Nenhuma imagem deveria sobrar no renderizador",
+                )?;
+                self.studio_reference_pixels("reference-removed.png", None)
+            }
+            // Aramado and its picture stay in the Studio: the Scene draws the piece as ever.
+            "est_scene_untouched" => {
+                ensure(
+                    self.editor.tab == crate::app::Tab::Scene
+                        && self.editor.view.studio_display == DisplayMode::Wireframe,
+                    "A Cena deveria estar aberta, com o Estúdio ainda em Aramado",
+                )?;
+                ensure(
+                    self.editor.renderer.display == oxy_render::Display::default()
+                        && self.editor.renderer.reference.is_none(),
+                    "O renderizador não pode guardar a exibição do Estúdio",
+                )?;
+                // Far from the piece and under the sky, whose clouds come near the light of the
+                // edges: what tells the modes apart here is the painting on the faces.
+                let seen = self.studio_display_pixels("scene-untouched.png")?;
+                ensure(
+                    seen.painted > SCENE_PIECE,
+                    &format!("A Cena deveria mostrar a peça pintada: {seen:?}"),
+                )?;
+                self.studio_reference_pixels("scene-untouched.png", None)
+            }
             _ => Err(format!("Check desconhecido: {label}")),
+        }
+    }
+    /// The Studio's choice of display is `mode` with the edges box as `edges`, and the renderer
+    /// kept none of it after drawing the frame.
+    fn studio_display(&self, mode: DisplayMode, edges: bool) -> Result<(), String> {
+        let view = &self.editor.view;
+        ensure(
+            view.studio_display == mode && view.studio_edges == edges,
+            &format!(
+                "Exibição {:?} com arestas {}, esperada {mode:?} com arestas {edges}",
+                view.studio_display, view.studio_edges
+            ),
+        )?;
+        ensure(
+            self.editor.renderer.display == oxy_render::Display::default(),
+            "A exibição vale só em volta do desenho do Estúdio",
+        )
+    }
+    /// The picture of the front view is at `opacity` per cent and marked to show or not, and
+    /// the renderer kept none of it after drawing the frame.
+    fn studio_reference(&self, opacity: u8, visible: bool) -> Result<(), String> {
+        let (_, found, shown) = self
+            .editor
+            .qa_reference(CameraView::Front)
+            .ok_or("A vista Frente deveria ter a imagem de referência")?;
+        ensure(
+            found == opacity && shown == visible,
+            &format!("Imagem a {found}% e Mostrar {shown}, esperados {opacity}% e {visible}"),
+        )?;
+        ensure(
+            self.editor.renderer.reference.is_none(),
+            "A imagem vale só em volta do desenho do Estúdio",
+        )
+    }
+    /// A file of the fixture, beside the project.
+    fn studio_file(&self, name: &str) -> Result<PathBuf, String> {
+        let project = self.editor.path.as_ref().ok_or("Projeto sem pasta")?;
+        Ok(project.parent().ok_or("Projeto sem pasta")?.join(name))
+    }
+    /// The pixels of the viewport in the capture `name`, as red, green and blue.
+    fn studio_viewport_pixels(&self, name: &str) -> Result<Vec<[u8; 3]>, String> {
+        let image = image::open(self.output.join(name))
+            .map_err(|error| error.to_string())?
+            .to_rgba8();
+        let viewport = self.surface.native_viewport.ok_or("Viewport ausente")?;
+        let viewport = Rect::from_min_max(
+            (viewport.min.to_vec2() * self.surface.pixels_per_point).to_pos2(),
+            (viewport.max.to_vec2() * self.surface.pixels_per_point).to_pos2(),
+        );
+        Ok(image
+            .enumerate_pixels()
+            .filter(|(x, y, _)| viewport.contains(Pos2::new(*x as f32, *y as f32)))
+            .map(|(_, _, pixel)| [pixel.0[0], pixel.0[1], pixel.0[2]])
+            .collect())
+    }
+    /// What the viewport of the capture `name` shows of each way of drawing the pieces.
+    fn studio_display_pixels(&self, name: &str) -> Result<DisplayPixels, String> {
+        let mut seen = DisplayPixels::default();
+        for [r, g, b] in self.studio_viewport_pixels(name)? {
+            if g > r.saturating_add(40) && g > b.saturating_add(40) {
+                seen.painted += 1;
+            } else if near([r, g, b], &crate::theme::STUDIO_WIRE.to_array(), 2) {
+                seen.wire += 1;
+            } else if near([r, g, b], &crate::theme::STUDIO_EDGE.to_array(), 2) {
+                seen.edge += 1;
+            } else if r.abs_diff(g) <= 8 && g.abs_diff(b) <= 8 && (76..=215).contains(&r) {
+                seen.grey += 1;
+            }
+        }
+        Ok(seen)
+    }
+    /// The viewport of the capture `name` shows the reference picture over the neutral stage at
+    /// `percent` per cent, around the piece, or does not show it at any strength.
+    fn studio_reference_pixels(&self, name: &str, percent: Option<u8>) -> Result<(), String> {
+        let stage = crate::theme::STUDIO_STAGE.to_array();
+        let blended = |percent: u8| -> [u8; 3] {
+            std::array::from_fn(|channel| {
+                let (behind, picture) = (f32::from(stage[channel]), f32::from(REFERENCE[channel]));
+                (behind + (picture - behind) * f32::from(percent) / 100.).round() as u8
+            })
+        };
+        let pixels = self.studio_viewport_pixels(name)?;
+        let count = |percent: u8| {
+            let color = blended(percent);
+            pixels
+                .iter()
+                .filter(|pixel| near(**pixel, &color, 3))
+                .count()
+        };
+        match percent {
+            Some(percent) => ensure(
+                count(percent) > FILLED,
+                &format!(
+                    "A imagem a {percent}% deveria aparecer em volta da peça em {name}: {} pixels",
+                    count(percent)
+                ),
+            ),
+            None => ensure(
+                [30, 60, 100]
+                    .into_iter()
+                    .all(|percent| count(percent) < FEW),
+                &format!("Nenhuma imagem de referência deveria aparecer em {name}"),
+            ),
         }
     }
     /// Pixels of a capture in the color of the neutral stage, in the color of its grid inside
@@ -1306,5 +1737,282 @@ fn native_estudio_modeling_workflow() {
         r.screenshots
     );
     std::fs::write(output.join("native-estudio-2.txt"), &text).unwrap();
+    assert!(r.done && r.error.is_none(), "{text}");
+}
+
+/// What a capture of the viewport shows of each way of drawing the pieces, in pixels.
+#[derive(Debug, Default)]
+struct DisplayPixels {
+    /// The green of the piece's texture and of its child's material.
+    painted: usize,
+    /// The shaded grey of Sólido.
+    grey: usize,
+    /// The light edges of Aramado.
+    wire: usize,
+    /// The dark edges drawn over the pieces.
+    edge: usize,
+}
+/// A way of drawing that fills the pieces covers more than this; lines, more than `LINES`;
+/// what is not being drawn stays under `STRAY` (the status line, the disc of the axes) or,
+/// for an exact colour, under `FEW`.
+const FILLED: usize = 20_000;
+const LINES: usize = 300;
+const STRAY: usize = 6_000;
+const FEW: usize = 50;
+/// The piece as the Scene's camera shows it from afar: more than the green of its handles.
+const SCENE_PIECE: usize = 1_500;
+/// The texture of the display flow's piece and its reference picture, both of one colour.
+const PAINT: [u8; 4] = [40, 200, 80, 255];
+const REFERENCE: [u8; 4] = [200, 40, 160, 255];
+const REFERENCE_HINT: &str = "Uma imagem por vista pronta, atrás da peça. Fica no Estúdio: não entra no jogo nem na exportação.";
+const REFERENCE_NO_VIEW: &str =
+    "Uma imagem de referência pertence a uma vista pronta. Escolha uma vista primeiro.";
+
+fn near(pixel: [u8; 3], color: &[u8], margin: u8) -> bool {
+    (0..3).all(|channel| pixel[channel].abs_diff(color[channel]) <= margin)
+}
+
+#[test]
+#[ignore = "Native WGPU window: display modes, edges over the piece and the reference image of a view"]
+#[cfg(target_os = "windows")]
+fn native_estudio_display_workflow() {
+    use winit::platform::windows::EventLoopBuilderExtWindows;
+    let output = oxy_core::qa::output_dir("estudio/pacote-2-exibicao");
+    std::fs::create_dir_all(&output).unwrap();
+    let root = std::env::temp_dir().join(format!("oxy-estudio-3-{}", new_id()));
+    std::fs::create_dir_all(root.join("assets")).unwrap();
+    let path = root.join("project.oxy.json");
+    let mut project =
+        oxy_core::editing::blank_project("Estúdio: exibição", SceneKind::ThreeD).unwrap();
+    let texture = new_id();
+    project.assets.push(Asset {
+        id: texture.clone(),
+        name: "Atlas".into(),
+        kind: AssetKind::Texture,
+        path: "assets/atlas.png".into(),
+        model: None,
+    });
+    PaintImage::new(64, 64, PAINT)
+        .unwrap()
+        .save(&root.join("assets/atlas.png"))
+        .unwrap();
+    // An edited mesh with a texture and, as its child, a shape in a material colour: the edges
+    // of the first are its own, those of the second are of the mesh the shape generates.
+    let mut piece = Entity::new("Peça", None);
+    piece.mesh =
+        Some(geometry::primitives::generate(Primitive::Cube, 8, Default::default()).unwrap());
+    piece.material.texture = Some(texture);
+    let mut tip = Entity::new("Ponta", Some(Primitive::Cone));
+    tip.parent = Some(piece.id.clone());
+    tip.segments = 12;
+    tip.dimensions = [0.6, 0.8, 0.6];
+    tip.transform.position = [0., 0.9, 0.];
+    tip.material.color = [0.2, 0.8, 0.3, 1.];
+    project.scenes[0].entities.extend([piece, tip]);
+    oxy_core::persistence::save_project(&path, &project).unwrap();
+    // The picture the person would pick, and a file that only has the name of one.
+    PaintImage::new(64, 64, REFERENCE)
+        .unwrap()
+        .save(&root.join("referencia.png"))
+        .unwrap();
+    std::fs::write(root.join("anotacoes.png"), "isto não é uma imagem").unwrap();
+    let report = Arc::new(Mutex::new(Report::default()));
+    let shared = report.clone();
+    let artifacts = output.clone();
+    eframe::run_native(
+        "OXY Engine — QA Estúdio: exibição",
+        eframe::NativeOptions {
+            persist_window: false,
+            renderer: eframe::Renderer::Wgpu,
+            viewport: egui::ViewportBuilder::default()
+                .with_inner_size([1440., 900.])
+                .with_active(false),
+            event_loop_builder: Some(Box::new(|b| {
+                b.with_any_thread(true);
+            })),
+            ..Default::default()
+        },
+        Box::new(move |cc| {
+            let mut qa = NativeQa::new(cc, path, artifacts, shared);
+            let menu = [
+                Action::Click("Visualização"),
+                // The menu is measured on its first frame.
+                Action::Wait(3),
+            ];
+            let mut actions = vec![
+                Action::SelectEntity("Peça"),
+                Action::Click("Estúdio"),
+                Action::Click("Visualização"),
+                Action::Click("Enquadrar seleção"),
+                Action::Wait(3),
+                // Textura is what the Studio always drew.
+                Action::Check("est_display_default"),
+                Action::Screenshot("display-texture.png"),
+                Action::Check("est_texture_pixels"),
+            ];
+            actions.extend(menu.clone());
+            actions.extend([
+                Action::Check("est_display_menu"),
+                Action::Screenshot("display-menu.png"),
+                Action::ClickControl("Sólido"),
+                Action::Wait(3),
+                Action::Check("est_solid"),
+                Action::Screenshot("display-solid.png"),
+                Action::Check("est_solid_pixels"),
+            ]);
+            // Aramado draws the edges with the box unmarked, and the box is locked there.
+            actions.extend(menu.clone());
+            actions.extend([
+                Action::ClickControl("Aramado"),
+                Action::Wait(3),
+                Action::Check("est_wire"),
+                Action::Screenshot("display-wire.png"),
+                Action::Check("est_wire_pixels"),
+            ]);
+            actions.extend(menu.clone());
+            actions.extend([
+                Action::Screenshot("display-wire-menu.png"),
+                Action::Click("Arestas sobre a peça"),
+                Action::Wait(3),
+                Action::Check("est_edges_locked"),
+            ]);
+            // Arestas sobre a peça, over Sólido and over the painting.
+            actions.extend(menu.clone());
+            actions.extend([Action::ClickControl("Sólido"), Action::Wait(3)]);
+            actions.extend(menu.clone());
+            actions.extend([
+                Action::Click("Arestas sobre a peça"),
+                Action::Wait(3),
+                Action::Check("est_edges_on"),
+                Action::Screenshot("display-solid-edges.png"),
+                Action::Check("est_edges_pixels"),
+                Action::Wait(10),
+                Action::Check("est_edges_cached"),
+            ]);
+            actions.extend(menu.clone());
+            actions.extend([
+                Action::ClickControl("Textura"),
+                Action::Wait(3),
+                Action::Check("est_texture_edges"),
+                Action::Screenshot("display-texture-edges.png"),
+                Action::Check("est_texture_edges_pixels"),
+                Action::Check("est_edges_cached"),
+            ]);
+            actions.extend(menu.clone());
+            actions.extend([Action::ClickControl("Sólido"), Action::Wait(3)]);
+            actions.extend(menu.clone());
+            actions.extend([
+                Action::Click("Arestas sobre a peça"),
+                Action::Wait(3),
+                Action::Check("est_edges_off"),
+                Action::Screenshot("display-solid-plain.png"),
+                Action::Check("est_edges_off_pixels"),
+                // The status line names the mode after the view.
+                Action::Chord(Key::Num1, Modifiers::ALT),
+                Action::Wait(3),
+                Action::Check("est_chip_front_solid"),
+            ]);
+            // The reference image of the front view: refused, chosen, faded, hidden, removed.
+            actions.extend(menu.clone());
+            actions.extend([
+                Action::Check("est_reference_empty"),
+                Action::Screenshot("reference-empty-menu.png"),
+                Action::Key(Key::Escape, false),
+                Action::Wait(3),
+                Action::Check("est_reference_refused"),
+                Action::Wait(3),
+                Action::Check("est_reference_choose"),
+                Action::Wait(3),
+                Action::Check("est_reference_shown"),
+                Action::Screenshot("reference-60.png"),
+                Action::Check("est_reference_pixels_60"),
+            ]);
+            actions.extend(menu.clone());
+            actions.extend([
+                Action::Check("est_reference_menu"),
+                Action::Screenshot("reference-menu.png"),
+                Action::Check("est_reference_opacity_drag"),
+                Action::Wait(4),
+                Action::Check("est_reference_opacity_30"),
+                Action::Key(Key::Escape, false),
+                Action::Wait(3),
+                Action::Screenshot("reference-30.png"),
+                Action::Check("est_reference_pixels_30"),
+                Action::Chord(Key::Num0, Modifiers::ALT),
+                Action::Wait(3),
+                Action::Check("est_reference_perspective"),
+                Action::Screenshot("reference-perspective.png"),
+                Action::Check("est_reference_pixels_perspective"),
+                Action::Chord(Key::Num0, Modifiers::ALT),
+                Action::Wait(3),
+                // Another view has no picture, and offers one of its own.
+                Action::Chord(Key::Num3, Modifiers::ALT),
+                Action::Wait(3),
+                Action::Screenshot("reference-other-view.png"),
+                Action::Check("est_reference_other_view"),
+            ]);
+            actions.extend(menu.clone());
+            actions.extend([
+                Action::Check("est_reference_empty_right"),
+                Action::Key(Key::Escape, false),
+                Action::Wait(3),
+                Action::Chord(Key::Num1, Modifiers::ALT),
+                Action::Wait(3),
+            ]);
+            actions.extend(menu.clone());
+            actions.extend([
+                Action::Click("Mostrar"),
+                Action::Wait(3),
+                Action::Screenshot("reference-hidden.png"),
+                Action::Check("est_reference_hidden"),
+            ]);
+            actions.extend(menu.clone());
+            actions.extend([
+                Action::Click("Mostrar"),
+                Action::Wait(3),
+                Action::Check("est_reference_visible"),
+            ]);
+            actions.extend(menu.clone());
+            actions.extend([
+                Action::ClickControl("Aramado"),
+                Action::Wait(3),
+                Action::Screenshot("reference-wire.png"),
+                Action::Check("est_reference_wire_pixels"),
+                // The Scene, with Aramado and the picture still chosen in the Studio.
+                Action::Click("Voltar à cena"),
+                Action::Wait(3),
+                Action::Screenshot("scene-untouched.png"),
+                Action::Check("est_scene_untouched"),
+                Action::Click("Estúdio"),
+                Action::Wait(3),
+                Action::Chord(Key::Num1, Modifiers::ALT),
+                Action::Wait(3),
+            ]);
+            actions.extend(menu.clone());
+            actions.extend([
+                Action::Click("Remover"),
+                Action::Wait(3),
+                Action::Screenshot("reference-removed.png"),
+                Action::Check("est_reference_removed"),
+            ]);
+            actions.extend(menu);
+            actions.extend([
+                Action::Check("est_reference_empty"),
+                Action::Key(Key::Escape, false),
+            ]);
+            qa.actions = VecDeque::from(actions);
+            Ok(Box::new(qa))
+        }),
+    )
+    .unwrap();
+    let r = report.lock().unwrap();
+    let text = format!(
+        "Concluído: {}\nErro: {:?}\n{}\nCapturas: {:?}",
+        r.done,
+        r.error,
+        r.steps.join("\n"),
+        r.screenshots
+    );
+    std::fs::write(output.join("native-estudio-3.txt"), &text).unwrap();
     assert!(r.done && r.error.is_none(), "{text}");
 }

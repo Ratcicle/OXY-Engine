@@ -91,12 +91,26 @@ const TOPICS: &[Topic] = &[
             ),
             (
                 &["Visualização"],
-                "Projeção, vistas prontas e Fundo do Estúdio",
+                "Projeção, vistas prontas, Exibição, Fundo do Estúdio e Imagem de referência",
+            ),
+            (
+                &["Exibição"],
+                "Textura · Sólido, a forma sem a pintura · Aramado, só as arestas",
+            ),
+            (
+                &["Arestas sobre a peça"],
+                "Desenha as arestas da malha sobre a peça, em Textura e em Sólido",
+            ),
+            (
+                &["Imagem de referência"],
+                "Um PNG por vista pronta, atrás da peça, com Mostrar e Opacidade",
             ),
         ],
         note: "Uma vista pronta liga a projeção ortográfica. Girar a câmera sai da vista, e \
                trocar a projeção mantém o enquadramento. Com o NumLock ligado, o teclado \
-               numérico também funciona com Alt.",
+               numérico também funciona com Alt. A exibição e a imagem de referência valem só \
+               no Estúdio: não mudam o projeto nem o jogo. A imagem aparece enquanto a câmera \
+               está na vista dela e fica onde foi posta, em volta da peça.",
     },
     Topic {
         title: "Extrudir e borda interna",

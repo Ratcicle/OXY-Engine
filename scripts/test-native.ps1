@@ -29,6 +29,7 @@ if (!$GraphicsOnly) {
         @('oxy_editor','native_mesh_painting_workflow'),
         @('oxy_editor','native_estudio_unlocked_workflow'),
         @('oxy_editor','native_estudio_modeling_workflow'),
+        @('oxy_editor','native_estudio_display_workflow'),
         @('oxy_editor','native_guide_recipes_workflow'),
         @('oxy_editor','native_layout_matrix_workflow'),
         @('oxy_editor','native_final_creation_workflow'),
@@ -54,6 +55,7 @@ $checks += @(
     @('oxy_render','native_gpu_editable_mesh_equivalence'),
     @('oxy_render','native_gpu_component_overlay_depth_and_cache'),
     @('oxy_render','native_gpu_capture_collider_view_and_free_cameras'),
+    @('oxy_render','native_gpu_display_modes_edges_and_reference'),
     @('oxy_mcp','native_screenshot_views_on_files')
 )
 $started = !$From

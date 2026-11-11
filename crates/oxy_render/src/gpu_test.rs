@@ -1,6 +1,7 @@
 //! Opt-in tests really submit triangles and read GPU pixels back; no screenshots are faked.
 use super::*;
 mod components;
+mod display;
 use std::{sync::Arc, time::Duration};
 
 use crate::offscreen::block_on;
