@@ -156,7 +156,7 @@ fn a_negative_thickness_grows_outwards_and_carries_the_surface_with_it() {
 }
 
 #[test]
-fn an_open_box_gets_walls_as_thick_as_its_vertex_normals_say() {
+fn an_open_box_gets_walls_of_one_thickness_and_flat_faces() {
     let mesh = cube();
     let lid = faces_where(&mesh, |n| n.y > 0.9);
     let open = edit::delete(&mesh, &select(Mode::Face, lid), true).unwrap();
@@ -165,12 +165,10 @@ fn an_open_box_gets_walls_as_thick_as_its_vertex_normals_say() {
     assert_eq!(counts(&out.mesh), (16, 28, 14));
     closed(&out.mesh);
     assert_eq!(out.new_faces.len(), 9);
-    // The bottom corners move along the diagonal of three faces, the rim along that of two and
-    // stays level: the hollow is a square frustum.
-    let (low, rim) = (0.1 / 3f32.sqrt(), 0.1 / 2f32.sqrt());
-    let (floor, mouth, depth) = (1. - 2. * low, 1. - 2. * rim, 1. - low);
-    let hollow = depth / 3. * (floor * floor + floor * mouth + mouth * mouth);
-    assert!((volume(&out.mesh) - (1. - hollow)).abs() < 1e-5);
+    // Every wall and the floor are 0.1 thick: the hollow is a box, and no face bends.
+    let (low, rim) = (0.1, 0.1);
+    assert!((volume(&out.mesh) - (1. - 0.8 * 0.8 * 0.9)).abs() < 1e-5);
+    assert!(out.mesh.prepared().folded.is_empty());
     for vertex in &out.mesh.data().vertices {
         let position = Vec3::from(vertex.position);
         if open.position(vertex.id).is_some() {
@@ -191,7 +189,7 @@ fn a_closed_surface_becomes_hollow() {
     assert_eq!(counts(&out.mesh), (16, 24, 12));
     watertight(&out.mesh);
     assert_eq!(out.new_faces.len(), 6);
-    let inner = 1. - 2. * 0.1 / 3f32.sqrt();
+    let inner = 1. - 2. * 0.1;
     assert!((volume(&out.mesh) - (1. - inner * inner * inner)).abs() < 1e-5);
 }
 

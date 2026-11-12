@@ -70,7 +70,8 @@ fn native_gpu_display_modes_edges_and_reference() {
         pixels
     };
     let mode = |mode, edges| Display { mode, edges };
-    let red = |p: &[u8]| p[0] > p[1] + 60 && p[0] > p[2] + 60;
+    // Saturating: a light pixel plus 60 would wrap around a byte and pass for red.
+    let red = |p: &[u8]| p[0] > p[1].saturating_add(60) && p[0] > p[2].saturating_add(60);
     let grey = |p: &[u8]| p[0].abs_diff(p[1]) < 8 && p[1].abs_diff(p[2]) < 8 && p[0] > 60;
     let edge = |p: &[u8]| exactly(p, theme::STUDIO_EDGE);
     let wire = |p: &[u8]| exactly(p, theme::STUDIO_WIRE);

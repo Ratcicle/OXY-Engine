@@ -269,6 +269,9 @@ impl Editor {
                 )
                 .with_pick(pick, shift, loop_edge),
             );
+        } else if ui.input(|i| i.pointer.primary_pressed()) {
+            // A press on a handle, a menu or a panel comes between two clicks in the scene.
+            self.modeling.last_click = None;
         }
         if let Some(mut gesture) = self.modeling.selection_gesture.take() {
             let end = ui
@@ -311,10 +314,13 @@ impl Editor {
             if ui.input(|i| i.pointer.primary_down()) {
                 self.modeling.selection_gesture = Some(gesture);
             } else {
-                let double = ui.input(|i| {
-                    i.pointer
-                        .button_double_clicked(egui::PointerButton::Primary)
-                });
+                let double =
+                    ui.input(|i| {
+                        i.pointer
+                            .button_double_clicked(egui::PointerButton::Primary)
+                    }) && selection::repeats(self.modeling.last_click, gesture.start, gesture.hit);
+                self.modeling.last_click =
+                    (!gesture.dragging).then_some((gesture.start, gesture.hit));
                 gesture.release(&mut self.modeling.selection, &mesh, double);
             }
         }

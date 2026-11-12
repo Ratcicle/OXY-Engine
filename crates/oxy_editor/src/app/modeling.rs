@@ -37,6 +37,9 @@ pub(super) struct ModelState {
     last_operation: Option<direct::LastOperation>,
     pub creation: Option<Creation>,
     selection_gesture: Option<selection::BoxGesture>,
+    /// Where the last click in the scene pressed and what it hit: a double click is the same
+    /// place twice. Egui alone only times two clicks, wherever each one lands.
+    last_click: Option<(Pos2, Option<u32>)>,
     projection_cache: selection::ProjectionCache,
     pub help: bool,
     global: bool,

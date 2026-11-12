@@ -249,14 +249,10 @@ impl NativeQa {
                         &format!("O menu deveria mostrar o atalho {shortcut}"),
                     )?;
                 }
-                // The later stages of the package are not on the screen yet.
-                for absent in ["Separar em nova peça", "Unir peças"] {
-                    ensure(
-                        !self.studio_shows(absent),
-                        &format!("{absent} ainda não faz parte do menu"),
-                    )?;
-                }
-                Ok(())
+                ensure(
+                    self.studio_shows("Separar em nova peça"),
+                    "A seção Peça deveria oferecer Separar em nova peça",
+                )
             }
             "est_merge_menu" => {
                 self.studio_menu_order(&[
@@ -412,15 +408,20 @@ impl NativeQa {
                     (vertices, faces) == (24, 22),
                     &format!("{vertices} vértices e {faces} faces, esperados 24 e 22"),
                 )?;
-                // A corner of three faces goes in by 0,1 m along their mean normal.
-                let inner = 0.5 - 0.1 / 3f32.sqrt();
+                // Every wall is 0,1 m thick, the corners included. Only the two walls of the
+                // opening that end under what is left of the top bend, where rim and top meet.
+                let mesh = self.studio_mesh()?;
                 ensure(
-                    self.studio_mesh()?
-                        .data()
+                    mesh.data()
                         .vertices
                         .iter()
-                        .any(|v| (v.position[0] - inner).abs() < 1e-3),
+                        .any(|v| (v.position[0] - 0.4).abs() < 1e-3),
                     "O verso deveria ficar a 0,1 m da superfície",
+                )?;
+                let folded = mesh.prepared().folded.len();
+                ensure(
+                    folded <= 2,
+                    &format!("Dar espessura dobrou {folded} faces, esperadas 2 no máximo"),
                 )?;
                 ensure(
                     self.studio_shows("Última operação · Dar espessura"),

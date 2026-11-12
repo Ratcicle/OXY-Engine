@@ -102,6 +102,11 @@ impl BoxGesture {
 
 /// Puts `ids` in the selection, in their order: after what is there with `extend`, in its place
 /// without it.
+/// Whether a click that pressed at `start` on `hit` repeats the last one: the same component,
+/// the pointer still on the same spot.
+pub(super) fn repeats(last: Option<(Pos2, Option<u32>)>, start: Pos2, hit: Option<u32>) -> bool {
+    last.is_some_and(|(at, component)| component == hit && at.distance(start) < BOX_THRESHOLD)
+}
 fn take(selection: &mut Components, ids: impl IntoIterator<Item = u32>, extend: bool) {
     if !extend {
         selection.ids.clear();
@@ -526,6 +531,25 @@ mod tests {
         gesture.update(Pos2::new(20., 0.), [other], &mut selected);
         gesture.release(&mut selected, &mesh, false);
         assert_eq!(selected.ids, vec![other]);
+    }
+    #[test]
+    fn a_double_click_is_the_same_component_on_the_same_spot() {
+        let at = Pos2::new(100., 80.);
+        assert!(repeats(
+            Some((at, Some(7))),
+            at + Vec2::new(2., 1.),
+            Some(7)
+        ));
+        // A quick click somewhere else, on another component or after a click in a menu, is a
+        // click of its own.
+        assert!(!repeats(
+            Some((at, Some(7))),
+            at + Vec2::new(40., 0.),
+            Some(7)
+        ));
+        assert!(!repeats(Some((at, Some(7))), at, Some(8)));
+        assert!(!repeats(Some((at, Some(7))), at, None));
+        assert!(!repeats(None, at, Some(7)));
     }
     #[test]
     fn a_double_click_takes_everything_connected_to_what_the_first_click_took() {

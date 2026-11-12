@@ -142,7 +142,8 @@ fn display_for(studio_3d: bool, view: &ViewOptions) -> Display {
 /// A hint under a group of the view menu, wrapped at the width of the menu: left to itself it
 /// would take the widest the popup allows and stretch the menu.
 fn menu_hint(ui: &mut egui::Ui, text: &str) {
-    ui.scope(|ui| {
+    // A menu justifies what it lays out, and a justified paragraph spreads its words apart.
+    ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
         ui.set_max_width(VIEW_MENU_WIDTH);
         crate::widgets::hint(ui, text);
     });
@@ -490,6 +491,8 @@ impl Editor {
                 Vec2::new(VIEW_MENU_WIDTH, REFERENCE_THUMBNAIL),
                 egui::Layout::left_to_right(egui::Align::Center),
                 |ui| {
+                    // The menu may be wider than its sections: the row ends where they do.
+                    ui.set_max_width(VIEW_MENU_WIDTH);
                     reference.draw_thumbnail(ui, REFERENCE_THUMBNAIL);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.checkbox(&mut reference.visible, "Mostrar")
