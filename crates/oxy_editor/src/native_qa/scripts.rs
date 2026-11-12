@@ -69,7 +69,7 @@ impl NativeQa {
                     "porta.luau",
                     "Usado por 1 objeto · ",
                     "sem erros",
-                    "pedido por porta.luau",
+                    "Atributos (porta.luau)",
                 ] {
                     if !visible(text) {
                         return Err(format!("O cartão ou a Hierarquia não mostram {text}"));

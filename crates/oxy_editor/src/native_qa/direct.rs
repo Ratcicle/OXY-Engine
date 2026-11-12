@@ -558,6 +558,10 @@ fn native_direct_modeling_v021_workflow() {
                 Action::Key(Key::S, true),
                 Action::Direct("roundtrip"),
                 Action::Direct("atlas_amendment"),
+                // A timed notice still on the screen repaints as it expires: with it gone the
+                // measure is of the editor at rest, however long the steps before took.
+                Action::OptionalClick("Dispensar"),
+                Action::Wait(2),
                 Action::Idle,
             ]);
             Ok(Box::new(qa))
