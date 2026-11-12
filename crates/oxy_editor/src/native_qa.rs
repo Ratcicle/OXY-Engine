@@ -732,6 +732,9 @@ impl NativeQa {
         if label.starts_with("est_") {
             return self.check_studio(label);
         }
+        if label.starts_with("pec_") {
+            return self.check_pieces(label);
+        }
         if label.starts_with("r6_") {
             return self.check_recipes(label);
         }

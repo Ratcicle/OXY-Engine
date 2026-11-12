@@ -95,6 +95,12 @@ pub enum Primitive {
     Pyramid,
     Cone,
     Tube,
+    // The four below came after 0.7.0, without a new format: a project that uses one of them
+    // opens only in the versions that know it.
+    Torus,
+    Disc,
+    Icosphere,
+    BeveledCube,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Transform {

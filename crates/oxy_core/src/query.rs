@@ -1589,7 +1589,11 @@ pub fn catalog() -> Json {
         "components": components,
         "shapes": {
             "2d": ["Rectangle", "Circle", "Sprite"],
-            "3d": ["Cube", "Sphere", "Cylinder", "Plane", "Pyramid", "Cone", "Tube"],
+            "3d": [
+                "Cube", "Sphere", "Cylinder", "Plane", "Pyramid", "Cone", "Tube",
+                "Torus", "Disc", "Icosphere", "BeveledCube",
+            ],
+            "parameters": "A shape's size is the object's dimensions [x, y, z] and its sides segments (3 to 256); the rest is in primitive_parameters, which update_entity patches: latitude (Sphere), height_divisions (Cylinder, Cone, Tube), plane_divisions [x, z] (Plane), wall_fraction (the wall of a Tube, or the tube of a Torus, over the outer radius: a Torus stays round with dimensions y = wall_fraction × x / 2), tube_segments (sides around the tube of a Torus, 3 to 256), subdivisions (Icosphere, 1 to 5: 20 triangles, then 4 times more each step), bevel [x, y, z] (BeveledCube: the bevel's width over each dimension, under 0.5) and bevel_segments (1 is a flat chamfer, up to 16 round it). Disc is flat on the ground like Plane. The four last shapes, and the fields from tube_segments on, came after 0.7.0 without a new project format: the released 0.7.0 does not open a project that uses one of those shapes or changes one of those fields from its default.",
         },
         "ui_elements": {
             "kinds": ["Text", "Image", "Button", "Bar"],

@@ -13,6 +13,10 @@ pub fn primitive(primitive: oxy_core::document::Primitive) -> &'static str {
         Pyramid => "Pirâmide",
         Cone => "Cone",
         Tube => "Tubo",
+        Torus => "Toro",
+        Disc => "Disco",
+        Icosphere => "Icosfera",
+        BeveledCube => "Cubo chanfrado",
     }
 }
 pub fn ui_kind(kind: UiKind) -> &'static str {

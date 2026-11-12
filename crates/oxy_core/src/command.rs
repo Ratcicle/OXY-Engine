@@ -4448,12 +4448,11 @@ fn create_entity(
                 ));
             }
             let mut e = Entity::new(name.unwrap_or(shape_label(*shape)), Some(*shape));
-            e.segments = match shape {
-                Primitive::Pyramid => 4,
-                Primitive::Sphere | Primitive::Circle => 16,
-                _ => 8,
-            };
-            e.primitive_parameters = Some(crate::geometry::primitives::Parameters::default());
+            use crate::geometry::primitives;
+            let parameters = primitives::Parameters::for_primitive(*shape);
+            e.segments = primitives::default_segments(*shape);
+            e.dimensions = primitives::default_dimensions(*shape, parameters);
+            e.primitive_parameters = Some(parameters);
             e
         }
         EntityKind::Camera => {
@@ -4988,6 +4987,10 @@ fn shape_label(shape: Primitive) -> &'static str {
         Primitive::Pyramid => "Pirâmide",
         Primitive::Cone => "Cone",
         Primitive::Tube => "Tubo",
+        Primitive::Torus => "Toro",
+        Primitive::Disc => "Disco",
+        Primitive::Icosphere => "Icosfera",
+        Primitive::BeveledCube => "Cubo chanfrado",
     }
 }
 fn ui_label(kind: UiKind) -> &'static str {

@@ -19,12 +19,10 @@ impl Editor {
         self.add_entity(Some(primitive), name);
         let id = self.selected.clone().unwrap();
         let entity = self.scene_mut().entity_mut(&id).unwrap();
-        entity.segments = match primitive {
-            Primitive::Pyramid => 4,
-            Primitive::Sphere | Primitive::Circle => 16,
-            _ => 8,
-        };
-        entity.primitive_parameters = Some(primitives::Parameters::default());
+        let parameters = primitives::Parameters::for_primitive(primitive);
+        entity.segments = primitives::default_segments(primitive);
+        entity.dimensions = primitives::default_dimensions(primitive, parameters);
+        entity.primitive_parameters = Some(parameters);
         let candidate = entity.clone();
         self.modeling.selection = Components::default();
         self.modeling.creation = Some(Creation {
@@ -199,7 +197,14 @@ fn primitive_values(ui: &mut egui::Ui, entity: &mut Entity) {
     let kind = entity.primitive.unwrap();
     let mut parameters = primitives::Parameters::for_entity(entity);
     let previous = parameters;
-    let column = widgets::label_column(ui, &["Divisões de altura", "Espessura da parede"]);
+    let column = widgets::label_column(
+        ui,
+        &[
+            "Divisões de altura",
+            "Espessura da parede",
+            "Segmentos do chanfro",
+        ],
+    );
     let field = |ui: &mut egui::Ui, label: &str, add: &mut dyn FnMut(&mut egui::Ui)| {
         widgets::property_row_with(ui, column, label, "", |ui| add(ui));
     };
@@ -213,21 +218,53 @@ fn primitive_values(ui: &mut egui::Ui, entity: &mut Entity) {
             );
         });
     };
-    let count = |ui: &mut egui::Ui, label: &str, value: &mut u32, min: u32| {
+    let count_to = |ui: &mut egui::Ui, label: &str, value: &mut u32, min: u32, max: u32| {
         field(ui, label, &mut |ui| {
             ui.add_sized(
                 [ui.available_width(), crate::theme::CONTROL_HEIGHT],
-                egui::DragValue::new(value).range(min..=256),
+                egui::DragValue::new(value).range(min..=max),
             );
         });
     };
+    let count = |ui: &mut egui::Ui, label: &str, value: &mut u32, min: u32| {
+        count_to(ui, label, value, min, 256);
+    };
     match kind {
-        Primitive::Cube => {
+        Primitive::Cube | Primitive::BeveledCube => {
+            let sides = entity.dimensions;
             for (i, label) in ["Largura X", "Altura Y", "Profundidade Z"]
                 .iter()
                 .enumerate()
             {
                 number(ui, label, &mut entity.dimensions[i]);
+            }
+            if kind == Primitive::BeveledCube {
+                // The width the card shows is the one along X; set here, it is the same on all.
+                let shown = bevel_width(&sides, &parameters);
+                let mut width = shown;
+                let narrowest = entity
+                    .dimensions
+                    .iter()
+                    .copied()
+                    .fold(f32::INFINITY, f32::min);
+                field(ui, "Chanfro", &mut |ui| {
+                    ui.add_sized(
+                        [ui.available_width(), crate::theme::CONTROL_HEIGHT],
+                        egui::DragValue::new(&mut width)
+                            .speed(0.005)
+                            .range(narrowest * 0.001..=narrowest * 0.499),
+                    );
+                });
+                if width != shown || entity.dimensions != sides {
+                    set_bevel_width(entity, &mut parameters, width);
+                }
+                count_to(
+                    ui,
+                    "Segmentos do chanfro",
+                    &mut parameters.bevel_segments,
+                    1,
+                    primitives::MAX_BEVEL_SEGMENTS,
+                );
             }
         }
         Primitive::Plane => {
@@ -240,18 +277,21 @@ fn primitive_values(ui: &mut egui::Ui, entity: &mut Entity) {
         }
         _ => {
             let mut radius = entity.dimensions[0] * 0.5;
+            // The tube of a torus keeps its radius in metres while the ring grows or shrinks.
+            let tube = entity.dimensions[1] * 0.5;
             number(
                 ui,
-                if kind == Primitive::Tube {
+                if matches!(kind, Primitive::Tube | Primitive::Torus) {
                     "Raio externo"
                 } else {
                     "Raio"
                 },
                 &mut radius,
             );
-            if entity.dimensions[0] != radius * 2. {
+            let resized = entity.dimensions[0] != radius * 2.;
+            if resized {
                 entity.dimensions[0] = radius * 2.;
-                if kind == Primitive::Sphere {
+                if matches!(kind, Primitive::Sphere | Primitive::Icosphere) {
                     entity.dimensions = [radius * 2.; 3];
                 } else if kind == Primitive::Circle {
                     entity.dimensions[1] = radius * 2.;
@@ -259,7 +299,23 @@ fn primitive_values(ui: &mut egui::Ui, entity: &mut Entity) {
                     entity.dimensions[2] = radius * 2.;
                 }
             }
-            if !matches!(kind, Primitive::Sphere | Primitive::Circle) {
+            if kind == Primitive::Torus {
+                let mut wanted = tube;
+                field(ui, "Raio do tubo", &mut |ui| {
+                    ui.add_sized(
+                        [ui.available_width(), crate::theme::CONTROL_HEIGHT],
+                        egui::DragValue::new(&mut wanted)
+                            .speed(0.01)
+                            .range(radius * 0.0005..=radius * 0.4995),
+                    );
+                });
+                if resized || wanted != tube {
+                    set_torus_tube(entity, &mut parameters, wanted);
+                }
+            } else if !matches!(
+                kind,
+                Primitive::Sphere | Primitive::Circle | Primitive::Icosphere | Primitive::Disc
+            ) {
                 number(ui, "Altura", &mut entity.dimensions[1]);
             }
         }
@@ -272,13 +328,27 @@ fn primitive_values(ui: &mut egui::Ui, entity: &mut Entity) {
             | Primitive::Cone
             | Primitive::Pyramid
             | Primitive::Tube
+            | Primitive::Torus
+            | Primitive::Disc
     ) {
-        let label = if kind == Primitive::Sphere {
-            "Longitudes"
-        } else {
-            "Lados"
+        let label = match kind {
+            Primitive::Sphere => "Longitudes",
+            Primitive::Torus => "Segmentos",
+            _ => "Lados",
         };
         count(ui, label, &mut entity.segments, 3);
+    }
+    if kind == Primitive::Torus {
+        count(ui, "Lados do tubo", &mut parameters.tube_segments, 3);
+    }
+    if kind == Primitive::Icosphere {
+        count_to(
+            ui,
+            "Subdivisões",
+            &mut parameters.subdivisions,
+            1,
+            primitives::MAX_SUBDIVISIONS,
+        );
     }
     if kind == Primitive::Sphere {
         count(ui, "Latitudes", &mut parameters.latitude, 2);
@@ -314,5 +384,113 @@ fn primitive_values(ui: &mut egui::Ui, entity: &mut Entity) {
     }
     if parameters != previous {
         entity.primitive_parameters = Some(parameters);
+    }
+}
+/// Gives the tube of a torus `tube` metres of radius, within what its ring allows. The shape
+/// fills its dimensions, so the height follows the tube and the tube stays round.
+fn set_torus_tube(entity: &mut Entity, parameters: &mut primitives::Parameters, tube: f32) {
+    let outer = entity.dimensions[0] * 0.5;
+    let tube = tube.clamp(outer * 0.0005, outer * 0.4995);
+    entity.dimensions[1] = tube * 2.;
+    parameters.wall_fraction = tube * 2. / outer;
+}
+/// The bevel of a beveled cube in metres, read along X.
+fn bevel_width(dimensions: &[f32; 3], parameters: &primitives::Parameters) -> f32 {
+    parameters.bevel[0] * dimensions[0]
+}
+/// Gives a beveled cube a bevel `width` metres wide on every side, under half its narrowest
+/// side: the shape keeps the bevel as a part of each side.
+fn set_bevel_width(entity: &mut Entity, parameters: &mut primitives::Parameters, width: f32) {
+    for (part, side) in parameters.bevel.iter_mut().zip(entity.dimensions) {
+        *part = (width / side).clamp(0.001, 0.499);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shape(primitive: Primitive) -> (Entity, primitives::Parameters) {
+        let parameters = primitives::Parameters::for_primitive(primitive);
+        let mut entity = Entity::new("Forma", Some(primitive));
+        entity.segments = primitives::default_segments(primitive);
+        entity.dimensions = primitives::default_dimensions(primitive, parameters);
+        entity.primitive_parameters = Some(parameters);
+        (entity, parameters)
+    }
+
+    #[test]
+    fn a_new_torus_is_round_and_stays_round_when_its_radii_change() {
+        let (mut torus, mut parameters) = shape(Primitive::Torus);
+        // One metre across, its tube a quarter of the outer radius.
+        assert_eq!(torus.dimensions, [1., 0.25, 1.]);
+        assert_eq!(parameters.wall_fraction, 0.5);
+        let round = |entity: &Entity, parameters: &primitives::Parameters| {
+            // The tube is as wide across the ring as the piece is tall.
+            let across = parameters.wall_fraction * entity.dimensions[0] * 0.5;
+            (across - entity.dimensions[1]).abs() < 1e-6
+        };
+        assert!(round(&torus, &parameters));
+        set_torus_tube(&mut torus, &mut parameters, 0.2);
+        assert!((torus.dimensions[1] - 0.4).abs() < 1e-6);
+        assert!(round(&torus, &parameters));
+        // A wider ring keeps the tube's radius in metres.
+        torus.dimensions[0] = 4.;
+        torus.dimensions[2] = 4.;
+        set_torus_tube(&mut torus, &mut parameters, 0.2);
+        assert!((torus.dimensions[1] - 0.4).abs() < 1e-6);
+        assert!((parameters.wall_fraction - 0.2).abs() < 1e-6);
+        assert!(round(&torus, &parameters));
+        // A tube wider than the ring allows stops short of closing the hole.
+        set_torus_tube(&mut torus, &mut parameters, 50.);
+        assert!(parameters.validate().is_ok());
+        assert!(torus.dimensions[1] < torus.dimensions[0] * 0.5);
+        torus.primitive_parameters = Some(parameters);
+        assert!(primitives::for_entity(&torus).is_ok());
+    }
+
+    #[test]
+    fn the_bevel_keeps_one_width_on_a_box_of_different_sides() {
+        let (mut cube, mut parameters) = shape(Primitive::BeveledCube);
+        assert!((bevel_width(&cube.dimensions, &parameters) - 0.1).abs() < 1e-6);
+        cube.dimensions = [2., 1., 0.5];
+        set_bevel_width(&mut cube, &mut parameters, 0.1);
+        for (part, side) in parameters.bevel.iter().zip(cube.dimensions) {
+            assert!((part * side - 0.1).abs() < 1e-6);
+        }
+        assert!((bevel_width(&cube.dimensions, &parameters) - 0.1).abs() < 1e-6);
+        // Wider than half a side would let two bevels cross: each side stops just short.
+        set_bevel_width(&mut cube, &mut parameters, 0.4);
+        assert_eq!(parameters.bevel[2], 0.499);
+        assert!(parameters.validate().is_ok());
+        cube.primitive_parameters = Some(parameters);
+        let mut converted = cube.clone();
+        primitives::convert(&mut converted).unwrap();
+        let (min, max) = converted.mesh.unwrap().prepared().bounds.unwrap();
+        assert!(
+            (max - min - Vec3::from(cube.dimensions))
+                .abs()
+                .max_element()
+                < 1e-5
+        );
+    }
+
+    #[test]
+    fn every_3d_shape_of_the_menu_has_a_name_and_starts_valid() {
+        for primitive in [
+            Primitive::Torus,
+            Primitive::Disc,
+            Primitive::Icosphere,
+            Primitive::BeveledCube,
+        ] {
+            let (entity, _) = shape(primitive);
+            assert!(primitives::for_entity(&entity).is_ok(), "{primitive:?}");
+            assert!(!oxy_render::labels::primitive(primitive).is_empty());
+        }
+        assert_eq!(oxy_render::labels::primitive(Primitive::Torus), "Toro");
+        assert_eq!(
+            oxy_render::labels::primitive(Primitive::BeveledCube),
+            "Cubo chanfrado"
+        );
     }
 }

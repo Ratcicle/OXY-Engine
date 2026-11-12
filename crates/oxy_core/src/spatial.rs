@@ -138,7 +138,7 @@ fn shape_points(e: &Entity) -> Vec<Vec3> {
     }
     let mut half = Vec3::from(e.dimensions) * 0.5;
     match e.primitive {
-        Some(Primitive::Plane) => half.y = 0.,
+        Some(Primitive::Plane | Primitive::Disc) => half.y = 0.,
         Some(Primitive::Rectangle | Primitive::Sprite | Primitive::Circle) => half.z = 0.,
         _ => {}
     }
@@ -204,8 +204,8 @@ pub enum FitShape {
 
 /// What [`FitShape::Auto`] gives: a box for cubes, planes and, with `children`, groups; a
 /// sphere for spheres that stay round, with equal sides and a uniform world `scale`; the
-/// convex hull for stretched spheres, cylinders, cones and pyramids; the triangles for tubes
-/// and editable meshes.
+/// convex hull for stretched spheres, cylinders, cones, pyramids, icospheres and beveled cubes;
+/// the triangles for tubes, toruses, discs and editable meshes.
 pub fn auto_shape(e: &Entity, children: bool, scale: Vec3) -> FitShape {
     if children {
         return FitShape::Box;
@@ -217,10 +217,16 @@ pub fn auto_shape(e: &Entity, children: bool, scale: Vec3) -> FitShape {
         Some(Primitive::Sphere) if uniform(Vec3::from(e.dimensions)) && uniform(scale) => {
             FitShape::Sphere
         }
-        Some(Primitive::Sphere | Primitive::Cylinder | Primitive::Cone | Primitive::Pyramid) => {
-            FitShape::Convex
-        }
-        Some(Primitive::Tube) => FitShape::Mesh,
+        Some(
+            Primitive::Sphere
+            | Primitive::Cylinder
+            | Primitive::Cone
+            | Primitive::Pyramid
+            | Primitive::Icosphere
+            | Primitive::BeveledCube,
+        ) => FitShape::Convex,
+        // A hole through the middle, or no thickness for a hull to wrap.
+        Some(Primitive::Tube | Primitive::Torus | Primitive::Disc) => FitShape::Mesh,
         _ => FitShape::Box,
     }
 }

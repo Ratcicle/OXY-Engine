@@ -225,6 +225,38 @@ impl PaintImage {
         }
         changed
     }
+    /// Copies `source` whole with its corner at `at`, every pixel times `tint`, and repeats its
+    /// border one pixel out where there is room: a face that samples the very edge of the
+    /// image it had reads the same colour here, not the neighbour's.
+    pub fn place(
+        &mut self,
+        source: &PaintImage,
+        at: [u32; 2],
+        tint: [f32; 4],
+    ) -> Result<(), String> {
+        let fits =
+            |from: u32, side: u32, room: u32| from.checked_add(side).is_some_and(|end| end <= room);
+        if !fits(at[0], source.width, self.width) || !fits(at[1], source.height, self.height) {
+            return Err("A imagem não cabe onde seria copiada.".into());
+        }
+        let plain = tint == [1.; 4];
+        for y in -1..=i64::from(source.height) {
+            for x in -1..=i64::from(source.width) {
+                let (to_x, to_y) = (i64::from(at[0]) + x, i64::from(at[1]) + y);
+                if to_x < 0 || to_y < 0 {
+                    continue;
+                }
+                let pixel = source.pixel(
+                    x.clamp(0, i64::from(source.width) - 1) as u32,
+                    y.clamp(0, i64::from(source.height) - 1) as u32,
+                );
+                let pixel = if plain { pixel } else { tinted(pixel, tint) };
+                // Past the far edges of the image this writes nothing.
+                self.set_pixel(to_x as u32, to_y as u32, pixel);
+            }
+        }
+        Ok(())
+    }
     pub fn fill(&mut self, color: [u8; 4]) -> bool {
         let mut changed = false;
         for pixel in self.pixels.chunks_exact_mut(4) {
@@ -260,6 +292,15 @@ impl PaintImage {
         }
         true
     }
+}
+/// A pixel times a colour from 0 to 1, as the renderer multiplies a texture by the colour of
+/// its material: painted in, the piece looks the same under a white material.
+pub fn tinted(pixel: [u8; 4], tint: [f32; 4]) -> [u8; 4] {
+    let mut out = [0; 4];
+    for i in 0..4 {
+        out[i] = (f32::from(pixel[i]) * tint[i]).round().clamp(0., 255.) as u8;
+    }
+    out
 }
 fn over(source: [u8; 4], destination: [u8; 4]) -> [u8; 4] {
     let sa = f32::from(source[3]) / 255.;

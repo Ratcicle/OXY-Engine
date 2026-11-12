@@ -9,6 +9,7 @@ mod help;
 #[cfg(test)]
 mod measure;
 mod numeric;
+pub(super) mod pieces;
 mod selection;
 mod snapping;
 mod topology;
@@ -636,7 +637,8 @@ impl Editor {
             self.begin_snap();
             ui.close();
         }
-        // Both work on the whole piece, so Object mode offers them too.
+        // The first two work on the whole piece, so Object mode offers them too; the third is
+        // listed there as well, with what it asks for.
         menu_label(ui, "Peça");
         self.operation_item(
             ui,
@@ -652,6 +654,7 @@ impl Editor {
             "Transforma uma superfície aberta numa peça com paredes.",
             Operation::Solidify,
         );
+        self.separate_item(ui);
         menu_label(ui, "Todas as operações");
         self.topology_menu(ui);
         ui.separator();

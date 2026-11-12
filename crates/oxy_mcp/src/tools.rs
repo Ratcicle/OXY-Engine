@@ -1113,8 +1113,8 @@ its window, folder and executable; empty, the project's name. window is the wind
 100% Windows scale, 320x240 to 7680x4320 (default [1280, 720]); fullscreen opens it in full \
 screen (default false). In the game Alt+Enter switches between window and full screen
 - create_entity {kind, name?, parent?, position?: [x,y,z]} where kind is {type: group} | \
-{type: shape, shape: Cube|Sphere|Cylinder|Plane|Pyramid|Cone|Tube (3D) or Rectangle|Circle|Sprite \
-(2D)} | {type: camera} | {type: ui, element: Text|Image|Button|Bar} | {type: preset, preset: \
+{type: shape, shape: Cube|Sphere|Cylinder|Plane|Pyramid|Cone|Tube|Torus|Disc|Icosphere|BeveledCube \
+(3D; oxy_catalog shapes tells the parameters of each) or Rectangle|Circle|Sprite (2D)} | {type: camera} | {type: ui, element: Text|Image|Button|Bar} | {type: preset, preset: \
 first_person|third_person|platform, camera?: create|reuse|none (characters; default create), \
 travel?: [x,y,z] metres and period?: seconds (platform; default [4,0,0] and 4), pause_at_ends?: \
 seconds standing still at each end, within the period (less than half of it; default 0), spin?: \
@@ -1247,8 +1247,8 @@ largest half side; capsule: upright (Y), radius the larger of half X and half Z,
 shape; both need a uniform scale. convex and mesh: the hull or the triangles of the object's \
 own shape (the editor's Convexo / Malha estática da peça), without children or margin. auto: \
 box for Cube, Plane and with children, sphere for a round Sphere, convex for a Sphere its \
-dimensions or scale stretch and for Cylinder, Cone and Pyramid, mesh for Tube and editable \
-meshes. 3D characters (their body is the collider) are refused
+dimensions or scale stretch and for Cylinder, Cone, Pyramid, Icosphere and BeveledCube, mesh for \
+Tube, Torus, Disc and editable meshes. 3D characters (their body is the collider) are refused
 - update_entity {entity, patch}: JSON merge patch over the object's document form (oxy_entity \
 with graph and geometry full) for fields without a dedicated command, such as an interface \
 element's ui (oxy_catalog ui_elements lists its fields: {\"ui\": {\"text_align\": \"Center\", \

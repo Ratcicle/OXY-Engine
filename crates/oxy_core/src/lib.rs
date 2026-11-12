@@ -35,6 +35,7 @@ pub mod names;
 pub mod painting;
 pub mod persistence;
 pub mod physics3d;
+pub mod pieces;
 mod prepared_graph;
 pub mod project_lock;
 pub mod project_tree;

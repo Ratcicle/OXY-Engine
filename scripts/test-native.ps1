@@ -30,6 +30,7 @@ if (!$GraphicsOnly) {
         @('oxy_editor','native_estudio_unlocked_workflow'),
         @('oxy_editor','native_estudio_modeling_workflow'),
         @('oxy_editor','native_estudio_display_workflow'),
+        @('oxy_editor','native_estudio_pieces_workflow'),
         @('oxy_editor','native_guide_recipes_workflow'),
         @('oxy_editor','native_layout_matrix_workflow'),
         @('oxy_editor','native_final_creation_workflow'),

@@ -204,6 +204,36 @@ const TOPICS: &[Topic] = &[
                verso e as paredes da espessura recebem espaço novo na textura.",
     },
     Topic {
+        title: "Separar e unir peças",
+        lead: "Tirar faces de uma peça para outra, e juntar peças numa só.",
+        rows: &[
+            (
+                &["Separar em nova peça"],
+                "No menu Malha: as faces selecionadas viram outra peça, no mesmo lugar",
+            ),
+            (
+                &["Ctrl", "J"],
+                "Unir peças: as outras selecionadas entram na malha da primeira",
+            ),
+            (
+                &["Unir peças"],
+                "Também no menu da Hierarquia, com duas ou mais peças selecionadas",
+            ),
+            (&["Ctrl", "Z"], "Desfaz a separação ou a união de uma vez"),
+        ],
+        note: "Separar usa o modo Face e deixa a nova peça selecionada, ao lado da original \
+               (dentro dela, quando a original é o objeto aberto no Estúdio). A nova peça \
+               mostra a mesma pintura numa cópia da textura, para cada uma ser pintada sem \
+               mexer na outra. Unir mantém cada peça onde está, mesmo girada, escalada ou \
+               espelhada, e converte as formas em malha. Peças com a mesma textura continuam \
+               nela; pinturas diferentes vão para uma textura nova, lado a lado, e as \
+               texturas de antes ficam na Biblioteca. Uma peça sem textura ganha um quadrado \
+               da cor dela. A peça unida fica com o nome, o pivô, o filtro e tudo o mais da \
+               primeira selecionada; uma peça com filhos, scripts, animações, componentes ou \
+               atributos não entra na malha de outra: a mensagem diz o que tirar antes, ou \
+               selecione essa peça primeiro.",
+    },
+    Topic {
         title: "Última operação",
         lead: "Ajustar a operação que acabou de ser feita.",
         rows: &[
@@ -222,8 +252,16 @@ const TOPICS: &[Topic] = &[
         lead: "Como uma forma pronta vira malha.",
         rows: &[
             (
+                &["+ Objeto"],
+                "Cubo, Esfera, Cilindro, Plano, Pirâmide, Cone, Tubo, Toro, Disco, Icosfera e Cubo chanfrado",
+            ),
+            (
                 &["Modo Objeto"],
-                "Mantém a forma paramétrica (lados, raio…)",
+                "Mantém a forma paramétrica (lados, raio, chanfro…)",
+            ),
+            (
+                &["Parâmetros da forma"],
+                "Nas Propriedades: reabre o cartão da forma enquanto ela é paramétrica",
             ),
             (
                 &["Primeira edição"],

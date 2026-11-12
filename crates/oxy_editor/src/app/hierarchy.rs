@@ -15,8 +15,8 @@ pub(crate) fn entity_icon(e: &Entity) -> Icon {
         Icon::Person
     } else if let Some(primitive) = e.primitive {
         match primitive {
-            Primitive::Sphere | Primitive::Circle => Icon::Sphere,
-            Primitive::Plane | Primitive::Rectangle => Icon::Plane,
+            Primitive::Sphere | Primitive::Circle | Primitive::Icosphere => Icon::Sphere,
+            Primitive::Plane | Primitive::Rectangle | Primitive::Disc => Icon::Plane,
             Primitive::Sprite => Icon::Sprite,
             _ => Icon::Cube,
         }
@@ -91,6 +91,10 @@ impl Editor {
                         (Primitive::Pyramid, "Pirâmide"),
                         (Primitive::Cone, "Cone"),
                         (Primitive::Tube, "Tubo"),
+                        (Primitive::Torus, "Toro"),
+                        (Primitive::Disc, "Disco"),
+                        (Primitive::Icosphere, "Icosfera"),
+                        (Primitive::BeveledCube, "Cubo chanfrado"),
                     ]
                 };
                 for (primitive, name) in primitives {
@@ -573,6 +577,19 @@ impl Editor {
         if ui.button("Excluir hierarquia").clicked() {
             self.delete();
             ui.close();
+        }
+        // With one object selected there is nothing to join it to.
+        use modeling::pieces::{JOIN_LABEL, JOIN_SHORTCUT, JOIN_TIP, join_offered};
+        if join_offered(self.selection.ids.len()) {
+            ui.separator();
+            if ui
+                .add(egui::Button::new(JOIN_LABEL).shortcut_text(JOIN_SHORTCUT))
+                .on_hover_text(JOIN_TIP)
+                .clicked()
+            {
+                self.join_pieces();
+                ui.close();
+            }
         }
     }
 

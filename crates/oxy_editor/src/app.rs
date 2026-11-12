@@ -2041,6 +2041,11 @@ impl eframe::App for Editor {
                 if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::D)) {
                     self.duplicate();
                 }
+                // Unir peças, as in the Hierarchy's menu; with fewer than two pieces selected it
+                // says what to select.
+                if ctx.input(modeling::pieces::join_key) {
+                    self.join_pieces();
+                }
                 if ctx.input(|i| i.key_pressed(egui::Key::F2)) {
                     self.begin_rename();
                 }

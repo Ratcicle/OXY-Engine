@@ -3,7 +3,8 @@
 //! seen from each side with no perspective. A second flow selects loops and connected parts and
 //! welds, dissolves, copies, mirrors and thickens the mesh from the Malha menu and its keys.
 //! A third draws the piece without its painting, as its edges and with them over it, and puts
-//! a reference image behind it in a ready-made view.
+//! a reference image behind it in a ready-made view. A fourth separates faces into a new piece,
+//! joins pieces back by the Hierarchy's menu and by Ctrl+J, and adds the four new shapes.
 use super::*;
 use crate::app::StudioBackdrop;
 use oxy_core::{
@@ -228,6 +229,7 @@ impl NativeQa {
                     "PEÇA",
                     "Espelhar geometria…",
                     "Dar espessura…",
+                    "Separar em nova peça",
                     "TODAS AS OPERAÇÕES",
                     "Extrudir",
                     "Ajuda da modelagem",
@@ -2014,5 +2016,627 @@ fn native_estudio_display_workflow() {
         r.screenshots
     );
     std::fs::write(output.join("native-estudio-3.txt"), &text).unwrap();
+    assert!(r.done && r.error.is_none(), "{text}");
+}
+
+/// The piece the pieces flow opens in the Studio, the part Separar takes from it and the image
+/// the piece is painted on.
+const BOX: &str = "Caixa";
+const PART: &str = "Caixa (parte)";
+const BOX_TEXTURE: &str = "Pintura da caixa";
+/// Faces of a torus of 16 segments and 8 sides, and of an icosphere of 3 subdivisions.
+const TORUS_FACES: usize = 16 * 8;
+const BALL_FACES: usize = 320;
+
+impl NativeQa {
+    fn piece(&self, name: &str) -> Result<&Entity, String> {
+        self.editor
+            .scene()
+            .entities
+            .iter()
+            .find(|e| e.name == name)
+            .ok_or_else(|| format!("Peça ausente: {name}"))
+    }
+    fn piece_faces(&self, name: &str) -> Result<usize, String> {
+        let mesh = self.piece(name)?.mesh.as_ref();
+        Ok(mesh
+            .ok_or_else(|| format!("{name} deveria ser uma malha"))?
+            .data()
+            .faces
+            .len())
+    }
+    fn pieces(&self) -> Vec<&str> {
+        let entities = &self.editor.scene().entities;
+        entities.iter().map(|e| e.name.as_str()).collect()
+    }
+    /// The piece called `name` is the one selected, alone.
+    fn piece_selected(&self, name: &str) -> Result<(), String> {
+        let id = &self.piece(name)?.id;
+        ensure(
+            self.editor.selected.as_ref() == Some(id) && self.editor.selection.ids == [id.clone()],
+            &format!("{name} deveria ser a peça selecionada"),
+        )
+    }
+    /// `steps` steps of the undo since `pec_mark`, with no operation left open.
+    fn piece_steps(&self, steps: usize) -> Result<(), String> {
+        let undo = self.editor.qa_mesh_info().3;
+        ensure(
+            !self.editor.mesh_operation_active(),
+            "Não deveria sobrar operação aberta",
+        )?;
+        ensure(
+            undo == self.undo_mark + steps,
+            &format!(
+                "Esperados {steps} passos de desfazer desde a marca {}: há {undo}",
+                self.undo_mark
+            ),
+        )
+    }
+    fn console_says(&self, part: &str) -> bool {
+        self.editor
+            .console
+            .messages
+            .iter()
+            .any(|m| m.contains(part))
+    }
+    /// The shape just created: of this kind, a child of the piece open in the Studio, selected,
+    /// still parametric, in one step of the undo.
+    fn new_shape(&self, name: &str, kind: Primitive) -> Result<&Entity, String> {
+        self.piece_selected(name)?;
+        self.piece_steps(1)?;
+        let shape = self.piece(name)?;
+        ensure(
+            shape.primitive == Some(kind) && shape.mesh.is_none(),
+            &format!("{name} deveria ser a forma {kind:?}: {:?}", shape.primitive),
+        )?;
+        ensure(
+            shape.parent.as_ref() == Some(&self.piece(BOX)?.id),
+            &format!("{name} deveria ficar dentro da peça aberta no Estúdio"),
+        )?;
+        Ok(shape)
+    }
+    /// Caixa is whole and alone with its part gone, on the image it had, and selected.
+    fn box_joined(&self) -> Result<(), String> {
+        ensure(
+            self.pieces() == [BOX],
+            &format!("Só a Caixa deveria ficar: {:?}", self.pieces()),
+        )?;
+        ensure(
+            self.piece_faces(BOX)? == 6,
+            &format!(
+                "A Caixa unida deveria ter 6 faces: {}",
+                self.piece_faces(BOX)?
+            ),
+        )?;
+        let texture = self.piece(BOX)?.material.texture.as_ref();
+        let name = texture
+            .and_then(|id| self.editor.state.project.asset(id))
+            .map(|asset| asset.name.as_str());
+        ensure(
+            name == Some(BOX_TEXTURE),
+            &format!("As duas metades deveriam voltar à textura da Caixa: {name:?}"),
+        )?;
+        self.piece_selected(BOX)?;
+        ensure(
+            self.console_says("2 peças unidas em Caixa."),
+            "O Console deveria dizer quantas peças foram unidas",
+        )
+    }
+    pub(super) fn check_pieces(&mut self, label: &str) -> Result<(), String> {
+        match label {
+            "pec_mark" => {
+                self.undo_mark = self.editor.qa_mesh_info().3;
+                Ok(())
+            }
+            "pec_start" => {
+                ensure(self.pieces() == [BOX], "O fluxo começa só com a Caixa")?;
+                ensure(
+                    self.editor.studio.focus.as_ref() == Some(&self.piece(BOX)?.id),
+                    "A Caixa deveria ser o objeto aberto no Estúdio",
+                )
+            }
+            "pec_menu" => self.studio_menu_order(&[
+                "PEÇA",
+                "Espelhar geometria…",
+                "Dar espessura…",
+                "Separar em nova peça",
+                "TODAS AS OPERAÇÕES",
+            ]),
+            "pec_separated" => {
+                self.piece_steps(1)?;
+                ensure(
+                    self.pieces() == [BOX, PART],
+                    &format!(
+                        "A parte deveria vir logo depois da Caixa: {:?}",
+                        self.pieces()
+                    ),
+                )?;
+                self.piece_selected(PART)?;
+                let (whole, part) = (self.piece(BOX)?, self.piece(PART)?);
+                // The Caixa is what the Studio has open: beside it the part would leave the model.
+                ensure(
+                    part.parent.as_ref() == Some(&whole.id),
+                    "A parte deveria ficar dentro da Caixa, o objeto aberto no Estúdio",
+                )?;
+                ensure(
+                    part.transform == Transform::default(),
+                    "A parte não deveria ter transformação própria",
+                )?;
+                ensure(
+                    (self.piece_faces(BOX)?, self.piece_faces(PART)?) == (5, 1),
+                    "Uma face deveria ter saído da Caixa para a parte",
+                )?;
+                let (own, copy) = (
+                    whole.material.texture.as_ref().ok_or("Caixa sem textura")?,
+                    part.material.texture.as_ref().ok_or("Parte sem textura")?,
+                );
+                let images = &self.editor.state.images;
+                ensure(own != copy, "A parte deveria pintar numa cópia da textura")?;
+                ensure(
+                    images.get(own).is_some() && images.get(own) == images.get(copy),
+                    "A cópia deveria ter os pixels da textura da Caixa",
+                )?;
+                ensure(
+                    self.editor.state.project.assets.len() == 2,
+                    "A cópia deveria estar na Biblioteca",
+                )?;
+                // The new piece is edited in the mode the person was in, with nothing selected.
+                let (mode, selected, ..) = self.editor.qa_mesh_info();
+                ensure(
+                    mode == Mode::Face && selected == 0,
+                    "A nova peça deveria abrir no modo Face, sem faces selecionadas",
+                )?;
+                ensure(
+                    self.studio_shows("1 face virou a peça Caixa (parte)"),
+                    "A linha de status deveria dizer o que a separação fez",
+                )
+            }
+            "pec_separate_undone" => {
+                self.piece_steps(0)?;
+                ensure(
+                    self.pieces() == [BOX] && self.piece_faces(BOX)? == 6,
+                    "Um Ctrl+Z deveria devolver a Caixa inteira e tirar a parte",
+                )?;
+                ensure(
+                    self.editor.state.project.assets.len() == 1,
+                    "Um Ctrl+Z deveria tirar também a cópia da textura",
+                )
+            }
+            "pec_all_faces" => {
+                let (mode, selected, ..) = self.editor.qa_mesh_info();
+                ensure(
+                    mode == Mode::Face && selected == 6,
+                    &format!("Ctrl+A deveria selecionar as 6 faces: {selected} em {mode:?}"),
+                )
+            }
+            "pec_whole_refused" => {
+                self.piece_steps(0)?;
+                ensure(
+                    self.pieces() == [BOX] && self.piece_faces(BOX)? == 6,
+                    "A peça inteira não pode ser separada",
+                )?;
+                ensure(
+                    self.console_says("A seleção é a peça inteira"),
+                    "A recusa deveria dizer que a seleção é a peça inteira",
+                )
+            }
+            "pec_context" => ensure(
+                self.studio_shown("Unir peças") && self.studio_shown("Ctrl+J"),
+                "Com duas peças selecionadas, o menu da Hierarquia deveria oferecer Unir peças, com Ctrl+J",
+            ),
+            "pec_context_single" => ensure(
+                self.studio_shown("Renomear  F2") && !self.studio_shown("Unir peças"),
+                "Com uma peça só, o menu da Hierarquia não oferece Unir peças",
+            ),
+            "pec_joined" => {
+                self.piece_steps(1)?;
+                self.box_joined()?;
+                // The copy made for the part stays in the Library; nothing new was needed.
+                ensure(
+                    self.editor.state.project.assets.len() == 2,
+                    "A união das duas metades não deveria criar outra textura",
+                )
+            }
+            "pec_join_undone" => {
+                self.piece_steps(0)?;
+                ensure(
+                    self.pieces() == [BOX, PART]
+                        && (self.piece_faces(BOX)?, self.piece_faces(PART)?) == (5, 1),
+                    "Um Ctrl+Z deveria devolver as duas peças",
+                )
+            }
+            "pec_shapes_menu" => {
+                self.studio_menu_order(&[
+                    "Cubo",
+                    "Esfera",
+                    "Cilindro",
+                    "Plano",
+                    "Pirâmide",
+                    "Cone",
+                    "Tubo",
+                    "Toro",
+                    "Disco",
+                    "Icosfera",
+                    "Cubo chanfrado",
+                    "Grupo vazio",
+                ])?;
+                // The board marks the four new ones for its reader; the menu does not.
+                ensure(
+                    !self.studio_shown("nova"),
+                    "A nota do protótipo não faz parte do menu",
+                )
+            }
+            "pec_torus_card" | "pec_bevel_card" => {
+                let (title, fields): (_, &[&str]) = if label == "pec_torus_card" {
+                    (
+                        "Nova forma · Toro",
+                        &["Raio externo", "Raio do tubo", "Segmentos", "Lados do tubo"],
+                    )
+                } else {
+                    (
+                        "Nova forma · Cubo chanfrado",
+                        &[
+                            "Largura X",
+                            "Altura Y",
+                            "Profundidade Z",
+                            "Chanfro",
+                            "Segmentos do chanfro",
+                        ],
+                    )
+                };
+                ensure(
+                    self.editor.mesh_operation_active() && self.studio_shown(title),
+                    &format!("O cartão deveria estar aberto em prévia: {title}"),
+                )?;
+                for field in fields {
+                    ensure(
+                        self.studio_shown(field),
+                        &format!("O cartão deveria ter o campo {field}"),
+                    )?;
+                }
+                Ok(())
+            }
+            "pec_torus" => {
+                let torus = self.new_shape("Toro", Primitive::Torus)?;
+                let parameters = geometry::primitives::Parameters::for_entity(torus);
+                // A tube of 0,2 m in a ring of 0,5 m: the piece is as tall as the tube is thick.
+                ensure(
+                    torus.segments == 16
+                        && (torus.dimensions[1] - 0.4).abs() < 1e-4
+                        && (parameters.wall_fraction - 0.8).abs() < 1e-4,
+                    &format!(
+                        "Toro com tubo de 0,2 m: dimensões {:?}, tubo {}",
+                        torus.dimensions, parameters.wall_fraction
+                    ),
+                )
+            }
+            "pec_disc" => {
+                let disc = self.new_shape("Disco", Primitive::Disc)?;
+                ensure(disc.segments == 16, "O Disco começa com 16 lados")
+            }
+            "pec_icosphere" => {
+                let ball = self.new_shape("Icosfera", Primitive::Icosphere)?;
+                let parameters = geometry::primitives::Parameters::for_entity(ball);
+                ensure(
+                    parameters.subdivisions == 3,
+                    &format!("Icosfera com 3 subdivisões: {}", parameters.subdivisions),
+                )
+            }
+            "pec_beveled" => {
+                let cube = self.new_shape("Cubo chanfrado", Primitive::BeveledCube)?;
+                let parameters = geometry::primitives::Parameters::for_entity(cube);
+                ensure(
+                    parameters
+                        .bevel
+                        .iter()
+                        .all(|part| (part - 0.2).abs() < 1e-4),
+                    &format!("Chanfro de 0,2 m num cubo de 1 m: {:?}", parameters.bevel),
+                )
+            }
+            "pec_converted" => {
+                self.piece_steps(1)?;
+                self.piece_selected("Icosfera")?;
+                let ball = self.piece("Icosfera")?;
+                ensure(
+                    ball.primitive.is_none() && self.piece_faces("Icosfera")? == BALL_FACES,
+                    "A Icosfera convertida deveria ser uma malha de 320 faces",
+                )
+            }
+            "pec_join_refused" => {
+                self.piece_steps(0)?;
+                ensure(
+                    self.pieces().len() == 5 && self.piece_faces(BOX)? == 6,
+                    &format!("A união recusada não muda nada: {:?}", self.pieces()),
+                )?;
+                // The same words go to the notice on the screen, which the capture keeps.
+                ensure(
+                    self.console_says("Caixa é o pai de Toro, a peça que fica")
+                        && self.console_says("Selecione Caixa primeiro"),
+                    "A recusa deveria dizer que a Caixa é o pai e o que fazer",
+                )?;
+                ensure(
+                    self.editor.unread_notices() > 0,
+                    "A recusa deveria aparecer como aviso",
+                )
+            }
+            "pec_joined_shapes" => {
+                self.piece_steps(1)?;
+                ensure(
+                    self.pieces() == [BOX, "Disco", "Cubo chanfrado"],
+                    &format!(
+                        "O Toro e a Icosfera deveriam ter entrado na Caixa: {:?}",
+                        self.pieces()
+                    ),
+                )?;
+                let faces = self.piece_faces(BOX)?;
+                ensure(
+                    faces == 6 + TORUS_FACES + BALL_FACES,
+                    &format!("A Caixa deveria ter as faces das três peças: {faces}"),
+                )?;
+                self.piece_selected(BOX)?;
+                // A painted piece and two of a plain colour: one new image for the three, with
+                // the colours painted in under a white material.
+                let material = &self.piece(BOX)?.material;
+                let asset = material
+                    .texture
+                    .as_ref()
+                    .and_then(|id| self.editor.state.project.asset(id))
+                    .ok_or("A Caixa unida deveria ter uma textura")?;
+                ensure(
+                    asset.name == "Pintura unida · Caixa" && material.color == [1.; 4],
+                    &format!("Textura {} e cor {:?}", asset.name, material.color),
+                )?;
+                ensure(
+                    self.console_says("3 peças unidas em Caixa.")
+                        && self.console_says("As pinturas foram para a textura nova"),
+                    "O Console deveria contar a união e a textura nova",
+                )
+            }
+            "pec_shapes_back" => {
+                self.piece_steps(0)?;
+                ensure(
+                    self.pieces().len() == 5 && self.piece_faces(BOX)? == 6,
+                    &format!(
+                        "Um Ctrl+Z deveria devolver as três peças: {:?}",
+                        self.pieces()
+                    ),
+                )?;
+                let texture = self.piece(BOX)?.material.texture.as_ref();
+                let name = texture
+                    .and_then(|id| self.editor.state.project.asset(id))
+                    .map(|asset| asset.name.as_str());
+                ensure(
+                    name == Some(BOX_TEXTURE) && self.piece("Toro")?.primitive.is_some(),
+                    "A Caixa volta à textura dela e o Toro volta a ser forma",
+                )
+            }
+            _ => Err(format!("Verificação das peças desconhecida: {label}")),
+        }
+    }
+}
+
+#[test]
+#[ignore = "Native WGPU window: the four new shapes, Separar em nova peça and Unir peças"]
+#[cfg(target_os = "windows")]
+fn native_estudio_pieces_workflow() {
+    use winit::platform::windows::EventLoopBuilderExtWindows;
+    let output = oxy_core::qa::output_dir("estudio/pacote-2-pecas");
+    std::fs::create_dir_all(&output).unwrap();
+    let root = std::env::temp_dir().join(format!("oxy-estudio-4-{}", new_id()));
+    std::fs::create_dir_all(root.join("assets")).unwrap();
+    let path = root.join("project.oxy.json");
+    let mut project =
+        oxy_core::editing::blank_project("Estúdio: peças", SceneKind::ThreeD).unwrap();
+    let texture = new_id();
+    project.assets.push(Asset {
+        id: texture.clone(),
+        name: BOX_TEXTURE.into(),
+        kind: AssetKind::Texture,
+        path: "assets/caixa.png".into(),
+        model: None,
+    });
+    PaintImage::new(64, 64, PAINT)
+        .unwrap()
+        .save(&root.join("assets/caixa.png"))
+        .unwrap();
+    // One painted cube, alone: what the Studio opens, and the piece every other joins.
+    let mut piece = Entity::new(BOX, None);
+    piece.mesh =
+        Some(geometry::primitives::generate(Primitive::Cube, 8, Default::default()).unwrap());
+    piece.material.texture = Some(texture);
+    piece.material.color = [1.; 4];
+    project.scenes[0].entities.push(piece);
+    oxy_core::persistence::save_project(&path, &project).unwrap();
+    let report = Arc::new(Mutex::new(Report::default()));
+    let shared = report.clone();
+    let artifacts = output.clone();
+    eframe::run_native(
+        "OXY Engine — QA Estúdio: peças",
+        eframe::NativeOptions {
+            persist_window: false,
+            renderer: eframe::Renderer::Wgpu,
+            viewport: egui::ViewportBuilder::default()
+                .with_inner_size([1440., 900.])
+                .with_active(false),
+            event_loop_builder: Some(Box::new(|b| {
+                b.with_any_thread(true);
+            })),
+            ..Default::default()
+        },
+        Box::new(move |cc| {
+            let mut qa = NativeQa::new(cc, path, artifacts, shared);
+            // Ctrl as Windows reports it.
+            let ctrl = Modifiers::CTRL | Modifiers::COMMAND;
+            let separate = [
+                Action::Click("Malha"),
+                Action::Wait(3),
+                Action::Click("Separar em nova peça"),
+                Action::Wait(4),
+            ];
+            let both = [
+                Action::SelectEntity(BOX),
+                Action::Wait(2),
+                Action::ControlSelect(PART),
+                Action::Wait(2),
+            ];
+            let mut actions = vec![
+                Action::SelectEntity(BOX),
+                Action::Click("Estúdio"),
+                Action::Click("Visualização"),
+                Action::Click("Enquadrar seleção"),
+                Action::Wait(3),
+                Action::Check("pec_start"),
+                // Separar em nova peça: one face of the cube, from the Malha menu.
+                Action::Key(Key::Num2, false),
+                Action::Wait(2),
+                Action::ComponentClick(SIDE_FACE, false),
+                Action::Wait(3),
+                Action::Check("pec_mark"),
+                Action::Click("Malha"),
+                Action::Wait(3),
+                Action::Check("pec_menu"),
+                Action::Screenshot("separate-menu.png"),
+                Action::Click("Separar em nova peça"),
+                Action::Wait(4),
+                Action::Check("pec_separated"),
+                Action::Screenshot("separated.png"),
+                // One Ctrl+Z gives the piece, the scene and the images back.
+                Action::Key(Key::Z, true),
+                Action::Wait(3),
+                Action::Check("pec_separate_undone"),
+                // The whole piece selected is refused, with what to do.
+                Action::SelectEntity(BOX),
+                Action::Wait(2),
+                Action::Key(Key::A, true),
+                Action::Wait(2),
+                Action::Check("pec_all_faces"),
+            ];
+            actions.extend(separate.clone());
+            actions.extend([
+                Action::Check("pec_whole_refused"),
+                Action::Screenshot("separate-refused.png"),
+                Action::ComponentClick(SIDE_FACE, false),
+                Action::Wait(3),
+            ]);
+            actions.extend(separate);
+            actions.extend([
+                Action::Check("pec_separated"),
+                // Unir peças from the Hierarchy's menu: the Caixa first, so the part enters it.
+                Action::Check("pec_mark"),
+                Action::ContextEntity(PART),
+                Action::Wait(3),
+                Action::Check("pec_context_single"),
+                Action::Key(Key::Escape, false),
+                Action::Wait(3),
+            ]);
+            actions.extend(both.clone());
+            actions.extend([
+                Action::ContextEntity(BOX),
+                Action::Wait(3),
+                Action::Check("pec_context"),
+                Action::Screenshot("join-menu.png"),
+                Action::Click("Unir peças"),
+                Action::Wait(4),
+                Action::Check("pec_joined"),
+                Action::Screenshot("joined.png"),
+                Action::Key(Key::Z, true),
+                Action::Wait(3),
+                Action::Check("pec_join_undone"),
+            ]);
+            // And by Ctrl+J.
+            actions.extend(both);
+            actions.extend([
+                Action::Chord(Key::J, ctrl),
+                Action::Wait(4),
+                Action::Check("pec_joined"),
+                // The four new shapes, each inside the piece the Studio has open.
+                Action::Check("pec_mark"),
+                Action::Click("+ Objeto"),
+                Action::Wait(3),
+                Action::Check("pec_shapes_menu"),
+                Action::Screenshot("shapes-menu.png"),
+                Action::Click("Toro"),
+                Action::Wait(3),
+                Action::Check("pec_torus_card"),
+                Action::Screenshot("torus-card.png"),
+                Action::EditValue("Raio do tubo", "0.2"),
+                Action::Wait(3),
+                Action::Check("pec_torus"),
+                Action::SelectEntity(BOX),
+                Action::Wait(2),
+                Action::Check("pec_mark"),
+                Action::Click("+ Objeto"),
+                Action::Click("Disco"),
+                Action::Wait(3),
+                Action::Key(Key::Enter, false),
+                Action::Wait(3),
+                Action::Check("pec_disc"),
+                Action::SelectEntity(BOX),
+                Action::Wait(2),
+                Action::Check("pec_mark"),
+                Action::Click("+ Objeto"),
+                Action::Click("Icosfera"),
+                Action::Wait(3),
+                Action::EditValue("Subdivisões", "3"),
+                Action::Wait(3),
+                Action::Check("pec_icosphere"),
+                // Converted, it is a mesh like any other.
+                Action::Check("pec_mark"),
+                Action::Click("Malha"),
+                Action::Wait(3),
+                Action::Click("Converter em malha editável"),
+                Action::Wait(3),
+                Action::Check("pec_converted"),
+                Action::SelectEntity(BOX),
+                Action::Wait(2),
+                Action::Check("pec_mark"),
+                Action::Click("+ Objeto"),
+                Action::Click("Cubo chanfrado"),
+                Action::Wait(3),
+                Action::Check("pec_bevel_card"),
+                Action::Screenshot("bevel-card.png"),
+                Action::EditValue("Chanfro", "0.2"),
+                Action::Wait(3),
+                Action::Check("pec_beveled"),
+                Action::Screenshot("new-shapes.png"),
+                // A piece cannot enter the mesh of its own child: the refusal says what to do.
+                Action::Check("pec_mark"),
+                Action::SelectEntity("Toro"),
+                Action::Wait(2),
+                Action::ControlSelect(BOX),
+                Action::Wait(2),
+                Action::Chord(Key::J, ctrl),
+                Action::Wait(4),
+                Action::Check("pec_join_refused"),
+                Action::Screenshot("join-refused.png"),
+                // The Caixa first: the shapes become mesh and the paintings one image.
+                Action::SelectEntity(BOX),
+                Action::Wait(2),
+                Action::ControlSelect("Toro"),
+                Action::Wait(2),
+                Action::ControlSelect("Icosfera"),
+                Action::Wait(2),
+                Action::Chord(Key::J, ctrl),
+                Action::Wait(4),
+                Action::Check("pec_joined_shapes"),
+                Action::Screenshot("joined-shapes.png"),
+                Action::Key(Key::Z, true),
+                Action::Wait(3),
+                Action::Check("pec_shapes_back"),
+            ]);
+            qa.actions = VecDeque::from(actions);
+            Ok(Box::new(qa))
+        }),
+    )
+    .unwrap();
+    let r = report.lock().unwrap();
+    let text = format!(
+        "Concluído: {}\nErro: {:?}\n{}\nCapturas: {:?}",
+        r.done,
+        r.error,
+        r.steps.join("\n"),
+        r.screenshots
+    );
+    std::fs::write(output.join("native-estudio-4.txt"), &text).unwrap();
     assert!(r.done && r.error.is_none(), "{text}");
 }
