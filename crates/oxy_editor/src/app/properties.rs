@@ -844,84 +844,42 @@ impl Editor {
             );
         }
         let script_action = self.scripts_card(ui, &entity);
-        let requested = self.requested_attributes(&entity);
-        card(ui, ("attributes", &id), "Atributos", None, None, |ui| {
-            crate::widgets::hint(
-                ui,
-                "Atributos guardam valores como Vida ou Chave. Eles não fazem nada sozinhos: a Lógica decide como usá-los.",
-            );
-            let mut delete = None;
-            for (name, value) in &mut entity.attributes {
-                ui.push_id(name, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.strong(name);
-                        if ui
-                            .small_button("×")
-                            .on_hover_text("Remover atributo")
-                            .clicked()
-                        {
-                            delete = Some(name.clone());
-                        }
-                    });
-                    value_editor(ui, value, &objects, &self.state.project.surfaces, name);
-                    if let Some(note) = requested.get(name) {
-                        ui.label(
-                            egui::RichText::new(note)
-                                .size(11.5)
-                                .color(crate::theme::TEXT_MUTED),
-                        );
-                    }
-                });
-            }
-            if let Some(name) = delete {
-                entity.attributes.remove(&name);
-            }
-            ui.separator();
-            ui.add(
-                egui::TextEdit::singleline(&mut self.attribute_name)
-                    .hint_text("Nome do atributo")
-                    .desired_width(ui.available_width()),
-            );
-            const TYPES: [&str; 7] = [
-                "Número",
-                "Texto",
-                "Booleano",
-                "Objeto",
-                "Vetor2",
-                "Vetor3",
-                "Superfície física",
-            ];
-            ui.horizontal(|ui| {
-                egui::ComboBox::from_id_salt("attrtype")
-                    .selected_text(TYPES[self.attribute_type as usize])
-                    .show_ui(ui, |ui| {
-                        for (i, name) in TYPES.into_iter().enumerate() {
-                            ui.selectable_value(&mut self.attribute_type, i as u8, name);
-                        }
-                    });
-                if ui
-                    .add_enabled(
-                        !self.attribute_name.trim().is_empty(),
-                        egui::Button::new("Adicionar atributo"),
-                    )
-                    .clicked()
-                {
-                    let value = match self.attribute_type {
-                        0 => Value::Number(0.),
-                        1 => Value::Text(String::new()),
-                        2 => Value::Bool(false),
-                        4 => Value::Vector2([0.; 2]),
-                        5 => Value::Vector3([0.; 3]),
-                        6 => Value::Surface(None),
-                        _ => Value::Object(None),
+        // One card for each script that declares attributes, and one for those no attached
+        // script declares. An object with nothing to show has no card.
+        for (script, names) in self.attribute_groups(&entity) {
+            let title = scripts::attributes_title(script.as_deref());
+            card(ui, ("attributes", &id, &script), &title, None, None, |ui| {
+                if script.is_none() {
+                    crate::widgets::hint(
+                        ui,
+                        "Nenhum script anexado declara estes atributos. Eles continuam valendo para a lógica em nós.",
+                    );
+                }
+                for name in &names {
+                    let Some(value) = entity.attributes.get_mut(name) else {
+                        continue;
                     };
-                    entity
-                        .attributes
-                        .entry(self.attribute_name.trim().into())
-                        .or_insert(value);
-                    self.attribute_name.clear();
+                    let mut delete = false;
+                    ui.push_id(name, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.strong(name);
+                            // What a script declares comes back with it: only the rest leaves.
+                            delete = script.is_none()
+                                && ui
+                                    .small_button("×")
+                                    .on_hover_text("Remover atributo")
+                                    .clicked();
+                        });
+                        value_editor(ui, value, &objects, &self.state.project.surfaces, name);
+                    });
+                    if delete {
+                        entity.attributes.remove(name);
+                    }
                 }
             });
+        }
+        ui.push_id(("add_component", &id), |ui| {
+            self.add_component_button(ui, &mut entity);
         });
         if self
             .scene()

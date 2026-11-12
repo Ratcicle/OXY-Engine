@@ -678,9 +678,14 @@ impl Editor {
         let on_disc = ui
             .input(|i| i.pointer.latest_pos())
             .is_some_and(|p| on_orientation_disc(area, p));
-        // The whole disc, so a press between the axes reaches nothing under it either.
-        if interactive && on_disc {
-            ui.interact(area, id, Sense::click_and_drag());
+        // The whole disc, so a press between the axes reaches nothing under it either. A drag
+        // that starts on it turns the camera, and goes on when the pointer leaves the circle.
+        let mut turned = Vec2::ZERO;
+        if interactive && (on_disc || ui.ctx().is_being_dragged(id)) {
+            let disc = ui
+                .interact(area, id, Sense::click_and_drag())
+                .on_hover_text("Arraste para girar a câmera; clique numa ponta para ir à vista.");
+            turned += disc.drag_delta();
         }
         let mut chosen = None;
         for mark in &marks {
@@ -690,9 +695,10 @@ impl Editor {
             let hovered = interactive && {
                 let target = Rect::from_center_size(at, Vec2::splat(radius * 2. + 2.));
                 icons::register_qa(ui, mark.name, target);
-                on_disc && {
+                let mark_id = id.with(mark.view);
+                (on_disc || ui.ctx().is_being_dragged(mark_id)) && {
                     let response = ui
-                        .interact(target, id.with(mark.view), Sense::click())
+                        .interact(target, mark_id, Sense::click_and_drag())
                         .on_hover_text(mark.name)
                         .on_hover_cursor(egui::CursorIcon::PointingHand);
                     response.widget_info(|| {
@@ -701,6 +707,8 @@ impl Editor {
                     if response.clicked() {
                         chosen = Some(mark.view);
                     }
+                    // A drag may start on an end as well as between them.
+                    turned += response.drag_delta();
                     response.hovered()
                 }
             };
@@ -722,6 +730,8 @@ impl Editor {
         }
         if let Some(view) = chosen {
             self.camera.apply_view(view);
+        } else if turned != Vec2::ZERO {
+            self.camera.orbit([turned.x, turned.y]);
         }
     }
     fn spatial_value_controls(&mut self, ui: &mut egui::Ui) {

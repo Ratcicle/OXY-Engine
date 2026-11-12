@@ -653,6 +653,21 @@ impl NativeQa {
                 false,
                 "Perspectiva · Topo · Alt+0 alterna a projeção",
             ),
+            "est_disc_dragged" => {
+                let camera = &self.editor.camera;
+                ensure(
+                    camera.current_view().is_none() && camera.orthographic,
+                    "Arrastar o disco deveria girar a câmera para fora da vista pronta, sem trocar a projeção",
+                )?;
+                ensure(
+                    self.selection_before_views
+                        == Some((
+                            self.editor.selected.clone(),
+                            self.editor.selection.ids.clone(),
+                        )),
+                    "O arrasto no disco não pode mudar a seleção",
+                )
+            }
             "est_disc_right" => {
                 self.studio_view(
                     Some(CameraView::Right),
@@ -1381,6 +1396,15 @@ fn native_estudio_unlocked_workflow() {
                 Action::Chord(Key::Num0, Modifiers::ALT),
                 Action::Wait(3),
                 Action::Check("est_alt_zero"),
+                Action::Click("Vista da direita"),
+                Action::Wait(3),
+                Action::Check("est_disc_right"),
+                // A drag on the disc turns the camera; a click on an end goes back to its view.
+                Action::DragHold("Vista da direita", "Vista do topo"),
+                Action::Wait(2),
+                Action::Release,
+                Action::Wait(3),
+                Action::Check("est_disc_dragged"),
                 Action::Click("Vista da direita"),
                 Action::Wait(3),
                 Action::Check("est_disc_right"),

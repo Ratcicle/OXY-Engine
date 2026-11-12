@@ -118,6 +118,10 @@ impl Editor {
     /// Does what the Scripts card of the object `entity` asked for, as its own undo step named
     /// after it; what it warns, and a refusal, go to the Console and Avisos.
     pub(super) fn run_script_action(&mut self, entity: &Id, action: ScriptAction) {
+        let attached = match &action {
+            ScriptAction::Attach(path) => Some(attributes_title(Some(path))),
+            _ => None,
+        };
         let command = match action {
             ScriptAction::View(path, line) => {
                 self.open_code(&path, line);
@@ -179,9 +183,9 @@ impl Editor {
                 {
                     self.log(error);
                 }
-                // The attributes the script declared show in their card, each with its note.
-                if attributes(self) > before {
-                    crate::widgets::request_card_open(&self.context, "Atributos");
+                // The attributes the script declared show in the card that carries its name.
+                if let Some(title) = attached.filter(|_| attributes(self) > before) {
+                    crate::widgets::request_card_open(&self.context, &title);
                 }
                 // Said as in the agents' answers, without the batch's place.
                 let place = format!("Comando 0 ({op}, o 1º do lote): ");
@@ -226,26 +230,59 @@ impl Editor {
 
     /// For the Atributos card: the note under each attribute an attached script of `entity`
     /// declares, "pedido por porta.luau", by attribute.
-    pub(super) fn requested_attributes(&self, entity: &Entity) -> BTreeMap<String, String> {
-        entity
+    pub(super) fn attribute_groups(&self, entity: &Entity) -> Vec<(Option<String>, Vec<String>)> {
+        let declared: BTreeMap<&str, Vec<&str>> = entity
             .attributes
             .keys()
-            .filter_map(|name| {
-                let scripts: Vec<&str> = self
-                    .script_status
-                    .declaring(&entity.scripts, name)
-                    .into_iter()
-                    .map(file_name)
-                    .collect();
-                let by = match scripts.as_slice() {
-                    [] => return None,
-                    [one] => (*one).to_owned(),
-                    [first @ .., last] => format!("{} e {last}", first.join(", ")),
-                };
-                Some((name.clone(), format!("pedido por {by}")))
+            .map(|name| {
+                let by = self.script_status.declaring(&entity.scripts, name);
+                (name.as_str(), by)
             })
-            .collect()
+            .collect();
+        group_attributes(&entity.scripts, &declared)
     }
+}
+
+/// The attributes of an object by the attached script that declares them, in the order the
+/// scripts run; one that two scripts declare stays with the first. Those no attached script
+/// declares come last, under no script. A group is never empty: a script that declares nothing
+/// has no card.
+pub(crate) fn group_attributes(
+    scripts: &[oxy_core::script::ScriptRef],
+    declared: &BTreeMap<&str, Vec<&str>>,
+) -> Vec<(Option<String>, Vec<String>)> {
+    let mut groups: Vec<(Option<String>, Vec<String>)> = Vec::new();
+    for script in scripts {
+        if !groups
+            .iter()
+            .any(|(path, _)| path.as_deref() == Some(&script.path))
+        {
+            groups.push((Some(script.path.clone()), Vec::new()));
+        }
+    }
+    let mut loose = Vec::new();
+    for (name, by) in declared {
+        let group = by.first().and_then(|first| {
+            groups
+                .iter_mut()
+                .find(|(path, _)| path.as_deref() == Some(*first))
+        });
+        match group {
+            Some((_, names)) => names.push((*name).to_owned()),
+            None => loose.push((*name).to_owned()),
+        }
+    }
+    groups.push((None, loose));
+    groups.retain(|(_, names)| !names.is_empty());
+    groups
+}
+
+/// The title of the card of the attributes a script declares, or of those none does.
+pub(crate) fn attributes_title(script: Option<&str>) -> String {
+    script.map_or_else(
+        || "Atributos".to_owned(),
+        |path| format!("Atributos ({})", file_name(path)),
+    )
 }
 
 /// The scripts of the card, one block each; what was asked.
@@ -484,6 +521,45 @@ pub(crate) fn attach_menu(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn attributes_go_under_the_script_that_declares_them_and_no_card_is_empty() {
+        let script = |path: &str| oxy_core::script::ScriptRef::new(path);
+        let scripts = [
+            script("Pista/plataforma.luau"),
+            script("Comum/vida.luau"),
+            script("Comum/vazio.luau"),
+        ];
+        let declared = BTreeMap::from([
+            ("velocidade", vec!["Pista/plataforma.luau"]),
+            // Declared by two: it stays with the first that runs.
+            ("vida", vec!["Pista/plataforma.luau", "Comum/vida.luau"]),
+            ("escudo", vec!["Comum/vida.luau"]),
+            ("chave", vec![]),
+        ]);
+        let groups = group_attributes(&scripts, &declared);
+        assert_eq!(
+            groups,
+            vec![
+                (
+                    Some("Pista/plataforma.luau".to_owned()),
+                    vec!["velocidade".to_owned(), "vida".to_owned()]
+                ),
+                (
+                    Some("Comum/vida.luau".to_owned()),
+                    vec!["escudo".to_owned()]
+                ),
+                (None, vec!["chave".to_owned()]),
+            ]
+        );
+        // Nothing to show: no script declares anything and the object has no attribute.
+        assert!(group_attributes(&scripts[2..], &BTreeMap::new()).is_empty());
+        assert_eq!(
+            attributes_title(Some("Pista/plataforma.luau")),
+            "Atributos (plataforma.luau)"
+        );
+        assert_eq!(attributes_title(None), "Atributos");
+    }
     use egui::{Pos2, Rect, Shape, vec2};
 
     /// Every place `label` is drawn, top first.

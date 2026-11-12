@@ -426,8 +426,6 @@ pub struct Editor {
     pending: Option<Transition>,
     allow_close: bool,
     pub(crate) scale: f32,
-    attribute_name: String,
-    attribute_type: u8,
     pub(crate) asset_ui: AssetUi,
     /// The Library's folders, filters, selection and dialogs.
     pub(crate) library: library::LibraryUi,
@@ -599,8 +597,6 @@ impl Editor {
             pending: None,
             allow_close: false,
             scale,
-            attribute_name: String::new(),
-            attribute_type: 0,
             asset_ui: Default::default(),
             library: Default::default(),
             save_requested: false,

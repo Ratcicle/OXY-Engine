@@ -264,6 +264,19 @@ fn boundary_loop(mesh: &EditableMesh, ids: &[Id]) -> Result<Vec<Id>, String> {
     if ids.len() < 3 {
         return Err("Selecione um contorno fechado de pelo menos três arestas de borda.".into());
     }
+    let inner = |id: &Id| {
+        mesh.prepared()
+            .edges
+            .get(id)
+            .is_some_and(|&i| mesh.prepared().incident_faces[i].len() > 1)
+    };
+    // A ring around a closed piece looks like an opening and is none: say what would make one.
+    if ids.iter().all(inner) {
+        return Err(
+            "Estas arestas não são a borda de uma abertura: cada uma já fica entre duas faces, e uma aresta não aceita uma terceira. Para tampar aqui, exclua antes as faces de um dos lados; isso abre a borda."
+                .into(),
+        );
+    }
     let mut neighbors = HashMap::<Id, Vec<Id>>::new();
     for &id in ids {
         let i = *mesh.prepared().edges.get(&id).ok_or("Aresta ausente.")?;

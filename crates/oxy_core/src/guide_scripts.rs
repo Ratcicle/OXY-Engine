@@ -57,12 +57,12 @@ static PAGES: [Page; 4] = [
             code!("girar.luau"),
             Block::Step(
                 "Selecione um objeto e, em Propriedades, use **Scripts › + Anexar script**. O \
-                 atributo Velocidade aparece em Atributos com a nota “pedido por girar.luau”.",
+                 atributo Velocidade aparece no bloco **Atributos (girar.luau)**.",
             ),
             Block::Step(
                 "Use Jogar: o objeto gira 90 graus por segundo. Com o teste rodando, mude o código \
                  e salve o arquivo: o script recarrega entre dois passos, sem parar o teste. A \
-                 Velocidade se muda em Atributos, com o teste parado.",
+                 Velocidade se muda em **Atributos (girar.luau)**, com o teste parado.",
             ),
             Block::Step(
                 "Um erro vai para o Console com o arquivo e a linha (`girar.luau:6`); clique para \
