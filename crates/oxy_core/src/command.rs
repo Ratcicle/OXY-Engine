@@ -17,6 +17,7 @@ use crate::{
     graph::{self, Edge, Node, OperationDef, PortType, Reference},
     input_actions::{self, every_entity, every_holder},
     movement_presets::{self, MovementPreset, PresetCamera, PresetOptions},
+    painting::palette,
     physics3d::{CollisionGeometry, CollisionShape},
     script::{self, NameKind, ScriptRef, ScriptSources},
     spatial::{self, FitShape},
@@ -338,6 +339,11 @@ pub enum Command {
         window: Option<[u32; 2]>,
         #[serde(default)]
         fullscreen: Option<bool>,
+    },
+    /// The colours the project keeps for painting: the whole list, in order, each as
+    /// `#RRGGBB` or `#RRGGBBAA`. An empty list leaves the project without a palette.
+    SetPalette {
+        colors: Vec<String>,
     },
     CreateScene {
         name: String,
@@ -816,6 +822,7 @@ impl Command {
             Self::RenameProject { .. } => "Renomear projeto",
             Self::SetStartScene { .. } => "Escolher cena inicial",
             Self::SetGameSettings { .. } => "Configurar jogo exportado",
+            Self::SetPalette { .. } => "Mudar paleta de cores",
             Self::CreateScene { .. } => "Criar cena",
             Self::RenameScene { .. } => "Renomear cena",
             Self::DuplicateScene { .. } => "Duplicar cena",
@@ -3273,6 +3280,17 @@ fn apply_one(
                 game.fullscreen = *fullscreen;
             }
             game.validate()?;
+            Ok(vec![])
+        }
+        C::SetPalette { colors } => {
+            // Counted first: a list far too long is refused before each of its colours is read.
+            palette::check_count(colors.len())?;
+            let colors = colors
+                .iter()
+                .map(|text| palette::from_hex(text))
+                .collect::<Result<Vec<_>, _>>()?;
+            palette::validate(&colors)?;
+            project.palette = colors;
             Ok(vec![])
         }
         C::CreateScene { name, kind } => {

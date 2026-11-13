@@ -570,7 +570,8 @@ pub fn definitions() -> Json {
              name}] (bit: the bit of collider category and mask; the groups not listed are \
              named Grupo N, N being bit + 1) and how the exported game opens, game {title (its \
              own, else the project's name), window: [width, height], fullscreen} \
-             (set_game_settings changes it). used_by lists up to 10 objects {entity, name, \
+             (set_game_settings changes it), and palette [\"#RRGGBB\"|\"#RRGGBBAA\"], the colors \
+             kept for painting textures (set_palette sets it; [] while none). used_by lists up to 10 objects {entity, name, \
              role, model?}, role being a component (controller2d, character, camera_control, \
              collider3d), a node operation, attribute <name>, or for assets material, ui (an \
              interface element's image) or model (a model's placements, one per placed root); \
@@ -1112,6 +1113,9 @@ game opens (oxy_project game); fields left out stay. title (up to 80 characters,
 its window, folder and executable; empty, the project's name. window is the window's inside at \
 100% Windows scale, 320x240 to 7680x4320 (default [1280, 720]); fullscreen opens it in full \
 screen (default false). In the game Alt+Enter switches between window and full screen
+- set_palette {colors: [\"#RRGGBB\"|\"#RRGGBBAA\"]}: the colors the project keeps for painting \
+textures in the editor (oxy_project palette), the whole list in the person's order; up to 256, \
+each once, none fully transparent (alpha 00); [] leaves the project without a palette
 - create_entity {kind, name?, parent?, position?: [x,y,z]} where kind is {type: group} | \
 {type: shape, shape: Cube|Sphere|Cylinder|Plane|Pyramid|Cone|Tube|Torus|Disc|Icosphere|BeveledCube \
 (3D; oxy_catalog shapes tells the parameters of each) or Rectangle|Circle|Sprite (2D)} | {type: camera} | {type: ui, element: Text|Image|Button|Bar} | {type: preset, preset: \
@@ -1581,10 +1585,11 @@ const PLAY_ACTIONS: [&str; 5] = ["start", "stop", "pause", "resume", "input"];
 
 /// Project-level commands: they take no `scene`, so the tool's default scene is not added
 /// (commands refuse unknown fields).
-const PROJECT_OPS: [&str; 23] = [
+const PROJECT_OPS: [&str; 24] = [
     "rename_project",
     "set_start_scene",
     "set_game_settings",
+    "set_palette",
     "create_scene",
     "rename_scene",
     "duplicate_scene",
@@ -3505,6 +3510,7 @@ mod tests {
             json!({"op": "set_start_scene", "scene": "s"}),
             json!({"op": "set_game_settings", "title": "Corrida", "window": [1920, 1080],
                    "fullscreen": true}),
+            json!({"op": "set_palette", "colors": ["#FF8800", "#0080FF80"]}),
             json!({"op": "create_scene", "name": "S", "kind": "3d"}),
             json!({"op": "rename_scene", "scene": "s", "name": "S"}),
             json!({"op": "duplicate_scene", "scene": "s"}),
@@ -3570,6 +3576,8 @@ mod tests {
             "delete_variable",
             "set_game_settings",
             "Alt+Enter",
+            "set_palette",
+            "#RRGGBBAA",
             "warnings",
             "\"$N.M\"",
             "input_keys",
@@ -6651,6 +6659,10 @@ mod tests {
         }
         assert!(
             project.contains("game {title") && project.contains("set_game_settings"),
+            "{project}"
+        );
+        assert!(
+            project.contains("palette [") && project.contains("set_palette"),
             "{project}"
         );
     }

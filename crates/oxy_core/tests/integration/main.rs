@@ -43,6 +43,7 @@ mod movement_projects;
 mod movement_replay;
 mod node_pipeline;
 mod operations;
+mod painting;
 mod parkour;
 mod parkour_ab;
 mod parkour_example;

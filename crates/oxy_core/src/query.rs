@@ -275,6 +275,12 @@ pub fn project_summary(project: &Project) -> Json {
             "window": project.game.window,
             "fullscreen": project.game.fullscreen,
         },
+        // As set_palette takes them.
+        "palette": project
+            .palette
+            .iter()
+            .map(|color| crate::painting::palette::to_hex(*color))
+            .collect::<Vec<_>>(),
     })
 }
 
