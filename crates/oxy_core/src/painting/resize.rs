@@ -3,7 +3,10 @@
 //! Stretching keeps every UV valid. Changing the canvas moves the picture on the image, so the
 //! pieces that use it get new UVs ([`canvas_uvs`]) and go on showing the same pixels.
 use super::{PaintImage, mask::piece_mask};
-use crate::geometry::EditableMesh;
+use crate::{
+    document::{Entity, Primitive, Project},
+    geometry::{EditableMesh, primitives},
+};
 
 /// The largest side of a texture, the one an atlas grows to.
 pub const MAX_SIDE: u32 = crate::geometry::atlas::MAX_SIDE;
@@ -237,5 +240,91 @@ pub fn change_canvas(
             .iter()
             .map(|mesh| canvas_uvs(mesh, old, size, anchor))
             .collect::<Result<_, _>>()?,
+    })
+}
+
+/// A texture of a project on its new canvas, after [`change_texture_canvas`] gave the pieces
+/// that show it their new UVs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextureCanvas {
+    pub image: PaintImage,
+    /// The names of the ready-made shapes that became editable meshes: only a mesh keeps UVs
+    /// of its own.
+    pub converted: Vec<String>,
+}
+
+/// Whether `entity` is a 3D piece that shows the texture `id` through its own UVs. A 2D shape
+/// and an image of the interface show the whole image, whatever its size.
+fn shows_by_uv(entity: &Entity, id: &str) -> bool {
+    entity.material.texture.as_deref() == Some(id)
+        && (entity.mesh.is_some()
+            || entity.primitive.is_some_and(|primitive| {
+                !matches!(
+                    primitive,
+                    Primitive::Rectangle | Primitive::Circle | Primitive::Sprite
+                )
+            }))
+}
+
+/// Changes the canvas of the texture `id` of `project`, whose pixels are `image`, to `size`
+/// around `anchor`: every 3D piece that shows it, in the scenes and in the models, gets the UVs
+/// that keep the picture in the same place on each face ([`change_canvas`], with the same
+/// `allow_loss`). A ready-made shape among them becomes an editable mesh, as its first edit
+/// would make it. Answers the new image, for the caller to put in place of the old one; a
+/// change that is refused leaves the project as it was.
+pub fn change_texture_canvas(
+    project: &mut Project,
+    id: &str,
+    image: &PaintImage,
+    size: [u32; 2],
+    anchor: Anchor,
+    allow_loss: bool,
+) -> Result<TextureCanvas, String> {
+    // Each piece as an editable mesh, in the order the project is walked below.
+    let mut pieces: Vec<Entity> = Vec::new();
+    let mut converted = Vec::new();
+    for entity in project
+        .scenes
+        .iter()
+        .flat_map(|scene| &scene.entities)
+        .chain(
+            project
+                .assets
+                .iter()
+                .filter_map(|asset| asset.model.as_ref())
+                .flatten(),
+        )
+        .filter(|entity| shows_by_uv(entity, id))
+    {
+        let mut piece = entity.clone();
+        if piece.mesh.is_none() {
+            primitives::convert(&mut piece)?;
+            converted.push(piece.name.clone());
+        }
+        pieces.push(piece);
+    }
+    let meshes: Vec<&EditableMesh> = pieces
+        .iter()
+        .map(|piece| piece.mesh.as_ref().expect("Converted above"))
+        .collect();
+    let change = change_canvas(image, &meshes, size, anchor, allow_loss)?;
+    let Project { scenes, assets, .. } = project;
+    let entities = scenes
+        .iter_mut()
+        .flat_map(|scene| &mut scene.entities)
+        .chain(
+            assets
+                .iter_mut()
+                .filter_map(|asset| asset.model.as_mut())
+                .flatten(),
+        )
+        .filter(|entity| shows_by_uv(entity, id));
+    for ((entity, mut piece), mesh) in entities.zip(pieces).zip(change.meshes) {
+        piece.mesh = Some(mesh);
+        *entity = piece;
+    }
+    Ok(TextureCanvas {
+        image: change.image,
+        converted,
     })
 }

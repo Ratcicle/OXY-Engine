@@ -15,8 +15,8 @@ pub enum StudioTab {
     Paint,
     Animation,
 }
-#[derive(Clone, Copy, PartialEq)]
-enum PaintTool {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PaintTool {
     Brush,
     Eraser,
     Fill,
@@ -41,10 +41,15 @@ pub struct Studio {
     pub animation: AnimationState,
     animation_warning: Option<String>,
     color: [u8; 4],
-    radius: f32,
+    /// The colour kept beside the brush's: X swaps the two.
+    second: [u8; 4],
+    /// The brush, the fill and the lock to the selected faces.
+    options: paint::PaintOptions,
     tool: PaintTool,
     /// Draws the UV islands over the texture pixels.
     show_uv: bool,
+    /// Zoom and pan of the texture panel.
+    view: paint::TextureView,
     /// The current pointer gesture began while a menu was open, so it does not paint.
     pub(crate) stroke_blocked: bool,
     pub shared_edit: Option<Id>,
@@ -55,6 +60,14 @@ pub struct Studio {
     last_hit: Option<(glam::Vec3, [f32; 2])>,
     /// What the current stroke already painted, and on which texture.
     stroke_mask: Option<(Id, StrokeMask)>,
+    /// What the keys held at the press ask of the gesture in progress.
+    gesture: paint::Gesture,
+    /// Where the last stroke painted last, which a Shift+click draws a line from.
+    line_anchor: Option<paint::LineAnchor>,
+    /// The pixels of the selected faces, while painting is locked to them.
+    face_lock: paint::FaceLock,
+    /// Tamanho da textura, while it is open.
+    resize: Option<paint::ResizeDialog>,
     texture: Option<egui::TextureHandle>,
     pub(crate) texture_key: Option<(Id, usize)>,
     pub(crate) canvas_uploads: u64,
@@ -75,15 +88,21 @@ impl Default for Studio {
             animation: AnimationState::default(),
             animation_warning: None,
             color: [198, 82, 63, 255],
-            radius: 7.,
+            second: [233, 228, 212, 255],
+            options: paint::PaintOptions::default(),
             tool: PaintTool::Brush,
             show_uv: true,
+            view: paint::TextureView::default(),
             stroke_blocked: false,
             shared_edit: None,
             hover_uv: None,
             last_pixel: None,
             last_hit: None,
             stroke_mask: None,
+            gesture: paint::Gesture::default(),
+            line_anchor: None,
+            face_lock: paint::FaceLock::default(),
+            resize: None,
             texture: None,
             texture_key: None,
             canvas_uploads: 0,
@@ -234,6 +253,10 @@ impl Editor {
             && icons::small(&mut right, Icon::Help, "Ajuda da modelagem (F1)", 26.).clicked()
         {
             self.open_model_help();
+        }
+        if self.studio.tab == StudioTab::Paint {
+            let help = icons::small(&mut right, Icon::Help, paint::SHORTCUTS_HELP, 26.);
+            egui::Popup::menu(&help).show(paint::shortcuts_list);
         }
         self.visualization_button(&mut right, false);
         let used = right.min_rect().width();

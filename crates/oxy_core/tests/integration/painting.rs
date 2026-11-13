@@ -3,7 +3,7 @@
 use glam::Vec2;
 use oxy_core::{
     command,
-    document::{Primitive, Project, SceneKind, new_id, validate_project},
+    document::{Asset, AssetKind, Entity, Primitive, Project, SceneKind, new_id, validate_project},
     editing,
     geometry::{ComponentId, EditableMesh, atlas, primitives, primitives::Parameters},
     painting::{
@@ -1466,6 +1466,170 @@ fn a_canvas_change_minds_the_faces_that_point_past_the_border() {
         shown(&past, &image, &points)
     );
     assert!(resize::canvas_uvs(&past, [0, 64], [64, 64], Anchor::Center).is_err());
+}
+
+#[test]
+fn a_texture_s_canvas_changes_for_every_piece_of_the_project_that_shows_it() {
+    let mut project = editing::blank_project("Tela", SceneKind::ThreeD).unwrap();
+    let (texture, other) = (new_id(), new_id());
+    for (id, name) in [(&texture, "Atlas"), (&other, "Outra")] {
+        project.assets.push(Asset {
+            id: id.clone(),
+            name: name.into(),
+            path: format!("{name}.png"),
+            kind: AssetKind::Texture,
+            model: None,
+        });
+    }
+    let piece = |name: &str, primitive: Primitive, texture: &str| {
+        let mut entity = Entity::new(name, Some(primitive));
+        entity.material.texture = Some(texture.to_owned());
+        entity
+    };
+    let mut form = piece("Forma", Primitive::Cylinder, &texture);
+    form.dimensions = [2., 1., 2.];
+    let mut mesh = piece("Malha", Primitive::Cube, &texture);
+    primitives::convert(&mut mesh).unwrap();
+    let figure = piece("Figura", Primitive::Sprite, &texture);
+    let elsewhere = piece("Outra peça", Primitive::Cube, &other);
+    project.scenes[0]
+        .entities
+        .extend([form, mesh, figure, elsewhere]);
+    project.assets.push(Asset {
+        id: new_id(),
+        name: "Modelo".into(),
+        path: "Modelo.modelo.json".into(),
+        kind: AssetKind::Model,
+        model: Some(vec![piece("No modelo", Primitive::Cone, &texture)]),
+    });
+    let image = busy(96, 64);
+    let before = project.clone();
+    let entity = |project: &Project, name: &str| {
+        project
+            .scenes
+            .iter()
+            .flat_map(|scene| &scene.entities)
+            .chain(
+                project
+                    .assets
+                    .iter()
+                    .filter_map(|a| a.model.as_ref())
+                    .flatten(),
+            )
+            .find(|entity| entity.name == name)
+            .unwrap()
+            .clone()
+    };
+    // What a piece shows, as an editable mesh, on the image it has.
+    let as_mesh = |project: &Project, name: &str| {
+        let mut piece = entity(project, name);
+        primitives::convert(&mut piece).unwrap();
+        piece.mesh.unwrap()
+    };
+
+    // A cut that a piece would lose pixels to is refused, and nothing changes.
+    let error = resize::change_texture_canvas(
+        &mut project,
+        &texture,
+        &image,
+        [64, 64],
+        Anchor::TopLeft,
+        false,
+    )
+    .unwrap_err();
+    assert!(
+        error.contains("cortaria pixels que a peça mostra"),
+        "{error}"
+    );
+    assert_eq!(project, before);
+
+    let change = resize::change_texture_canvas(
+        &mut project,
+        &texture,
+        &image,
+        [128, 100],
+        Anchor::Center,
+        false,
+    )
+    .unwrap();
+    assert_eq!([change.image.width, change.image.height], [128, 100]);
+    assert_eq!(
+        change.image,
+        image.with_canvas([128, 100], Anchor::Center).unwrap()
+    );
+    // The shapes became meshes; the mesh was one already.
+    assert_eq!(change.converted, ["Forma", "No modelo"]);
+    for name in ["Forma", "Malha", "No modelo"] {
+        let (old, new) = (as_mesh(&before, name), entity(&project, name));
+        assert!(new.primitive.is_none(), "{name}");
+        let new = new.mesh.unwrap();
+        let points = face_points(&old, [96, 64]);
+        assert!(points.len() > 50, "{name}");
+        assert_eq!(
+            shown(&new, &change.image, &points),
+            shown(&old, &image, &points),
+            "{name}"
+        );
+        assert_eq!(new.data().vertices, old.data().vertices, "{name}");
+    }
+    // A converted shape keeps its size in its vertices, as its first edit would leave it.
+    assert_eq!(entity(&project, "Forma").dimensions, [1.; 3]);
+    // A 2D figure shows the whole image, and the piece of another texture is not this one's.
+    for name in ["Figura", "Outra peça"] {
+        assert_eq!(entity(&project, name), entity(&before, name), "{name}");
+    }
+    validate_project(&project).unwrap();
+
+    // Allowed to lose, the cut goes through for every piece at once.
+    let mut cut = before.clone();
+    let change =
+        resize::change_texture_canvas(&mut cut, &texture, &image, [64, 64], Anchor::TopLeft, true)
+            .unwrap();
+    assert_eq!(
+        change.image,
+        image.with_canvas([64, 64], Anchor::TopLeft).unwrap()
+    );
+    assert_ne!(cut, before);
+    // A texture no piece shows only changes its image.
+    let mut alone = before.clone();
+    let change =
+        resize::change_texture_canvas(&mut alone, "ausente", &image, [8, 8], Anchor::Center, false)
+            .unwrap();
+    assert!(change.converted.is_empty());
+    assert_eq!(alone, before);
+}
+
+#[test]
+fn two_masks_meet_in_the_pixels_they_share() {
+    let cube = shape(Primitive::Cube);
+    let faces = face_ids(&cube);
+    let whole = piece_mask(&cube, [64, 64]).unwrap();
+    let one = face_mask(&cube, &faces[..1], [64, 64]).unwrap();
+    let two = face_mask(&cube, &faces[..2], [64, 64]).unwrap();
+    let mut kept = whole.clone();
+    kept.intersect(&one).unwrap();
+    assert_eq!(kept, one);
+    let mut kept = two.clone();
+    kept.intersect(&one).unwrap();
+    assert_eq!(kept, one);
+    assert!(one.count() < two.count());
+    // Nothing in common leaves nothing.
+    let mut left = PixelMask::new([8, 8]).unwrap();
+    let mut right = left.clone();
+    left.insert(1, 1);
+    left.insert(2, 2);
+    right.insert(2, 2);
+    right.insert(3, 3);
+    left.intersect(&right).unwrap();
+    assert_eq!(left.pixels().collect::<Vec<_>>(), [[2, 2]]);
+    left.intersect(&PixelMask::new([8, 8]).unwrap()).unwrap();
+    assert!(left.is_empty());
+    // A mask of another image has no pixel to compare.
+    let error = kept
+        .intersect(&PixelMask::new([32, 64]).unwrap())
+        .unwrap_err();
+    assert!(error.contains("tamanhos diferentes"), "{error}");
+    assert_eq!(kept, one);
 }
 
 #[test]

@@ -569,11 +569,9 @@ impl NativeQa {
                 "A linha da dobra só aparece com a face selecionada no modo Face",
             ),
             "est_palette_note" => ensure(
-                self.surface
-                    .texts
-                    .iter()
-                    .any(|t| t.text.contains("A Borracha faz o mesmo")),
-                "A paleta deveria explicar o Transparente e a Borracha",
+                self.studio_shows("Clique escolhe a cor, clique direito a segunda.")
+                    && self.editor.qa_icon_rect("Transparente").is_some(),
+                "O popup das cores deveria explicar a paleta e ter o quadro Transparente",
             ),
             "est_diagonal_swapped" => {
                 let (triangles, undo) = self.fold_before.clone().ok_or("Dobra de base ausente")?;
@@ -645,7 +643,7 @@ impl NativeQa {
                     self.surface
                         .texts
                         .iter()
-                        .any(|t| t.text == "Borracha · raio 7.0 px"),
+                        .any(|t| t.text == "Borracha · raio 7 px"),
                     "O status deveria mostrar a Borracha e o raio",
                 )
             }
@@ -1109,6 +1107,495 @@ impl NativeQa {
                 )?;
                 self.studio_reference_pixels("scene-untouched.png", None)
             }
+            _ => self.check_studio_painting(label),
+        }
+    }
+    /// The image of the selected piece's texture before the step being checked (`est_paint_mark`)
+    /// and now.
+    fn paint_images(&self) -> Result<(&PaintImage, &PaintImage), String> {
+        let selected = self.editor.selected.as_ref().ok_or("Seleção ausente")?;
+        let entity = self.editor.scene().entity(selected).ok_or("Peça ausente")?;
+        let texture = entity.material.texture.as_ref().ok_or("Textura ausente")?;
+        let before = self
+            .before_paint
+            .as_ref()
+            .ok_or("Marca de pintura ausente")?;
+        Ok((
+            before
+                .images
+                .get(texture)
+                .ok_or("Pixels de antes ausentes")?,
+            self.studio_pixels()?,
+        ))
+    }
+    /// One step of the undo since `est_paint_mark` changed pixels of the texture, all of them
+    /// inside `mask` when there is one; `whole` asks that every pixel of the mask is `color` now.
+    fn paint_changed(
+        &self,
+        steps: usize,
+        mask: Option<&oxy_core::painting::PixelMask>,
+        whole: Option<[u8; 4]>,
+    ) -> Result<(), String> {
+        let undo = self.editor.qa_mesh_info().3;
+        ensure(
+            undo == self.undo_mark + steps,
+            &format!(
+                "Esperados {steps} passos de desfazer desde a marca {}: há {undo}",
+                self.undo_mark
+            ),
+        )?;
+        let (before, now) = self.paint_images()?;
+        ensure(
+            (before.width, before.height) == (now.width, now.height),
+            "A textura não deveria mudar de tamanho",
+        )?;
+        let mut changed = 0;
+        for y in 0..now.height {
+            for x in 0..now.width {
+                let inside = mask.is_none_or(|mask| mask.contains(x, y));
+                if now.pixel(x, y) != before.pixel(x, y) {
+                    changed += 1;
+                    ensure(
+                        inside,
+                        &format!("O pixel {x}, {y} mudou fora das faces escolhidas"),
+                    )?;
+                }
+                if let Some(color) = whole
+                    && inside
+                {
+                    ensure(
+                        now.pixel(x, y) == color,
+                        &format!("O pixel {x}, {y} da face não foi preenchido"),
+                    )?;
+                }
+            }
+        }
+        ensure(changed > 0, "Nenhum pixel mudou")
+    }
+    /// The Pintura tab of the Studio: the options row, the two colours and the palette, the
+    /// line of a Shift+click, the fill modes, the lock to the selected faces, the zoom of the
+    /// texture panel, the size of the texture and the keys.
+    fn check_studio_painting(&mut self, label: &str) -> Result<(), String> {
+        use crate::studio::PaintTool;
+        const RED: [u8; 4] = [198, 82, 63, 255];
+        const CREAM: [u8; 4] = [233, 228, 212, 255];
+        let paint = self.editor.qa_paint();
+        let undo = self.editor.qa_mesh_info().3;
+        let palette = self.editor.state.project.palette.clone();
+        let tool = |expected: PaintTool| {
+            ensure(
+                paint.tool == expected,
+                &format!("Ferramenta {:?}, esperada {expected:?}", paint.tool),
+            )
+        };
+        match label {
+            "est_paint_mark" => {
+                self.undo_mark = undo;
+                self.before_paint = Some(self.editor.state.clone());
+                Ok(())
+            }
+            "est_paint_start" => {
+                tool(PaintTool::Brush)?;
+                ensure(
+                    paint.color == RED && paint.second == CREAM,
+                    &format!("Cores iniciais: {:?} e {:?}", paint.color, paint.second),
+                )?;
+                ensure(
+                    paint.zoom_percent == 100 && paint.fitted && palette.is_empty(),
+                    "A textura começa ajustada ao painel, e o projeto sem paleta",
+                )?;
+                // The last option of the row may be in the Opções menu at this width: the flow
+                // reaches it with the tools that have fewer options.
+                for text in [
+                    "Raio",
+                    "Opacidade",
+                    "Suavidade",
+                    "Redondo",
+                    "Quadrado",
+                    "256 × 256 · RGBA",
+                    "100%",
+                    "Ajustar",
+                    "Pincel · raio 7 px",
+                ] {
+                    ensure(
+                        self.studio_shown(text),
+                        &format!("A aba Pintura deveria mostrar: {text}"),
+                    )?;
+                }
+                ensure(
+                    self.editor.qa_icon_rect("Cor do pincel").is_some()
+                        && self.editor.qa_icon_rect("Imagem da textura").is_some()
+                        && self.editor.qa_icon_rect("Atalhos da pintura").is_some(),
+                    "A aba Pintura deveria ter as duas cores, a imagem e os atalhos",
+                )
+            }
+            "est_colors_popup" => {
+                for text in [
+                    "Cor",
+                    "Segunda",
+                    "#E9E4D4",
+                    "Trocar",
+                    "PALETA DO PROJETO",
+                    "+ Cor atual",
+                    "Gerar da textura",
+                    "Sem cores ainda.",
+                ] {
+                    ensure(
+                        self.studio_shown(text),
+                        &format!("O popup das cores deveria mostrar: {text}"),
+                    )?;
+                }
+                ensure(
+                    self.studio_shows("Arraste para fora para tirar da paleta."),
+                    "O popup deveria dizer como tirar uma cor da paleta",
+                )?;
+                ensure(
+                    self.editor.qa_icon_rect("Transparente").is_some(),
+                    "O quadro Transparente fica sempre à mão",
+                )
+            }
+            "est_palette_added" => {
+                ensure(palette == [RED], &format!("Paleta: {palette:?}"))?;
+                ensure(
+                    undo == self.undo_mark + 1,
+                    "Guardar uma cor deveria ser um passo de desfazer",
+                )?;
+                ensure(
+                    self.editor.qa_icon_rect("#C6523F").is_some()
+                        && !self.studio_shown("Sem cores ainda."),
+                    "A cor guardada deveria aparecer na paleta",
+                )
+            }
+            "est_palette_two" => ensure(palette == [RED, CREAM], &format!("Paleta: {palette:?}")),
+            "est_palette_generated" => {
+                let expected = oxy_core::painting::palette::from_image(self.studio_pixels()?, 32)?;
+                ensure(
+                    palette == expected && palette.contains(&RED) && palette[0] == TEXTURE_BASE,
+                    &format!("Paleta gerada: {palette:?}, esperada {expected:?}"),
+                )?;
+                ensure(
+                    undo == self.undo_mark + 1,
+                    "Gerar a paleta deveria ser um passo de desfazer",
+                )
+            }
+            "est_swapped" => ensure(
+                paint.color == CREAM && paint.second == RED,
+                &format!("Depois de trocar: {:?} e {:?}", paint.color, paint.second),
+            ),
+            "est_colors_back" => ensure(
+                paint.color == RED && paint.second == CREAM,
+                &format!("Cores: {:?} e {:?}", paint.color, paint.second),
+            ),
+            "est_transparent_picked" => ensure(
+                paint.color == [0; 4] && paint.second == RED,
+                &format!("Cores: {:?} e {:?}", paint.color, paint.second),
+            ),
+            "est_brush_options" => {
+                ensure(
+                    paint.radius == 4. && paint.opacity == 50 && paint.square,
+                    &format!("Opções do pincel: {paint:?}"),
+                )?;
+                ensure(
+                    self.studio_shown("Pincel · raio 4 px · 50%"),
+                    "O status deveria dizer o raio e a opacidade",
+                )
+            }
+            "est_stroke" => {
+                // One coat at half strength over the whole stroke, however the square overlaps.
+                let mut one_coat = PaintImage::new(1, 1, TEXTURE_BASE)?;
+                let brush = oxy_core::painting::Brush {
+                    opacity: 0.5,
+                    ..oxy_core::painting::Brush::new(1.)
+                };
+                one_coat.brush_with([0.5, 0.5], &brush, RED, None)?;
+                let coat = one_coat.pixel(0, 0);
+                let colors = self.studio_paint_colors()?;
+                ensure(
+                    colors.len() == 2 && colors.contains(&coat) && colors.contains(&TEXTURE_BASE),
+                    &format!("A pincelada a 50% deveria deixar uma demão {coat:?}: {colors:?}"),
+                )?;
+                self.paint_changed(1, None, None)
+            }
+            "est_line" => {
+                // A dot at 20% and a line to 80%, along the row at 80% of a 256 pixel image.
+                let (before, now) = self.paint_images()?;
+                for x in [51, 90, 128, 170, 204] {
+                    ensure(
+                        now.pixel(x, 204) == RED && before.pixel(x, 204) == TEXTURE_BASE,
+                        &format!("A linha deveria passar pelo pixel {x}, 204"),
+                    )?;
+                }
+                ensure(
+                    now.pixel(128, 190) == before.pixel(128, 190)
+                        && now.pixel(230, 204) == TEXTURE_BASE,
+                    "A linha não deveria pintar longe dela",
+                )?;
+                // The click and the Shift+click are a step each.
+                self.paint_changed(2, None, None)
+            }
+            "est_alt_picked" => {
+                tool(PaintTool::Brush)?;
+                ensure(
+                    paint.color == RED,
+                    &format!(
+                        "Alt+clique deveria copiar a cor da linha: {:?}",
+                        paint.color
+                    ),
+                )?;
+                let (before, now) = self.paint_images()?;
+                ensure(
+                    before == now && undo == self.undo_mark,
+                    "Alt+clique não pode pintar",
+                )
+            }
+            "est_fill_menu" => {
+                for text in [
+                    "Pixels vizinhos da mesma cor",
+                    "Face",
+                    "Peça inteira",
+                    "Toda a cor clicada",
+                    "Tolerância",
+                ] {
+                    ensure(
+                        self.studio_shown(text),
+                        &format!("O menu do Preencher deveria mostrar: {text}"),
+                    )?;
+                }
+                ensure(
+                    !self.studio_shown("Raio") && !self.studio_shown("Redondo"),
+                    "Com o Preencher, as opções do pincel dão lugar ao modo",
+                )
+            }
+            "est_face_filled" => {
+                let (old, _) = self.paint_faces.ok_or("Faces de teste ausentes")?;
+                ensure(paint.fill == "face", &format!("Modo: {}", paint.fill))?;
+                let (_, now) = self.paint_images()?;
+                let mask = oxy_core::painting::mask::face_mask(
+                    self.studio_mesh()?,
+                    &[old],
+                    [now.width, now.height],
+                )?;
+                ensure(!mask.is_empty(), "A face deveria mostrar pixels")?;
+                self.paint_changed(1, Some(&mask), Some(RED))
+            }
+            "est_face_selected" => {
+                let (_, new) = self.paint_faces.ok_or("Faces de teste ausentes")?;
+                tool(PaintTool::Select)?;
+                let components = self.editor.mesh_components();
+                ensure(
+                    components.mode == Mode::Face && components.ids == [new],
+                    &format!("Seleção: {components:?}"),
+                )
+            }
+            "est_lock_on" => {
+                ensure(paint.face_lock, "A trava deveria estar ligada")?;
+                ensure(
+                    self.studio_shows("nas faces selecionadas"),
+                    "O status deveria dizer que a pintura fica nas faces selecionadas",
+                )
+            }
+            "est_locked_stroke" => {
+                let mask = self.editor.qa_selected_faces_mask()?;
+                self.paint_changed(1, Some(&mask), None)
+            }
+            "est_locked_fill" => {
+                ensure(paint.fill == "peça", &format!("Modo: {}", paint.fill))?;
+                let mask = self.editor.qa_selected_faces_mask()?;
+                self.paint_changed(1, Some(&mask), Some(CREAM))
+            }
+            "est_lock_off" => ensure(!paint.face_lock, "A trava deveria estar desligada"),
+            "est_zoomed" => {
+                ensure(
+                    paint.zoom_percent > 100 && !paint.fitted,
+                    &format!("Zoom depois da roda: {}%", paint.zoom_percent),
+                )?;
+                ensure(
+                    self.studio_shown(&format!("{}%", paint.zoom_percent)),
+                    "O cabeçalho deveria mostrar o zoom",
+                )
+            }
+            "est_fitted" => ensure(
+                paint.zoom_percent == 100 && paint.fitted && self.studio_shown("100%"),
+                &format!("Ajustar deveria voltar a 100%: {}%", paint.zoom_percent),
+            ),
+            "est_zoom_200" => ensure(
+                paint.zoom_percent == 200 && self.studio_shown("200%"),
+                &format!("O botão + deveria ir a 200%: {}%", paint.zoom_percent),
+            ),
+            "est_zoom_dot" => {
+                // At 200% around the middle of the panel, the image starts half a panel before
+                // its corner and is twice the size that fits.
+                let area = self
+                    .editor
+                    .qa_icon_rect("Imagem da textura")
+                    .ok_or("Painel da textura ausente")?;
+                let (_, now) = self.paint_images()?;
+                let fitted = area.width().min(area.height());
+                let clicked = area.min + Vec2::new(0.5, 0.25) * area.size();
+                let corner = area.min - area.size() * 0.5;
+                let uv = (clicked - corner) / (2. * fitted);
+                ensure(
+                    uv.x < 1. && uv.y < 1.,
+                    &format!("O clique deveria cair na imagem: {uv:?}"),
+                )?;
+                let [x, y] = now.uv_pixel([uv.x, uv.y]);
+                let (before, now) = self.paint_images()?;
+                ensure(
+                    now.pixel(x, y) == RED && before.pixel(x, y) != RED,
+                    &format!("Com o zoom, o clique deveria pintar o pixel {x}, {y}"),
+                )?;
+                self.paint_changed(1, None, None)
+            }
+            "est_tool_eraser" => tool(PaintTool::Eraser),
+            "est_tool_fill" => tool(PaintTool::Fill),
+            "est_tool_sample" => tool(PaintTool::Sample),
+            "est_tool_select" => tool(PaintTool::Select),
+            "est_tool_brush" => tool(PaintTool::Brush),
+            "est_radius_up" => ensure(
+                paint.radius == 3.,
+                &format!("] deveria aumentar o raio de 2 para 3: {}", paint.radius),
+            ),
+            "est_radius_down" => ensure(
+                paint.radius == 2.,
+                &format!("[ deveria voltar o raio a 2: {}", paint.radius),
+            ),
+            "est_resize_open" => {
+                ensure(paint.resizing, "Tamanho da textura deveria estar aberto")?;
+                for text in [
+                    "Tamanho da textura",
+                    "Tamanho",
+                    "Esticar a pintura",
+                    "Mudar a área",
+                    "Aplicar",
+                    "Cancelar",
+                ] {
+                    ensure(
+                        self.studio_shown(text),
+                        &format!("O diálogo deveria mostrar: {text}"),
+                    )?;
+                }
+                ensure(
+                    !self.studio_shown("Manter em"),
+                    "A âncora só aparece em Mudar a área",
+                )
+            }
+            "est_stretched" => {
+                ensure(!paint.resizing, "Aplicar deveria fechar o diálogo")?;
+                ensure(
+                    undo == self.undo_mark + 1,
+                    "Esticar a textura deveria ser um passo de desfazer",
+                )?;
+                let (before, now) = self.paint_images()?;
+                ensure(
+                    (now.width, now.height) == (512, 256),
+                    &format!("Tamanho: {} × {}", now.width, now.height),
+                )?;
+                for y in (0..256).step_by(7) {
+                    for x in (0..256).step_by(5) {
+                        ensure(
+                            now.pixel(2 * x, y) == before.pixel(x, y)
+                                && now.pixel(2 * x + 1, y) == before.pixel(x, y),
+                            &format!("O pixel {x}, {y} não foi esticado para o dobro"),
+                        )?;
+                    }
+                }
+                let before_mesh = self
+                    .before_paint
+                    .as_ref()
+                    .and_then(|state| state.project.scenes.first())
+                    .and_then(|scene| scene.entities.iter().find(|e| e.name == "Peça"))
+                    .and_then(|piece| piece.mesh.as_ref())
+                    .ok_or("Malha de antes ausente")?;
+                ensure(
+                    self.studio_mesh()? == before_mesh,
+                    "Esticar não mexe nos UVs",
+                )?;
+                ensure(
+                    self.studio_shown("512 × 256 · RGBA"),
+                    "O painel deveria mostrar o tamanho novo",
+                )
+            }
+            "est_resize_undone" => ensure(
+                self.before_paint.as_ref() == Some(&self.editor.state),
+                "Ctrl+Z deveria devolver os pixels e os UVs de antes, num passo só",
+            ),
+            "est_canvas_sentence" => ensure(
+                self.studio_shown("Manter em")
+                    && self.studio_shown("A pintura fica no lugar e sobra área vazia à direita.")
+                    && self
+                        .editor
+                        .qa_icon_rect("Manter em: Canto de cima à esquerda")
+                        .is_some(),
+                "Mudar a área deveria mostrar a âncora e dizer onde sobra área",
+            ),
+            "est_canvas_grown" => {
+                ensure(!paint.resizing, "Aplicar deveria fechar o diálogo")?;
+                ensure(
+                    undo == self.undo_mark + 1,
+                    "Mudar a área deveria ser um passo de desfazer, com os UVs",
+                )?;
+                let (before, now) = self.paint_images()?;
+                ensure(
+                    (now.width, now.height) == (512, 256),
+                    &format!("Tamanho: {} × {}", now.width, now.height),
+                )?;
+                for y in (0..256).step_by(7) {
+                    for x in (0..256).step_by(5) {
+                        ensure(
+                            now.pixel(x, y) == before.pixel(x, y)
+                                && now.pixel(256 + x, y) == [0; 4],
+                            &format!("O pixel {x}, {y} saiu do lugar, ou a área nova não é vazia"),
+                        )?;
+                    }
+                }
+                // Every face shows what it showed, half as wide on the image.
+                let before_mesh = self
+                    .before_paint
+                    .as_ref()
+                    .and_then(|state| state.project.scenes.first())
+                    .and_then(|scene| scene.entities.iter().find(|e| e.name == "Peça"))
+                    .and_then(|piece| piece.mesh.as_ref())
+                    .ok_or("Malha de antes ausente")?;
+                let middle = |face: &geometry::Face| {
+                    (face
+                        .corners
+                        .iter()
+                        .map(|corner| glam::Vec2::from(corner.uv))
+                        .sum::<glam::Vec2>()
+                        / face.corners.len() as f32)
+                        .to_array()
+                };
+                let mesh = self.studio_mesh()?;
+                for old in &before_mesh.data().faces {
+                    let new = mesh.face(old.id).ok_or("Face ausente depois do tamanho")?;
+                    let (was, is) = (middle(old), middle(new));
+                    ensure(
+                        (is[0] - was[0] * 0.5).abs() < 1e-5 && (is[1] - was[1]).abs() < 1e-5,
+                        &format!("UV da face {}: {was:?} → {is:?}", old.id),
+                    )?;
+                    ensure(
+                        now.sample_uv(is) == before.sample_uv(was),
+                        &format!("A face {} deveria mostrar os mesmos pixels", old.id),
+                    )?;
+                }
+                Ok(())
+            }
+            "est_cut_asks" => {
+                ensure(
+                    paint.resizing,
+                    "Um corte que perde pixels deixa o diálogo aberto",
+                )?;
+                ensure(
+                    self.studio_shows("cortaria pixels que a peça mostra")
+                        && self.studio_shown("Aplicar mesmo assim"),
+                    "O diálogo deveria dizer o motivo e pedir a confirmação",
+                )?;
+                ensure(
+                    self.before_paint.as_ref() == Some(&self.editor.state),
+                    "Sem a confirmação nada muda",
+                )
+            }
+            "est_resize_closed" => ensure(!paint.resizing, "Cancelar deveria fechar o diálogo"),
             _ => Err(format!("Check desconhecido: {label}")),
         }
     }
@@ -1835,6 +2322,324 @@ fn native_estudio_modeling_workflow() {
         r.screenshots
     );
     std::fs::write(output.join("native-estudio-2.txt"), &text).unwrap();
+    assert!(r.done && r.error.is_none(), "{text}");
+}
+
+#[test]
+#[ignore = "Native WGPU window: brush options, two colours and palette, line, fill modes, face lock, texture zoom and size"]
+#[cfg(target_os = "windows")]
+fn native_estudio_painting_workflow() {
+    use winit::platform::windows::EventLoopBuilderExtWindows;
+    let output = oxy_core::qa::output_dir("estudio/pacote-3");
+    std::fs::create_dir_all(&output).unwrap();
+    let root = std::env::temp_dir().join(format!("oxy-estudio-3-{}", new_id()));
+    std::fs::create_dir_all(root.join("assets")).unwrap();
+    let path = root.join("project.oxy.json");
+    let mut project =
+        oxy_core::editing::blank_project("Estúdio: pintura", SceneKind::ThreeD).unwrap();
+    let texture = new_id();
+    project.assets.push(Asset {
+        id: texture.clone(),
+        name: "Atlas".into(),
+        kind: AssetKind::Texture,
+        path: "assets/atlas.png".into(),
+        model: None,
+    });
+    PaintImage::new(256, 256, TEXTURE_BASE)
+        .unwrap()
+        .save(&root.join("assets/atlas.png"))
+        .unwrap();
+    let cube = geometry::primitives::generate(Primitive::Cube, 8, Default::default()).unwrap();
+    // The face whose island is nearest the middle of the image, which the stroke of the flow
+    // crosses, and the one farthest from it.
+    let from_middle = |face: &geometry::Face| {
+        let middle = face
+            .corners
+            .iter()
+            .map(|corner| glam::Vec2::from(corner.uv))
+            .sum::<glam::Vec2>()
+            / face.corners.len() as f32;
+        middle.distance(glam::Vec2::splat(0.48))
+    };
+    let by_distance =
+        |a: &&geometry::Face, b: &&geometry::Face| from_middle(a).total_cmp(&from_middle(b));
+    let near = cube.data().faces.iter().min_by(by_distance).unwrap().id;
+    let far = cube.data().faces.iter().max_by(by_distance).unwrap().id;
+    let mut piece = Entity::new("Peça", None);
+    piece.mesh = Some(cube);
+    piece.material.texture = Some(texture);
+    project.scenes[0].entities.push(piece);
+    oxy_core::persistence::save_project(&path, &project).unwrap();
+    let report = Arc::new(Mutex::new(Report::default()));
+    let shared = report.clone();
+    let artifacts = output.clone();
+    eframe::run_native(
+        "OXY Engine — QA Estúdio: pintura",
+        eframe::NativeOptions {
+            persist_window: false,
+            renderer: eframe::Renderer::Wgpu,
+            viewport: egui::ViewportBuilder::default()
+                .with_inner_size([1440., 900.])
+                .with_active(false),
+            event_loop_builder: Some(Box::new(|b| {
+                b.with_any_thread(true);
+            })),
+            ..Default::default()
+        },
+        Box::new(move |cc| {
+            let mut qa = NativeQa::new(cc, path, artifacts, shared);
+            // Preencher by face fills the far face; the lock holds painting to the near one.
+            qa.paint_faces = Some((far, near));
+            qa.actions = VecDeque::from([
+                Action::SelectEntity("Peça"),
+                Action::Click("Estúdio"),
+                Action::Click("Pintura"),
+                Action::Click("Visualização"),
+                Action::Click("Enquadrar seleção"),
+                Action::Wait(3),
+                Action::Check("est_paint_start"),
+                Action::Screenshot("pintura.png"),
+                // The two colours and the palette of the project.
+                Action::Click("Cor do pincel"),
+                Action::Wait(3),
+                Action::Check("est_colors_popup"),
+                Action::Screenshot("pintura-cores-vazia.png"),
+                Action::Check("est_paint_mark"),
+                Action::Click("+ Cor atual"),
+                Action::Wait(3),
+                Action::Check("est_palette_added"),
+                Action::ClickControl("Trocar"),
+                Action::Wait(2),
+                Action::Check("est_swapped"),
+                Action::Click("+ Cor atual"),
+                Action::Wait(3),
+                Action::Check("est_palette_two"),
+                Action::ClickControl("Transparente"),
+                Action::Wait(2),
+                Action::Check("est_transparent_picked"),
+                Action::ClickControl("#E9E4D4"),
+                Action::Wait(2),
+                Action::Check("est_swapped"),
+                Action::ClickControl("Trocar"),
+                Action::Wait(2),
+                Action::Check("est_colors_back"),
+                Action::Screenshot("pintura-cores.png"),
+                Action::Click("Cor do pincel"),
+                Action::Wait(2),
+                // The options of the brush, and a stroke of one coat at half strength.
+                Action::EditValue("Raio", "4"),
+                Action::Wait(2),
+                Action::EditValue("Opacidade", "50"),
+                Action::Wait(2),
+                Action::Click("Quadrado"),
+                Action::Wait(3),
+                Action::Check("est_brush_options"),
+                Action::Screenshot("pintura-opcoes.png"),
+                Action::Check("est_paint_mark"),
+                Action::Paint,
+                Action::Wait(4),
+                Action::Check("est_stroke"),
+                // A click and a Shift+click: a straight line between the two.
+                Action::Click("Redondo"),
+                Action::EditValue("Opacidade", "100"),
+                Action::Wait(2),
+                Action::EditValue("Raio", "2"),
+                Action::Wait(2),
+                Action::Check("est_paint_mark"),
+                Action::ImageClick([0.2, 0.8], Modifiers::NONE),
+                Action::Wait(4),
+                Action::ImageClick([0.8, 0.8], Modifiers::SHIFT),
+                Action::Wait(4),
+                Action::Check("est_line"),
+                Action::Screenshot("pintura-linha.png"),
+                // X swaps the colours, and Alt+click brings the colour of the line back.
+                Action::Key(Key::X, false),
+                Action::Wait(2),
+                Action::Check("est_swapped"),
+                Action::Check("est_paint_mark"),
+                Action::ImageClick([0.5, 0.8], Modifiers::ALT),
+                Action::Wait(4),
+                Action::Check("est_alt_picked"),
+                // The zoom of the texture: the wheel, Ajustar, the + button and a click at 200%.
+                Action::ScrollAt("Imagem da textura", 200.),
+                Action::WaitSeconds(0.6),
+                Action::Check("est_zoomed"),
+                Action::Screenshot("pintura-zoom.png"),
+                Action::Click("Ajustar"),
+                Action::Wait(3),
+                Action::Check("est_fitted"),
+                Action::ClickControl("Aumentar o zoom"),
+                Action::Wait(3),
+                Action::Check("est_zoom_200"),
+                Action::Check("est_paint_mark"),
+                Action::CanvasClick([0.5, 0.25]),
+                Action::Wait(4),
+                Action::Check("est_zoom_dot"),
+                Action::Screenshot("pintura-zoom-200.png"),
+                Action::Click("Ajustar"),
+                Action::Wait(3),
+                Action::Check("est_fitted"),
+                // The keys of the tools and of the radius.
+                Action::Key(Key::E, false),
+                Action::Wait(2),
+                Action::Check("est_tool_eraser"),
+                Action::Key(Key::G, false),
+                Action::Wait(2),
+                Action::Check("est_tool_fill"),
+                Action::Key(Key::I, false),
+                Action::Wait(2),
+                Action::Check("est_tool_sample"),
+                Action::Key(Key::F, false),
+                Action::Wait(2),
+                Action::Check("est_tool_select"),
+                Action::Key(Key::B, false),
+                Action::Wait(2),
+                Action::Check("est_tool_brush"),
+                Action::Key(Key::CloseBracket, false),
+                Action::Wait(2),
+                Action::Check("est_radius_up"),
+                Action::Key(Key::OpenBracket, false),
+                Action::Wait(2),
+                Action::Check("est_radius_down"),
+                // Gerar da textura takes the place of the palette, and Ctrl+Z brings it back.
+                Action::Click("Cor do pincel"),
+                Action::Wait(3),
+                Action::Check("est_paint_mark"),
+                Action::Click("Gerar da textura"),
+                Action::Wait(3),
+                Action::Check("est_palette_generated"),
+                Action::Screenshot("pintura-paleta-gerada.png"),
+                Action::Click("Cor do pincel"),
+                Action::Wait(2),
+                Action::Key(Key::Z, true),
+                Action::Wait(3),
+                Action::Check("est_palette_two"),
+                // Preencher by face: the whole island of the face, and nothing of the others.
+                Action::Click("Preencher"),
+                Action::Wait(3),
+                Action::Click("Preencher: vizinhos"),
+                Action::Wait(3),
+                Action::Check("est_fill_menu"),
+                Action::Screenshot("pintura-preencher.png"),
+                Action::Click("Face"),
+                Action::Wait(3),
+                Action::Check("est_paint_mark"),
+                Action::PaintFace {
+                    new: false,
+                    image: true,
+                },
+                Action::Wait(4),
+                Action::Check("est_face_filled"),
+                Action::Screenshot("pintura-face.png"),
+                // Só nas faces selecionadas: a wide stroke and a fill of the whole piece stay
+                // inside the selected face.
+                Action::Click("Selecionar faces"),
+                Action::Wait(2),
+                Action::PaintFace {
+                    new: true,
+                    image: true,
+                },
+                Action::Wait(3),
+                Action::Check("est_face_selected"),
+                Action::ClickControl("Só nas faces selecionadas"),
+                Action::Wait(2),
+                Action::Click("Pincel"),
+                Action::Wait(3),
+                Action::Check("est_lock_on"),
+                Action::EditValue("Raio", "40"),
+                Action::Wait(2),
+                Action::Check("est_paint_mark"),
+                Action::Paint,
+                Action::Wait(4),
+                Action::Check("est_locked_stroke"),
+                Action::Screenshot("pintura-trava.png"),
+                Action::Click("Cor do pincel"),
+                Action::Wait(3),
+                Action::ClickControl("#E9E4D4"),
+                Action::Wait(2),
+                Action::Click("Cor do pincel"),
+                Action::Wait(2),
+                Action::Click("Preencher"),
+                Action::Wait(3),
+                Action::Click("Preencher: face"),
+                Action::Wait(3),
+                Action::Click("Peça inteira"),
+                Action::Wait(3),
+                Action::Check("est_paint_mark"),
+                Action::ImageClick([0.05, 0.05], Modifiers::NONE),
+                Action::Wait(4),
+                Action::Check("est_locked_fill"),
+                Action::Screenshot("pintura-trava-peca.png"),
+                Action::ClickControl("Só nas faces selecionadas"),
+                Action::Wait(2),
+                Action::Check("est_lock_off"),
+                // Tamanho da textura: stretched, and Ctrl+Z brings the size back.
+                Action::Click("Textura"),
+                Action::Wait(3),
+                Action::Click("Tamanho da textura…"),
+                Action::Wait(4),
+                Action::Check("est_resize_open"),
+                Action::Screenshot("pintura-tamanho.png"),
+                Action::EditValue("Tamanho", "512"),
+                Action::Wait(3),
+                Action::Check("est_paint_mark"),
+                Action::Click("Aplicar"),
+                Action::Wait(5),
+                Action::Check("est_stretched"),
+                Action::Screenshot("pintura-esticada.png"),
+                Action::Key(Key::Z, true),
+                Action::Wait(4),
+                Action::Check("est_resize_undone"),
+                // The area grows to the right: the UVs follow, in the same step of the undo.
+                Action::Click("Textura"),
+                Action::Wait(3),
+                Action::Click("Tamanho da textura…"),
+                Action::Wait(4),
+                Action::Click("Mudar a área"),
+                Action::Wait(3),
+                Action::EditValue("Tamanho", "512"),
+                Action::Wait(3),
+                Action::Check("est_canvas_sentence"),
+                Action::Screenshot("pintura-area.png"),
+                Action::Check("est_paint_mark"),
+                Action::Click("Aplicar"),
+                Action::Wait(5),
+                Action::Check("est_canvas_grown"),
+                Action::Screenshot("pintura-area-maior.png"),
+                Action::Key(Key::Z, true),
+                Action::Wait(4),
+                Action::Check("est_resize_undone"),
+                // A cut that loses pixels the piece shows asks first.
+                Action::Click("Textura"),
+                Action::Wait(3),
+                Action::Click("Tamanho da textura…"),
+                Action::Wait(4),
+                Action::Click("Mudar a área"),
+                Action::Wait(3),
+                Action::EditValue("Tamanho", "128"),
+                Action::Wait(3),
+                Action::Check("est_paint_mark"),
+                Action::Click("Aplicar"),
+                Action::Wait(4),
+                Action::Check("est_cut_asks"),
+                Action::Screenshot("pintura-corte.png"),
+                Action::Click("Cancelar"),
+                Action::Wait(3),
+                Action::Check("est_resize_closed"),
+            ]);
+            Ok(Box::new(qa))
+        }),
+    )
+    .unwrap();
+    let r = report.lock().unwrap();
+    let text = format!(
+        "Concluído: {}\nErro: {:?}\n{}\nCapturas: {:?}",
+        r.done,
+        r.error,
+        r.steps.join("\n"),
+        r.screenshots
+    );
+    std::fs::write(output.join("native-estudio-3.txt"), &text).unwrap();
     assert!(r.done && r.error.is_none(), "{text}");
 }
 

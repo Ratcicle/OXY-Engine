@@ -1,0 +1,816 @@
+//! The options of the paint tools: what each tool takes, what the row shows of it and what goes
+//! into the Opções menu when the row is short.
+use crate::studio::PaintTool;
+use crate::{icons, theme, widgets};
+use egui::{Color32, Rect, RichText, Sense, Ui, Vec2};
+use oxy_core::painting::{Brush, BrushShape};
+
+/// The radius of the brush the interface gives, in pixels of the texture.
+pub(crate) const RADIUS: std::ops::RangeInclusive<f32> = 0.5..=64.;
+/// Width of the field of the radius, and of a field that shows a percentage.
+/// Each as wide as its longest text asks for: "12.5 px" and "100%".
+const FIELD: f32 = 58.;
+const PERCENT_FIELD: f32 = 48.;
+/// Space between two controls of the row: the name of an option and its field.
+pub(crate) const SPACING: f32 = 4.;
+/// Space between two options of the row, on top of the spacing between two controls.
+const GROUP_GAP: f32 = 6.;
+/// Side of the box of a check, and the space before its label.
+const CHECK: f32 = 14.;
+const CHECK_GAP: f32 = 6.;
+
+pub(crate) const FACE_LOCK: &str = "Só nas faces selecionadas";
+const FACE_LOCK_TIP: &str = "Com faces selecionadas, o pincel, a borracha, a linha e o \
+                             preencher só mudam os pixels dessas faces.";
+const RADIUS_TIP: &str = "Raio em pixels da textura, independente do zoom ([ e ]).";
+const OPACITY_TIP: &str = "Força da pincelada: uma só demão por traço, por cima da \
+                           transparência da cor.";
+const SOFTNESS_TIP: &str = "Quanto do pincel desbota até a borda: 0% é inteiro, 100% desbota \
+                            desde o centro.";
+
+/// What Preencher changes with a click.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum FillMode {
+    /// The pixels joined to the clicked one that have its colour.
+    #[default]
+    Connected,
+    /// The face under the click.
+    Face,
+    /// Everything the piece shows of the image.
+    Piece,
+    /// Every pixel of the image with the clicked colour.
+    Color,
+}
+impl FillMode {
+    /// The modes in the order of the menu, with their entry there.
+    pub(crate) const ALL: [(Self, &'static str); 4] = [
+        (Self::Connected, "Pixels vizinhos da mesma cor"),
+        (Self::Face, "Face"),
+        (Self::Piece, "Peça inteira"),
+        (Self::Color, "Toda a cor clicada"),
+    ];
+    /// The mode on the button of the row and on the status line.
+    pub(crate) fn short(self) -> &'static str {
+        match self {
+            Self::Connected => "vizinhos",
+            Self::Face => "face",
+            Self::Piece => "peça",
+            Self::Color => "cor",
+        }
+    }
+    /// Whether the mode compares colours, so the tolerance counts.
+    pub(crate) fn compares_colors(self) -> bool {
+        matches!(self, Self::Connected | Self::Color)
+    }
+    /// What the status line asks for.
+    pub(crate) fn hint(self) -> &'static str {
+        match self {
+            Self::Connected => "clique numa área de pixels conectados",
+            Self::Face => "clique numa face, na peça ou na textura",
+            Self::Piece => "clique na peça ou numa ilha dela",
+            Self::Color => "clique na cor a trocar na imagem inteira",
+        }
+    }
+}
+
+/// How the tools paint, besides the two colours.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PaintOptions {
+    /// Half the width of the brush, in pixels of the texture.
+    pub(crate) radius: f32,
+    /// From 0.01 to 1.
+    pub(crate) opacity: f32,
+    /// From 0 to 1.
+    pub(crate) softness: f32,
+    pub(crate) shape: BrushShape,
+    /// Painting stays inside the selected faces, while there are any.
+    pub(crate) face_lock: bool,
+    pub(crate) fill: FillMode,
+    /// How far from the clicked colour, per channel, a fill still takes a pixel.
+    pub(crate) tolerance: u8,
+}
+impl Default for PaintOptions {
+    fn default() -> Self {
+        Self {
+            radius: 7.,
+            opacity: 1.,
+            softness: 0.,
+            shape: BrushShape::Round,
+            face_lock: false,
+            fill: FillMode::Connected,
+            tolerance: 0,
+        }
+    }
+}
+impl PaintOptions {
+    /// The brush the core lays a stroke with.
+    pub(crate) fn brush(&self) -> Brush {
+        Brush {
+            radius: self.radius,
+            shape: self.shape,
+            opacity: self.opacity.clamp(0., 1.),
+            softness: self.softness.clamp(0., 1.),
+        }
+    }
+    /// `[` and `]`: the next smaller or larger radius, by whole pixels, in larger steps for
+    /// larger brushes.
+    pub(crate) fn step_radius(&mut self, larger: bool) {
+        let radius = self.radius;
+        // The step of the stretch the radius moves into, so that going up and coming back
+        // stop at the same sizes.
+        let step = |from: f32| {
+            if from < 10. {
+                1.
+            } else if from < 32. {
+                2.
+            } else {
+                4.
+            }
+        };
+        let next = if larger {
+            if radius < 1. {
+                1.
+            } else {
+                radius.floor() + step(radius.floor())
+            }
+        } else if radius <= 1. {
+            *RADIUS.start()
+        } else {
+            let from = radius.ceil();
+            (from - step(from - 1.)).max(1.)
+        };
+        self.radius = next.clamp(*RADIUS.start(), *RADIUS.end());
+    }
+}
+
+/// One option of the row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Item {
+    Radius,
+    Opacity,
+    Softness,
+    Shape,
+    FillMode,
+    FaceLock,
+}
+
+/// The options `tool` takes, in the order of the row. The two colours are always there.
+pub(crate) fn items(tool: PaintTool) -> &'static [Item] {
+    match tool {
+        PaintTool::Brush | PaintTool::Eraser => &[
+            Item::Radius,
+            Item::Opacity,
+            Item::Softness,
+            Item::Shape,
+            Item::FaceLock,
+        ],
+        // The core's fills put the colour in place of what was there: they have no opacity.
+        PaintTool::Fill => &[Item::FillMode, Item::FaceLock],
+        PaintTool::Sample => &[],
+        // The faces it selects are the ones the lock holds painting to.
+        PaintTool::Select => &[Item::FaceLock],
+    }
+}
+
+/// A whole number of pixels without decimals, any other with one.
+pub(crate) fn pixels(radius: f32) -> String {
+    if (radius - radius.round()).abs() < 0.05 {
+        format!("{radius:.0}")
+    } else {
+        format!("{radius:.1}")
+    }
+}
+
+/// The title of the status line for a tool that paints: the tool and what it paints with.
+/// `locked` when the lock is on and there are faces selected.
+pub(crate) fn status(tool: PaintTool, options: &PaintOptions, locked: bool) -> String {
+    let mut text = match tool {
+        PaintTool::Brush | PaintTool::Eraser => {
+            let name = if tool == PaintTool::Brush {
+                "Pincel"
+            } else {
+                "Borracha"
+            };
+            let mut text = format!("{name} · raio {} px", pixels(options.radius));
+            let percent = (options.opacity * 100.).round() as u32;
+            if percent < 100 {
+                text.push_str(&format!(" · {percent}%"));
+            }
+            text
+        }
+        PaintTool::Fill => format!("Preencher · {}", options.fill.short()),
+        PaintTool::Sample => "Conta-gotas ativo".to_owned(),
+        PaintTool::Select => "Seleção de faces".to_owned(),
+    };
+    // The dropper and the selection change no pixel: the lock says nothing of them.
+    if locked && !matches!(tool, PaintTool::Sample | PaintTool::Select) {
+        text.push_str(" · nas faces selecionadas");
+    }
+    text
+}
+
+/// What of a row fits: how many options stay on it, from the left, and whether the others go
+/// into a menu, shown with its name or as an icon alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Fold {
+    pub(crate) inline: usize,
+    /// None when every option is on the row, or when not even the icon of the menu fits.
+    pub(crate) menu: Option<bool>,
+}
+
+/// Lays options of these `widths` on a row with `room` points for them, each taking `gap`
+/// points more than its width. The ones that do not fit go into a menu whose button is `named`
+/// points wide with its name and `icon` points wide without it.
+pub(crate) fn fold(widths: &[f32], gap: f32, room: f32, named: f32, icon: f32) -> Fold {
+    let whole: f32 = widths.iter().map(|width| width + gap).sum();
+    if whole <= room {
+        return Fold {
+            inline: widths.len(),
+            menu: None,
+        };
+    }
+    let with = |menu: f32| {
+        let mut used = menu + gap;
+        widths
+            .iter()
+            .take_while(|width| {
+                used += **width + gap;
+                used <= room
+            })
+            .count()
+    };
+    if named + gap <= room {
+        Fold {
+            inline: with(named),
+            menu: Some(true),
+        }
+    } else if icon + gap <= room {
+        Fold {
+            inline: with(icon),
+            menu: Some(false),
+        }
+    } else {
+        Fold {
+            inline: 0,
+            menu: None,
+        }
+    }
+}
+
+fn text_width(ui: &Ui, text: &str, font: egui::FontId) -> f32 {
+    ui.painter()
+        .layout_no_wrap(text.to_owned(), font, Color32::WHITE)
+        .size()
+        .x
+}
+
+fn caption_font() -> egui::FontId {
+    egui::FontId::proportional(theme::LABEL_SIZE)
+}
+
+/// The name of an option before its field.
+fn caption(ui: &mut Ui, text: &str) {
+    ui.label(
+        RichText::new(text)
+            .font(caption_font())
+            .color(theme::TEXT_MUTED),
+    );
+}
+
+/// The label of the button that chooses how Preencher fills.
+pub(crate) fn fill_label(mode: FillMode) -> String {
+    format!("Preencher: {}", mode.short())
+}
+
+/// How wide `item` is on the row.
+fn width(ui: &mut Ui, item: Item, options: &PaintOptions) -> f32 {
+    let field =
+        |ui: &Ui, name: &str, field: f32| text_width(ui, name, caption_font()) + SPACING + field;
+    match item {
+        Item::Radius => field(ui, "Raio", FIELD),
+        Item::Opacity => field(ui, "Opacidade", PERCENT_FIELD),
+        Item::Softness => field(ui, "Suavidade", PERCENT_FIELD),
+        Item::Shape => widgets::segmented_width(ui, &["Redondo", "Quadrado"]),
+        Item::FillMode => icons::width(ui, &fill_label(options.fill), true),
+        Item::FaceLock => CHECK + CHECK_GAP + text_width(ui, FACE_LOCK, caption_font()),
+    }
+}
+
+/// How wide the options of `tool` are with every one of them on the row, counted from the end
+/// of the control before them.
+pub(crate) fn needed(ui: &mut Ui, tool: PaintTool, options: &PaintOptions) -> f32 {
+    items(tool)
+        .iter()
+        .map(|item| GROUP_GAP + width(ui, *item, options) + SPACING)
+        .sum::<f32>()
+}
+
+/// A box to tick with its label, exactly as wide as [`width`] says.
+fn check(ui: &mut Ui, on: &mut bool, label: &str) -> egui::Response {
+    let size = Vec2::new(
+        CHECK + CHECK_GAP + text_width(ui, label, caption_font()),
+        theme::CONTROL_HEIGHT,
+    );
+    let (rect, mut response) = ui.allocate_exact_size(size, Sense::click());
+    icons::register_qa(ui, label, rect);
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), *on, label)
+    });
+    let mark = Rect::from_center_size(
+        egui::pos2(rect.left() + CHECK * 0.5, rect.center().y),
+        Vec2::splat(CHECK),
+    );
+    let lit = response.hovered() && ui.is_enabled();
+    if *on {
+        ui.painter().rect_filled(mark, 3., theme::ACCENT);
+        icons::paint(ui, mark.shrink(2.), icons::Icon::Check, Color32::WHITE);
+    } else {
+        let edge = if lit { theme::TEXT } else { theme::TEXT_MUTED };
+        ui.painter().rect_stroke(
+            mark,
+            3.,
+            egui::Stroke::new(1., edge),
+            egui::StrokeKind::Inside,
+        );
+    }
+    ui.painter().text(
+        egui::pos2(mark.right() + CHECK_GAP, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        caption_font(),
+        if lit { Color32::WHITE } else { theme::TEXT },
+    );
+    response
+}
+
+/// A number field showing a part of one as a percentage.
+fn percent(ui: &mut Ui, value: &mut f32, least: u32, tip: &str) {
+    let mut shown = (*value * 100.).round().clamp(least as f32, 100.);
+    let changed = ui
+        .add_sized(
+            [PERCENT_FIELD, theme::CONTROL_HEIGHT],
+            egui::DragValue::new(&mut shown)
+                .range(least as f32..=100.)
+                .speed(1.)
+                .max_decimals(0)
+                .suffix("%"),
+        )
+        .on_hover_text(tip)
+        .changed();
+    if changed {
+        *value = shown / 100.;
+    }
+}
+
+/// The entries of the menu of Preencher: the modes, then the tolerance.
+fn fill_menu(ui: &mut Ui, options: &mut PaintOptions) {
+    ui.set_min_width(230.);
+    for (mode, name) in FillMode::ALL {
+        let response = ui.selectable_label(options.fill == mode, name);
+        icons::register_qa(ui, name, response.rect);
+        if response.clicked() {
+            options.fill = mode;
+            ui.close();
+        }
+    }
+    ui.separator();
+    ui.horizontal(|ui| {
+        caption(ui, "Tolerância");
+        ui.add_enabled_ui(options.fill.compares_colors(), |ui| {
+            ui.add_sized(
+                [FIELD, theme::CONTROL_HEIGHT],
+                egui::DragValue::new(&mut options.tolerance)
+                    .range(0..=255)
+                    .speed(1.),
+            )
+            .on_hover_text(
+                "Quanto a cor de um pixel pode diferir da cor clicada, por canal, de 0 a 255.",
+            )
+            .on_disabled_hover_text("Vale para os modos que comparam cores.");
+        });
+    });
+}
+
+/// One option, on the row or in a line of the Opções menu.
+fn item(ui: &mut Ui, item: Item, options: &mut PaintOptions) {
+    match item {
+        Item::Radius => {
+            caption(ui, "Raio");
+            ui.add_sized(
+                [FIELD, theme::CONTROL_HEIGHT],
+                egui::DragValue::new(&mut options.radius)
+                    .range(RADIUS)
+                    .speed(0.25)
+                    .max_decimals(1)
+                    .suffix(" px"),
+            )
+            .on_hover_text(RADIUS_TIP);
+        }
+        Item::Opacity => {
+            caption(ui, "Opacidade");
+            percent(ui, &mut options.opacity, 1, OPACITY_TIP);
+        }
+        Item::Softness => {
+            caption(ui, "Suavidade");
+            percent(ui, &mut options.softness, 0, SOFTNESS_TIP);
+        }
+        Item::Shape => {
+            widgets::segmented(
+                ui,
+                &mut options.shape,
+                &[
+                    (BrushShape::Round, "Redondo"),
+                    (BrushShape::Square, "Quadrado"),
+                ],
+            );
+        }
+        Item::FillMode => {
+            icons::menu_button(
+                ui,
+                icons::Icon::Fill,
+                &fill_label(options.fill),
+                "O que um clique do Preencher muda, e a tolerância de cor.",
+                true,
+                |ui| fill_menu(ui, options),
+            );
+        }
+        Item::FaceLock => {
+            check(ui, &mut options.face_lock, FACE_LOCK).on_hover_text(FACE_LOCK_TIP);
+        }
+    }
+}
+
+/// The options of `tool` on what is left of the row in `ui`, a left-to-right layout: as many
+/// as fit, and the others in the Opções menu.
+pub(crate) fn row(ui: &mut Ui, tool: PaintTool, options: &mut PaintOptions) {
+    let items = items(tool);
+    if items.is_empty() {
+        return;
+    }
+    ui.spacing_mut().item_spacing.x = SPACING;
+    let widths: Vec<f32> = items.iter().map(|item| width(ui, *item, options)).collect();
+    let named = icons::width(ui, "Opções", true);
+    let icon = icons::width(ui, "Opções", false);
+    // The row's spacing after its last control is not needed.
+    let room = ui.available_width() + SPACING;
+    let fold = fold(&widths, GROUP_GAP + SPACING, room, named, icon);
+    for option in &items[..fold.inline] {
+        ui.add_space(GROUP_GAP);
+        item(ui, *option, options);
+    }
+    if let Some(names) = fold.menu {
+        ui.add_space(GROUP_GAP);
+        icons::menu_button(
+            ui,
+            icons::Icon::More,
+            "Opções",
+            "As opções da ferramenta que não cabem na linha.",
+            names,
+            |ui| {
+                ui.set_min_width(250.);
+                for option in &items[fold.inline..] {
+                    ui.horizontal(|ui| item(ui, *option, options));
+                }
+            },
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TOOLS: [PaintTool; 5] = [
+        PaintTool::Brush,
+        PaintTool::Eraser,
+        PaintTool::Fill,
+        PaintTool::Sample,
+        PaintTool::Select,
+    ];
+
+    #[test]
+    fn each_tool_shows_only_the_options_it_takes() {
+        use Item::*;
+        let brush = [Radius, Opacity, Softness, Shape, FaceLock];
+        assert_eq!(items(PaintTool::Brush), brush);
+        assert_eq!(items(PaintTool::Eraser), brush);
+        // The fill mode takes the place of the brush's own options.
+        assert_eq!(items(PaintTool::Fill), [FillMode, FaceLock]);
+        assert!(items(PaintTool::Sample).is_empty());
+        assert_eq!(items(PaintTool::Select), [FaceLock]);
+    }
+
+    #[test]
+    fn the_options_become_the_brush_of_the_core() {
+        let mut options = PaintOptions::default();
+        assert_eq!(options.brush(), Brush::new(7.));
+        options.opacity = 0.6;
+        options.softness = 0.25;
+        options.shape = BrushShape::Square;
+        options.radius = 12.5;
+        let brush = options.brush();
+        assert_eq!(
+            (brush.radius, brush.opacity, brush.softness, brush.shape),
+            (12.5, 0.6, 0.25, BrushShape::Square)
+        );
+        brush.validate().unwrap();
+        // Out of range by a stray value, the brush still paints.
+        options.opacity = 1.5;
+        options.softness = -1.;
+        options.brush().validate().unwrap();
+    }
+
+    #[test]
+    fn the_brackets_walk_the_radius_by_whole_pixels() {
+        let mut options = PaintOptions::default();
+        let walk = |options: &mut PaintOptions, larger: bool, times: usize| {
+            (0..times)
+                .map(|_| {
+                    options.step_radius(larger);
+                    options.radius
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(walk(&mut options, true, 5), [8., 9., 10., 12., 14.]);
+        assert_eq!(walk(&mut options, false, 4), [12., 10., 9., 8.]);
+        options.radius = 2.4;
+        assert_eq!(walk(&mut options, false, 4), [2., 1., 0.5, 0.5]);
+        assert_eq!(walk(&mut options, true, 2), [1., 2.]);
+        options.radius = 2.4;
+        assert_eq!(walk(&mut options, true, 1), [3.]);
+        options.radius = 58.;
+        assert_eq!(walk(&mut options, true, 3), [62., 64., 64.]);
+        assert_eq!(walk(&mut options, false, 2), [60., 56.]);
+    }
+
+    #[test]
+    fn the_status_line_tells_the_tool_and_what_it_paints_with() {
+        let mut options = PaintOptions::default();
+        assert_eq!(
+            status(PaintTool::Brush, &options, false),
+            "Pincel · raio 7 px"
+        );
+        assert_eq!(
+            status(PaintTool::Eraser, &options, false),
+            "Borracha · raio 7 px"
+        );
+        options.opacity = 0.6;
+        options.radius = 2.5;
+        assert_eq!(
+            status(PaintTool::Brush, &options, false),
+            "Pincel · raio 2.5 px · 60%"
+        );
+        assert_eq!(
+            status(PaintTool::Eraser, &options, true),
+            "Borracha · raio 2.5 px · 60% · nas faces selecionadas"
+        );
+        assert_eq!(
+            status(PaintTool::Fill, &options, false),
+            "Preencher · vizinhos"
+        );
+        options.fill = FillMode::Face;
+        assert_eq!(
+            status(PaintTool::Fill, &options, true),
+            "Preencher · face · nas faces selecionadas"
+        );
+        // The dropper and the selection change no pixel, so the lock says nothing of them.
+        assert_eq!(
+            status(PaintTool::Sample, &options, true),
+            "Conta-gotas ativo"
+        );
+        assert_eq!(
+            status(PaintTool::Select, &options, true),
+            "Seleção de faces"
+        );
+        assert_eq!(pixels(64.), "64");
+        assert_eq!(pixels(0.5), "0.5");
+    }
+
+    #[test]
+    fn the_fill_modes_are_the_four_of_the_menu() {
+        assert_eq!(
+            FillMode::ALL.map(|(_, name)| name),
+            [
+                "Pixels vizinhos da mesma cor",
+                "Face",
+                "Peça inteira",
+                "Toda a cor clicada"
+            ]
+        );
+        assert_eq!(FillMode::default(), FillMode::Connected);
+        assert_eq!(fill_label(FillMode::Face), "Preencher: face");
+        let comparing: Vec<_> = FillMode::ALL
+            .into_iter()
+            .filter(|(mode, _)| mode.compares_colors())
+            .map(|(mode, _)| mode)
+            .collect();
+        assert_eq!(comparing, [FillMode::Connected, FillMode::Color]);
+    }
+
+    #[test]
+    fn what_does_not_fit_the_row_goes_into_the_menu() {
+        let widths = [100., 120., 120., 150., 180.];
+        let (gap, named, icon) = (12., 80., 26.);
+        let whole: f32 = widths.iter().map(|width| width + gap).sum();
+        let all = Fold {
+            inline: 5,
+            menu: None,
+        };
+        assert_eq!(fold(&widths, gap, whole, named, icon), all);
+        assert_eq!(fold(&widths, gap, 4000., named, icon), all);
+        // One point short: the last option gives way to the menu, and the one before it too
+        // when the menu needs its place.
+        assert_eq!(
+            fold(&widths, gap, whole - 1., named, icon),
+            Fold {
+                inline: 4,
+                menu: Some(true)
+            }
+        );
+        assert_eq!(
+            fold(&widths, gap, 92. + 112. + 132. + 131., named, icon),
+            Fold {
+                inline: 2,
+                menu: Some(true)
+            }
+        );
+        // No room for an option: the menu alone, then its icon, then nothing.
+        assert_eq!(
+            fold(&widths, gap, 100., named, icon),
+            Fold {
+                inline: 0,
+                menu: Some(true)
+            }
+        );
+        assert_eq!(
+            fold(&widths, gap, 60., named, icon),
+            Fold {
+                inline: 0,
+                menu: Some(false)
+            }
+        );
+        assert_eq!(
+            fold(&widths, gap, 30., named, icon),
+            Fold {
+                inline: 0,
+                menu: None
+            }
+        );
+        // What is on the row and the menu never take more than the room.
+        for room in (0..900).map(|room| room as f32) {
+            let fold = fold(&widths, gap, room, named, icon);
+            let menu = match fold.menu {
+                Some(true) => named + gap,
+                Some(false) => icon + gap,
+                None => 0.,
+            };
+            let used: f32 = widths[..fold.inline].iter().map(|w| w + gap).sum::<f32>() + menu;
+            assert!(used <= room.max(0.), "{room}: {fold:?}");
+            assert!(fold.inline == widths.len() || fold.menu.is_some() || room < icon + gap);
+        }
+    }
+
+    /// The right edge of everything `row` draws in a row `width` points wide, and the texts.
+    fn drawn(tool: PaintTool, options: &mut PaintOptions, width: f32) -> (f32, Vec<String>) {
+        use egui::{Pos2, Shape, vec2};
+        fn texts(shape: &Shape, found: &mut Vec<String>) {
+            match shape {
+                Shape::Text(text) => found.push(text.galley.text().to_owned()),
+                Shape::Vec(shapes) => shapes.iter().for_each(|shape| texts(shape, found)),
+                _ => {}
+            }
+        }
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut right = 0.;
+        let mut output = None;
+        for _ in 0..2 {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600., 600.))),
+                ..Default::default()
+            };
+            output = Some(ctx.run(input, |ctx| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show(ctx, |ui| {
+                        let rect = Rect::from_min_size(Pos2::new(10., 10.), vec2(width, 30.));
+                        let mut left = ui.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(rect)
+                                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                        );
+                        row(&mut left, tool, options);
+                        right = left.min_rect().right() - rect.left();
+                    });
+            }));
+        }
+        let mut found = Vec::new();
+        for shape in &output.unwrap().shapes {
+            texts(&shape.shape, &mut found);
+        }
+        (right, found)
+    }
+
+    /// The width `needed` asks for the options of `tool`, without the spacing after the last.
+    fn asked(tool: PaintTool, options: &PaintOptions) -> f32 {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut asked = 0.;
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                asked = needed(ui, tool, options) - SPACING;
+            });
+        });
+        asked
+    }
+
+    #[test]
+    fn the_row_takes_exactly_the_width_it_asks_for() {
+        for tool in [PaintTool::Brush, PaintTool::Fill, PaintTool::Select] {
+            let mut options = PaintOptions::default();
+            let asked = asked(tool, &options);
+            let (right, texts) = drawn(tool, &mut options, asked.ceil());
+            assert!(!texts.iter().any(|text| text == "Opções"), "{tool:?}");
+            assert!((right - asked).abs() < 1., "{tool:?}: {right} of {asked}");
+            // A point less, and the last option gives way to the menu.
+            let (_, texts) = drawn(tool, &mut options, asked.floor() - 1.);
+            assert!(texts.iter().any(|text| text == "Opções"), "{tool:?}");
+        }
+        // The whole row of the brush fits what the Pintura tab has for it in a window of 1440
+        // points with its panels as they open, as the prototype shows it: 868 points, less the
+        // Textura menu (90) and the two colours with the name of the colour (100).
+        let brush = asked(PaintTool::Brush, &PaintOptions::default());
+        assert!(brush <= 868. - 90. - 100., "{brush}");
+    }
+
+    #[test]
+    fn the_row_never_runs_past_its_room() {
+        for tool in TOOLS {
+            let mut options = PaintOptions::default();
+            for width in (0..=900).step_by(7).map(|width| width as f32) {
+                let (right, _) = drawn(tool, &mut options, width);
+                assert!(
+                    right <= width + 0.5,
+                    "{tool:?} at {width}: drew up to {right}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_widest_values_keep_to_the_width_of_their_fields() {
+        // The longest texts the fields show: a radius with a decimal, 100% and each fill mode.
+        for (radius, percent) in [(0.5, 0.01), (12.5, 1.), (64., 1.), (38.5, 0.37)] {
+            let mut options = PaintOptions {
+                radius,
+                opacity: percent,
+                softness: percent,
+                tolerance: 255,
+                ..Default::default()
+            };
+            for (mode, _) in FillMode::ALL {
+                options.fill = mode;
+                for tool in [PaintTool::Brush, PaintTool::Fill] {
+                    let asked = asked(tool, &options);
+                    let (right, texts) = drawn(tool, &mut options, asked.ceil());
+                    assert!(!texts.iter().any(|text| text == "Opções"), "{tool:?}");
+                    assert!(
+                        (right - asked).abs() < 1.,
+                        "{tool:?} with {options:?}: {right} of {asked}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_wide_row_shows_every_option_and_a_narrow_one_the_menu() {
+        let mut options = PaintOptions::default();
+        let (_, wide) = drawn(PaintTool::Brush, &mut options, 900.);
+        for text in [
+            "Raio",
+            "Opacidade",
+            "Suavidade",
+            "Redondo",
+            "Quadrado",
+            FACE_LOCK,
+        ] {
+            assert!(wide.iter().any(|found| found == text), "{text}: {wide:?}");
+        }
+        assert!(!wide.iter().any(|found| found == "Opções"));
+        let (_, narrow) = drawn(PaintTool::Brush, &mut options, 300.);
+        assert!(narrow.iter().any(|found| found == "Raio"));
+        assert!(narrow.iter().any(|found| found == "Opções"));
+        assert!(!narrow.iter().any(|found| found == FACE_LOCK));
+        // Preencher shows its mode where the brush shows its shape.
+        let (_, fill) = drawn(PaintTool::Fill, &mut options, 900.);
+        assert!(fill.iter().any(|found| found == "Preencher: vizinhos"));
+        assert!(!fill.iter().any(|found| found == "Raio"));
+        let (right, none) = drawn(PaintTool::Sample, &mut options, 900.);
+        assert!(none.is_empty() && right <= 0.5, "{none:?}");
+    }
+}

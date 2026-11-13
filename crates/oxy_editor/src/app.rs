@@ -1221,6 +1221,32 @@ impl Editor {
         }
         self.validate_last_mesh_operation();
     }
+    /// Runs `edit` as a step of the undo history of its own, named `label`: what was pending
+    /// before it is committed first. An edit that fails leaves the project and the images as
+    /// they were and answers why.
+    pub(crate) fn own_step<R>(
+        &mut self,
+        label: &str,
+        edit: impl FnOnce(&mut Self) -> Result<R, String>,
+    ) -> Result<R, String> {
+        if self.mesh_operation_active() {
+            return Err("Termine o gesto de modelagem ou pressione Esc antes.".into());
+        }
+        self.finish_history(true);
+        self.history
+            .begin(label, &self.state.project, &self.state.images);
+        match edit(self) {
+            Ok(value) => {
+                self.finish_history(true);
+                Ok(value)
+            }
+            Err(error) => {
+                self.history
+                    .cancel(&mut self.state.project, &mut self.state.images);
+                Err(error)
+            }
+        }
+    }
     fn undo(&mut self, redo: bool) {
         let _ = self.undo_step(redo);
     }
@@ -1236,8 +1262,9 @@ impl Editor {
         self.cancel_body_drag();
         self.cancel_spatial_drag();
         self.finish_history(true);
-        // A stroke still under the pointer ended with that step, and what it painted goes back.
-        self.studio.end_stroke();
+        // A stroke still under the pointer ended with that step, and what it painted goes back:
+        // the next Shift+click has no line to draw from it.
+        self.studio.forget_stroke();
         // A step that moved files: what changed outside OXY is told first, and the walk then
         // follows the files OXY moves back. The test keeps the paths it started with.
         let files = self.history.next_has_files(redo);
@@ -1970,7 +1997,8 @@ impl eframe::App for Editor {
             || self.logic_ui.variables_open()
             || self.logic_ui.guide
             || self.library.dialog_open()
-            || self.script_drop.dialog_open();
+            || self.script_drop.dialog_open()
+            || self.studio.resizing();
         if dialog_open && self.play.capture {
             self.pause();
             oxy_render::input::release_cursor(ctx);
@@ -2026,6 +2054,12 @@ impl eframe::App for Editor {
             if animation && !self.playing() && !self.library_focused() {
                 self.animation_shortcuts(ctx);
             }
+            // The keys of the Pintura tab, only while it shows and no dialog is over it. There
+            // E is the Borracha, so Girar keeps the key everywhere else.
+            let painting = self.painting_shown() && !self.library_focused();
+            if painting && ctx.memory(|m| m.top_modal_layer().is_none()) {
+                self.paint_shortcuts(ctx);
+            }
             if self.library_focused() {
                 // The last click was in the Library: its items take the keys.
                 self.library_keys(ctx);
@@ -2074,7 +2108,7 @@ impl eframe::App for Editor {
                     self.set_spatial_tool(Tool::Object);
                     self.transform_ui.gizmo = Gizmo::Move;
                 }
-                if ctx.input(|i| i.key_pressed(egui::Key::E)) {
+                if ctx.input(|i| i.key_pressed(egui::Key::E)) && !painting {
                     self.set_spatial_tool(Tool::Object);
                     self.transform_ui.gizmo = Gizmo::Rotate;
                 }
@@ -2157,6 +2191,7 @@ impl eframe::App for Editor {
         self.logic_dialogs(ctx);
         self.mesh_help(ctx);
         self.mesh_creation_dialog(ctx);
+        self.texture_size_dialog(ctx);
         self.notices_ui(ctx);
         self.finish_navigation(ctx);
         if self.pending.is_some() {

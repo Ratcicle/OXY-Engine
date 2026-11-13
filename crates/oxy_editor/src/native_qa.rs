@@ -102,6 +102,12 @@ enum Action {
         new: bool,
         image: bool,
     },
+    /// A click on the texture of the Pintura tab at this point of the image, as fractions of
+    /// its sides, with these modifiers held. For the image fitted to its panel.
+    ImageClick([f32; 2], Modifiers),
+    /// A click on the texture panel of the Pintura tab at this point of the area the image is
+    /// drawn in, as fractions of its sides, whatever the zoom.
+    CanvasClick([f32; 2]),
     GizmoX,
     GizmoUniform,
     GizmoZ,
@@ -2435,6 +2441,23 @@ impl NativeQa {
                     .ok_or("Prévia PNG pintável não encontrada")?;
                 self.drag(rect.min + rect.size() * 0.33, rect.min + rect.size() * 0.63);
                 description = "Pincelada real no PNG".into();
+            }
+            Action::ImageClick(uv, modifiers) => {
+                let rect = self
+                    .surface
+                    .png
+                    .ok_or("Prévia PNG pintável não encontrada")?;
+                let point = rect.min + Vec2::from(uv) * rect.size();
+                self.click_with(point, PointerButton::Primary, modifiers);
+                description = format!("Clique no PNG em {uv:?}, com {modifiers:?}");
+            }
+            Action::CanvasClick(at) => {
+                let area = self
+                    .editor
+                    .qa_icon_rect("Imagem da textura")
+                    .ok_or("Painel da textura ausente")?;
+                self.click(area.min + Vec2::from(at) * area.size());
+                description = format!("Clique no painel da textura em {at:?}");
             }
             Action::GizmoZ => {
                 let from = self.surface.gizmo_z.ok_or("Controle Z não encontrado")?;

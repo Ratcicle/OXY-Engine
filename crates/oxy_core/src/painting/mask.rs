@@ -81,6 +81,21 @@ impl PixelMask {
         self.words[word] &= !bit;
         had
     }
+    /// Keeps only the pixels that `other`, a mask of an image of the same size, also has: a fill
+    /// by face held inside the faces painting is locked to.
+    pub fn intersect(&mut self, other: &PixelMask) -> Result<(), String> {
+        if self.size() != other.size() {
+            return Err(
+                "As duas áreas de pintura foram calculadas para imagens de tamanhos diferentes. \
+                 Escolha as faces de novo nesta imagem."
+                    .into(),
+            );
+        }
+        for (word, keep) in self.words.iter_mut().zip(&other.words) {
+            *word &= keep;
+        }
+        Ok(())
+    }
     pub fn count(&self) -> usize {
         self.words.iter().map(|w| w.count_ones() as usize).sum()
     }

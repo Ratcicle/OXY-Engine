@@ -286,6 +286,8 @@ impl Editor {
             // A press that closes an open menu must not paint under it.
             if ui.input(|i| i.pointer.primary_pressed()) && response.hovered() {
                 self.studio.stroke_blocked = egui::Popup::is_any_open(ui.ctx());
+                // Alt picks a colour and Shift draws a line, for the whole gesture.
+                self.studio.begin_gesture(ui.input(|i| i.modifiers), false);
             }
             if (response.dragged_by(egui::PointerButton::Primary) || response.clicked())
                 && !self.studio.stroke_blocked

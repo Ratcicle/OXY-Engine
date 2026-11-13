@@ -78,8 +78,16 @@ impl Editor {
         });
         self.select_mesh_face(face, toggle);
     }
-    pub(super) fn draw_uv_islands(&self, ui: &egui::Ui, rect: Rect, mesh: &EditableMesh) {
-        let painter = ui.painter_at(rect);
+    /// The UV islands of `mesh` over the image drawn in `rect`, cut to `clip`: the part of the
+    /// texture panel the image may show in, whatever its zoom.
+    pub(super) fn draw_uv_islands(
+        &self,
+        ui: &egui::Ui,
+        rect: Rect,
+        clip: Rect,
+        mesh: &EditableMesh,
+    ) {
+        let painter = ui.painter_at(rect.intersect(clip));
         let point = |uv: [f32; 2]| rect.min + Vec2::from(uv) * rect.size();
         let selected = self
             .mesh_components()

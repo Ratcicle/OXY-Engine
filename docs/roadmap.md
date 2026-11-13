@@ -107,7 +107,7 @@ Cada jogo constrói sistemas que o seguinte reaproveita. Combate, IA e animaçã
 6. **Estúdio: ferramentas de criação** (em andamento, decidido em 07/11/2026). Antes da rede, Modelagem, Pintura e Animação chegam perto das ferramentas do Blockbench, ou além delas. O Blockbench é referência de comportamento: nenhum código dele entra na OXY, porque a licença dele é GPL e a da OXY é MIT. Pacotes:
    1. **Destravar** (feito em 10/11/2026): mover vértices e arestas dobrando a face, pincel que apaga e não acumula transparência, contorno real do pincel, câmera ortográfica e vistas prontas, fundo neutro e atalhos da linha do tempo;
    2. **Modelagem:** mesclar vértices, seleção em loop, duplicar, separar e unir peças, modos de exibição e imagem de referência;
-   3. **Pintura:** zoom na textura, borracha, preencher por face, opacidade, cor secundária, paleta salva, tamanhos livres e atalhos;
+   3. **Pintura** (telas feitas em 13/11/2026): zoom e deslocamento na textura; opacidade, suavidade e forma do pincel e da borracha; linha reta com Shift+clique; Preencher por pixels vizinhos, face, peça inteira ou cor, com tolerância; pintura só nas faces selecionadas; duas cores e paleta salva no projeto; tamanho livre da textura, esticando a pintura ou mudando a área, com os UVs corrigidos; e atalhos. Ficam para uma fase seguinte: formas, gradiente, seleção na imagem e carimbo;
    4. **Editor de UV:** mover, girar e escalar ilhas, espelhar, projetar da vista e encaixar em pixels;
    5. **Animação fluida:** zoom na linha do tempo, seleção de vários quadros, gravar ao mover, copiar e espelhar poses; depois, curvas suaves e canais separados;
    6. **Agentes:** malha, UV, pintura e animação pelo MCP, com conferência por captura.
