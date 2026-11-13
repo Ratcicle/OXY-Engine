@@ -381,8 +381,8 @@ pub const PROJECT_ALIAS: &str = "project";
 #[serde(deny_unknown_fields)]
 pub struct ScriptRef {
     pub path: String,
-    /// Off, the object keeps the script but runs without it (the Ligado of the editor's Scripts
-    /// card); written only when off.
+    /// Off, the object keeps the script but runs without it (its switch in the editor's
+    /// Properties); written only when off.
     #[serde(default = "switched_on_default", skip_serializing_if = "is_on")]
     pub enabled: bool,
 }

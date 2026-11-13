@@ -20,6 +20,7 @@ mod preferences;
 mod properties;
 mod reference_image;
 mod scenes;
+mod script_drop;
 mod script_status;
 mod script_watch;
 mod spatial_tools;
@@ -363,7 +364,7 @@ enum Transition {
     Open(PathBuf),
     Recipe(PathBuf),
     /// A copy of a recipe in script, opened in the Cena with the first object that runs a script
-    /// selected, whose Scripts card shows it.
+    /// selected, whose Properties show it.
     ScriptRecipe(PathBuf),
     Laboratory(PathBuf),
     Close,
@@ -442,10 +443,10 @@ pub struct Editor {
     scan_forced: bool,
     /// Whether the window had the focus in the last frame.
     was_focused: bool,
-    /// What the Scripts card and the Hierarchy show of the attached scripts.
+    /// What the Properties and the Hierarchy show of the attached scripts.
     script_status: script_status::ScriptStatus,
-    /// The search of "+ Anexar script".
-    script_search: String,
+    /// A script dragged to an object, from the Library or from outside the engine.
+    script_drop: script_drop::ScriptDrop,
     /// The script open in the dock's code tab.
     code_view: Option<code_view::CodeView>,
     /// Which lines the Console shows.
@@ -606,7 +607,7 @@ impl Editor {
             scan_forced: false,
             was_focused: true,
             script_status: Default::default(),
-            script_search: String::new(),
+            script_drop: Default::default(),
             code_view: None,
             console_show: Default::default(),
             console_errors: Default::default(),
@@ -679,7 +680,7 @@ impl Editor {
         self.asset_ui.thumbnail = None;
         self.library = Default::default();
         self.script_status = Default::default();
-        self.script_search.clear();
+        self.script_drop = Default::default();
         self.close_code();
         self.sync_textures();
     }
@@ -1266,7 +1267,7 @@ impl Editor {
         if files {
             self.rebase_scan();
             // The files moved back, and the texts whose `require` the step rewrote went back
-            // too: the Scripts card, the Hierarchy and the code tab see them.
+            // too: the Properties, the Hierarchy and the code tab see them.
             self.script_status.look_again();
         }
         if let Err(error) = result {
@@ -1968,7 +1969,8 @@ impl eframe::App for Editor {
             || self.logic_ui.inputs
             || self.logic_ui.variables_open()
             || self.logic_ui.guide
-            || self.library.dialog_open();
+            || self.library.dialog_open()
+            || self.script_drop.dialog_open();
         if dialog_open && self.play.capture {
             self.pause();
             oxy_render::input::release_cursor(ctx);
@@ -2090,6 +2092,7 @@ impl eframe::App for Editor {
             self.history
                 .begin("Gesto de edição", &self.state.project, &self.state.images);
         }
+        self.script_drop_begin(ctx);
         self.toolbar(ctx);
         if !self.play.capture || !self.showing_game() {
             oxy_render::input::release_cursor(ctx);
@@ -2142,8 +2145,10 @@ impl eframe::App for Editor {
                 egui::CentralPanel::default().show(ctx, |ui| self.logic_view(ui));
             }
         }
+        self.script_drop_end(ctx);
         self.camera_preview_window(ctx);
         self.library_dialogs(ctx);
+        self.script_drop_dialog(ctx);
         self.fit_dialog(ctx);
         self.diagnostics_ui(ctx);
         self.project_dialogs(ctx);

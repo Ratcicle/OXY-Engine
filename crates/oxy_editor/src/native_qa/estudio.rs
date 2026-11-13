@@ -494,6 +494,76 @@ impl NativeQa {
                 self.fold_before = Some((self.studio_fold_triangles()?, undo));
                 Ok(())
             }
+            "est_mesh_card" => {
+                // The compact card: four equal cells with the mesh's numbers over their names,
+                // what is selected and folded in one line, no chevron and no hint under the
+                // button.
+                let mesh = self.studio_mesh()?;
+                let data = mesh.data();
+                let counts = [
+                    data.vertices.len(),
+                    data.edges.len(),
+                    data.faces.len(),
+                    mesh.prepared().triangles.len(),
+                ];
+                let mut cells = Vec::new();
+                for (count, name) in
+                    counts
+                        .iter()
+                        .zip(["vértices", "arestas", "faces", "triângulos"])
+                {
+                    let cell = self
+                        .editor
+                        .qa_icon_rect(&format!("Malha: {name}"))
+                        .ok_or_else(|| format!("O cartão Malha não tem a célula de {name}"))?;
+                    let inside = |text: &str| {
+                        self.surface
+                            .texts
+                            .iter()
+                            .any(|t| t.text == text && cell.contains(t.rect.center()))
+                    };
+                    ensure(
+                        inside(&count.to_string()) && inside(name),
+                        &format!("A célula de {name} deveria mostrar {count}"),
+                    )?;
+                    cells.push(cell);
+                }
+                ensure(
+                    cells.windows(2).all(|pair| {
+                        (pair[0].width() - pair[1].width()).abs() < 0.5
+                            && (pair[0].top() - pair[1].top()).abs() < 0.5
+                            && pair[1].left() > pair[0].right()
+                    }),
+                    &format!("As quatro células deveriam ser iguais, lado a lado: {cells:?}"),
+                )?;
+                for text in [
+                    "Editável",
+                    "Selecionado",
+                    "1 face",
+                    "Dobra",
+                    "Trocar diagonal",
+                ] {
+                    ensure(
+                        self.studio_shown(text),
+                        &format!("O cartão Malha deveria mostrar {text}"),
+                    )?;
+                }
+                for gone in [
+                    "Componentes",
+                    "Triângulos",
+                    "Borda interna e arredondar pedem faces planas.",
+                ] {
+                    ensure(
+                        !self.studio_shown(gone),
+                        &format!("O cartão Malha compacto não tem {gone}"),
+                    )?;
+                }
+                ensure(
+                    self.editor.qa_icon_rect("Recolher Malha").is_none()
+                        && self.editor.qa_icon_rect("Expandir Malha").is_none(),
+                    "O cartão Malha fica sempre aberto, sem seta",
+                )
+            }
             "est_no_fold_line" => ensure(
                 self.surface.fold_dashes == 0,
                 "A linha da dobra só aparece com a face selecionada no modo Face",
@@ -1291,6 +1361,7 @@ fn native_estudio_unlocked_workflow() {
                 Action::ComponentClick([0.5, -0.2, -0.2], false),
                 Action::Wait(3),
                 Action::Check("est_fold_selected"),
+                Action::Check("est_mesh_card"),
                 Action::Screenshot("fold-selected.png"),
                 Action::Chord(Key::D, Modifiers::SHIFT),
                 Action::Wait(3),

@@ -3747,7 +3747,7 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// The Ligado of the editor's Scripts card on files: set_script_enabled switches a script
+    /// The switch of a script in the editor's Properties, on files: set_script_enabled switches a script
     /// off on an object, oxy_entity shows it, and oxy_simulate runs the object without it.
     #[test]
     fn files_switch_a_script_off_on_an_object() {

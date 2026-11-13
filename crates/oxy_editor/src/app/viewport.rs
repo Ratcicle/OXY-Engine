@@ -193,6 +193,9 @@ impl Editor {
             Color32::WHITE,
         );
         self.navigation_notice(ui, rect);
+        let dragged = self
+            .dragged_script()
+            .map(|script| format!("Arrastando {script}"));
         if self.tab == Tab::Studio && self.studio.focus.is_none() {
             crate::widgets::empty_state(
                 ui,
@@ -201,6 +204,15 @@ impl Editor {
                 "Nenhum objeto no Estúdio",
                 "Escolha um objeto na Cena ou crie uma peça em + Objeto.",
                 |_| {},
+            );
+        } else if let Some(title) = &dragged {
+            // While a script is dragged the status line says where it can be dropped.
+            crate::widgets::viewport_chip(
+                ui,
+                rect,
+                crate::theme::ACCENT_BRIGHT,
+                title,
+                super::script_drop::HINT,
             );
         } else if self.tab == Tab::Studio {
             let (dot, title, hint) = match self.studio.tab {
@@ -218,6 +230,7 @@ impl Editor {
         }
         if !blocked {
             self.viewport_tools(ui, &scene, rect, size, &response, painting);
+            self.viewport_drop(ui, &scene, rect, size);
         }
         self.orientation_widget(ui, rect, !blocked);
     }

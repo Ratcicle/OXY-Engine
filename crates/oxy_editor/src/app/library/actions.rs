@@ -179,47 +179,7 @@ impl Editor {
             self.warn(format!("{name} já está anexado aos objetos selecionados."));
             return;
         }
-        let commands: Vec<Command> = targets
-            .into_iter()
-            .map(|entity| Command::AttachScript {
-                scene: None,
-                entity,
-                path: path.to_owned(),
-                index: None,
-            })
-            .collect();
-        let scripts = match self.project_root() {
-            Some(root) => match persistence::load_scripts(&root) {
-                Ok(scripts) => scripts,
-                Err(error) => {
-                    self.warn(format!("Anexar script: {error}"));
-                    return;
-                }
-            },
-            None => ScriptSources::default(),
-        };
-        self.finish_history(true);
-        self.history
-            .begin("Anexar script", &self.state.project, &self.state.images);
-        let scene = self.scene_id.clone();
-        match command::apply_with_scripts(&mut self.state.project, &scene, &commands, &scripts) {
-            Ok(applied) => {
-                if let Err(error) = self
-                    .history
-                    .commit(&self.state.project, &mut self.state.images)
-                {
-                    self.log(error);
-                }
-                for warning in applied.into_iter().flat_map(|a| a.warnings) {
-                    self.warn(plain(&warning));
-                }
-            }
-            Err(error) => {
-                self.history
-                    .cancel(&mut self.state.project, &mut self.state.images);
-                self.warn(format!("Anexar script: {}", error.message));
-            }
-        }
+        self.attach_script(path, &targets);
     }
 
     /// Colocar na cena: a placement of the model `id`, selected; the keys go back to the scene.

@@ -287,7 +287,7 @@ impl Editor {
         match script_files::answer(&root, project, &request, &mut self.agent_scripts_kept) {
             Ok(answer) => {
                 if let script_files::Request::Write { path, .. } = &request {
-                    // The Scripts card, the Hierarchy and the code tab see what it wrote.
+                    // The Properties, the Hierarchy and the code tab see what it wrote.
                     self.script_status.look_again();
                     // Written through OXY: undoing a move of the file takes its new stamp.
                     if self.known_files.stamp(path).is_some() {

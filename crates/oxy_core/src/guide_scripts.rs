@@ -56,8 +56,10 @@ static PAGES: [Page; 4] = [
             ),
             code!("girar.luau"),
             Block::Step(
-                "Selecione um objeto e, em Propriedades, use **Scripts › + Anexar script**. O \
-                 atributo Velocidade aparece no bloco **Atributos (girar.luau)**.",
+                "Arraste `girar.luau` da Biblioteca e solte num objeto da cena, na linha dele na \
+                 Hierarquia ou nas Propriedades; **Anexar**, na linha do script na Biblioteca, \
+                 anexa aos objetos selecionados. O atributo Velocidade aparece no bloco \
+                 **Atributos (girar.luau)**.",
             ),
             Block::Step(
                 "Use Jogar: o objeto gira 90 graus por segundo. Com o teste rodando, mude o código \
@@ -163,8 +165,8 @@ static PAGES: [Page; 4] = [
             Block::Text(
                 "O erro aparece uma vez no Console, com o objeto, o arquivo e a linha \
                  (`porta.luau:8`), e um contador (×37) quando se repete no mesmo lugar. Clique na \
-                 linha para ver o código, com o erro embaixo dela. O cartão Scripts do objeto e a \
-                 marca { } da Hierarquia também avisam.",
+                 linha para ver o código, com o erro embaixo dela. O script, nas Propriedades do \
+                 objeto, e a marca { } da Hierarquia também avisam.",
             ),
             Block::Text(
                 "Um laço sem fim, ou um limite passado (trabalho demais numa chamada, \

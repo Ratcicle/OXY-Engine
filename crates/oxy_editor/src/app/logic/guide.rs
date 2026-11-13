@@ -938,7 +938,7 @@ mod tests {
         assert!(
             drawn
                 .iter()
-                .any(|t| t.contains("use Scripts › + Anexar script."))
+                .any(|t| t.contains("solte num objeto da cena, na linha dele na Hierarquia"))
         );
     }
 

@@ -36,7 +36,7 @@ fn sources(files: &[&str]) -> ScriptSources {
     }))
 }
 
-/// `path` attached to `entity` as "+ Anexar script" attaches it; the warnings.
+/// `path` attached to `entity` as dropping it on the object attaches it; the warnings.
 fn attach(project: &mut Project, entity: &Id, path: &str, sources: &ScriptSources) -> Vec<String> {
     let scene = project.start_scene.clone();
     command::apply_with_scripts(

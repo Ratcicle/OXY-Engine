@@ -1,6 +1,6 @@
-//! What the editor knows of the scripts the project's objects attach, for the Scripts card and
-//! the { } mark of the Hierarchy: the project's scripts as its folder last held them (the list
-//! "+ Anexar script" offers), the attached ones the folder lacks or that do not load (checked as
+//! What the editor knows of the scripts the project's objects attach, for their blocks in the
+//! Properties and the { } mark of the Hierarchy: the project's scripts as its folder last held
+//! them, the attached ones the folder lacks or that do not load (checked as
 //! the runtime loads them, again when what is attached changes and when the files may have
 //! changed: the window got the focus back, F5, an agent's write), the attributes each one
 //! declares, and where the current or last test's scripts failed.
@@ -385,7 +385,7 @@ pub(crate) fn first_line<'a>(places: &[(&'a str, u32)]) -> Option<(&'a str, u32)
     places.iter().copied().find(|(_, line)| *line > 0)
 }
 
-/// How the Scripts card says that the script `path` fails, in red: missing, or how many places
+/// How the Properties say that the script `path` fails, in red: missing, or how many places
 /// fail and where the first is (`places` as [`ScriptStatus::errors`] gives them), in another
 /// script when it is one `path` requires; none when it does not.
 pub(crate) fn failure(path: &str, missing: bool, places: &[(&str, u32)]) -> Option<String> {
@@ -408,46 +408,12 @@ pub(crate) fn failure(path: &str, missing: bool, places: &[(&str, u32)]) -> Opti
     })
 }
 
-/// How many objects use a script, for the Scripts card.
+/// How many objects use a script, told when its name is pointed at in the Properties.
 pub(crate) fn users(count: usize) -> String {
     match count {
         1 => "Usado por 1 objeto".into(),
         n => format!("Usado por {n} objetos"),
     }
-}
-
-/// The scripts of `files` whose path has `query` (in any case), by folder: those at the root
-/// first, under `root`, then each folder by name, as "Pista › Checkpoints"; each script by its
-/// path, in order.
-pub(crate) fn by_folder<'a>(
-    files: &'a [String],
-    query: &str,
-    root: &str,
-) -> Vec<(String, Vec<&'a str>)> {
-    let query = query.trim().to_lowercase();
-    let mut folders: BTreeMap<(bool, String), Vec<&str>> = BTreeMap::new();
-    for path in files {
-        if !path.to_lowercase().contains(&query) {
-            continue;
-        }
-        let key = match path.rsplit_once('/') {
-            Some((folder, _)) => (true, folder.to_owned()),
-            None => (false, String::new()),
-        };
-        folders.entry(key).or_default().push(path);
-    }
-    folders
-        .into_iter()
-        .map(|((_, folder), mut paths)| {
-            paths.sort_by_key(|path| path.to_lowercase());
-            let caption = if folder.is_empty() {
-                root.to_owned()
-            } else {
-                folder.replace('/', " › ")
-            };
-            (caption, paths)
-        })
-        .collect()
 }
 
 #[cfg(test)]
@@ -493,44 +459,6 @@ mod tests {
             "checkpoint.luau"
         );
         assert_eq!(file_name("porta.luau"), "porta.luau");
-    }
-
-    #[test]
-    fn the_scripts_to_attach_go_by_folder() {
-        let files: Vec<String> = [
-            "Pista/contagem.luau",
-            "Menu/menu_principal.luau",
-            "Pista/Checkpoints/checkpoint.luau",
-            "solto.luau",
-            "Pista/Arquibancada.luau",
-        ]
-        .map(String::from)
-        .to_vec();
-        let grouped = by_folder(&files, "", "Parkour");
-        assert_eq!(
-            grouped,
-            [
-                ("Parkour".to_owned(), vec!["solto.luau"]),
-                ("Menu".to_owned(), vec!["Menu/menu_principal.luau"]),
-                (
-                    "Pista".to_owned(),
-                    vec!["Pista/Arquibancada.luau", "Pista/contagem.luau"]
-                ),
-                (
-                    "Pista › Checkpoints".to_owned(),
-                    vec!["Pista/Checkpoints/checkpoint.luau"]
-                ),
-            ]
-        );
-        // The search looks in the whole path, in any case.
-        assert_eq!(
-            by_folder(&files, " CHECK", "Parkour"),
-            [(
-                "Pista › Checkpoints".to_owned(),
-                vec!["Pista/Checkpoints/checkpoint.luau"]
-            )]
-        );
-        assert!(by_folder(&files, "nada", "Parkour").is_empty());
     }
 
     /// A project in a new folder whose door attaches `scripts/porta.luau` (it declares Aberta

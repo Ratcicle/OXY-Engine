@@ -196,10 +196,14 @@ pub fn button(
 /// Records an unlabeled control under its accessible name, so native QA can click it
 /// by the same text a labelled button would show.
 pub(crate) fn register_qa(ui: &Ui, label: &str, rect: Rect) {
+    register_qa_at(ui.ctx(), label, rect);
+}
+/// [`register_qa`] for an area that no `Ui` draws, such as a whole panel.
+pub(crate) fn register_qa_at(ctx: &egui::Context, label: &str, rect: Rect) {
     #[cfg(test)]
     if QA_CONTROLS_ENABLED.load(std::sync::atomic::Ordering::Relaxed) {
-        let frame = ui.ctx().cumulative_frame_nr();
-        ui.ctx().data_mut(|data| {
+        let frame = ctx.cumulative_frame_nr();
+        ctx.data_mut(|data| {
             let controls = data.get_temp_mut_or_default::<(u64, Vec<(String, Rect)>)>(
                 egui::Id::new("oxy_native_icon_controls"),
             );
@@ -211,11 +215,31 @@ pub(crate) fn register_qa(ui: &Ui, label: &str, rect: Rect) {
         });
     }
     #[cfg(not(test))]
-    let _ = (ui, label, rect);
+    let _ = (ctx, label, rect);
 }
 /// Paints `icon` without interaction, for rows and headers that own their own response.
 pub fn paint(ui: &Ui, rect: Rect, icon: Icon, color: Color32) {
     draw(ui, rect, icon, color);
+}
+/// The "{ }" of a script, drawn as lines: two braces around the center of `rect`.
+pub fn braces(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let c = rect.center();
+    let stroke = Stroke::new(1.3, color);
+    for side in [-1., 1.] {
+        let column = c.x + side * 3.6;
+        let end = column - side * 1.8;
+        let tip = column + side * 1.6;
+        let points = vec![
+            egui::pos2(end, c.y - 5.5),
+            egui::pos2(column, c.y - 4.6),
+            egui::pos2(column, c.y - 1.2),
+            egui::pos2(tip, c.y),
+            egui::pos2(column, c.y + 1.2),
+            egui::pos2(column, c.y + 4.6),
+            egui::pos2(end, c.y + 5.5),
+        ];
+        painter.add(egui::Shape::line(points, stroke));
+    }
 }
 /// Icon-only button of `size` points with an accessible name and tooltip.
 pub fn small(ui: &mut Ui, icon: Icon, label: &str, size: f32) -> Response {

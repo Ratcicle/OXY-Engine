@@ -124,6 +124,16 @@ enum Action {
     DragHold(&'static str, &'static str),
     /// Releases the button held by DragHold where the pointer is.
     Release,
+    /// DragHold from the control registered for QA as the label to where this point of the
+    /// world shows in the scene view.
+    DragHoldWorld(&'static str, [f32; 3]),
+    /// A file from another program, by its path from the project's folder, hovers the window
+    /// with the pointer over the control registered for QA, or the text, of the second label.
+    HoverFile(&'static str, &'static str),
+    /// HoverFile over where this point of the world shows in the scene view.
+    HoverFileWorld(&'static str, [f32; 3]),
+    /// The file hovering is dropped where the pointer is.
+    DropFile,
     ReopenProject,
     Idle,
 }
@@ -264,6 +274,10 @@ struct NativeQa {
     selection_before_views: Option<(Option<Id>, Vec<Id>)>,
     /// The undo depth before the mesh operation being checked.
     undo_mark: usize,
+    /// The file from another program that hovers the window, and the one dropped on it in the
+    /// next frame.
+    hovered_file: Option<PathBuf>,
+    dropped_file: Option<PathBuf>,
 }
 
 impl NativeQa {
@@ -588,7 +602,47 @@ impl NativeQa {
             fold_before: None,
             selection_before_views: None,
             undo_mark: 0,
+            hovered_file: None,
+            dropped_file: None,
         }
+    }
+
+    /// Where the point `world` of the scene shows in the scene view.
+    fn world_position(&self, world: [f32; 3]) -> Result<Pos2, String> {
+        let rect = self.surface.native_viewport.ok_or("Viewport ausente")?;
+        oxy_render::collider_debug::project(&self.editor.camera, rect, glam::Vec3::from(world))
+            .filter(|p| rect.contains(*p))
+            .ok_or("Ponto fora do viewport".into())
+    }
+
+    /// Presses at `source` and moves to `target`, holding the button.
+    fn drag_hold(&mut self, source: Pos2, target: Pos2) {
+        self.events.push_back(vec![Event::PointerMoved(source)]);
+        self.events.push_back(vec![Event::PointerButton {
+            pos: source,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        }]);
+        for index in 1..=8 {
+            self.events.push_back(vec![Event::PointerMoved(
+                source.lerp(target, index as f32 / 8.),
+            )]);
+        }
+    }
+
+    /// The file `file`, by its path from the project's folder, hovers the window from another
+    /// program, with the pointer at `at`.
+    fn hover_file(&mut self, file: &str, at: Pos2) -> Result<(), String> {
+        let root = self
+            .editor
+            .path
+            .as_deref()
+            .and_then(Path::parent)
+            .ok_or("O projeto não tem pasta")?;
+        self.hovered_file = Some(root.join(file));
+        self.events.push_back(vec![Event::PointerMoved(at)]);
+        Ok(())
     }
 
     fn fail(&mut self, ctx: &egui::Context, message: String) {
@@ -1859,19 +1913,41 @@ impl NativeQa {
                     .map(|rect| rect.center())
                     .or_else(|| self.find(to, false))
                     .ok_or_else(|| format!("Destino do arrasto ausente: {to}"))?;
-                self.events.push_back(vec![Event::PointerMoved(source)]);
-                self.events.push_back(vec![Event::PointerButton {
-                    pos: source,
-                    button: PointerButton::Primary,
-                    pressed: true,
-                    modifiers: Modifiers::NONE,
-                }]);
-                for index in 1..=8 {
-                    self.events.push_back(vec![Event::PointerMoved(
-                        source.lerp(target, index as f32 / 8.),
-                    )]);
-                }
+                self.drag_hold(source, target);
                 description = format!("Arrastar e segurar: {from} → {to}");
+            }
+            Action::DragHoldWorld(from, world) => {
+                let source = self
+                    .editor
+                    .qa_icon_rect(from)
+                    .ok_or_else(|| format!("Origem do arrasto ausente: {from}"))?
+                    .center();
+                let target = self.world_position(world)?;
+                self.drag_hold(source, target);
+                description = format!("Arrastar e segurar: {from} → {world:?} na cena");
+            }
+            Action::HoverFile(file, to) => {
+                let target = self
+                    .editor
+                    .qa_icon_rect(to)
+                    .map(|rect| rect.center())
+                    .or_else(|| self.find(to, false))
+                    .ok_or_else(|| format!("Destino do arquivo ausente: {to}"))?;
+                self.hover_file(file, target)?;
+                description = format!("Arquivo de fora sobre a janela: {file} → {to}");
+            }
+            Action::HoverFileWorld(file, world) => {
+                let target = self.world_position(world)?;
+                self.hover_file(file, target)?;
+                description = format!("Arquivo de fora sobre a janela: {file} → {world:?} na cena");
+            }
+            Action::DropFile => {
+                let file = self
+                    .hovered_file
+                    .take()
+                    .ok_or("Nenhum arquivo de fora sobre a janela")?;
+                self.dropped_file = Some(file);
+                description = "Soltar o arquivo de fora".into();
             }
             Action::Release => {
                 let at = ctx
@@ -2534,6 +2610,19 @@ impl eframe::App for NativeQa {
         input.focused = !self.unfocused;
         input.hovered_files.clear();
         input.dropped_files.clear();
+        // The flow's own file from another program, as winit tells it: hovering, then dropped.
+        if let Some(file) = &self.hovered_file {
+            input.hovered_files.push(egui::HoveredFile {
+                path: Some(file.clone()),
+                ..Default::default()
+            });
+        }
+        if let Some(file) = self.dropped_file.take() {
+            input.dropped_files.push(egui::DroppedFile {
+                path: Some(file),
+                ..Default::default()
+            });
+        }
         if let Some(viewport) = input.viewports.get_mut(&egui::ViewportId::ROOT) {
             viewport.focused = Some(!self.unfocused);
         }

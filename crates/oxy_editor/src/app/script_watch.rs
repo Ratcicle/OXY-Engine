@@ -278,7 +278,7 @@ impl Editor {
                 }
             }
         }
-        // The Scripts card, the Hierarchy and the code tab see the new texts too.
+        // The Properties, the Hierarchy and the code tab see the new texts too.
         if changed {
             self.script_status.look_again();
         }

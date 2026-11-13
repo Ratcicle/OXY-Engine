@@ -750,80 +750,18 @@ impl Editor {
             .as_deref()
             .and_then(|id| self.scene().entity(id))
             .is_some_and(|e| e.primitive.is_some());
-        let selected = match self.modeling.selection.mode {
-            Mode::Object => "Peça inteira".to_owned(),
-            mode => {
-                let n = self.modeling.selection.ids.len();
-                let (one, many) = match mode {
-                    Mode::Face => ("face", "faces"),
-                    Mode::Edge => ("aresta", "arestas"),
-                    _ => ("vértice", "vértices"),
-                };
-                format!("{n} {}", if n == 1 { one } else { many })
-            }
+        let summary = MeshSummary {
+            parametric,
+            counts: mesh_counts(&mesh),
+            selected: selected_line(
+                self.modeling.selection.mode,
+                self.modeling.selection.ids.len(),
+            ),
+            folds: mesh.prepared().folded.len(),
+            can_swap: self.selected_folds(&mesh) > 0,
+            idle: !self.mesh_operation_active(),
         };
-        let data = mesh.data();
-        let components = format!(
-            "{} vértices · {} arestas · {} faces",
-            data.vertices.len(),
-            data.edges.len(),
-            data.faces.len()
-        );
-        let triangles = mesh.prepared().triangles.len().to_string();
-        let folds = match mesh.prepared().folded.len() {
-            1 => "1 face da malha".to_owned(),
-            n => format!("{n} faces da malha"),
-        };
-        let any_fold = !mesh.prepared().folded.is_empty();
-        let can_swap = self.selected_folds(&mesh) > 0;
-        let idle = !self.mesh_operation_active();
-        let mut swap = false;
-        crate::widgets::open_card(ui, "mesh_info", "Malha", |ui| {
-            let muted = |text: &str| egui::RichText::new(text).size(12.5);
-            crate::widgets::property_row(ui, "Tipo", "", |ui| {
-                ui.label(muted(if parametric {
-                    "Forma paramétrica"
-                } else {
-                    "Malha editável"
-                }))
-                .on_hover_text(if parametric {
-                    "A primeira edição converte a forma em malha editável."
-                } else {
-                    "Vértices, arestas e faces podem ser editados diretamente."
-                });
-            });
-            crate::widgets::property_row(ui, "Componentes", "", |ui| {
-                ui.add(egui::Label::new(muted(&components)).truncate());
-            });
-            crate::widgets::property_row(ui, "Triângulos", "", |ui| {
-                ui.label(muted(&triangles));
-            });
-            crate::widgets::property_row(ui, "Selecionado", "", |ui| {
-                ui.label(muted(&selected).color(crate::theme::HIGHLIGHT));
-            });
-            if any_fold {
-                crate::widgets::property_row(ui, "Dobra", "", |ui| {
-                    ui.label(muted(&folds));
-                });
-            }
-            if can_swap {
-                let shortcut = egui::RichText::new("Shift+D")
-                    .monospace()
-                    .size(11.)
-                    .color(crate::theme::VIEW_SHORTCUT);
-                let button = egui::Button::new("Trocar diagonal")
-                    .shortcut_text(shortcut)
-                    .fill(crate::theme::BG_HEADER)
-                    .min_size(egui::vec2(ui.available_width(), 28.));
-                swap = ui
-                    .add_enabled(idle, button)
-                    .on_hover_text("Dobra as faces selecionadas na outra diagonal.")
-                    .on_disabled_hover_text("Termine ou cancele o gesto atual.")
-                    .clicked();
-                crate::widgets::hint(ui, "Borda interna e arredondar pedem faces planas.");
-            }
-        });
-        if swap {
+        if mesh_card(ui, &summary) {
             self.begin_mesh_operation(Operation::SwapDiagonal);
         }
     }
@@ -1301,6 +1239,144 @@ impl Editor {
     }
 }
 
+/// What the Malha card of the inspector shows.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct MeshSummary {
+    /// The shape is still parametric: the first edit makes it an editable mesh.
+    pub(crate) parametric: bool,
+    /// Vertices, edges, faces and triangles.
+    pub(crate) counts: [usize; 4],
+    /// What is selected, as [`selected_line`] says it.
+    pub(crate) selected: String,
+    /// How many faces of the mesh are folded.
+    pub(crate) folds: usize,
+    /// A folded face is selected: Trocar diagonal applies.
+    pub(crate) can_swap: bool,
+    /// No operation is in progress.
+    pub(crate) idle: bool,
+}
+
+/// How many vertices, edges, faces and triangles `mesh` has, in the order the card shows them.
+pub(crate) fn mesh_counts(mesh: &EditableMesh) -> [usize; 4] {
+    let data = mesh.data();
+    [
+        data.vertices.len(),
+        data.edges.len(),
+        data.faces.len(),
+        mesh.prepared().triangles.len(),
+    ]
+}
+
+/// "1 face", "3 arestas": `count` of what `names` gives in the singular and in the plural.
+fn counted(count: usize, names: (&str, &str)) -> String {
+    format!("{count} {}", if count == 1 { names.0 } else { names.1 })
+}
+
+/// What the card says is selected in `mode`, with `count` components picked.
+pub(crate) fn selected_line(mode: Mode, count: usize) -> String {
+    match mode {
+        Mode::Object => "Peça inteira".to_owned(),
+        Mode::Face => counted(count, MESH_PARTS[2]),
+        Mode::Edge => counted(count, MESH_PARTS[1]),
+        _ => counted(count, MESH_PARTS[0]),
+    }
+}
+
+/// The names under the card's four numbers, in the singular and in the plural.
+const MESH_PARTS: [(&str, &str); 4] = [
+    ("vértice", "vértices"),
+    ("aresta", "arestas"),
+    ("face", "faces"),
+    ("triângulo", "triângulos"),
+];
+
+/// The Malha card: whether the mesh is editable or still parametric, its four counts in equal
+/// cells, what is selected and how many faces are folded, and Trocar diagonal when a folded
+/// face is selected. Answers whether Trocar diagonal was clicked.
+pub(crate) fn mesh_card(ui: &mut egui::Ui, summary: &MeshSummary) -> bool {
+    use crate::theme;
+    let (kind, tip) = if summary.parametric {
+        (
+            "Paramétrica",
+            "A primeira edição converte a forma em malha editável.",
+        )
+    } else {
+        (
+            "Editável",
+            "Vértices, arestas e faces podem ser editados diretamente.",
+        )
+    };
+    let header = crate::widgets::CardHeader {
+        fixed: true,
+        detail: kind,
+        detail_tip: tip,
+        ..Default::default()
+    };
+    let mut swap = false;
+    crate::widgets::header_card(ui, "mesh_info", "Malha", header, |ui| {
+        ui.spacing_mut().item_spacing.y = 6.;
+        let gap = 4.;
+        let width = ((ui.available_width() - 3. * gap) / 4.).max(8.);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            for (count, names) in summary.counts.iter().zip(MESH_PARTS) {
+                let (cell, _) = ui.allocate_exact_size(Vec2::new(width, 38.), Sense::hover());
+                let name = if *count == 1 { names.0 } else { names.1 };
+                crate::icons::register_qa(ui, &format!("Malha: {name}"), cell);
+                // Narrow cells cut their texts instead of growing the side panel.
+                let painter = ui.painter_at(cell);
+                painter.rect_filled(cell, 4., theme::VIEW_TRACK);
+                painter.text(
+                    egui::pos2(cell.center().x, cell.top() + 12.),
+                    egui::Align2::CENTER_CENTER,
+                    count,
+                    egui::FontId::monospace(13.),
+                    theme::TEXT,
+                );
+                painter.text(
+                    egui::pos2(cell.center().x, cell.bottom() - 10.),
+                    egui::Align2::CENTER_CENTER,
+                    name,
+                    egui::FontId::proportional(11.),
+                    theme::TEXT_MUTED,
+                );
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.;
+            let muted = |text: &str| egui::RichText::new(text).size(12.).color(theme::TEXT_MUTED);
+            let value = |text: &str| egui::RichText::new(text).size(12.5);
+            ui.label(muted("Selecionado"));
+            ui.label(value(&summary.selected).color(theme::HIGHLIGHT));
+            if summary.folds > 0 {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(value(&counted(summary.folds, MESH_PARTS[2])));
+                    ui.label(muted("Dobra"));
+                });
+            }
+        });
+        if summary.can_swap {
+            let shortcut = egui::RichText::new("Shift+D")
+                .monospace()
+                .size(11.)
+                .color(theme::VIEW_SHORTCUT);
+            let button = egui::Button::new("Trocar diagonal")
+                .shortcut_text(shortcut)
+                .fill(theme::BG_HEADER)
+                .min_size(egui::vec2(ui.available_width(), 28.));
+            swap = ui
+                .add_enabled(summary.idle, button)
+                .on_hover_text(
+                    "Dobra as faces selecionadas na outra diagonal. Borda interna e arredondar \
+                     pedem faces planas.",
+                )
+                .on_disabled_hover_text("Termine ou cancele o gesto atual.")
+                .clicked();
+        }
+    });
+    swap
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1557,5 +1633,154 @@ mod tests {
         let mut adjusting = armed(Operation::Mirror);
         adjusting.amendment = Some(7);
         assert!(!adjusting.waits_for_apply());
+    }
+
+    #[test]
+    fn the_mesh_card_counts_the_mesh_and_what_is_selected() {
+        let cube = primitives::generate(Primitive::Cube, 8, Default::default()).unwrap();
+        assert_eq!(mesh_counts(&cube), [8, 12, 6, 12]);
+        assert_eq!(selected_line(Mode::Object, 0), "Peça inteira");
+        assert_eq!(selected_line(Mode::Face, 1), "1 face");
+        assert_eq!(selected_line(Mode::Face, 3), "3 faces");
+        assert_eq!(selected_line(Mode::Edge, 1), "1 aresta");
+        assert_eq!(selected_line(Mode::Edge, 0), "0 arestas");
+        assert_eq!(selected_line(Mode::Vertex, 2), "2 vértices");
+    }
+
+    /// How many times `label` is drawn.
+    fn drawn(output: &egui::FullOutput, label: &str) -> usize {
+        fn count(shape: &egui::Shape, label: &str) -> usize {
+            match shape {
+                egui::Shape::Text(text) => usize::from(text.galley.text() == label),
+                egui::Shape::Vec(shapes) => shapes.iter().map(|s| count(s, label)).sum(),
+                _ => 0,
+            }
+        }
+        output.shapes.iter().map(|s| count(&s.shape, label)).sum()
+    }
+
+    #[test]
+    fn the_mesh_card_is_compact_always_open_and_as_wide_as_the_panel() {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        // The registry of the controls' names fills from the frame after it is first asked.
+        crate::icons::qa_control_rect(&ctx, "");
+        let cube = MeshSummary {
+            parametric: false,
+            counts: [8, 12, 6, 12],
+            selected: "1 face".into(),
+            folds: 1,
+            can_swap: true,
+            idle: true,
+        };
+        // One frame of the card `width` points wide: what it drew, whether Trocar diagonal was
+        // clicked, the width it took and where its cells and its button are.
+        let frame = |summary: &MeshSummary, width: f32, events: Vec<egui::Event>| {
+            let (mut swap, mut used, mut cells) = (false, 0., Vec::new());
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(800., 600.))),
+                events,
+                ..Default::default()
+            };
+            let output = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.allocate_ui(egui::vec2(width, 400.), |ui| {
+                        swap = mesh_card(ui, summary);
+                        used = ui.min_rect().width();
+                    });
+                });
+                cells = ["vértices", "arestas", "faces", "triângulos"]
+                    .map(|name| crate::icons::qa_control_rect(ctx, &format!("Malha: {name}")))
+                    .to_vec();
+            });
+            (output, swap, used, cells)
+        };
+        for width in [260., 180.] {
+            frame(&cube, width, vec![]);
+            let (output, swap, used, cells) = frame(&cube, width, vec![]);
+            assert!(!swap && used <= width + 0.5, "{used} > {width}");
+            for (label, times) in [
+                ("Malha", 1),
+                ("Editável", 1),
+                ("8", 1),
+                ("12", 2),
+                ("6", 1),
+                ("vértices", 1),
+                ("arestas", 1),
+                ("faces", 1),
+                ("triângulos", 1),
+                ("Selecionado", 1),
+                ("1 face", 2),
+                ("Dobra", 1),
+                ("Trocar diagonal", 1),
+                // Said when the button is pointed at, and the old rows are gone.
+                ("Borda interna e arredondar pedem faces planas.", 0),
+                ("Tipo", 0),
+                ("Componentes", 0),
+            ] {
+                assert_eq!(drawn(&output, label), times, "{label} at {width}");
+            }
+            // Four equal cells, side by side.
+            let cells: Vec<Rect> = cells.into_iter().map(Option::unwrap).collect();
+            for pair in cells.windows(2) {
+                assert!((pair[0].width() - pair[1].width()).abs() < 0.01);
+                assert_eq!(pair[0].top(), pair[1].top());
+                assert!(pair[1].left() > pair[0].right());
+            }
+            // The card has no chevron: it is always open.
+            let chevron = ["Recolher Malha", "Expandir Malha"];
+            let mut found = [None, None];
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| mesh_card(ui, &cube));
+                found = chevron.map(|name| crate::icons::qa_control_rect(ctx, name));
+            });
+            assert_eq!(found, [None, None]);
+        }
+        // A parametric shape with nothing folded: no Dobra and no button.
+        let plain = MeshSummary {
+            parametric: true,
+            selected: "Peça inteira".into(),
+            folds: 0,
+            can_swap: false,
+            ..cube.clone()
+        };
+        frame(&plain, 260., vec![]);
+        let (output, ..) = frame(&plain, 260., vec![]);
+        assert_eq!(drawn(&output, "Paramétrica"), 1);
+        assert_eq!(drawn(&output, "Peça inteira"), 1);
+        assert_eq!(
+            drawn(&output, "Dobra") + drawn(&output, "Trocar diagonal"),
+            0
+        );
+        // The button asks for the operation.
+        frame(&cube, 260., vec![]);
+        let (output, ..) = frame(&cube, 260., vec![]);
+        fn middle(shape: &egui::Shape, label: &str) -> Option<Pos2> {
+            match shape {
+                egui::Shape::Text(text) if text.galley.text() == label => {
+                    Some(text.pos + text.galley.size() * 0.5)
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| middle(s, label)),
+                _ => None,
+            }
+        }
+        let at = output
+            .shapes
+            .iter()
+            .find_map(|s| middle(&s.shape, "Trocar diagonal"))
+            .unwrap();
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let (_, pressed, ..) = frame(
+            &cube,
+            260.,
+            vec![egui::Event::PointerMoved(at), button(true)],
+        );
+        let (_, released, ..) = frame(&cube, 260., vec![button(false)]);
+        assert!(pressed || released);
     }
 }

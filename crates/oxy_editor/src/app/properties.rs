@@ -1,6 +1,6 @@
 use super::*;
 mod components;
-mod scripts;
+pub(crate) mod scripts;
 
 impl Editor {
     /// Header with an icon tile, a title and a muted line under it.
@@ -381,7 +381,7 @@ impl Editor {
         });
     }
     pub(super) fn properties(&mut self, ctx: &egui::Context) {
-        egui::SidePanel::right("properties")
+        let panel = egui::SidePanel::right("properties")
             .default_width((ctx.content_rect().width() * 0.23).clamp(140., 290.))
             .width_range(130.0..=(ctx.content_rect().width() * 0.32).clamp(140., 460.))
             .resizable(true)
@@ -436,6 +436,9 @@ impl Editor {
                 }
                 egui::ScrollArea::vertical().show(ui, |ui| self.properties_body(ui));
             });
+        crate::icons::register_qa_at(ctx, "Painel de Propriedades", panel.response.rect);
+        // A script dragged over the panel is attached to the selected objects.
+        self.properties_drop(ctx, panel.response.rect);
     }
     /// A note about the running test; `agent` draws it in the colours of the agent's chip.
     fn test_card(ui: &mut egui::Ui, title: &str, text: &str, agent: bool) {
@@ -843,41 +846,10 @@ impl Editor {
                 },
             );
         }
-        let script_action = self.scripts_card(ui, &entity);
-        // One card for each script that declares attributes, and one for those no attached
-        // script declares. An object with nothing to show has no card.
-        for (script, names) in self.attribute_groups(&entity) {
-            let title = scripts::attributes_title(script.as_deref());
-            card(ui, ("attributes", &id, &script), &title, None, None, |ui| {
-                if script.is_none() {
-                    crate::widgets::hint(
-                        ui,
-                        "Nenhum script anexado declara estes atributos. Eles continuam valendo para a lógica em nós.",
-                    );
-                }
-                for name in &names {
-                    let Some(value) = entity.attributes.get_mut(name) else {
-                        continue;
-                    };
-                    let mut delete = false;
-                    ui.push_id(name, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.strong(name);
-                            // What a script declares comes back with it: only the rest leaves.
-                            delete = script.is_none()
-                                && ui
-                                    .small_button("×")
-                                    .on_hover_text("Remover atributo")
-                                    .clicked();
-                        });
-                        value_editor(ui, value, &objects, &self.state.project.surfaces, name);
-                    });
-                    if delete {
-                        entity.attributes.remove(name);
-                    }
-                }
-            });
-        }
+        // The scripts in the order they run, a card for each that declares attributes and a
+        // line for each that declares none, then a card for the attributes no attached script
+        // declares. An object with nothing to show has none of them.
+        let script_action = self.script_blocks(ui, &mut entity, &objects);
         ui.push_id(("add_component", &id), |ui| {
             self.add_component_button(ui, &mut entity);
         });

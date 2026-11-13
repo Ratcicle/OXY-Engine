@@ -392,6 +392,17 @@ impl Editor {
                     (Color32::TRANSPARENT, theme::TEXT)
                 };
                 ui.painter().rect_filled(rect, 4., fill);
+                // A script dragged over the row is attached to its object.
+                let target = super::script_drop::Target::Object(id.into());
+                if self.offer_drop(rect.intersect(ui.clip_rect()), target) {
+                    ui.painter().rect(
+                        rect,
+                        4.,
+                        theme::ACCENT_FILL,
+                        egui::Stroke::new(2., theme::ACCENT_BRIGHT),
+                        egui::StrokeKind::Inside,
+                    );
+                }
                 let icon_rect = Rect::from_center_size(
                     egui::pos2(rect.left() + 10., rect.center().y),
                     Vec2::splat(14.),

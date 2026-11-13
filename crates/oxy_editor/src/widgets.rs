@@ -759,7 +759,24 @@ pub fn card<R>(
     menu: Option<&mut dyn FnMut(&mut Ui)>,
     body: impl FnOnce(&mut Ui) -> R,
 ) -> Option<R> {
-    card_with(ui, id_salt, title, false, enabled, menu, None, body)
+    let (switch, more) = (format!("{title} ativo"), format!("Mais ações de {title}"));
+    // A closure of this call, so that the header borrows nothing longer than it lasts.
+    let (has_menu, mut menu) = (menu.is_some(), menu);
+    let mut actions = |ui: &mut Ui| {
+        if let Some(menu) = menu.as_mut() {
+            menu(ui);
+        }
+    };
+    let header = CardHeader {
+        switch: enabled.map(|enabled| (enabled, switch.as_str())),
+        menu: if has_menu {
+            Some((more.as_str(), &mut actions))
+        } else {
+            None
+        },
+        ..Default::default()
+    };
+    header_card(ui, id_salt, title, header, body)
 }
 
 /// `card` that starts open the first time it is shown.
@@ -769,21 +786,43 @@ pub fn open_card<R>(
     title: &str,
     body: impl FnOnce(&mut Ui) -> R,
 ) -> Option<R> {
-    card_with(ui, id_salt, title, true, None, None, None, body)
+    let header = CardHeader {
+        open: true,
+        ..Default::default()
+    };
+    header_card(ui, id_salt, title, header, body)
 }
 
-/// `open_card` with `detail` at the right of its title, such as how many items it holds, and
-/// its border in `border` instead of the usual colour, for a problem inside it.
-pub fn open_card_with<R>(
-    ui: &mut Ui,
-    id_salt: impl Hash,
-    title: &str,
-    detail: &str,
-    border: Option<Color32>,
-    body: impl FnOnce(&mut Ui) -> R,
-) -> Option<R> {
-    let header = Some((detail, border));
-    card_with(ui, id_salt, title, true, None, None, header, body)
+/// Paints the mark of a card's header in the rectangle it is given.
+pub type CardMark<'a> = &'a dyn Fn(&Ui, Rect);
+/// Fills the menu of a card's "⋯" button.
+pub type CardMenu<'a> = &'a mut dyn FnMut(&mut Ui);
+
+/// What the header of a card shows besides its chevron and its title; a plain card has none
+/// of it.
+#[derive(Default)]
+pub struct CardHeader<'a> {
+    /// The card starts open the first time it is shown.
+    pub open: bool,
+    /// The card is always open and has no chevron.
+    pub fixed: bool,
+    /// A mark before the title, painted in the rectangle it is given.
+    pub mark: Option<CardMark<'a>>,
+    /// What pointing at the title tells.
+    pub tip: &'a str,
+    /// Muted text right after the title.
+    pub note: &'a str,
+    /// Muted text at the right, such as how many items the card holds, and what pointing at it
+    /// tells.
+    pub detail: &'a str,
+    pub detail_tip: &'a str,
+    /// A problem inside the card, told under the header whether the card is open or not, with
+    /// the border in the same colour.
+    pub problem: Option<(&'a str, Color32)>,
+    /// A switch at the right, with its accessible name.
+    pub switch: Option<(&'a mut bool, &'a str)>,
+    /// A "⋯" button at the right, with its accessible name and the actions of its menu.
+    pub menu: Option<(&'a str, CardMenu<'a>)>,
 }
 
 /// Opens the card titled `title` when it is next shown, e.g. a component just added.
@@ -797,23 +836,17 @@ fn card_open_request() -> egui::Id {
     egui::Id::new("card_open_request")
 }
 
-#[allow(clippy::too_many_arguments)]
-fn card_with<R>(
+/// A card whose header shows what `header` asks for: `body` when it is open.
+pub fn header_card<R>(
     ui: &mut Ui,
     id_salt: impl Hash,
     title: &str,
-    default_open: bool,
-    enabled: Option<&mut bool>,
-    menu: Option<&mut dyn FnMut(&mut Ui)>,
-    header: Option<(&str, Option<Color32>)>,
+    mut header: CardHeader<'_>,
     body: impl FnOnce(&mut Ui) -> R,
 ) -> Option<R> {
     let id = ui.make_persistent_id(id_salt);
-    let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
-        ui.ctx(),
-        id,
-        default_open,
-    );
+    let mut state =
+        egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, header.open);
     let request = ui
         .ctx()
         .data(|d| d.get_temp::<(String, u64)>(card_open_request()));
@@ -827,10 +860,36 @@ fn card_with<R>(
                 .data_mut(|d| d.remove::<(String, u64)>(card_open_request()));
         }
     }
+    let fixed = header.fixed;
     let mut output = None;
+    card_frame(&header, 6).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        let open = (!fixed).then(|| state.is_open());
+        if header_row(ui, title, &mut header, open) {
+            state.set_open(!state.is_open());
+        }
+        if fixed || state.is_open() {
+            ui.add_space(2.);
+            output = Some(body(ui));
+        }
+    });
+    state.store(ui.ctx());
+    output
+}
+
+/// A card that is its header alone, with nothing to open: one line of the inspector.
+pub fn line_card(ui: &mut Ui, title: &str, mut header: CardHeader<'_>) {
+    card_frame(&header, 2).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        header_row(ui, title, &mut header, None);
+    });
+}
+
+/// The frame of a card, its border in the colour of the problem `header` tells.
+fn card_frame(header: &CardHeader<'_>, bottom: i8) -> egui::Frame {
     let border = header
-        .and_then(|(_, border)| border)
-        .unwrap_or(theme::CARD_BORDER);
+        .problem
+        .map_or(theme::CARD_BORDER, |(_, border)| border);
     egui::Frame::new()
         .fill(theme::CARD_FILL)
         .stroke(Stroke::new(1., border))
@@ -839,62 +898,108 @@ fn card_with<R>(
             left: 6,
             right: 6,
             top: 2,
-            bottom: 6,
+            bottom,
         })
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.set_min_height(30.);
-                let open = state.is_open();
-                let chevron = if open {
-                    Icon::ChevronDown
+}
+
+/// The header of a card: the chevron of one that opens (`open` says how it is), the mark, the
+/// title with its note, cut short where the panel is narrow, and at the right the detail, the
+/// switch and the menu; under them, the problem. Answers whether the chevron or the title was
+/// clicked.
+fn header_row(ui: &mut Ui, title: &str, header: &mut CardHeader<'_>, open: Option<bool>) -> bool {
+    let mut clicked = false;
+    ui.horizontal(|ui| {
+        ui.set_min_height(30.);
+        match open {
+            Some(open) => {
+                let (chevron, label) = if open {
+                    (Icon::ChevronDown, format!("Recolher {title}"))
                 } else {
-                    Icon::ChevronRight
+                    (Icon::ChevronRight, format!("Expandir {title}"))
                 };
-                let toggle_label = if open {
-                    format!("Recolher {title}")
-                } else {
-                    format!("Expandir {title}")
-                };
-                let mut clicked = icons::small(ui, chevron, &toggle_label, 20.).clicked();
-                clicked |= ui
-                    .add(
-                        egui::Label::new(
-                            RichText::new(title)
-                                .font(theme::medium(13.))
-                                .color(theme::TEXT),
-                        )
-                        .selectable(false)
-                        .sense(Sense::click()),
+                clicked = icons::small(ui, chevron, &label, 20.).clicked();
+            }
+            None => ui.add_space(4.),
+        }
+        if let Some(mark) = header.mark {
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(18., 20.), Sense::hover());
+            mark(ui, rect);
+        }
+        // What the right side takes: a title wider than the rest is cut short, since a wider
+        // row would grow the side panel.
+        let gap = ui.spacing().item_spacing.x;
+        let detail = (!header.detail.is_empty()).then(|| {
+            ui.painter().layout_no_wrap(
+                header.detail.to_owned(),
+                egui::FontId::proportional(12.5),
+                theme::TEXT_MUTED,
+            )
+        });
+        let right = detail.as_ref().map_or(0., |d| d.size().x + gap)
+            + header.switch.as_ref().map_or(0., |_| 30. + gap)
+            + header.menu.as_ref().map_or(0., |_| 24. + gap);
+        let room = Vec2::new((ui.available_width() - right).max(24.), 20.);
+        ui.allocate_ui_with_layout(room, Layout::left_to_right(Align::Center), |ui| {
+            let mut name = egui::Label::new(
+                RichText::new(title)
+                    .font(theme::medium(13.))
+                    .color(theme::TEXT),
+            )
+            .truncate()
+            .selectable(false);
+            if open.is_some() {
+                name = name.sense(Sense::click());
+            }
+            let name = ui.add(name);
+            clicked |= open.is_some() && name.clicked();
+            if !header.tip.is_empty() {
+                name.on_hover_text(header.tip);
+            }
+            if !header.note.is_empty() {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(header.note)
+                            .size(12.5)
+                            .color(theme::TEXT_MUTED),
                     )
-                    .clicked();
-                if clicked {
-                    state.set_open(!open);
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if let Some(menu) = menu {
-                        let response =
-                            icons::small(ui, Icon::More, &format!("Mais ações de {title}"), 24.);
-                        egui::Popup::menu(&response).show(|ui| {
-                            ui.set_min_width(200.);
-                            menu(ui)
-                        });
-                    }
-                    if let Some(enabled) = enabled {
-                        toggle(ui, enabled, &format!("{title} ativo"));
-                    }
-                    if let Some((detail, _)) = header {
-                        ui.label(RichText::new(detail).size(12.5).color(theme::TEXT_MUTED));
-                    }
-                });
-            });
-            if state.is_open() {
-                ui.add_space(2.);
-                output = Some(body(ui));
+                    .truncate()
+                    .selectable(false),
+                );
             }
         });
-    state.store(ui.ctx());
-    output
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if let Some((name, menu)) = header.menu.as_mut() {
+                let response = icons::small(ui, Icon::More, name, 24.);
+                egui::Popup::menu(&response).show(|ui| {
+                    ui.set_min_width(200.);
+                    menu(ui)
+                });
+            }
+            if let Some((on, name)) = header.switch.as_mut() {
+                toggle(ui, on, name);
+            }
+            if detail.is_some() {
+                let detail = ui.add(
+                    egui::Label::new(
+                        RichText::new(header.detail)
+                            .size(12.5)
+                            .color(theme::TEXT_MUTED),
+                    )
+                    .selectable(false),
+                );
+                if !header.detail_tip.is_empty() {
+                    detail.on_hover_text(header.detail_tip);
+                }
+            }
+        });
+    });
+    if let Some((problem, color)) = header.problem.filter(|(problem, _)| !problem.is_empty()) {
+        ui.horizontal(|ui| {
+            ui.add_space(4.);
+            ui.add(egui::Label::new(RichText::new(problem).size(12.).color(color)).wrap());
+        });
+    }
+    clicked
 }
 
 /// Two-column row: a fixed label column and the field filling the rest.
