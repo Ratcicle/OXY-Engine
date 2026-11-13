@@ -23,16 +23,8 @@ pub struct PixelMask {
 impl PixelMask {
     /// No pixel of an image of `size`, which has the limits of an image.
     pub fn new(size: [u32; 2]) -> Result<Self, String> {
-        let [width, height] = size;
-        if width == 0
-            || height == 0
-            || width > 16384
-            || height > 16384
-            || u64::from(width) * u64::from(height) > 67_108_864
-        {
-            return Err("Textura deve ter dimensões positivas e até 64 milhões de pixels".into());
-        }
-        Ok(Self::sized(width, height))
+        check(size)?;
+        Ok(Self::sized(size[0], size[1]))
     }
     /// No pixel of `image`.
     pub fn of(image: &PaintImage) -> Self {
@@ -135,76 +127,149 @@ impl PixelMask {
             self.insert(x, y);
         }
     }
-    /// The pixels a triangle with `corners`, in pixels of the image, shows of each row: those it
-    /// reaches more than `sliver` into. The rows and columns at the border stand for everything
-    /// beyond them, as the sampler clamps a UV outside the image. True when it shows any.
-    fn cover(&mut self, corners: [[f64; 2]; 3], sliver: f64) -> bool {
-        let (columns, rows) = (i64::from(self.width), i64::from(self.height));
-        let ys = corners.map(|c| c[1]);
-        let Some((first, last)) = span(
-            ys.iter().copied().fold(f64::INFINITY, f64::min),
-            ys.iter().copied().fold(f64::NEG_INFINITY, f64::max),
-            sliver,
-        ) else {
-            return false;
-        };
-        let mut shown = false;
-        for row in first.clamp(0, rows - 1)..=last.clamp(0, rows - 1) {
-            let low = if row == 0 {
-                f64::NEG_INFINITY
-            } else {
-                row as f64 + sliver
-            };
-            let high = if row == rows - 1 {
-                f64::INFINITY
-            } else {
-                (row + 1) as f64 - sliver
-            };
-            let Some((left, right)) = extent(corners, low, high) else {
-                continue;
-            };
-            let Some((first, last)) = span(left, right, sliver) else {
-                continue;
-            };
-            self.insert_row(
-                row as u32,
-                first.clamp(0, columns - 1) as u32,
-                last.clamp(0, columns - 1) as u32,
-            );
-            shown = true;
-        }
-        shown
-    }
     /// Adds what the faces of `mesh` that `wanted` picks show.
     fn cover_faces(&mut self, mesh: &EditableMesh, wanted: impl Fn(ComponentId) -> bool) {
-        let scale = [f64::from(self.width), f64::from(self.height)];
-        // The triangles come face after face.
-        for face in mesh
-            .prepared()
-            .triangles
-            .chunk_by(|a, b| a.face == b.face)
-            .filter(|triangles| wanted(triangles[0].face))
-        {
-            let corners = |triangle: &Triangle| {
-                let face = mesh.face(triangle.face).expect("Validated face");
-                triangle.corners.map(|corner| {
-                    let uv = face.corners[corner].uv;
-                    [f64::from(uv[0]) * scale[0], f64::from(uv[1]) * scale[1]]
-                })
-            };
-            let mut shown = false;
+        face_rows(mesh, self.size(), wanted, |_, run| {
+            self.insert_row(run.y, run.first, run.last)
+        });
+    }
+}
+
+/// Pixels side by side on one row of an image: from the column `first` to `last`, both included.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Run {
+    pub y: u32,
+    pub first: u32,
+    pub last: u32,
+}
+
+/// Refuses a size no image has, with the limits of an image.
+fn check(size: [u32; 2]) -> Result<(), String> {
+    let [width, height] = size;
+    if width == 0
+        || height == 0
+        || width > 16384
+        || height > 16384
+        || u64::from(width) * u64::from(height) > 67_108_864
+    {
+        return Err("Textura deve ter dimensões positivas e até 64 milhões de pixels".into());
+    }
+    Ok(())
+}
+
+/// The pixels a triangle with `corners`, in pixels of an image of `size`, shows of each row:
+/// those it reaches more than `sliver` into. The rows and columns at the border stand for
+/// everything beyond them, as the sampler clamps a UV outside the image. Each row goes to
+/// `take`. True when the triangle shows any.
+fn rows(size: [u32; 2], corners: [[f64; 2]; 3], sliver: f64, mut take: impl FnMut(Run)) -> bool {
+    let (columns, rows) = (i64::from(size[0]), i64::from(size[1]));
+    let ys = corners.map(|c| c[1]);
+    let Some((first, last)) = span(
+        ys.iter().copied().fold(f64::INFINITY, f64::min),
+        ys.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+        sliver,
+    ) else {
+        return false;
+    };
+    let mut shown = false;
+    for row in first.clamp(0, rows - 1)..=last.clamp(0, rows - 1) {
+        let low = if row == 0 {
+            f64::NEG_INFINITY
+        } else {
+            row as f64 + sliver
+        };
+        let high = if row == rows - 1 {
+            f64::INFINITY
+        } else {
+            (row + 1) as f64 - sliver
+        };
+        let Some((left, right)) = extent(corners, low, high) else {
+            continue;
+        };
+        let Some((first, last)) = span(left, right, sliver) else {
+            continue;
+        };
+        take(Run {
+            y: row as u32,
+            first: first.clamp(0, columns - 1) as u32,
+            last: last.clamp(0, columns - 1) as u32,
+        });
+        shown = true;
+    }
+    shown
+}
+
+/// Gives `take` the rows of pixels that each face of `mesh` picked by `wanted` shows on an image
+/// of `size`, face after face in the order of the piece. The rows of one face may cross.
+fn face_rows(
+    mesh: &EditableMesh,
+    size: [u32; 2],
+    wanted: impl Fn(ComponentId) -> bool,
+    mut take: impl FnMut(ComponentId, Run),
+) {
+    let scale = [f64::from(size[0]), f64::from(size[1])];
+    // The triangles come face after face.
+    for face in mesh
+        .prepared()
+        .triangles
+        .chunk_by(|a, b| a.face == b.face)
+        .filter(|triangles| wanted(triangles[0].face))
+    {
+        let id = face[0].face;
+        let corners = |triangle: &Triangle| {
+            let face = mesh.face(triangle.face).expect("Validated face");
+            triangle.corners.map(|corner| {
+                let uv = face.corners[corner].uv;
+                [f64::from(uv[0]) * scale[0], f64::from(uv[1]) * scale[1]]
+            })
+        };
+        let mut shown = false;
+        for triangle in face {
+            shown |= rows(size, corners(triangle), SLIVER, |run| take(id, run));
+        }
+        // A face thinner than a sliver, or folded onto a line or a point of the image, still
+        // shows the pixels it touches.
+        if !shown {
             for triangle in face {
-                shown |= self.cover(corners(triangle), SLIVER);
-            }
-            // A face thinner than a sliver, or folded onto a line or a point of the image, still
-            // shows the pixels it touches.
-            if !shown {
-                for triangle in face {
-                    self.cover(corners(triangle), 0.);
-                }
+                rows(size, corners(triangle), 0., |run| take(id, run));
             }
         }
     }
+}
+
+/// The pixels each face of `mesh` shows on an image of `size` (see the rule at the top), face
+/// after face in the order of the piece: its rows from the top, each pixel once. What
+/// [`face_mask`] gives for one face, without an image-sized mask for each.
+pub fn face_runs(
+    mesh: &EditableMesh,
+    size: [u32; 2],
+) -> Result<Vec<(ComponentId, Vec<Run>)>, String> {
+    check(size)?;
+    let mut faces: Vec<(ComponentId, Vec<Run>)> = Vec::with_capacity(mesh.data().faces.len());
+    face_rows(
+        mesh,
+        size,
+        |_| true,
+        |face, run| match faces.last_mut() {
+            Some((last, runs)) if *last == face => runs.push(run),
+            _ => faces.push((face, vec![run])),
+        },
+    );
+    for (_, runs) in &mut faces {
+        runs.sort_unstable();
+        let mut joined: Vec<Run> = Vec::with_capacity(runs.len());
+        for run in runs.iter() {
+            match joined.last_mut() {
+                // Rows of two triangles of the face that cross or touch are one row.
+                Some(last) if last.y == run.y && run.first <= last.last.saturating_add(1) => {
+                    last.last = last.last.max(run.last);
+                }
+                _ => joined.push(*run),
+            }
+        }
+        *runs = joined;
+    }
+    Ok(faces)
 }
 
 /// The whole pixels from `min` to `max` that the range reaches more than `sliver` into, before

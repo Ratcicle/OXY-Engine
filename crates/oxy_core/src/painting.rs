@@ -6,6 +6,7 @@ use std::{collections::VecDeque, io::Cursor, path::Path};
 pub mod mask;
 pub mod palette;
 pub mod resize;
+pub mod uv_move;
 pub use mask::PixelMask;
 
 /// Why painting refuses a clip made for an image of another size.
