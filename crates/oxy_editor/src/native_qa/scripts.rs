@@ -77,7 +77,8 @@ impl NativeQa {
                 if !door.scripts.is_empty() {
                     return Err("A Porta começa com scripts".into());
                 }
-                for gone in ["+ Anexar script", "Nenhum script.", "Scripts"] {
+                // Not the bare word "Scripts": it is the name of this project, in the title bar.
+                for gone in ["+ Anexar script", "Nenhum script."] {
                     if visible(gone) {
                         return Err(format!("As Propriedades ainda mostram {gone}"));
                     }
