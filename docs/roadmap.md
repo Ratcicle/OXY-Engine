@@ -108,7 +108,7 @@ Cada jogo constrói sistemas que o seguinte reaproveita. Combate, IA e animaçã
    1. **Destravar** (feito em 10/11/2026): mover vértices e arestas dobrando a face, pincel que apaga e não acumula transparência, contorno real do pincel, câmera ortográfica e vistas prontas, fundo neutro e atalhos da linha do tempo;
    2. **Modelagem:** mesclar vértices, seleção em loop, duplicar, separar e unir peças, modos de exibição e imagem de referência;
    3. **Pintura** (telas feitas em 13/11/2026): zoom e deslocamento na textura; opacidade, suavidade e forma do pincel e da borracha; linha reta com Shift+clique; Preencher por pixels vizinhos, face, peça inteira ou cor, com tolerância; pintura só nas faces selecionadas; duas cores e paleta salva no projeto; tamanho livre da textura, esticando a pintura ou mudando a área, com os UVs corrigidos; e atalhos. Ficam para uma fase seguinte: formas, gradiente, seleção na imagem e carimbo;
-   4. **Editor de UV:** mover, girar e escalar ilhas, espelhar, projetar da vista e encaixar em pixels;
+   4. **Editor de UV** (telas feitas em 14/11/2026): aba UV com seleção por ilha, face ou ponto, na textura e na peça; caixa com alças para mover, escalar e girar; girar 90° e espelhar; encaixar em pixels; pintura que acompanha as faces, no mesmo passo de desfazer; Auto UV e projetar da vista; cartão com posição, tamanho e giro em pixels; aviso de ilhas sobrepostas, com Mostrar e Separar; e atalhos. Ficam para uma fase seguinte: costuras e desdobramento automático;
    5. **Animação fluida:** zoom na linha do tempo, seleção de vários quadros, gravar ao mover, copiar e espelhar poses; depois, curvas suaves e canais separados;
    6. **Agentes:** malha, UV, pintura e animação pelo MCP, com conferência por captura.
 

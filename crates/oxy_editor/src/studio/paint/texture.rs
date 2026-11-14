@@ -7,7 +7,7 @@ use oxy_core::{document::*, painting::PaintImage, persistence};
 
 impl Editor {
     /// The texture of the selected piece, or of the selected image of the interface.
-    pub(super) fn texture_id(&self) -> Option<Id> {
+    pub(in crate::studio) fn texture_id(&self) -> Option<Id> {
         self.selected
             .as_deref()
             .and_then(|id| self.scene().entity(id))
@@ -20,7 +20,7 @@ impl Editor {
     }
     /// How many pieces and images of the interface show the texture `id`, in the scenes and in
     /// the models.
-    pub(super) fn texture_uses(&self, id: &str) -> usize {
+    pub(in crate::studio) fn texture_uses(&self, id: &str) -> usize {
         self.state
             .project
             .scenes
@@ -85,7 +85,7 @@ impl Editor {
             Err(e) => self.log(e),
         }
     }
-    pub(super) fn copy_texture(&mut self, id: &str) {
+    pub(in crate::studio) fn copy_texture(&mut self, id: &str) {
         if !self.ensure_texture(id) {
             return;
         }
@@ -124,7 +124,7 @@ impl Editor {
         self.studio.shared_edit = Some(copy);
     }
     /// The entries of the Textura menu of the second Pintura row.
-    pub(super) fn paint_texture_actions(&mut self, ui: &mut egui::Ui) {
+    pub(in crate::studio) fn paint_texture_actions(&mut self, ui: &mut egui::Ui) {
         use crate::icons::{self, Icon};
         ui.set_min_width(240.);
         ui.add_enabled_ui(self.selected.is_some(), |ui| {
@@ -215,7 +215,7 @@ impl Editor {
         }
     }
     /// A piece without a texture shows how to get one instead of an empty view.
-    pub(super) fn paint_missing_texture(&mut self, ui: &mut egui::Ui, area: Rect) {
+    pub(in crate::studio) fn paint_missing_texture(&mut self, ui: &mut egui::Ui, area: Rect) {
         let Some(name) = self
             .selected
             .as_deref()

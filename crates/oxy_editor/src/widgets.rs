@@ -29,6 +29,55 @@ pub fn panel_header(ui: &mut Ui, title: &str, actions: impl FnOnce(&mut Ui)) {
 
 /// One choice among a few, drawn as a joined row of buttons.
 pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, current: &mut T, items: &[(T, &str)]) -> bool {
+    segmented_row(ui, current, items, false, None)
+}
+
+/// Size of the labels of a compact [`segmented_named`], and the space at each side of them.
+const COMPACT_SEGMENT_FONT: f32 = 12.;
+const COMPACT_SEGMENT_PADDING: f32 = 3.;
+
+/// [`segmented`] whose choices native QA finds by their labels, each with the one of `tips` at
+/// its place as its hover text, when there is one. `compact` draws it with smaller labels
+/// closer together, for a row that gives way before folding into a menu.
+pub fn segmented_named<T: PartialEq + Copy>(
+    ui: &mut Ui,
+    current: &mut T,
+    items: &[(T, &str)],
+    tips: &[&str],
+    compact: bool,
+) -> bool {
+    segmented_row(ui, current, items, compact, Some(tips))
+}
+
+/// Width of a [`segmented_named`] control.
+pub fn segmented_named_width(ui: &Ui, labels: &[&str], compact: bool) -> f32 {
+    if !compact {
+        return segmented_width(ui, labels);
+    }
+    let items: f32 = labels
+        .iter()
+        .map(|label| {
+            ui.painter()
+                .layout_no_wrap(
+                    (*label).into(),
+                    egui::FontId::proportional(COMPACT_SEGMENT_FONT),
+                    Color32::WHITE,
+                )
+                .size()
+                .x
+                + 2. * COMPACT_SEGMENT_PADDING
+        })
+        .sum();
+    items + 2. * (labels.len().max(1) as f32 - 1.) + 6.
+}
+
+fn segmented_row<T: PartialEq + Copy>(
+    ui: &mut Ui,
+    current: &mut T,
+    items: &[(T, &str)],
+    compact: bool,
+    named: Option<&[&str]>,
+) -> bool {
     let mut changed = false;
     egui::Frame::new()
         .fill(theme::BG_BASE)
@@ -37,14 +86,20 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, current: &mut T, items: &[(T,
         .inner_margin(2)
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 2.;
+            if compact {
+                ui.spacing_mut().button_padding.x = COMPACT_SEGMENT_PADDING;
+            }
             ui.horizontal(|ui| {
-                for (value, label) in items {
+                for (index, (value, label)) in items.iter().enumerate() {
                     let active = *current == *value;
-                    let text = RichText::new(*label).color(if active {
+                    let mut text = RichText::new(*label).color(if active {
                         Color32::WHITE
                     } else {
                         theme::TEXT_MUTED
                     });
+                    if compact {
+                        text = text.size(COMPACT_SEGMENT_FONT);
+                    }
                     let response = ui.add(
                         egui::Button::new(text)
                             .fill(if active {
@@ -56,6 +111,14 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, current: &mut T, items: &[(T,
                             .corner_radius(5)
                             .min_size(Vec2::new(0., theme::CONTROL_HEIGHT)),
                     );
+                    let tip = named.and_then(|tips| tips.get(index));
+                    if named.is_some() {
+                        icons::register_qa(ui, label, response.rect);
+                    }
+                    let response = match tip {
+                        Some(tip) => response.on_hover_text(*tip),
+                        None => response,
+                    };
                     response.widget_info(|| {
                         egui::WidgetInfo::selected(
                             egui::WidgetType::SelectableLabel,

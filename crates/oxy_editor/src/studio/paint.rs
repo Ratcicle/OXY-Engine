@@ -19,14 +19,18 @@ use crate::icons::Icon;
 use egui::{Color32, Pos2, Rect};
 pub(crate) use fill::FaceLock;
 pub(crate) use options::PaintOptions;
+// What the UV tab shares with this one: the rows that fold into a menu, the box to tick, the
+// image in its panel and where a point of it is on the screen.
+pub(crate) use options::{check, check_width, fold};
 use oxy_core::painting::BrushShape;
 use oxy_render::PickHit;
+pub(crate) use panel::{Canvas, primary_press};
 pub(crate) use resize::ResizeDialog;
 pub(crate) use shortcuts::{HELP as SHORTCUTS_HELP, list as shortcuts_list};
 pub(crate) use stroke::{Gesture, LineAnchor};
 use stroke::{SurfaceStep, stroke_is_over};
 use swatch::paint_swatch;
-pub(crate) use zoom::TextureView;
+pub(crate) use zoom::{TextureView, position_of, uv_at};
 
 /// The paint tools, in the order of the Studio's first row: tool, icon, name and what it does.
 /// The hover text starts with the name and the key of the tool (see [`tool_tips`]).
@@ -239,7 +243,7 @@ impl Editor {
         if !self.ensure_texture(&id) {
             return;
         }
-        if self.texture_uses(&id) > 1 && self.studio.shared_edit.as_ref() != Some(&id) {
+        if self.shared_texture_waits(&id) {
             return;
         }
         if tool == PaintTool::Sample || self.studio.gesture.sample {
@@ -412,6 +416,30 @@ impl Editor {
             self.studio.header_bottom = ui.cursor().top();
         }
     }
+    /// Whether changing the pixels of the texture `id` waits for the person: other pieces or
+    /// images show it too, and they have not yet chosen between it and a copy of their own.
+    pub(in crate::studio) fn shared_texture_waits(&self, id: &str) -> bool {
+        self.texture_uses(id) > 1 && self.studio.shared_edit.as_deref() != Some(id)
+    }
+    /// The warning over a texture that waits ([`Self::shared_texture_waits`]), with the two
+    /// ways on: change it for every piece that shows it, or work on a copy.
+    pub(in crate::studio) fn shared_texture_banner(&mut self, ui: &mut egui::Ui, id: &str) {
+        if !self.shared_texture_waits(id) {
+            return;
+        }
+        let uses = self.texture_uses(id);
+        let text = format!(
+            "Esta textura está vinculada a {uses} peças ou imagens. A pintura afetará todas essas referências."
+        );
+        crate::widgets::banner(ui, &text, |ui| {
+            if ui.button("Editar textura compartilhada").clicked() {
+                self.studio.shared_edit = Some(id.to_owned());
+            }
+            if ui.button("Criar cópia independente").clicked() {
+                self.copy_texture(id)
+            }
+        });
+    }
     pub(super) fn paint_ui(&mut self, ui: &mut egui::Ui) {
         let compact = ui.available_width() < 620. || ui.available_height() < 340.;
         if ui.input(stroke_is_over) {
@@ -431,44 +459,43 @@ impl Editor {
             self.paint_missing_texture(ui, area);
             return;
         };
-        let uses = self.texture_uses(&id);
-        if uses > 1 && self.studio.shared_edit.as_ref() != Some(&id) {
-            let text = format!(
-                "Esta textura está vinculada a {uses} peças ou imagens. A pintura afetará todas essas referências."
-            );
-            crate::widgets::banner(ui, &text, |ui| {
-                if ui.button("Editar textura compartilhada").clicked() {
-                    self.studio.shared_edit = Some(id.clone());
-                }
-                if ui.button("Criar cópia independente").clicked() {
-                    self.copy_texture(&id)
-                }
-            });
-        }
+        self.shared_texture_banner(ui, &id);
         let texture_name = self
             .state
             .project
             .asset(&id)
             .map_or_else(|| "Textura".to_owned(), |a| a.name.clone());
-        let width = (ui.available_width() * if compact { 0.35 } else { 0.48 }).max(100.);
-        let max_width = if compact {
-            width
-        } else {
-            (ui.available_width() * 0.65).max(100.)
-        };
         let mesh = self.model_source().ok();
         let key = self
             .state
             .images
             .buffer_identity(&id)
             .map(|identity| (id.clone(), identity));
+        self.texture_and_view(ui, compact, |editor, ui| {
+            editor.texture_panel(ui, &id, &texture_name, mesh.as_ref(), key);
+        });
+    }
+    /// The work area of the tabs that show the texture: its panel at the left, drawn by
+    /// `panel`, and the 3D view of the piece at the right. The Pintura and the UV tabs share
+    /// the panel, so its width is the same in both. `compact` is a small work area, where the
+    /// panel takes less of it.
+    pub(in crate::studio) fn texture_and_view(
+        &mut self,
+        ui: &mut egui::Ui,
+        compact: bool,
+        panel: impl FnOnce(&mut Self, &mut egui::Ui),
+    ) {
+        let width = (ui.available_width() * if compact { 0.35 } else { 0.48 }).max(100.);
+        let max_width = if compact {
+            width
+        } else {
+            (ui.available_width() * 0.65).max(100.)
+        };
         egui::SidePanel::left("paint_pixels")
             .resizable(true)
             .default_width(width)
             .width_range(100.0..=max_width)
-            .show_inside(ui, |ui| {
-                self.texture_panel(ui, &id, &texture_name, mesh.as_ref(), key);
-            });
+            .show_inside(ui, |ui| panel(self, ui));
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show_inside(ui, |ui| {
@@ -532,7 +559,7 @@ impl Editor {
                 "crie uma textura para pintar esta peça",
             );
         };
-        if self.texture_uses(&id) > 1 && self.studio.shared_edit.as_ref() != Some(&id) {
+        if self.shared_texture_waits(&id) {
             return (
                 crate::theme::WARNING,
                 "Pintura pausada".into(),

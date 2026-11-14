@@ -369,6 +369,12 @@ impl Editor {
         self.modeling.selection.mode = Mode::Face;
         self.modeling.selection.click(face, toggle);
     }
+    /// Makes `faces` the selection of the piece, in the mode of faces: what the UV tab selects
+    /// is what Modelagem and Pintura see.
+    pub(crate) fn select_mesh_faces(&mut self, faces: Vec<u32>) {
+        self.modeling.selection.mode = Mode::Face;
+        self.modeling.selection.ids = faces;
+    }
     #[cfg(test)]
     pub(crate) fn qa_icon_rect(&self, label: &str) -> Option<egui::Rect> {
         crate::icons::qa_control_rect(&self.context, label)

@@ -532,7 +532,8 @@ impl Editor {
         // document directly, so header edits are stored before them and the remaining
         // blocks continue from their result.
         let painting = self.tab == Tab::Studio && self.studio.tab == StudioTab::Paint;
-        if modeling || painting {
+        let mapping = self.tab == Tab::Studio && self.studio.tab == StudioTab::Uv;
+        if modeling || painting || mapping {
             if let Some(original) = self.scene_mut().entity_mut(&id) {
                 *original = entity;
             }
@@ -542,6 +543,9 @@ impl Editor {
             }
             if painting {
                 self.paint_texture_card(ui);
+            }
+            if mapping {
+                self.uv_card(ui);
             }
             let Some(current) = self.scene().entity(&id).cloned() else {
                 return;

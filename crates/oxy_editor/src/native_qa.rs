@@ -108,6 +108,15 @@ enum Action {
     /// A click on the texture panel of the Pintura tab at this point of the area the image is
     /// drawn in, as fractions of its sides, whatever the zoom.
     CanvasClick([f32; 2]),
+    /// A drag on the texture of the Pintura and UV tabs between two points of the image, as
+    /// fractions of its sides. For the image fitted to its panel.
+    ImageDrag([f32; 2], [f32; 2]),
+    /// A drag that starts on the control registered for QA under this label and goes this much
+    /// of the sides of the texture's image: a handle of the UV box pulled by so many pixels.
+    ControlDrag(&'static str, [f32; 2]),
+    /// The round handle of the UV box dragged around the middle of the box by this many
+    /// degrees, clockwise.
+    UvTurn(f32),
     GizmoX,
     GizmoUniform,
     GizmoZ,
@@ -259,6 +268,8 @@ struct NativeQa {
     finished: bool,
     ux_viewport: Option<Rect>,
     paint_faces: Option<(u32, u32)>,
+    /// The faces of the UV flow that are alone on the image, each an island.
+    uv_singles: Vec<u32>,
     paint_uploads: u64,
     held_until: Option<(Key, Instant)>,
     /// Until when WaitSeconds waits.
@@ -596,6 +607,7 @@ impl NativeQa {
             finished: false,
             ux_viewport: None,
             paint_faces: None,
+            uv_singles: Vec::new(),
             paint_uploads: 0,
             held_until: None,
             rest_until: None,
@@ -2458,6 +2470,43 @@ impl NativeQa {
                     .ok_or("Painel da textura ausente")?;
                 self.click(area.min + Vec2::from(at) * area.size());
                 description = format!("Clique no painel da textura em {at:?}");
+            }
+            Action::ImageDrag(from, to) => {
+                let rect = self.surface.png.ok_or("Imagem da textura não encontrada")?;
+                let at = |uv: [f32; 2]| rect.min + Vec2::from(uv) * rect.size();
+                self.drag(at(from), at(to));
+                description = format!("Arrasto na imagem da textura de {from:?} até {to:?}");
+            }
+            Action::ControlDrag(label, by) => {
+                let rect = self.surface.png.ok_or("Imagem da textura não encontrada")?;
+                let from = self
+                    .editor
+                    .qa_icon_rect(label)
+                    .ok_or_else(|| format!("Controle registrado não encontrado: {label}"))?
+                    .center();
+                self.drag(from, from + Vec2::from(by) * rect.size());
+                description = format!("Arrasto do controle {label} por {by:?} da imagem");
+            }
+            Action::UvTurn(degrees) => {
+                let rect = self.surface.png.ok_or("Imagem da textura não encontrada")?;
+                let handle = self
+                    .editor
+                    .qa_icon_rect("Alça UV: girar")
+                    .ok_or("A alça de girar não foi desenhada")?
+                    .center();
+                let uv = self.editor.qa_uv()?;
+                let [left, top, right, bottom] = uv.bounds.ok_or("Nada selecionado no UV")?;
+                let middle = Vec2::new(
+                    (left + right) * 0.5 / uv.size[0] as f32,
+                    (top + bottom) * 0.5 / uv.size[1] as f32,
+                );
+                let center = rect.min + middle * rect.size();
+                // With y down, this turns the handle clockwise around the middle of the box.
+                let (sin, cos) = degrees.to_radians().sin_cos();
+                let from = handle - center;
+                let turned = Vec2::new(from.x * cos - from.y * sin, from.x * sin + from.y * cos);
+                self.drag(handle, center + turned);
+                description = format!("Girar a seleção do UV em {degrees}° pela alça redonda");
             }
             Action::GizmoZ => {
                 let from = self.surface.gizmo_z.ok_or("Controle Z não encontrado")?;

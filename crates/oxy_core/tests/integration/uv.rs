@@ -1197,6 +1197,143 @@ fn overlaps_are_found_between_islands_and_only_there() {
 }
 
 #[test]
+fn islands_on_one_another_are_told_in_groups_and_taken_apart() {
+    let size = [128, 64];
+    // Four faces of 16 pixels in a row, joined, at the top-left corner.
+    let row = sheet(4, 1, [0., 0.], [0.5, 0.25]);
+    let f = face_ids(&row);
+    for (index, face) in f.iter().enumerate() {
+        let corner = Vec2::new(16. * index as f32, 0.);
+        assert_eq!(rect(&row, *face, size), (corner, Vec2::splat(16.)));
+    }
+    let none = uv::overlapping_faces(&row, size).unwrap();
+    assert!(uv::overlap_groups(&row, &none).is_empty());
+    let refused = uv::separate_overlaps(&row, size).unwrap_err();
+    assert!(refused.contains("Nenhuma ilha ocupa"), "{refused}");
+
+    // The second onto the first, half a pixel off the lines between pixels, and the fourth
+    // onto the third, lower: two pairs of islands, each on its own.
+    let second = UvSelection::from_faces(&row, &f[1..2]);
+    let fourth = UvSelection::from_faces(&row, &f[3..]);
+    let stacked = uv::translate(&row, &second, Vec2::new(-12.5 / 128., 0.), size).unwrap();
+    let stacked = uv::translate(&stacked, &fourth, Vec2::new(-10. / 128., 4. / 64.), size).unwrap();
+    assert_eq!(uv::islands(&stacked).len(), 4);
+    let overlaps = uv::overlapping_faces(&stacked, size).unwrap();
+    assert_eq!(overlaps.len(), 2);
+    let groups = uv::overlap_groups(&stacked, &overlaps);
+    let faces: Vec<Vec<Vec<ComponentId>>> = groups
+        .iter()
+        .map(|group| group.iter().map(|island| island.faces.clone()).collect())
+        .collect();
+    assert_eq!(
+        faces,
+        [vec![vec![f[0]], vec![f[1]]], vec![vec![f[2]], vec![f[3]]]]
+    );
+    // Pairs of another piece, or of faces that are gone, name no island.
+    let stray = [uv::Overlap {
+        faces: [9_999, f[0]],
+        pixels: 4,
+    }];
+    assert!(uv::overlap_groups(&stacked, &stray).is_empty());
+
+    let apart = uv::separate_overlaps(&stacked, size).unwrap();
+    only_uvs_changed(&stacked, &apart);
+    assert_eq!(uv::overlapping_faces(&apart, size).unwrap(), []);
+    assert_eq!(uv::islands(&apart).len(), 4);
+    // The first of each pair stays; the other goes, whole and by whole pixels.
+    assert_eq!(uv::changed_faces(&stacked, &apart), [f[1], f[3]]);
+    for face in [f[1], f[3]] {
+        let (was, is) = (corners(&stacked, face, size), corners(&apart, face, size));
+        let by = is[0] - was[0];
+        assert!(by.length() >= 16., "{by}");
+        near(by, by.round(), 1e-3);
+        for (was, is) in was.iter().zip(&is) {
+            near(*is - *was, by, 1e-3);
+        }
+        let (corner, sides) = rect(&apart, face, size);
+        assert!(
+            corner.cmpge(Vec2::ZERO).all() && (corner + sides).cmple(Vec2::new(128., 64.)).all()
+        );
+    }
+    // The place within the pixels is kept: half a pixel off, as it was.
+    near(rect(&apart, f[1], size).0.fract(), Vec2::new(0.5, 0.), 1e-3);
+    // No moved island is closer than the gutter to what stayed, nor to the other.
+    for (face, others) in [(f[1], [f[0], f[2], f[3]]), (f[3], [f[0], f[2], f[1]])] {
+        let (corner, sides) = rect(&apart, face, size);
+        for other in others {
+            let (at, extent) = rect(&apart, other, size);
+            let gap = (corner - (at + extent))
+                .max(at - (corner + sides))
+                .max_element();
+            assert!(
+                gap >= atlas::SHEET_GUTTER as f32 - 0.5,
+                "{face} and {other}: {gap}"
+            );
+        }
+    }
+
+    // The painting goes along, pixel for pixel, and what stays shown is not emptied.
+    let image = busy(128, 64);
+    let moved = uv::changed_faces(&stacked, &apart);
+    let painted = move_pixels(&image, &stacked, &apart, &moved).unwrap();
+    let (corner, _) = rect(&apart, f[3], size);
+    let (left, top) = (corner.x as u32, corner.y as u32);
+    for y in 0..16 {
+        for x in 0..16 {
+            assert_eq!(painted.pixel(left + x, top + y), image.pixel(38 + x, 4 + y));
+        }
+    }
+    // The third face still shows the pixels the fourth lay on; the rest of them is emptied,
+    // but where an island that moved landed.
+    let landed = face_mask(&apart, &moved, size).unwrap();
+    for y in 4..20 {
+        for x in 38..54 {
+            if landed.contains(x, y) {
+                continue;
+            }
+            let kept = x < 48 && y < 16;
+            let expected = if kept { image.pixel(x, y) } else { CLEAR };
+            assert_eq!(painted.pixel(x, y), expected, "{x} {y}");
+        }
+    }
+
+    // A third island on two of the others joins them in one group: only the first stays. The
+    // fourth is left alone on the image, and is in no group.
+    let third = UvSelection::from_faces(&stacked, &f[2..3]);
+    let piled = uv::translate(&stacked, &third, Vec2::new(-24. / 128., 0.), size).unwrap();
+    let overlaps = uv::overlapping_faces(&piled, size).unwrap();
+    let groups = uv::overlap_groups(&piled, &overlaps);
+    assert_eq!(groups.len(), 1);
+    let grouped: Vec<ComponentId> = groups[0]
+        .iter()
+        .flat_map(|island| island.faces.clone())
+        .collect();
+    assert_eq!(grouped, f[..3]);
+    let apart = uv::separate_overlaps(&piled, size).unwrap();
+    assert_eq!(uv::changed_faces(&piled, &apart), f[1..3]);
+    assert_eq!(uv::overlapping_faces(&apart, size).unwrap(), []);
+
+    // An atlas with no room refuses, and the piece is as it was.
+    let cube = shape(Primitive::Cube);
+    let c = face_ids(&cube);
+    let full = uv::translate(
+        &cube,
+        &UvSelection::from_faces(&cube, &c[5..]),
+        Vec2::new(-1. / 3., 0.),
+        [96, 64],
+    )
+    .unwrap();
+    let copy = full.data().clone();
+    let refused = uv::separate_overlaps(&full, [96, 64]).unwrap_err();
+    assert!(
+        refused.contains("Não há espaço livre na textura para separar"),
+        "{refused}"
+    );
+    assert_eq!(full.data(), &copy);
+    assert!(uv::separate_overlaps(&full, [0, 64]).is_err());
+}
+
+#[test]
 fn a_few_thousand_faces_are_laid_out_and_checked_for_overlaps() {
     let ball = primitives::generate(
         Primitive::Icosphere,

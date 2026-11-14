@@ -1247,6 +1247,14 @@ impl Editor {
             }
         }
     }
+    /// Starts a step of the undo named `label` for a gesture that edits the document while the
+    /// button is held: what was pending before it is committed first, and the step ends by
+    /// itself once the button goes up.
+    pub(crate) fn begin_gesture_step(&mut self, label: &str) {
+        self.finish_history(true);
+        self.history
+            .begin(label, &self.state.project, &self.state.images);
+    }
     fn undo(&mut self, redo: bool) {
         let _ = self.undo_step(redo);
     }
@@ -1256,6 +1264,10 @@ impl Editor {
             return Ok(());
         }
         if self.cancel_mesh_operation() {
+            return Ok(());
+        }
+        // A drag of the UV tab still held: undoing lets go of it, as Esc does.
+        if self.cancel_uv_gesture() {
             return Ok(());
         }
         self.forget_last_mesh_operation();
@@ -1981,7 +1993,10 @@ impl eframe::App for Editor {
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z));
         let mesh_cancelled = (escape || cancel_undo)
             && (self.cancel_box_selection() || self.cancel_mesh_operation());
+        // Esc lets go of a drag of the UV tab; Ctrl+Z does the same on its way to the undo.
+        let uv_cancelled = escape && self.cancel_uv_gesture();
         let dialog_open = body_cancelled
+            || uv_cancelled
             || self.body_dragging()
             || camera_cancelled
             || self.camera_dragging()
@@ -2060,6 +2075,12 @@ impl eframe::App for Editor {
             if painting && ctx.memory(|m| m.top_modal_layer().is_none()) {
                 self.paint_shortcuts(ctx);
             }
+            // The keys of the UV tab, in the same way. There R turns the selection a quarter
+            // and Ctrl+A selects on the image; both keep their meaning everywhere else.
+            let mapping = self.uv_shown() && !self.library_focused();
+            if mapping && ctx.memory(|m| m.top_modal_layer().is_none()) {
+                self.uv_shortcuts(ctx);
+            }
             if self.library_focused() {
                 // The last click was in the Library: its items take the keys.
                 self.library_keys(ctx);
@@ -2112,7 +2133,7 @@ impl eframe::App for Editor {
                     self.set_spatial_tool(Tool::Object);
                     self.transform_ui.gizmo = Gizmo::Rotate;
                 }
-                if ctx.input(|i| i.key_pressed(egui::Key::R)) {
+                if ctx.input(|i| i.key_pressed(egui::Key::R)) && !mapping {
                     self.set_spatial_tool(Tool::Object);
                     self.transform_ui.gizmo = Gizmo::Scale;
                 }

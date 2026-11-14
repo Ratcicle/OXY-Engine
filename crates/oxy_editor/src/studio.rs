@@ -1,17 +1,22 @@
 mod animation;
 mod paint;
 mod uv;
+mod uv_editor;
 use crate::app::{Editor, Tab};
 pub use animation::AnimationState;
+#[cfg(test)]
+pub(crate) use uv_editor::UvMode;
 
 use oxy_core::document::{Entity, Id, Scene};
 use oxy_core::painting::StrokeMask;
 use oxy_render::CameraState;
 use std::collections::HashSet;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum StudioTab {
     Model,
+    /// The UV editor: the islands of the piece on its texture.
+    Uv,
     Paint,
     Animation,
 }
@@ -48,8 +53,10 @@ pub struct Studio {
     tool: PaintTool,
     /// Draws the UV islands over the texture pixels.
     show_uv: bool,
-    /// Zoom and pan of the texture panel.
+    /// Zoom and pan of the texture panel, the same in the Pintura and the UV tabs.
     view: paint::TextureView,
+    /// The UV tab: what a click selects, its two boxes, its points and its gesture.
+    uv: uv_editor::UvState,
     /// The current pointer gesture began while a menu was open, so it does not paint.
     pub(crate) stroke_blocked: bool,
     pub shared_edit: Option<Id>,
@@ -93,6 +100,7 @@ impl Default for Studio {
             tool: PaintTool::Brush,
             show_uv: true,
             view: paint::TextureView::default(),
+            uv: uv_editor::UvState::default(),
             stroke_blocked: false,
             shared_edit: None,
             hover_uv: None,
@@ -231,8 +239,14 @@ impl Editor {
         if previous != self.studio.tab {
             self.set_spatial_tool(crate::app::Tool::Object);
         }
+        if self.studio.tab != StudioTab::Uv {
+            // What was held or picked point by point in the UV tab was of that visit.
+            self.cancel_uv_gesture();
+            self.studio.uv.leave();
+        }
         match self.studio.tab {
             StudioTab::Model => self.viewport(ui, false),
+            StudioTab::Uv => self.uv_ui(ui),
             StudioTab::Paint => self.paint_ui(ui),
             StudioTab::Animation => self.animation_ui(ui, dt, compact_animation),
         }
@@ -258,6 +272,10 @@ impl Editor {
             let help = icons::small(&mut right, Icon::Help, paint::SHORTCUTS_HELP, 26.);
             egui::Popup::menu(&help).show(paint::shortcuts_list);
         }
+        if self.studio.tab == StudioTab::Uv {
+            let help = icons::small(&mut right, Icon::Help, uv_editor::SHORTCUTS_HELP, 26.);
+            egui::Popup::menu(&help).show(uv_editor::shortcuts_list);
+        }
         self.visualization_button(&mut right, false);
         let used = right.min_rect().width();
         let mut left = ui.new_child(
@@ -271,6 +289,10 @@ impl Editor {
                 crate::widgets::divider(&mut left);
                 self.model_context_controls(&mut left);
             }
+            StudioTab::Uv => {
+                crate::widgets::divider(&mut left);
+                self.uv_mode_choice(&mut left);
+            }
             StudioTab::Paint => {
                 crate::widgets::divider(&mut left);
                 self.paint_tool_choice(&mut left);
@@ -282,32 +304,71 @@ impl Editor {
         }
     }
     fn studio_tabs(&mut self, ui: &mut egui::Ui) {
-        const TABS: [(StudioTab, &str); 3] = [
-            (StudioTab::Model, "Modelagem"),
-            (StudioTab::Paint, "Pintura"),
-            (StudioTab::Animation, "Animação"),
-        ];
-        let width = crate::widgets::segmented_width(ui, &TABS.map(|(_, label)| label));
-        if ui.available_width() < width + 60. {
-            let label = TABS
-                .iter()
-                .find(|(tab, _)| *tab == self.studio.tab)
-                .map_or("Modelagem", |(_, label)| label);
-            ui.menu_button(label, |ui| {
-                for (tab, label) in TABS {
-                    if ui
-                        .selectable_value(&mut self.studio.tab, tab, label)
-                        .clicked()
-                    {
-                        ui.close();
-                    }
+        tabs_row(ui, &mut self.studio.tab);
+    }
+}
+
+/// The tabs of the Studio, in the order of its first row.
+const TABS: [(StudioTab, &str); 4] = [
+    (StudioTab::Model, "Modelagem"),
+    (StudioTab::Uv, "UV"),
+    (StudioTab::Paint, "Pintura"),
+    (StudioTab::Animation, "Animação"),
+];
+/// What the first row keeps after the tabs for the controls of the tab on screen: a line and a
+/// menu of one icon at the least.
+const TABS_RESERVE: f32 = 60.;
+
+/// How the tabs show in the room the first row has for them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TabsFit {
+    /// Side by side, as wide as their names ask.
+    Full,
+    /// Side by side with smaller names closer together.
+    Compact,
+    /// In a menu under the name of the tab on screen.
+    Menu,
+}
+
+/// How the tabs show in `room` points, when side by side they take `full` points, and
+/// `compact` with the smaller names.
+fn tabs_fit(room: f32, full: f32, compact: f32) -> TabsFit {
+    if room >= full + TABS_RESERVE {
+        TabsFit::Full
+    } else if room >= compact + TABS_RESERVE {
+        TabsFit::Compact
+    } else {
+        TabsFit::Menu
+    }
+}
+
+/// The tabs of the Studio on what is left of its first row. A row too short for the four names
+/// shows them smaller before it folds them into a menu, so every row that had the tabs side by
+/// side before the UV tab came still has them.
+fn tabs_row(ui: &mut egui::Ui, current: &mut StudioTab) {
+    use crate::widgets::{segmented_named, segmented_named_width};
+    let labels = TABS.map(|(_, label)| label);
+    let fit = tabs_fit(
+        ui.available_width(),
+        segmented_named_width(ui, &labels, false),
+        segmented_named_width(ui, &labels, true),
+    );
+    if fit == TabsFit::Menu {
+        let label = TABS
+            .iter()
+            .find(|(tab, _)| *tab == *current)
+            .map_or("Modelagem", |(_, label)| label);
+        ui.menu_button(label, |ui| {
+            for (tab, label) in TABS {
+                if ui.selectable_value(current, tab, label).clicked() {
+                    ui.close();
                 }
-            })
-            .response
-            .on_hover_text("Ferramentas do Estúdio: modelagem, pintura e animação.");
-        } else {
-            crate::widgets::segmented(ui, &mut self.studio.tab, &TABS);
-        }
+            }
+        })
+        .response
+        .on_hover_text("Ferramentas do Estúdio: modelagem, UV, pintura e animação.");
+    } else {
+        segmented_named(ui, current, &TABS, &[], fit == TabsFit::Compact);
     }
 }
 
@@ -318,6 +379,145 @@ pub(crate) const ROW_HEIGHT: f32 = crate::theme::CONTROL_HEIGHT + 6.;
 mod tests {
     use super::*;
     use oxy_core::document::{Primitive, SceneKind};
+
+    /// The right edge of the tabs drawn in a row `width` points wide, and their texts.
+    fn tabs_drawn(width: f32, tab: StudioTab) -> (f32, Vec<String>) {
+        use egui::{Pos2, Rect, Shape, vec2};
+        fn texts(shape: &Shape, found: &mut Vec<String>) {
+            match shape {
+                Shape::Text(text) => found.push(text.galley.text().to_owned()),
+                Shape::Vec(shapes) => shapes.iter().for_each(|shape| texts(shape, found)),
+                _ => {}
+            }
+        }
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let mut right = 0.;
+        let mut output = None;
+        for _ in 0..2 {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600., 600.))),
+                ..Default::default()
+            };
+            output = Some(ctx.run(input, |ctx| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show(ctx, |ui| {
+                        let rect = Rect::from_min_size(Pos2::new(10., 10.), vec2(width, 30.));
+                        let mut left = ui.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(rect)
+                                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                        );
+                        let mut current = tab;
+                        tabs_row(&mut left, &mut current);
+                        assert_eq!(current, tab);
+                        right = left.min_rect().right() - rect.left();
+                    });
+            }));
+        }
+        let mut found = Vec::new();
+        for shape in &output.unwrap().shapes {
+            texts(&shape.shape, &mut found);
+        }
+        (right, found)
+    }
+
+    /// How wide the three tabs of before the UV tab were side by side, and the four of now as
+    /// wide as their names ask and with the smaller names.
+    fn tab_widths() -> (f32, f32, f32) {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let mut widths = (0., 0., 0.);
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let labels = TABS.map(|(_, label)| label);
+                widths = (
+                    crate::widgets::segmented_width(ui, &["Modelagem", "Pintura", "Animação"]),
+                    crate::widgets::segmented_named_width(ui, &labels, false),
+                    crate::widgets::segmented_named_width(ui, &labels, true),
+                );
+            });
+        });
+        widths
+    }
+
+    #[test]
+    fn the_uv_tab_comes_between_modelagem_and_pintura() {
+        assert_eq!(
+            TABS.map(|(_, label)| label),
+            ["Modelagem", "UV", "Pintura", "Animação"]
+        );
+        assert_eq!(
+            TABS.map(|(tab, _)| tab),
+            [
+                StudioTab::Model,
+                StudioTab::Uv,
+                StudioTab::Paint,
+                StudioTab::Animation
+            ]
+        );
+    }
+
+    #[test]
+    fn the_four_tabs_stay_side_by_side_wherever_the_three_were() {
+        let (three, full, compact) = tab_widths();
+        assert!(full > three, "one more tab asks for more room");
+        // With the smaller names, the four take no more than the three took.
+        assert!(compact <= three, "{compact} against {three}");
+        assert_eq!(tabs_fit(full + TABS_RESERVE, full, compact), TabsFit::Full);
+        assert_eq!(
+            tabs_fit(full + TABS_RESERVE - 0.5, full, compact),
+            TabsFit::Compact
+        );
+        assert_eq!(
+            tabs_fit(compact + TABS_RESERVE, full, compact),
+            TabsFit::Compact
+        );
+        assert_eq!(
+            tabs_fit(compact + TABS_RESERVE - 0.5, full, compact),
+            TabsFit::Menu
+        );
+        // The row of before the UV tab folded its tabs into a menu under the width of the
+        // three and the reserve: from there up, the names are still on the row to be clicked.
+        for room in (0..=900).map(|room| room as f32) {
+            if room >= three + TABS_RESERVE {
+                assert_ne!(tabs_fit(room, full, compact), TabsFit::Menu, "{room}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_tabs_are_drawn_as_wide_as_they_are_measured() {
+        let (three, full, compact) = tab_widths();
+        let names = ["Modelagem", "UV", "Pintura", "Animação"];
+        for tab in [StudioTab::Model, StudioTab::Uv, StudioTab::Animation] {
+            // Wide: the four names, within the width they were measured to take.
+            let (right, texts) = tabs_drawn(700., tab);
+            assert_eq!(texts, names);
+            assert!((right - full).abs() <= 1., "{right} drawn, {full} measured");
+            // In the narrowest row that had the three tabs side by side: the four, smaller.
+            let room = three + TABS_RESERVE;
+            let (right, texts) = tabs_drawn(room, tab);
+            assert_eq!(texts, names, "at {room}");
+            assert!(
+                (right - compact).abs() <= 1.,
+                "{right} drawn, {compact} measured"
+            );
+            assert!(right + TABS_RESERVE <= room + 1.);
+            // Narrower still, the name of the tab on screen opens the others.
+            let (_, texts) = tabs_drawn(compact + TABS_RESERVE - 2., tab);
+            let name = TABS.iter().find(|(other, _)| *other == tab).unwrap().1;
+            assert_eq!(texts, [name]);
+        }
+        // Whatever the room, the tabs side by side keep inside it.
+        for room in (0..=700).step_by(5).map(|room| room as f32) {
+            let (right, texts) = tabs_drawn(room, StudioTab::Uv);
+            if texts.len() == 4 {
+                assert!(right <= room + 0.5, "at {room}: drew up to {right}");
+            }
+        }
+    }
 
     #[test]
     fn with_nothing_parked_the_studio_projection_stays_in_the_studio() {

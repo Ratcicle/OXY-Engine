@@ -292,8 +292,13 @@ fn width(ui: &mut Ui, item: Item, options: &PaintOptions) -> f32 {
         Item::Softness => field(ui, "Suavidade", PERCENT_FIELD),
         Item::Shape => widgets::segmented_width(ui, &["Redondo", "Quadrado"]),
         Item::FillMode => icons::width(ui, &fill_label(options.fill), true),
-        Item::FaceLock => CHECK + CHECK_GAP + text_width(ui, FACE_LOCK, caption_font()),
+        Item::FaceLock => check_width(ui, FACE_LOCK),
     }
+}
+
+/// How wide [`check`] is with `label`.
+pub(crate) fn check_width(ui: &Ui, label: &str) -> f32 {
+    CHECK + CHECK_GAP + text_width(ui, label, caption_font())
 }
 
 /// How wide the options of `tool` are with every one of them on the row, counted from the end
@@ -305,12 +310,9 @@ pub(crate) fn needed(ui: &mut Ui, tool: PaintTool, options: &PaintOptions) -> f3
         .sum::<f32>()
 }
 
-/// A box to tick with its label, exactly as wide as [`width`] says.
-fn check(ui: &mut Ui, on: &mut bool, label: &str) -> egui::Response {
-    let size = Vec2::new(
-        CHECK + CHECK_GAP + text_width(ui, label, caption_font()),
-        theme::CONTROL_HEIGHT,
-    );
+/// A box to tick with its label, exactly as wide as [`check_width`] says.
+pub(crate) fn check(ui: &mut Ui, on: &mut bool, label: &str) -> egui::Response {
+    let size = Vec2::new(check_width(ui, label), theme::CONTROL_HEIGHT);
     let (rect, mut response) = ui.allocate_exact_size(size, Sense::click());
     icons::register_qa(ui, label, rect);
     if response.clicked() {

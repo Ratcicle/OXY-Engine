@@ -217,6 +217,7 @@ impl Editor {
         } else if self.tab == Tab::Studio {
             let (dot, title, hint) = match self.studio.tab {
                 StudioTab::Model => self.model_status(),
+                StudioTab::Uv => self.uv_status(),
                 StudioTab::Paint => {
                     let (dot, title, hint) = self.paint_status();
                     (dot, title, hint.into())
@@ -281,7 +282,22 @@ impl Editor {
         if !painting && !handle_owned && self.mesh_viewport(ui, scene, rect, response) {
             return;
         }
-        if painting {
+        if painting && self.studio.tab == StudioTab::Uv {
+            // The UV tab shows the piece beside its texture: a click on a face selects it there.
+            if self.uv_lights_faces() {
+                self.draw_paint_faces(ui, rect, scene);
+            }
+            if response.clicked() && !egui::Popup::is_any_open(ui.ctx()) {
+                match pick.as_ref() {
+                    Some(hit) if self.selected.as_ref() == Some(&hit.entity) => {
+                        self.uv_piece_click(hit.face, hit.uv, ui.input(|i| i.modifiers));
+                    }
+                    Some(hit) => self.select(Some(hit.entity.clone())),
+                    None => {}
+                }
+            }
+            self.studio.hover_uv = None;
+        } else if painting {
             self.draw_paint_faces(ui, rect, scene);
             // A press that closes an open menu must not paint under it.
             if ui.input(|i| i.pointer.primary_pressed()) && response.hovered() {

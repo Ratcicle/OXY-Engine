@@ -14,6 +14,7 @@ mod layout;
 mod overlap;
 mod project;
 mod select;
+mod separate;
 mod snap;
 mod transform;
 
@@ -25,6 +26,7 @@ pub use select::{
     UvCorner, UvPoint, UvSelection, bounds, faces_in_rect, pick_point, point_of, points,
     points_in_rect,
 };
+pub use separate::{overlap_groups, separate_overlaps};
 pub use snap::{Snapped, snap_delta, snap_to_pixels};
 pub use transform::{
     Flip, clamp_translation, mirror, rotate, rotate_quarter, scale, transform, translate,

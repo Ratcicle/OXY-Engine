@@ -121,16 +121,33 @@ fn islands_width(ui: &Ui) -> f32 {
 }
 
 /// The header of the texture panel: the name and the size of the texture, the Ilhas UV switch
-/// and the zoom. In a narrow panel the zoom takes a row of its own, and then loses its parts.
+/// where there is one (the UV tab always shows the islands) and the zoom. In a narrow panel the
+/// zoom takes a row of its own, and then loses its parts.
 pub(crate) fn header(
     ui: &mut Ui,
     name: &str,
     size: &str,
-    show_uv: &mut bool,
+    show_uv: Option<&mut bool>,
     view: &TextureView,
 ) -> Option<ZoomAction> {
     let gap = ui.spacing().item_spacing.x;
-    let fit = zoom::header_fit(ui.available_width(), NAME_ROOM, islands_width(ui), gap);
+    // Without the switch, neither its width nor the gap before it is asked for.
+    let switch = if show_uv.is_some() {
+        islands_width(ui)
+    } else {
+        -gap
+    };
+    let fit = zoom::header_fit(ui.available_width(), NAME_ROOM, switch, gap);
+    let has_switch = show_uv.is_some();
+    let size_width = ui
+        .painter()
+        .layout_no_wrap(
+            size.to_owned(),
+            egui::FontId::proportional(12.),
+            Color32::WHITE,
+        )
+        .size()
+        .x;
     let mut action = None;
     egui::containers::Sides::new()
         .height(theme::CONTROL_HEIGHT + 4.)
@@ -140,7 +157,11 @@ pub(crate) fn header(
             ui,
             |ui| {
                 ui.label(RichText::new(name).font(theme::medium(12.5)));
-                ui.label(RichText::new(size).size(12.).color(theme::TEXT_MUTED));
+                // With no switch at the right to hold the row to the panel, the size shows
+                // only where it fits whole after the name: cut short, it would run past it.
+                if has_switch || ui.available_width() >= size_width {
+                    ui.label(RichText::new(size).size(12.).color(theme::TEXT_MUTED));
+                }
             },
             |ui| {
                 if fit.one_row {
@@ -149,7 +170,9 @@ pub(crate) fn header(
                     }
                     action = zoom_control(ui, view.percent(), fit).or(action);
                 }
-                islands(ui, show_uv);
+                if let Some(show_uv) = show_uv {
+                    islands(ui, show_uv);
+                }
             },
         );
     if !fit.one_row {
@@ -208,23 +231,67 @@ fn brush_outline(painter: &egui::Painter, center: Pos2, radius: f32, shape: Brus
     }
 }
 
+/// The image of a texture in its panel, as this frame draws it: what the Pintura and the UV
+/// tabs draw over and take the pointer from.
+pub(crate) struct Canvas {
+    /// The part of the panel the image may show in.
+    pub(crate) area: Rect,
+    /// Where the whole image is drawn, under the zoom and the pan.
+    pub(crate) rect: Rect,
+    /// The size of the image in pixels.
+    pub(crate) size: [u32; 2],
+    pub(crate) response: egui::Response,
+    /// The pointer, while it is over the area.
+    pub(crate) pointer: Option<Pos2>,
+}
+
+/// Where the primary button went down this frame with the pointer on the panel: on the image
+/// itself with `on_image`, anywhere in its area without. Menus may overlap the image, and a
+/// click on one of them is not a press on what is under it.
+pub(crate) fn primary_press(ui: &Ui, canvas: &Canvas, on_image: bool) -> Option<Pos2> {
+    canvas
+        .response
+        .hovered()
+        .then(|| {
+            ui.input(|i| {
+                i.events.iter().find_map(|event| match event {
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        ..
+                    } if canvas.area.contains(*pos)
+                        && (!on_image || canvas.rect.contains(*pos)) =>
+                    {
+                        Some(*pos)
+                    }
+                    _ => None,
+                })
+            })
+        })
+        .flatten()
+}
+
 impl Editor {
-    /// The texture `id` in its panel, with `mesh` for its UV islands. `key` tells when its
-    /// pixels changed and go to the GPU again.
-    pub(super) fn texture_panel(
+    /// The header of the texture panel and the image of the texture `id` under it, with the
+    /// zoom and the pan of the wheel, the middle button and the header: what the Pintura and
+    /// the UV tabs share. `key` tells when the pixels changed and go to the GPU again;
+    /// `islands_switch` puts the Ilhas UV switch in the header. Nothing when the pixels could
+    /// not be read, which the panel then says.
+    pub(in crate::studio) fn texture_canvas(
         &mut self,
         ui: &mut Ui,
         id: &Id,
         name: &str,
-        mesh: Option<&EditableMesh>,
         key: Option<(Id, usize)>,
-    ) {
+        islands_switch: bool,
+    ) -> Option<Canvas> {
         let Some(image) = self.state.images.get(id) else {
             ui.colored_label(
                 theme::ERROR,
                 "Não foi possível carregar os pixels desta textura.",
             );
-            return;
+            return None;
         };
         let size = [image.width, image.height];
         if self.studio.texture_key != key || self.studio.texture.is_none() {
@@ -245,13 +312,9 @@ impl Editor {
             self.studio.canvas_uploads += 1;
         }
         let size_text = format!("{} × {} · RGBA", size[0], size[1]);
-        let zoom = header(
-            ui,
-            name,
-            &size_text,
-            &mut self.studio.show_uv,
-            &self.studio.view,
-        );
+        let studio = &mut self.studio;
+        let show_uv = islands_switch.then_some(&mut studio.show_uv);
+        let zoom = header(ui, name, &size_text, show_uv, &studio.view);
         let (area, response) = ui.allocate_exact_size(
             ui.available_size().max(Vec2::splat(1.)),
             Sense::click_and_drag(),
@@ -287,6 +350,35 @@ impl Editor {
                 Color32::WHITE,
             );
         }
+        Some(Canvas {
+            area,
+            rect,
+            size,
+            response,
+            pointer,
+        })
+    }
+    /// The texture `id` in its panel, with `mesh` for its UV islands. `key` tells when its
+    /// pixels changed and go to the GPU again.
+    pub(super) fn texture_panel(
+        &mut self,
+        ui: &mut Ui,
+        id: &Id,
+        name: &str,
+        mesh: Option<&EditableMesh>,
+        key: Option<(Id, usize)>,
+    ) {
+        let Some(canvas) = self.texture_canvas(ui, id, name, key, true) else {
+            return;
+        };
+        let Canvas {
+            area,
+            rect,
+            size,
+            ref response,
+            pointer,
+        } = canvas;
+        let painter = ui.painter_at(area);
         if self.studio.show_uv
             && let Some(mesh) = mesh
         {
@@ -294,24 +386,9 @@ impl Editor {
         }
         self.draw_panel_brush(ui, &painter, id, rect, size, pointer);
 
-        // Menus may overlap the image. Only a press on the image itself starts a stroke, so a
-        // click on a popup, or on the empty part of the panel, leaves no hidden brush origin.
-        let press = response
-            .hovered()
-            .then(|| {
-                ui.input(|i| {
-                    i.events.iter().find_map(|event| match event {
-                        egui::Event::PointerButton {
-                            pos,
-                            button: egui::PointerButton::Primary,
-                            pressed: true,
-                            ..
-                        } if rect.contains(*pos) && area.contains(*pos) => Some(*pos),
-                        _ => None,
-                    })
-                })
-            })
-            .flatten();
+        // Only a press on the image itself starts a stroke, so a click on a popup, or on the
+        // empty part of the panel, leaves no hidden brush origin.
+        let press = primary_press(ui, &canvas, true);
         if let Some(at) = press {
             // A press that closes an open menu must not paint under it.
             self.studio.stroke_blocked = egui::Popup::is_any_open(ui.ctx());
@@ -385,6 +462,11 @@ mod tests {
 
     /// The width the header takes in a panel `width` points wide, its height and its texts.
     fn drawn(width: f32, view: &TextureView) -> (f32, f32, Vec<String>) {
+        drawn_with(width, view, true)
+    }
+
+    /// [`drawn`], with the Ilhas UV switch or, as the UV tab shows the header, without it.
+    fn drawn_with(width: f32, view: &TextureView, switch: bool) -> (f32, f32, Vec<String>) {
         fn texts(shape: &egui::Shape, found: &mut Vec<String>) {
             match shape {
                 egui::Shape::Text(text) => found.push(text.galley.text().to_owned()),
@@ -408,8 +490,9 @@ mod tests {
                     .show(ctx, |ui| {
                         ui.allocate_ui(vec2(width, 200.), |ui| {
                             ui.set_max_width(width);
+                            let show_uv = switch.then_some(&mut show_uv);
                             let action =
-                                header(ui, "Atlas da peça", "256 × 256 · RGBA", &mut show_uv, view);
+                                header(ui, "Atlas da peça", "256 × 256 · RGBA", show_uv, view);
                             assert_eq!(action, None);
                             used = ui.min_rect().size();
                         });
@@ -436,6 +519,25 @@ mod tests {
             );
             assert!(texts.iter().any(|text| text == ISLANDS), "{width}");
         }
+    }
+
+    #[test]
+    fn without_the_switch_the_header_keeps_to_its_width_and_shows_no_islands() {
+        let view = TextureView::default();
+        for width in (84..=520).step_by(4).map(|width| width as f32) {
+            let (used, _, texts) = drawn_with(width, &view, false);
+            assert!(used <= width + 0.5, "{width}: took {used}");
+            assert!(
+                texts.iter().any(|text| text == "100%"),
+                "{width}: {texts:?}"
+            );
+            assert!(!texts.iter().any(|text| text == ISLANDS), "{width}");
+        }
+        // With no switch to make room for, the zoom stays beside the name in a narrower panel.
+        let (_, with, _) = drawn_with(330., &view, true);
+        let (_, without, texts) = drawn_with(330., &view, false);
+        assert!(without + 10. < with, "{without} against {with}");
+        assert!(texts.iter().any(|text| text == FIT), "{texts:?}");
     }
 
     #[test]

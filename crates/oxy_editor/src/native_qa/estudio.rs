@@ -176,6 +176,9 @@ impl NativeQa {
         Ok(())
     }
     pub(super) fn check_studio(&mut self, label: &str) -> Result<(), String> {
+        if label.starts_with("est_uv_") {
+            return self.check_studio_uv(label);
+        }
         let collider_shown = self
             .surface
             .texts
@@ -1599,6 +1602,489 @@ impl NativeQa {
             _ => Err(format!("Check desconhecido: {label}")),
         }
     }
+    /// The corners of `face` of the selected piece on its image, in pixels.
+    fn uv_corners(&self, face: u32) -> Result<Vec<glam::Vec2>, String> {
+        let image = self.studio_pixels()?;
+        let scale = glam::Vec2::new(image.width as f32, image.height as f32);
+        let mesh = self.studio_mesh()?;
+        Ok(mesh
+            .face(face)
+            .ok_or("Face ausente na peça")?
+            .corners
+            .iter()
+            .map(|corner| glam::Vec2::from(corner.uv) * scale)
+            .collect())
+    }
+    /// The same corners as the piece had them at `est_uv_mark`.
+    fn uv_corners_before(&self, face: u32) -> Result<Vec<glam::Vec2>, String> {
+        let (before, _) = self.paint_images()?;
+        let scale = glam::Vec2::new(before.width as f32, before.height as f32);
+        let selected = self.editor.selected.as_ref().ok_or("Seleção ausente")?;
+        let mesh = self
+            .before_paint
+            .as_ref()
+            .and_then(|state| state.project.scenes.first())
+            .and_then(|scene| scene.entity(selected))
+            .and_then(|piece| piece.mesh.as_ref())
+            .ok_or("Malha de antes ausente")?;
+        Ok(mesh
+            .face(face)
+            .ok_or("Face ausente na peça de antes")?
+            .corners
+            .iter()
+            .map(|corner| glam::Vec2::from(corner.uv) * scale)
+            .collect())
+    }
+    /// The face of the selected cube that looks along +X, which the Studio's camera sees.
+    fn uv_side_face(&self) -> Result<u32, String> {
+        let mesh = self.studio_mesh()?;
+        mesh.data()
+            .faces
+            .iter()
+            .find(|face| {
+                face.corners.iter().all(|corner| {
+                    mesh.position(corner.vertex)
+                        .is_some_and(|at| (at.x - 0.5).abs() < 1e-4)
+                })
+            })
+            .map(|face| face.id)
+            .ok_or("A peça deveria ter uma face voltada para +X".into())
+    }
+    /// The UV tab of the Studio: what a click selects on the image and on the piece, the drags
+    /// of the box and of its handles, the keys, the card, the paint that goes along, the modes,
+    /// the layouts and the warning of islands on one another.
+    fn check_studio_uv(&mut self, label: &str) -> Result<(), String> {
+        use crate::studio::{StudioTab, UvMode};
+        const RED: [u8; 4] = [198, 82, 63, 255];
+        const SMALLER: &str = "As faces ficaram menores que as outras porque a textura está cheia.";
+        let uv = self.editor.qa_uv()?;
+        let undo = self.editor.qa_mesh_info().3;
+        let mark = self.undo_mark;
+        let single = *self.uv_singles.first().ok_or("Ilhas de teste ausentes")?;
+        let steps = |steps: usize| {
+            ensure(
+                undo == mark + steps,
+                &format!("Esperados {steps} passos de desfazer desde a marca {mark}: há {undo}"),
+            )
+        };
+        let bounds = |expected: [f32; 4], tolerance: f32| -> Result<(), String> {
+            let found = uv.bounds.ok_or("Nada selecionado no UV")?;
+            ensure(
+                (0..4).all(|side| (found[side] - expected[side]).abs() <= tolerance),
+                &format!("Limites da seleção {found:?}, esperados {expected:?}"),
+            )
+        };
+        let mode = |expected: UvMode| {
+            ensure(
+                uv.mode == expected,
+                &format!("Modo {:?}, esperado {expected:?}", uv.mode),
+            )
+        };
+        let middle = |corners: &[glam::Vec2]| {
+            corners.iter().copied().sum::<glam::Vec2>() / corners.len().max(1) as f32
+        };
+        match label {
+            "est_uv_mark" => {
+                self.undo_mark = undo;
+                self.before_paint = Some(self.editor.state.clone());
+                Ok(())
+            }
+            "est_uv_painted" => {
+                let at = middle(&self.uv_corners(single)?);
+                let image = self.studio_pixels()?;
+                ensure(
+                    image.pixel(at.x as u32, at.y as u32) == RED,
+                    "O clique na Pintura deveria deixar um ponto vermelho no meio da face",
+                )
+            }
+            "est_uv_start" => {
+                ensure(
+                    self.editor.studio.tab == StudioTab::Uv,
+                    "A aba UV deveria estar aberta",
+                )?;
+                mode(UvMode::Island)?;
+                ensure(
+                    uv.snap && uv.carry && uv.faces.is_empty() && uv.overlapping == 0,
+                    &format!("A aba UV começa com as duas caixas marcadas e sem seleção: {uv:?}"),
+                )?;
+                for text in [
+                    "Modelagem",
+                    "UV",
+                    "Pintura",
+                    "Animação",
+                    "Ilha",
+                    "Face",
+                    "Ponto",
+                    "Girar 90°",
+                    "Espelhar ↔",
+                    "Espelhar ↕",
+                    "Auto UV",
+                    "Projetar da vista",
+                    "Encaixar em pixels",
+                    "Mover a pintura junto",
+                    "256 × 256 · RGBA",
+                    "100%",
+                    "Ajustar",
+                    "Nenhuma ilha selecionada",
+                    "nada selecionado",
+                    "Posição",
+                    "Tamanho",
+                    "Girar",
+                ] {
+                    ensure(
+                        self.studio_shown(text),
+                        &format!("A aba UV deveria mostrar: {text}"),
+                    )?;
+                }
+                ensure(
+                    !self.studio_shown("Ilhas UV") && !self.studio_shown("Pincel"),
+                    "A aba UV não tem a chave das ilhas nem as ferramentas de pintura",
+                )?;
+                for control in [
+                    "UV",
+                    "Ilha",
+                    "Face",
+                    "Ponto",
+                    "Girar 90°",
+                    "Espelhar ↔",
+                    "Espelhar ↕",
+                    "Auto UV",
+                    "Projetar da vista",
+                    "Encaixar em pixels",
+                    "Mover a pintura junto",
+                    "Atalhos do UV",
+                    "Imagem da textura",
+                    "UV: posição X",
+                    "UV: posição Y",
+                    "UV: largura",
+                    "UV: altura",
+                    "UV: girar",
+                ] {
+                    ensure(
+                        self.editor.qa_icon_rect(control).is_some(),
+                        &format!("A aba UV deveria registrar o controle: {control}"),
+                    )?;
+                }
+                Ok(())
+            }
+            "est_uv_island_image" => {
+                mode(UvMode::Island)?;
+                ensure(
+                    uv.faces == [single],
+                    &format!(
+                        "O clique na imagem deveria selecionar a ilha: {:?}",
+                        uv.faces
+                    ),
+                )?;
+                let found = uv.bounds.ok_or("Nada selecionado no UV")?;
+                ensure(
+                    (found[2] - found[0] - 64.).abs() < 0.01
+                        && (found[3] - found[1] - 64.).abs() < 0.01,
+                    &format!("A ilha deveria ter 64 × 64 pixels: {found:?}"),
+                )?;
+                ensure(
+                    self.studio_shown("Ilha · 64 × 64 px") && self.studio_shown("1 ilha · 1 face"),
+                    "O status e o cartão deveriam dizer a ilha selecionada e o tamanho dela",
+                )?;
+                ensure(
+                    self.editor.qa_icon_rect("Alça UV: girar").is_some()
+                        && self
+                            .editor
+                            .qa_icon_rect("Alça UV: canto de baixo à direita")
+                            .is_some()
+                        && self.editor.qa_icon_rect("Alça UV: lado de cima").is_some(),
+                    "A seleção deveria ter a caixa com as alças",
+                )
+            }
+            "est_uv_island_piece" | "est_uv_face_piece" => {
+                let side = self.uv_side_face()?;
+                let expected = if label == "est_uv_island_piece" {
+                    mode(UvMode::Island)?;
+                    geometry::uv::island_of(self.studio_mesh()?, side)
+                        .ok_or("Ilha da face ausente")?
+                        .faces
+                } else {
+                    mode(UvMode::Face)?;
+                    vec![side]
+                };
+                ensure(
+                    uv.faces == expected,
+                    &format!(
+                        "O clique na peça deveria selecionar {expected:?}: {:?}",
+                        uv.faces
+                    ),
+                )?;
+                let components = self.editor.mesh_components();
+                ensure(
+                    components.mode == Mode::Face && components.ids == expected,
+                    "A seleção do UV é a das faces da peça, que a Modelagem e a Pintura veem",
+                )
+            }
+            "est_uv_moved" => {
+                bounds([40., 150., 104., 214.], 0.01)?;
+                steps(1)?;
+                let was = middle(&self.uv_corners_before(single)?);
+                let (before, now) = self.paint_images()?;
+                ensure(
+                    before.pixel(was.x as u32, was.y as u32) == RED
+                        && now.pixel(72, 182) == RED
+                        && now.pixel(was.x as u32, was.y as u32) == [0; 4],
+                    "Os pixels pintados deveriam ir com a ilha, e o lugar de antes ficar vazio",
+                )?;
+                // The face shows what it showed: on the piece nothing moved.
+                let mesh = self.studio_mesh()?;
+                let face = mesh.face(single).ok_or("Face ausente")?;
+                let at = face
+                    .corners
+                    .iter()
+                    .map(|corner| glam::Vec2::from(corner.uv))
+                    .sum::<glam::Vec2>()
+                    / face.corners.len() as f32;
+                ensure(
+                    now.sample_uv(at.to_array()) == RED,
+                    "A peça deveria continuar mostrando a mesma pintura",
+                )
+            }
+            "est_uv_move_undone" | "est_uv_undone" => ensure(
+                self.before_paint.as_ref() == Some(&self.editor.state),
+                "Ctrl+Z deveria devolver os UVs e os pixels de antes, num passo só",
+            ),
+            "est_uv_nudged" => {
+                bounds([41., 151., 105., 215.], 0.01)?;
+                steps(3)
+            }
+            "est_uv_turned" => {
+                // Two quarter turns of a square: the same bounds, each corner at the opposite one.
+                bounds([41., 151., 105., 215.], 0.01)?;
+                steps(2)?;
+                let (was, is) = (self.uv_corners_before(single)?, self.uv_corners(single)?);
+                let center = glam::Vec2::new(73., 183.);
+                ensure(
+                    was.iter()
+                        .zip(&is)
+                        .all(|(was, is)| is.abs_diff_eq(center * 2. - *was, 1e-3)),
+                    &format!("Meia volta: {was:?} → {is:?}"),
+                )
+            }
+            "est_uv_mirrored" => {
+                // Mirrored both ways after half a turn, the island is as it was at the mark.
+                steps(4)?;
+                let (was, is) = (self.uv_corners_before(single)?, self.uv_corners(single)?);
+                ensure(
+                    was.iter()
+                        .zip(&is)
+                        .all(|(was, is)| is.abs_diff_eq(*was, 1e-3)),
+                    &format!("Meia volta e dois espelhos: {was:?} → {is:?}"),
+                )?;
+                let (before, now) = self.paint_images()?;
+                ensure(
+                    before == now,
+                    "A pintura deveria voltar ao lugar com a ilha, pixel por pixel",
+                )
+            }
+            "est_uv_scaled" => bounds([41., 151., 121., 223.], 0.01),
+            "est_uv_rotated" => {
+                steps(1)?;
+                // A box of 80 by 72 pixels turned 30 degrees around (81, 187).
+                let (half_width, half_height) = (52.64, 51.18);
+                bounds(
+                    [
+                        81. - half_width,
+                        187. - half_height,
+                        81. + half_width,
+                        187. + half_height,
+                    ],
+                    2.,
+                )
+            }
+            "est_uv_card" => {
+                bounds([48., 151., 128., 223.], 0.01)?;
+                steps(1)?;
+                ensure(
+                    self.studio_shown("X 48") && self.studio_shown("L 80"),
+                    "O cartão deveria mostrar a posição e o tamanho novos",
+                )
+            }
+            "est_uv_carry_off" => {
+                ensure(!uv.carry, "Mover a pintura junto deveria estar desligado")
+            }
+            "est_uv_slid" => {
+                bounds([68., 151., 148., 223.], 0.01)?;
+                steps(1)?;
+                let (before, now) = self.paint_images()?;
+                ensure(
+                    before == now,
+                    "Sem Mover a pintura junto, os pixels não mudam",
+                )
+            }
+            "est_uv_carry_on" => {
+                ensure(uv.carry, "Mover a pintura junto deveria estar ligado")?;
+                bounds([48., 151., 128., 223.], 0.01)
+            }
+            "est_uv_face_mode" | "est_uv_island_mode" => {
+                mode(if label == "est_uv_face_mode" {
+                    UvMode::Face
+                } else {
+                    UvMode::Island
+                })?;
+                ensure(
+                    uv.faces == [single],
+                    &format!("A troca de modo deveria manter a face: {:?}", uv.faces),
+                )
+            }
+            "est_uv_point_mode" => {
+                mode(UvMode::Point)?;
+                ensure(
+                    uv.points == 4 && uv.faces.is_empty(),
+                    &format!("Os quatro pontos da face deveriam estar selecionados: {uv:?}"),
+                )?;
+                ensure(
+                    self.studio_shown("4 pontos"),
+                    "O cartão deveria contar os pontos",
+                )
+            }
+            "est_uv_none" => ensure(
+                uv.points == 0 && uv.bounds.is_none(),
+                &format!("O clique na área vazia deveria limpar a seleção: {uv:?}"),
+            ),
+            "est_uv_point_moved" => {
+                mode(UvMode::Point)?;
+                steps(1)?;
+                let is = self.uv_corners(single)?;
+                let at = |x: f32, y: f32| {
+                    is.iter()
+                        .filter(|corner| corner.abs_diff_eq(glam::Vec2::new(x, y), 0.01))
+                        .count()
+                };
+                ensure(
+                    uv.points == 1 && at(54., 156.) == 1 && at(48., 151.) == 0,
+                    &format!("O ponto arrastado deveria estar em 54, 156: {is:?}"),
+                )?;
+                ensure(
+                    at(128., 151.) == 1 && at(128., 223.) == 1 && at(48., 223.) == 1,
+                    &format!("Os outros três pontos não deveriam mudar: {is:?}"),
+                )
+            }
+            "est_uv_projected" => {
+                steps(1)?;
+                let side = self.uv_side_face()?;
+                let (was, is) = (self.uv_corners_before(side)?, self.uv_corners(side)?);
+                ensure(
+                    was.iter()
+                        .zip(&is)
+                        .any(|(was, is)| !is.abs_diff_eq(*was, 0.5)),
+                    "Projetar da vista deveria dar outro mapeamento à face",
+                )?;
+                let (low, high) = was.iter().fold(
+                    (glam::Vec2::INFINITY, glam::Vec2::NEG_INFINITY),
+                    |(low, high), at| (low.min(*at), high.max(*at)),
+                );
+                ensure(
+                    is.iter()
+                        .all(|at| at.cmpge(low - 0.05).all() && at.cmple(high + 0.05).all()),
+                    &format!("A face projetada deveria caber onde estava: {was:?} → {is:?}"),
+                )?;
+                ensure(
+                    uv.overlapping == 0,
+                    "A projeção não deveria pôr a face sobre outra ilha",
+                )
+            }
+            "est_uv_overlap" => {
+                ensure(
+                    uv.overlapping == 2,
+                    &format!("Duas ilhas deveriam estar sobrepostas: {}", uv.overlapping),
+                )?;
+                ensure(
+                    self.studio_shows(
+                        "2 ilhas ocupam os mesmos pixels: pintar numa pinta a outra.",
+                    ) && self.editor.qa_icon_rect("Mostrar").is_some()
+                        && self.editor.qa_icon_rect("Separar").is_some(),
+                    "O aviso de sobreposição deveria aparecer com Mostrar e Separar",
+                )
+            }
+            "est_uv_shown" => {
+                mode(UvMode::Island)?;
+                let mut expected = self.uv_singles[1..].to_vec();
+                expected.sort_unstable();
+                let mut found = uv.faces.clone();
+                found.sort_unstable();
+                ensure(
+                    found == expected,
+                    &format!("Mostrar deveria selecionar as duas ilhas: {found:?}"),
+                )
+            }
+            "est_uv_separated" => {
+                steps(1)?;
+                ensure(
+                    uv.overlapping == 0 && !self.studio_shows("ocupam os mesmos pixels"),
+                    "Separar deveria desfazer a sobreposição e tirar o aviso",
+                )?;
+                // Each of the two islands is whole, in its own place, with its 64 pixels a side
+                // or the shape the projection gave it.
+                let sides = |corners: &[glam::Vec2]| {
+                    let low = corners
+                        .iter()
+                        .copied()
+                        .fold(glam::Vec2::INFINITY, glam::Vec2::min);
+                    let high = corners
+                        .iter()
+                        .copied()
+                        .fold(glam::Vec2::NEG_INFINITY, glam::Vec2::max);
+                    high - low
+                };
+                for face in &self.uv_singles[1..] {
+                    let (was, is) = (self.uv_corners_before(*face)?, self.uv_corners(*face)?);
+                    ensure(
+                        sides(&was).abs_diff_eq(sides(&is), 0.01),
+                        &format!("Separar não muda a forma da ilha: {was:?} → {is:?}"),
+                    )?;
+                }
+                Ok(())
+            }
+            "est_uv_full_face" => {
+                mode(UvMode::Face)?;
+                let selected = self.editor.selected.as_ref().ok_or("Seleção ausente")?;
+                let piece = self.editor.scene().entity(selected).ok_or("Peça ausente")?;
+                ensure(
+                    piece.name == "Cheia" && piece.primitive.is_some() && piece.mesh.is_none(),
+                    "A segunda peça deveria ser uma forma pronta, ainda sem malha",
+                )?;
+                let found = uv.bounds.ok_or("Nada selecionado no UV")?;
+                ensure(
+                    uv.faces.len() == 1 && (found[2] - found[0] - 256. / 3.).abs() < 0.01,
+                    &format!("Uma face do atlas cheio deveria estar selecionada: {uv:?}"),
+                )
+            }
+            "est_uv_auto" => {
+                steps(1)?;
+                let selected = self.editor.selected.as_ref().ok_or("Seleção ausente")?;
+                let piece = self.editor.scene().entity(selected).ok_or("Peça ausente")?;
+                ensure(
+                    piece.primitive.is_none() && piece.mesh.is_some(),
+                    "A primeira edição de UV deveria converter a forma em malha, no mesmo passo",
+                )?;
+                let found = uv.bounds.ok_or("Nada selecionado no UV")?;
+                let (width, height) = (found[2] - found[0], found[3] - found[1]);
+                ensure(
+                    uv.faces.len() == 1 && width < 84. && (width - height).abs() < 1.5,
+                    &format!("A face deveria ficar quadrada e menor que a célula: {found:?}"),
+                )?;
+                ensure(
+                    uv.overlapping == 0,
+                    "O Auto UV não deveria pôr a face sobre outra",
+                )?;
+                ensure(
+                    self.editor
+                        .console
+                        .messages
+                        .iter()
+                        .any(|line| line == SMALLER),
+                    "O Console deveria dizer que as faces ficaram menores",
+                )
+            }
+            _ => Err(format!("Check desconhecido: {label}")),
+        }
+    }
     /// The Studio's choice of display is `mode` with the edges box as `edges`, and the renderer
     /// kept none of it after drawing the frame.
     fn studio_display(&self, mode: DisplayMode, edges: bool) -> Result<(), String> {
@@ -2640,6 +3126,272 @@ fn native_estudio_painting_workflow() {
         r.screenshots
     );
     std::fs::write(output.join("native-estudio-3.txt"), &text).unwrap();
+    assert!(r.done && r.error.is_none(), "{text}");
+}
+
+#[test]
+#[ignore = "Native WGPU window: UV tab, island, face and point selection, box handles, paint that goes along, layouts and overlaps"]
+#[cfg(target_os = "windows")]
+fn native_estudio_uv_workflow() {
+    use winit::platform::windows::EventLoopBuilderExtWindows;
+    let output = oxy_core::qa::output_dir("estudio/pacote-4");
+    std::fs::create_dir_all(&output).unwrap();
+    let root = std::env::temp_dir().join(format!("oxy-estudio-4-{}", new_id()));
+    std::fs::create_dir_all(root.join("assets")).unwrap();
+    let path = root.join("project.oxy.json");
+    let mut project = oxy_core::editing::blank_project("Estúdio: UV", SceneKind::ThreeD).unwrap();
+    let mut textures = Vec::new();
+    for (name, file) in [
+        ("Atlas", "assets/atlas.png"),
+        ("Atlas cheio", "assets/cheio.png"),
+    ] {
+        let id = new_id();
+        project.assets.push(Asset {
+            id: id.clone(),
+            name: name.into(),
+            kind: AssetKind::Texture,
+            path: file.into(),
+            model: None,
+        });
+        PaintImage::new(256, 256, TEXTURE_BASE)
+            .unwrap()
+            .save(&root.join(file))
+            .unwrap();
+        textures.push(id);
+    }
+    // The atlas of the cube in the top-left of the image, each face in a cell of 64 pixels:
+    // there is room at the right and below for the islands to move, grow and turn.
+    let cube = geometry::primitives::generate(Primitive::Cube, 8, Default::default()).unwrap();
+    let mut data = cube.data().clone();
+    for corner in data.faces.iter_mut().flat_map(|face| &mut face.corners) {
+        corner.uv = [
+            (corner.uv[0] * 192.).round() / 256.,
+            (corner.uv[1] * 128.).round() / 256.,
+        ];
+    }
+    let roomy = geometry::EditableMesh::new(data).unwrap();
+    // The faces alone on the image, and the middle of each, as fractions of the image.
+    let singles: Vec<u32> = geometry::uv::islands(&roomy)
+        .into_iter()
+        .filter(|island| island.faces.len() == 1)
+        .map(|island| island.faces[0])
+        .collect();
+    assert_eq!(
+        singles.len(),
+        3,
+        "the atlas of a cube has three faces alone"
+    );
+    let middle = |face: u32| {
+        let corners = &roomy.face(face).unwrap().corners;
+        corners
+            .iter()
+            .map(|corner| glam::Vec2::from(corner.uv))
+            .sum::<glam::Vec2>()
+            / corners.len() as f32
+    };
+    let pixel = |x: f32, y: f32| [x / 256., y / 256.];
+    let first = middle(singles[0]);
+    let (second, third) = (middle(singles[1]), middle(singles[2]));
+    // The first island goes from its cell to the corner (40, 150), in the free room: the drag
+    // ends a fraction of a pixel off, and the snap takes it to the whole pixel.
+    let corner = first * 256. - glam::Vec2::splat(32.);
+    let away = first * 256. + glam::Vec2::new(40.3, 150.4) - corner;
+    let onto = third + glam::Vec2::new(0.3, 0.4) / 256.;
+    let mut piece = Entity::new("Peça", None);
+    piece.mesh = Some(roomy);
+    piece.material.texture = Some(textures[0].clone());
+    // A ready-made cube, whose atlas fills its image, behind the first piece.
+    let mut full = Entity::new("Cheia", Some(Primitive::Cube));
+    full.parent = Some(piece.id.clone());
+    full.transform.position = [0., 0., -3.];
+    full.material.texture = Some(textures[1].clone());
+    project.scenes[0].entities.extend([piece, full]);
+    oxy_core::persistence::save_project(&path, &project).unwrap();
+    let report = Arc::new(Mutex::new(Report::default()));
+    let shared = report.clone();
+    let artifacts = output.clone();
+    eframe::run_native(
+        "OXY Engine — QA Estúdio: UV",
+        eframe::NativeOptions {
+            persist_window: false,
+            renderer: eframe::Renderer::Wgpu,
+            viewport: egui::ViewportBuilder::default()
+                .with_inner_size([1440., 900.])
+                .with_active(false),
+            event_loop_builder: Some(Box::new(|b| {
+                b.with_any_thread(true);
+            })),
+            ..Default::default()
+        },
+        Box::new(move |cc| {
+            let mut qa = NativeQa::new(cc, path, artifacts, shared);
+            qa.uv_singles = singles;
+            qa.actions = VecDeque::from([
+                Action::SelectEntity("Peça"),
+                Action::Click("Estúdio"),
+                // A dot of paint in the middle of the first island, to follow it around.
+                Action::Click("Pintura"),
+                Action::Click("Visualização"),
+                Action::Click("Enquadrar seleção"),
+                Action::Wait(3),
+                Action::ImageClick(first.to_array(), Modifiers::NONE),
+                Action::Wait(4),
+                Action::Check("est_uv_painted"),
+                Action::ClickControl("UV"),
+                Action::Wait(4),
+                Action::Check("est_uv_start"),
+                Action::Screenshot("uv.png"),
+                // A click on the image and a click on the piece select an island.
+                Action::ImageClick(first.to_array(), Modifiers::NONE),
+                Action::Wait(3),
+                Action::Check("est_uv_island_image"),
+                Action::Screenshot("uv-ilha.png"),
+                Action::ComponentClick([0.5, 0.1, 0.1], false),
+                Action::Wait(3),
+                Action::Check("est_uv_island_piece"),
+                Action::ImageClick(first.to_array(), Modifiers::NONE),
+                Action::Wait(3),
+                // A drag moves it by whole pixels, with its paint, in one step of the undo.
+                Action::Check("est_uv_mark"),
+                Action::ImageDrag(first.to_array(), pixel(away.x, away.y)),
+                Action::Wait(4),
+                Action::Check("est_uv_moved"),
+                Action::Screenshot("uv-movida.png"),
+                Action::Key(Key::Z, true),
+                Action::Wait(4),
+                Action::Check("est_uv_move_undone"),
+                Action::Key(Key::Y, true),
+                Action::Wait(4),
+                Action::Check("est_uv_moved"),
+                // The arrows, a pixel each.
+                Action::Key(Key::ArrowRight, false),
+                Action::Wait(2),
+                Action::Key(Key::ArrowDown, false),
+                Action::Wait(3),
+                Action::Check("est_uv_nudged"),
+                // Girar 90° twice, by the button and by R, and the two mirrors, by the button
+                // and by V: the island and its paint are back where they were.
+                Action::Check("est_uv_mark"),
+                Action::ClickControl("Girar 90°"),
+                Action::Wait(3),
+                Action::Key(Key::R, false),
+                Action::Wait(3),
+                Action::Check("est_uv_turned"),
+                Action::ClickControl("Espelhar ↔"),
+                Action::Wait(3),
+                Action::Key(Key::V, false),
+                Action::Wait(3),
+                Action::Check("est_uv_mirrored"),
+                // The corner handle scales from the opposite corner, to lines between pixels.
+                Action::ControlDrag("Alça UV: canto de baixo à direita", pixel(16., 8.)),
+                Action::Wait(4),
+                Action::Check("est_uv_scaled"),
+                Action::Screenshot("uv-escala.png"),
+                // The round handle turns around the middle of the box.
+                Action::Check("est_uv_mark"),
+                Action::UvTurn(30.),
+                Action::Wait(4),
+                Action::Check("est_uv_rotated"),
+                Action::Screenshot("uv-giro.png"),
+                Action::Key(Key::Z, true),
+                Action::Wait(4),
+                Action::Check("est_uv_undone"),
+                // A number typed in the card moves the selection.
+                Action::EditValue("Posição", "48"),
+                Action::Wait(4),
+                Action::Check("est_uv_card"),
+                Action::Screenshot("uv-cartao.png"),
+                // Without Mover a pintura junto the UVs slide and the pixels stay.
+                Action::ClickControl("Mover a pintura junto"),
+                Action::Wait(2),
+                Action::Check("est_uv_carry_off"),
+                Action::Check("est_uv_mark"),
+                Action::ImageDrag(pixel(88., 187.), pixel(108.2, 187.)),
+                Action::Wait(4),
+                Action::Check("est_uv_slid"),
+                Action::Key(Key::Z, true),
+                Action::Wait(4),
+                Action::Check("est_uv_undone"),
+                Action::ClickControl("Mover a pintura junto"),
+                Action::Wait(2),
+                Action::Check("est_uv_carry_on"),
+                // By face and by point: one point dragged takes its corner along.
+                Action::ClickControl("Face"),
+                Action::Wait(3),
+                Action::Check("est_uv_face_mode"),
+                Action::ClickControl("Ponto"),
+                Action::Wait(3),
+                Action::Check("est_uv_point_mode"),
+                Action::Screenshot("uv-pontos.png"),
+                Action::ImageClick(pixel(240., 240.), Modifiers::NONE),
+                Action::Wait(3),
+                Action::Check("est_uv_none"),
+                Action::Check("est_uv_mark"),
+                Action::ImageDrag(pixel(48., 151.), pixel(54.2, 156.4)),
+                Action::Wait(4),
+                Action::Check("est_uv_point_moved"),
+                Action::Screenshot("uv-ponto.png"),
+                Action::Key(Key::Num1, false),
+                Action::Wait(3),
+                Action::Check("est_uv_island_mode"),
+                // Projetar da vista lays the face of the piece out as the camera sees it.
+                Action::Key(Key::Num2, false),
+                Action::Wait(2),
+                Action::ComponentClick([0.5, 0.1, 0.1], false),
+                Action::Wait(3),
+                Action::Check("est_uv_face_piece"),
+                Action::Check("est_uv_mark"),
+                Action::ClickControl("Projetar da vista"),
+                Action::Wait(4),
+                Action::Check("est_uv_projected"),
+                Action::Screenshot("uv-projetada.png"),
+                // One island dragged onto another: the warning tells, shows and separates.
+                Action::Key(Key::Num1, false),
+                Action::Wait(2),
+                Action::ImageClick(second.to_array(), Modifiers::NONE),
+                Action::Wait(3),
+                Action::ImageDrag(second.to_array(), onto.to_array()),
+                Action::Wait(5),
+                Action::Check("est_uv_overlap"),
+                Action::Screenshot("uv-sobreposta.png"),
+                Action::ImageClick(pixel(240., 240.), Modifiers::NONE),
+                Action::Wait(3),
+                Action::ClickControl("Mostrar"),
+                Action::Wait(3),
+                Action::Check("est_uv_shown"),
+                Action::Check("est_uv_mark"),
+                Action::ClickControl("Separar"),
+                Action::Wait(5),
+                Action::Check("est_uv_separated"),
+                Action::Screenshot("uv-separada.png"),
+                // On a texture that is full, Auto UV lays the face out smaller and says so; the
+                // ready-made shape becomes a mesh in the same step.
+                Action::SelectEntity("Cheia"),
+                Action::Wait(4),
+                Action::ClickControl("Face"),
+                Action::Wait(2),
+                Action::ImageClick([1. / 6., 0.25], Modifiers::NONE),
+                Action::Wait(3),
+                Action::Check("est_uv_full_face"),
+                Action::Check("est_uv_mark"),
+                Action::ClickControl("Auto UV"),
+                Action::Wait(5),
+                Action::Check("est_uv_auto"),
+                Action::Screenshot("uv-auto.png"),
+            ]);
+            Ok(Box::new(qa))
+        }),
+    )
+    .unwrap();
+    let r = report.lock().unwrap();
+    let text = format!(
+        "Concluído: {}\nErro: {:?}\n{}\nCapturas: {:?}",
+        r.done,
+        r.error,
+        r.steps.join("\n"),
+        r.screenshots
+    );
+    std::fs::write(output.join("native-estudio-uv.txt"), &text).unwrap();
     assert!(r.done && r.error.is_none(), "{text}");
 }
 

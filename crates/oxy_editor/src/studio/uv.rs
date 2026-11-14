@@ -60,6 +60,56 @@ fn triangles_shown<'a>(
         .collect()
 }
 
+/// The faces of `mesh` on the image drawn in `rect`: the edges of every face as thin lines, and
+/// the faces of `lit` outlined and filled in `color`. What the Pintura and the UV tabs show of
+/// the UV islands.
+pub(super) fn draw_faces(
+    painter: &egui::Painter,
+    rect: Rect,
+    mesh: &EditableMesh,
+    lit: &std::collections::HashSet<ComponentId>,
+    color: egui::Color32,
+) {
+    let point = |uv: [f32; 2]| rect.min + Vec2::from(uv) * rect.size();
+    for face in &mesh.data().faces {
+        let active = lit.contains(&face.id);
+        for (a, b) in face
+            .corners
+            .iter()
+            .zip(face.corners.iter().cycle().skip(1))
+            .take(face.corners.len())
+        {
+            painter.line_segment(
+                [point(a.uv), point(b.uv)],
+                egui::Stroke::new(
+                    if active { 2. } else { 1. },
+                    if active {
+                        color
+                    } else {
+                        crate::theme::ACCENT_BRIGHT.gamma_multiply(0.55)
+                    },
+                ),
+            );
+        }
+    }
+    if lit.is_empty() {
+        return;
+    }
+    for t in mesh
+        .prepared()
+        .triangles
+        .iter()
+        .filter(|t| lit.contains(&t.face))
+    {
+        let face = mesh.face(t.face).unwrap();
+        painter.add(egui::Shape::convex_polygon(
+            t.corners.map(|i| point(face.corners[i].uv)).to_vec(),
+            color.gamma_multiply(0.18),
+            egui::Stroke::NONE,
+        ));
+    }
+}
+
 impl Editor {
     pub(crate) fn paint_selecting(&self) -> bool {
         self.studio.tool == PaintTool::Select
@@ -88,47 +138,13 @@ impl Editor {
         mesh: &EditableMesh,
     ) {
         let painter = ui.painter_at(rect.intersect(clip));
-        let point = |uv: [f32; 2]| rect.min + Vec2::from(uv) * rect.size();
-        let selected = self
-            .mesh_components()
-            .ids
-            .iter()
-            .copied()
-            .collect::<std::collections::HashSet<_>>();
-        for face in &mesh.data().faces {
-            let active = self.mesh_components().mode == Mode::Face && selected.contains(&face.id);
-            for (a, b) in face
-                .corners
-                .iter()
-                .zip(face.corners.iter().cycle().skip(1))
-                .take(face.corners.len())
-            {
-                painter.line_segment(
-                    [point(a.uv), point(b.uv)],
-                    egui::Stroke::new(
-                        if active { 2. } else { 1. },
-                        if active {
-                            crate::theme::HIGHLIGHT
-                        } else {
-                            crate::theme::ACCENT_BRIGHT.gamma_multiply(0.55)
-                        },
-                    ),
-                );
-            }
-        }
-        for t in mesh
-            .prepared()
-            .triangles
-            .iter()
-            .filter(|t| self.mesh_components().mode == Mode::Face && selected.contains(&t.face))
-        {
-            let face = mesh.face(t.face).unwrap();
-            painter.add(egui::Shape::convex_polygon(
-                t.corners.map(|i| point(face.corners[i].uv)).to_vec(),
-                crate::theme::HIGHLIGHT.gamma_multiply(0.18),
-                egui::Stroke::NONE,
-            ));
-        }
+        let components = self.mesh_components();
+        let selected: std::collections::HashSet<_> = if components.mode == Mode::Face {
+            components.ids.iter().copied().collect()
+        } else {
+            Default::default()
+        };
+        draw_faces(&painter, rect, mesh, &selected, crate::theme::HIGHLIGHT);
     }
     pub(crate) fn draw_paint_faces(&mut self, ui: &egui::Ui, rect: Rect, scene: &Scene) {
         if self.mesh_components().mode != Mode::Face || self.mesh_components().ids.is_empty() {
