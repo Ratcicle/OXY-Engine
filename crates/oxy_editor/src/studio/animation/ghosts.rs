@@ -326,8 +326,10 @@ fn ghost_options(ui: &mut Ui, settings: &mut GhostSettings) {
                     );
                     ui.label(label);
                 });
-                let field =
-                    ui.add(egui::DragValue::new(value).range(0..=GhostSettings::MAX_GHOSTS));
+                let field = number_field(
+                    ui,
+                    egui::DragValue::new(value).range(0..=GhostSettings::MAX_GHOSTS),
+                );
                 icons::register_qa(
                     ui,
                     &format!("Fantasmas {}", label.to_lowercase()),
@@ -336,7 +338,8 @@ fn ghost_options(ui: &mut Ui, settings: &mut GhostSettings) {
                 ui.end_row();
             }
             ui.label("A cada");
-            let field = ui.add(
+            let field = number_field(
+                ui,
                 egui::DragValue::new(&mut settings.every_frames)
                     .range(1..=GhostSettings::MAX_EVERY_FRAMES)
                     .suffix(" quadros"),
@@ -347,6 +350,21 @@ fn ghost_options(ui: &mut Ui, settings: &mut GhostSettings) {
     let only = ui.checkbox(&mut settings.selected_only, "Só as peças selecionadas");
     icons::register_qa(ui, "Só as peças selecionadas", only.rect);
     *settings = settings.clamped();
+}
+
+/// The width of the popover's number fields, "6 quadros" included.
+const FIELD_WIDTH: f32 = 76.;
+
+/// A number field of the popover, framed and as tall as the editor's other fields: the menu's
+/// style takes the fill off a field and leaves its number as bare text.
+fn number_field(ui: &mut Ui, field: egui::DragValue<'_>) -> egui::Response {
+    ui.scope(|ui| {
+        let editor = ui.ctx().style();
+        ui.style_mut().visuals.widgets = editor.visuals.widgets.clone();
+        ui.spacing_mut().button_padding = editor.spacing.button_padding;
+        ui.add_sized([FIELD_WIDTH, theme::CONTROL_HEIGHT], field)
+    })
+    .inner
 }
 
 #[cfg(test)]
@@ -380,6 +398,42 @@ mod tests {
             );
         }
         (scene, clip, ids.0, ids.1, ids.2)
+    }
+
+    #[test]
+    fn the_popover_fields_are_framed_like_the_editors_other_fields() {
+        use egui::{Rect, Shape, vec2};
+        fn fills(shape: &Shape, found: &mut Vec<(Rect, egui::Color32)>) {
+            match shape {
+                Shape::Rect(rect) => found.push((rect.rect, rect.fill)),
+                Shape::Vec(shapes) => shapes.iter().for_each(|shape| fills(shape, found)),
+                _ => {}
+            }
+        }
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut field = Rect::NOTHING;
+        let output = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                // Inside the popover, under the style egui gives a menu.
+                egui::containers::menu::menu_style(ui.style_mut());
+                let mut every = 6;
+                field = number_field(ui, egui::DragValue::new(&mut every).suffix(" quadros")).rect;
+            });
+        });
+        assert_eq!(field.size(), vec2(FIELD_WIDTH, theme::CONTROL_HEIGHT));
+        let mut found = Vec::new();
+        for shape in &output.shapes {
+            fills(&shape.shape, &mut found);
+        }
+        let fill = ctx.style().visuals.widgets.inactive.weak_bg_fill;
+        assert_ne!(fill, egui::Color32::TRANSPARENT);
+        assert!(
+            found
+                .iter()
+                .any(|(rect, color)| *rect == field && *color == fill),
+            "{found:?}"
+        );
     }
 
     #[test]

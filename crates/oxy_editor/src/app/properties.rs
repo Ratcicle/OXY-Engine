@@ -381,61 +381,59 @@ impl Editor {
         });
     }
     pub(super) fn properties(&mut self, ctx: &egui::Context) {
-        let panel = egui::SidePanel::right("properties")
-            .default_width((ctx.content_rect().width() * 0.23).clamp(140., 290.))
-            .width_range(130.0..=(ctx.content_rect().width() * 0.32).clamp(140., 460.))
-            .resizable(true)
-            .show(ctx, |ui| {
-                if self.snap_panel(ui) {
-                    return;
-                }
-                crate::widgets::panel_header(ui, "Propriedades", |_| {});
-                ui.add_space(8.);
-                if self.playing() {
-                    crate::widgets::hint(
+        let panel = crate::widgets::properties_panel(ctx, |ui| {
+            if self.snap_panel(ui) {
+                return;
+            }
+            crate::widgets::panel_header(ui, "Propriedades", |_| {});
+            ui.add_space(8.);
+            if self.playing() {
+                crate::widgets::hint(
+                    ui,
+                    "Durante o teste, mudanças não vão para o projeto. Pare o jogo para editar.",
+                );
+                if self.play.driver == Driver::Agent {
+                    ui.add_space(8.);
+                    Self::test_card(
                         ui,
-                        "Durante o teste, mudanças não vão para o projeto. Pare o jogo para editar.",
-                    );
-                    if self.play.driver == Driver::Agent {
-                        ui.add_space(8.);
-                        Self::test_card(
-                            ui,
-                            "Um agente está jogando",
-                            "O agente iniciou este teste pelo MCP e envia as entradas. O mouse \
+                        "Um agente está jogando",
+                        "O agente iniciou este teste pelo MCP e envia as entradas. O mouse \
                              continua livre. Clique em Assumir para jogar você mesmo.",
-                            true,
-                        );
-                    }
-                    if self
-                        .play
-                        .runtime
-                        .as_ref()
-                        .is_some_and(|rt| rt.game_paused() && !rt.paused)
-                    {
-                        ui.add_space(8.);
-                        // What the game's own pause means, apart from the test's Pausar.
-                        Self::test_card(
-                            ui,
-                            "O jogo pausou a si mesmo",
-                            "O menu é do jogo: física, personagens, animações e efeitos param, e a interface continua. O mouse fica livre. Pausar, na barra, pausa o teste inteiro.",
-                            false,
-                        );
-                    }
-                    // The test takes the scripts saved while it runs (see script_watch).
-                    if self.play.script_watch.is_some() {
-                        ui.add_space(8.);
-                        Self::test_card(
-                            ui,
-                            "Recarga dos scripts",
-                            "Quando um script muda no disco, o jogo troca o código e continua de \
-                             onde estava. Um erro mantém a versão anterior rodando.",
-                            false,
-                        );
-                    }
-                    ui.disable();
+                        true,
+                    );
                 }
-                egui::ScrollArea::vertical().show(ui, |ui| self.properties_body(ui));
+                if self
+                    .play
+                    .runtime
+                    .as_ref()
+                    .is_some_and(|rt| rt.game_paused() && !rt.paused)
+                {
+                    ui.add_space(8.);
+                    // What the game's own pause means, apart from the test's Pausar.
+                    Self::test_card(
+                        ui,
+                        "O jogo pausou a si mesmo",
+                        "O menu é do jogo: física, personagens, animações e efeitos param, e a interface continua. O mouse fica livre. Pausar, na barra, pausa o teste inteiro.",
+                        false,
+                    );
+                }
+                // The test takes the scripts saved while it runs (see script_watch).
+                if self.play.script_watch.is_some() {
+                    ui.add_space(8.);
+                    Self::test_card(
+                        ui,
+                        "Recarga dos scripts",
+                        "Quando um script muda no disco, o jogo troca o código e continua de \
+                             onde estava. Um erro mantém a versão anterior rodando.",
+                        false,
+                    );
+                }
+                ui.disable();
+            }
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                crate::widgets::keep_width(ui, |ui| self.properties_body(ui))
             });
+        });
         crate::icons::register_qa_at(ctx, "Painel de Propriedades", panel.response.rect);
         // A script dragged over the panel is attached to the selected objects.
         self.properties_drop(ctx, panel.response.rect);

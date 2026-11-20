@@ -58,35 +58,26 @@ impl EventName {
 impl Editor {
     /// The inspector while animating: the selected piece, its pose or key, and the clip.
     pub(crate) fn animation_properties_panel(&mut self, ctx: &egui::Context) {
-        egui::SidePanel::right("properties")
-            .default_width((ctx.content_rect().width() * 0.23).clamp(140., 290.))
-            .width_range(130.0..=(ctx.content_rect().width() * 0.32).clamp(140., 460.))
-            .resizable(true)
-            .show(ctx, |ui| {
-                widgets::panel_header(ui, "Propriedades", |_| {});
-                ui.add_space(8.);
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 6.;
-                    self.animation_piece_header(ui);
-                    let Some(mut clip) = self.chosen_animation().cloned() else {
-                        widgets::hint(
-                            ui,
-                            if self.studio.owner.is_some() {
-                                "Este modelo ainda não tem animações. Crie uma na linha do tempo."
-                            } else {
-                                "Selecione uma raiz, grupo ou peça para começar."
-                            },
-                        );
-                        return;
-                    };
-                    let old = clip.clone();
-                    self.animation_properties(ui, &mut clip);
-                    self.animation_clip_card(ui, &mut clip);
-                    if clip != old {
-                        self.store_animation(clip);
-                    }
-                });
-            });
+        properties_panel(ctx, |ui| {
+            self.animation_piece_header(ui);
+            let Some(mut clip) = self.chosen_animation().cloned() else {
+                widgets::hint(
+                    ui,
+                    if self.studio.owner.is_some() {
+                        "Este modelo ainda não tem animações. Crie uma na linha do tempo."
+                    } else {
+                        "Selecione uma raiz, grupo ou peça para começar."
+                    },
+                );
+                return;
+            };
+            let old = clip.clone();
+            self.animation_properties(ui, &mut clip);
+            self.animation_clip_card(ui, &mut clip);
+            if clip != old {
+                self.store_animation(clip);
+            }
+        });
     }
     fn animation_piece_header(&mut self, ui: &mut egui::Ui) {
         let Some(entity) = self
@@ -198,14 +189,13 @@ impl Editor {
                     self.studio.animation.time = key.time;
                 }
                 edit_pose(ui, &mut key.transform);
-                widgets::property_row(
+                interpolation_row(
                     ui,
-                    "Até o próximo",
                     "Linear interpola até o quadro seguinte; Manter segura esta pose até ele; \
                      Suave passa pelos quadros numa curva, sem quinas.",
-                    |ui| {
-                        widgets::segmented(ui, &mut key.interpolation, &INTERPOLATIONS);
-                    },
+                    true,
+                    &mut key.interpolation,
+                    &INTERPOLATIONS,
                 );
                 if key.interpolation == Interpolation::Smooth {
                     widgets::hint(ui, SMOOTH_NOTE);
@@ -276,24 +266,19 @@ impl Editor {
             true,
             |ui| {
                 if menu.keys > 0 {
-                    widgets::property_row(
+                    // Mixed keys show no segment chosen, so that any of the three applies.
+                    let mut chosen = menu.interpolation;
+                    let items = INTERPOLATIONS.map(|(value, name)| (Some(value), name));
+                    if interpolation_row(
                         ui,
-                        "Até o próximo",
                         "Vale para todos os quadros selecionados.",
-                        |ui| {
-                            // Mixed keys show no segment chosen, so that any of the three applies.
-                            let mut chosen = menu.interpolation;
-                            let items = INTERPOLATIONS.map(|(value, name)| (Some(value), name));
-                            let changed = ui
-                                .add_enabled_ui(free, |ui| {
-                                    widgets::segmented(ui, &mut chosen, &items)
-                                })
-                                .inner;
-                            if changed && let Some(chosen) = chosen {
-                                queued = Some(KeyOp::Interpolation(chosen));
-                            }
-                        },
-                    );
+                        free,
+                        &mut chosen,
+                        &items,
+                    ) && let Some(chosen) = chosen
+                    {
+                        queued = Some(KeyOp::Interpolation(chosen));
+                    }
                     if menu.interpolation.is_none() {
                         widgets::hint(
                             ui,
@@ -306,8 +291,11 @@ impl Editor {
                 }
                 ui.add_space(2.);
                 ui.horizontal(|ui| {
-                    let width =
-                        ((ui.available_width() - 2. * ui.spacing().item_spacing.x) / 3.).max(36.);
+                    // Rounded down: three widths rounded up to the pixel grid add up to more
+                    // than the row.
+                    let width = ((ui.available_width() - 2. * ui.spacing().item_spacing.x) / 3.)
+                        .floor()
+                        .max(36.);
                     for (label, op, danger) in [
                         ("Copiar", KeyOp::Copy, false),
                         ("Inverter", KeyOp::Reverse, false),
@@ -553,6 +541,49 @@ impl Editor {
     }
 }
 
+/// The Properties panel while animating, with `add` for its cards. The panel keeps the width
+/// the person gave it: a card asking for more is cut at the edge instead of widening it.
+fn properties_panel(ctx: &egui::Context, add: impl FnOnce(&mut egui::Ui)) -> egui::Response {
+    widgets::properties_panel(ctx, |ui| {
+        widgets::panel_header(ui, "Propriedades", |_| {});
+        ui.add_space(8.);
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            widgets::keep_width(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 6.;
+                add(ui);
+            });
+        });
+    })
+    .response
+}
+
+/// Até o próximo with its Linear, Manter and Suave beside it: smaller where the panel is
+/// narrow, and under the label where even that does not fit. Answers whether one was clicked.
+fn interpolation_row<T: PartialEq + Copy>(
+    ui: &mut egui::Ui,
+    hint: &str,
+    enabled: bool,
+    current: &mut T,
+    items: &[(T, &str)],
+) -> bool {
+    let labels: Vec<&str> = items.iter().map(|(_, label)| *label).collect();
+    let width = widgets::segmented_named_width(ui, &labels, true);
+    let mut changed = false;
+    widgets::property_row_fit(
+        ui,
+        theme::LABEL_COLUMN,
+        "Até o próximo",
+        hint,
+        width,
+        |ui| {
+            changed = ui
+                .add_enabled_ui(enabled, |ui| widgets::segmented_fit(ui, current, items))
+                .inner;
+        },
+    );
+    changed
+}
+
 pub(super) fn edit_pose(ui: &mut egui::Ui, transform: &mut Transform) {
     widgets::vec3_row(
         ui,
@@ -597,6 +628,103 @@ mod tests {
             buffer.text = typed.to_owned();
         }
         buffer.apply(name)
+    }
+
+    /// A card of the panel, drawn for a test.
+    type Card<'a> = &'a dyn Fn(&mut egui::Ui);
+
+    /// The width of the animation's Properties panel, frame after frame, on a window `screen`
+    /// wide showing `card`; and whether the cards stayed within the panel every frame.
+    fn panel_widths(screen: egui::Vec2, card: Card) -> (Vec<f32>, bool) {
+        use egui::{Pos2, Rect};
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let mut widths = Vec::new();
+        let mut inside = true;
+        for _ in 0..30 {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen)),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                let panel = super::properties_panel(ctx, |ui| {
+                    // Taken first: a row wider than the room widens max_rect with it.
+                    let edge = ui.max_rect().right();
+                    card(ui);
+                    inside &= ui.min_rect().right() <= edge + 0.01;
+                });
+                widths.push(panel.rect.width());
+            });
+        }
+        (widths, inside)
+    }
+
+    #[test]
+    fn the_properties_panel_keeps_its_width_whatever_card_it_shows() {
+        use super::*;
+        // A pose with a rotation of three decimals, the widest values of the captures.
+        let pose = Transform {
+            position: [-0.8, 1., 0.],
+            rotation: [26.613_f32.to_radians(), -12.345_f32.to_radians(), 0.],
+            scale: [0.3, 0.9, 0.3],
+            ..Default::default()
+        };
+        let key = |ui: &mut egui::Ui| {
+            widgets::panel_card(ui, Icon::Keyframe, "Quadro-chave", "0.40 s", true, |ui| {
+                edit_pose(ui, &mut pose.clone());
+                let mut chosen = Interpolation::Smooth;
+                interpolation_row(ui, "", true, &mut chosen, &INTERPOLATIONS);
+                widgets::hint(ui, SMOOTH_NOTE);
+            });
+        };
+        let keys = |ui: &mut egui::Ui| {
+            widgets::panel_card(
+                ui,
+                Icon::Keyframe,
+                "4 quadros",
+                "0.50 – 1.00 s",
+                true,
+                |ui| {
+                    let mut chosen = Some(Interpolation::Smooth);
+                    let items = INTERPOLATIONS.map(|(value, name)| (Some(value), name));
+                    interpolation_row(ui, "", false, &mut chosen, &items);
+                    widgets::hint(ui, SMOOTH_NOTE);
+                },
+            );
+        };
+        let draft = |ui: &mut egui::Ui| {
+            widgets::panel_card(ui, Icon::Person, "Pose provisória", "0.25 s", true, |ui| {
+                widgets::hint(
+                    ui,
+                    "Ajuste a peça na cena ou aqui e grave com + Quadro-chave.",
+                );
+                edit_pose(ui, &mut pose.clone());
+            });
+        };
+        let cards: [(&str, Card); 3] =
+            [("um quadro", &key), ("4 quadros", &keys), ("pose", &draft)];
+        // The captures' window, the narrow one, the 1600 one at 160% and ones narrow enough
+        // that the fields go under their labels and Até o próximo becomes a drop-down.
+        for (screen, fits) in [
+            (egui::vec2(1600., 900.), true),
+            (egui::vec2(920., 600.), true),
+            (egui::vec2(1000., 562.5), true),
+            (egui::vec2(700., 500.), true),
+            (egui::vec2(560., 400.), true),
+        ] {
+            for (name, card) in cards {
+                let (widths, inside) = panel_widths(screen, card);
+                assert!(
+                    widths.iter().all(|w| (w - widths[0]).abs() < 0.01),
+                    "{name} at {screen:?}: {widths:?}"
+                );
+                if fits {
+                    assert!(inside, "{name} sticks out of the panel at {screen:?}");
+                }
+            }
+        }
+        // The default width on the captures' window, not a width already grown.
+        assert_eq!(panel_widths(egui::vec2(1600., 900.), &keys).0[0], 290.);
     }
 
     #[test]

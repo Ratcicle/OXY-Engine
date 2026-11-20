@@ -96,37 +96,35 @@ impl Editor {
     }
     /// Propriedades in Lógica: the selected node or connection of the object's graph.
     pub(super) fn logic_properties_panel(&mut self, ctx: &egui::Context) {
-        egui::SidePanel::right("properties")
-            .default_width((ctx.content_rect().width() * 0.23).clamp(140., 290.))
-            .width_range(130.0..=(ctx.content_rect().width() * 0.32).clamp(140., 460.))
-            .resizable(true)
-            .show(ctx, |ui| {
-                crate::widgets::panel_header(ui, "Propriedades", |_| {});
-                ui.add_space(8.);
-                let Some(id) = self
-                    .selected
-                    .clone()
-                    .filter(|id| self.scene().entity(id).is_some())
-                else {
-                    crate::widgets::hint(
-                        ui,
-                        "Selecione um objeto na Hierarquia para editar sua lógica.",
-                    );
-                    return;
-                };
-                let objects = self.logic_objects();
-                let mut graph = self.take_graph(&id);
-                let project = &self.state.project;
-                let scene = project
-                    .scene(&self.scene_id)
-                    .expect("Cena selecionada validada");
-                let view = &mut self.graph;
-                egui::ScrollArea::vertical().show(ui, |ui| {
+        crate::widgets::properties_panel(ctx, |ui| {
+            crate::widgets::panel_header(ui, "Propriedades", |_| {});
+            ui.add_space(8.);
+            let Some(id) = self
+                .selected
+                .clone()
+                .filter(|id| self.scene().entity(id).is_some())
+            else {
+                crate::widgets::hint(
+                    ui,
+                    "Selecione um objeto na Hierarquia para editar sua lógica.",
+                );
+                return;
+            };
+            let objects = self.logic_objects();
+            let mut graph = self.take_graph(&id);
+            let project = &self.state.project;
+            let scene = project
+                .scene(&self.scene_id)
+                .expect("Cena selecionada validada");
+            let view = &mut self.graph;
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                crate::widgets::keep_width(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 6.;
                     view.inspector(ui, &mut graph, &objects, project, scene, Some(&id));
-                });
-                self.restore_graph(&id, graph);
+                })
             });
+            self.restore_graph(&id, graph);
+        });
     }
     fn logic_objects(&self) -> Vec<(Id, String)> {
         self.scene()

@@ -13,26 +13,11 @@ const FRAME_TICK_ROOM: f32 = 6.;
 /// How much one press of Aproximar or Afastar zooms.
 pub(super) const ZOOM_STEP: f32 = 1.5;
 
-/// The steps of the ruler's labels, in seconds: frames first, then seconds, then minutes for
-/// long clips seen whole.
-const LABEL_STEPS: [f32; 17] = [
-    1. / 60.,
-    2. / 60.,
-    5. / 60.,
-    10. / 60.,
-    15. / 60.,
-    30. / 60.,
-    1.,
-    2.,
-    5.,
-    10.,
-    30.,
-    60.,
-    120.,
-    300.,
-    600.,
-    1800.,
-    3600.,
+/// The steps of the ruler's labels, in seconds: round seconds that are whole frames, from
+/// 0.05 s (3 frames, 100 points apart at the closest zoom) to minutes for long clips seen
+/// whole.
+const LABEL_STEPS: [f32; 15] = [
+    0.05, 0.1, 0.2, 0.5, 1., 2., 5., 10., 30., 60., 120., 300., 600., 1800., 3600.,
 ];
 
 /// Which part of the clip the lanes show. `px_per_second` None fits the whole clip, which is
@@ -226,12 +211,23 @@ pub(crate) fn frame_ticks(pps: f32) -> bool {
     pps / FRAMES_PER_SECOND >= FRAME_TICK_ROOM
 }
 
-/// A label of the ruler: two decimals, three while the step is a frame or two, so that labels
-/// next to each other never read the same.
+/// The step of the ruler's ticks between labels `step` apart: halfway, or at the labels alone
+/// when halfway falls between two frames (labels 0.05 s apart, where every frame has a tick of
+/// its own already).
+pub(crate) fn tick_step(step: f32) -> f32 {
+    let half = step / 2.;
+    if (snap(half) - half).abs() < 1e-5 {
+        half
+    } else {
+        step
+    }
+}
+
+/// A label of the ruler: two decimals while the labels are under a second apart, one from
+/// there on. Every step is a whole number of hundredths, so labels next to each other never
+/// read the same.
 pub(crate) fn label(time: f32, step: f32) -> String {
-    if step < 2.5 / FRAMES_PER_SECOND {
-        format!("{time:.3}")
-    } else if step >= 1. {
+    if step >= 1. {
         format!("{time:.1}")
     } else {
         format!("{time:.2}")
@@ -402,9 +398,9 @@ mod tests {
     }
 
     #[test]
-    fn ruler_labels_go_from_frames_to_seconds_and_stay_apart() {
-        assert_eq!(label_step(2000.), 2. / 60.);
-        assert_eq!(label_step(600.), 5. / 60.);
+    fn ruler_labels_read_round_seconds_and_stay_apart() {
+        assert_eq!(label_step(2000.), 0.05);
+        assert_eq!(label_step(600.), 0.1);
         assert_eq!(label_step(100.), 0.5);
         assert_eq!(label_step(40.), 2.);
         assert_eq!(label_step(0.01), 3600.);
@@ -412,18 +408,93 @@ mod tests {
             assert!(label_step(pps) * pps >= LABEL_GAP || label_step(pps) == 3600.);
         }
         assert!(frame_ticks(600.) && !frame_ticks(300.));
-        assert_eq!(label(1. / 60., 1. / 60.), "0.017");
-        assert_eq!(label(0.25, 0.25), "0.25");
+        assert_eq!(label(0.05, 0.05), "0.05");
+        assert_eq!(label(0.35, 0.05), "0.35");
+        assert_eq!(label(0.25, 0.05), "0.25");
+        assert_eq!(label(1.5, 0.5), "1.50");
         assert_eq!(label(2., 2.), "2.0");
-        // Neighbouring labels never read the same.
-        for step in LABEL_STEPS {
-            let a = label(step * 3., step);
-            let b = label(step * 4., step);
-            assert_ne!(a, b, "{step}");
-        }
+        // The main board: a zoom on 0.30 to 0.80 s reads 0.30, 0.35 … 0.80.
         let times = label_times(0.3, 0.8, 0.05, 1.);
         assert_eq!(times.len(), 11);
         assert!((times[0] - 0.3).abs() < 1e-5);
+        let read: Vec<_> = times.iter().map(|t| label(*t, 0.05)).collect();
+        assert_eq!(read[..3], ["0.30", "0.35", "0.40"]);
+        assert_eq!(read[10], "0.80");
         assert!(label_times(0., 10., 1., 2.).iter().all(|t| *t <= 2.));
+        for step in LABEL_STEPS {
+            // Each label stands on a frame, the ticks between them too, and none reads with
+            // three decimals or the same as its neighbour.
+            let times = label_times(0., step * 40., step, step * 40.);
+            assert_eq!(times.len(), 41, "{step}");
+            for t in times
+                .iter()
+                .chain(&label_times(0., step * 4., tick_step(step), step * 4.))
+            {
+                assert!((snap(*t) - t).abs() < 1e-5, "{t} off the frames at {step}");
+            }
+            for pair in times.windows(2) {
+                let (a, b) = (label(pair[0], step), label(pair[1], step));
+                assert_ne!(a, b, "{step}");
+                assert!(b.split('.').nth(1).is_some_and(|d| d.len() <= 2), "{b}");
+            }
+        }
+        assert_eq!(tick_step(0.05), 0.05);
+        assert_eq!(tick_step(0.5), 0.25);
+    }
+
+    #[test]
+    fn ruler_labels_never_run_into_each_other() {
+        // The widest label each step can print within the longest clip (an hour), measured in
+        // the ruler's own font, with room between it and its neighbour.
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let mut widest = Vec::new();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                for step in LABEL_STEPS {
+                    let width = [step, 59.95, 599.95, 3599.95, 3600.]
+                        .into_iter()
+                        .map(|t| {
+                            let text = label((t / step).round() * step, step);
+                            ui.painter()
+                                .layout_no_wrap(
+                                    text,
+                                    egui::FontId::monospace(10.5),
+                                    egui::Color32::WHITE,
+                                )
+                                .size()
+                                .x
+                        })
+                        .fold(0., f32::max);
+                    widest.push((step, width));
+                }
+            });
+        });
+        // The closest two labels come is right at a step's lower bound, where they stand
+        // LABEL_GAP apart: sample each bound exactly and just above it, besides a sweep.
+        let mut samples: Vec<f32> = LABEL_STEPS
+            .iter()
+            .flat_map(|step| {
+                let bound = LABEL_GAP / step;
+                [bound, bound.next_up(), bound * 1.0001]
+            })
+            .filter(|pps| *pps <= MAX_PX_PER_SECOND)
+            .collect();
+        let mut pps = 0.02;
+        while pps <= MAX_PX_PER_SECOND {
+            samples.push(pps);
+            pps *= 1.07;
+        }
+        // The widest label (`3600.00`, 44.25 points) leaves 3.75 points at the 48-point gap.
+        const ROOM: f32 = 3.5;
+        for pps in samples {
+            let step = label_step(pps);
+            let (_, width) = widest.iter().find(|(s, _)| *s == step).unwrap();
+            let gap = step * pps;
+            assert!(
+                gap >= width + ROOM || step == 3600.,
+                "{step} s at {pps} pps: labels {gap} apart, {width} wide"
+            );
+        }
     }
 }

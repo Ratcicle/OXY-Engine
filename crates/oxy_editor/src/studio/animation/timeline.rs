@@ -28,6 +28,8 @@ const EDGE: f32 = 18.;
 const EDGE_SPEED: f32 = 1.5;
 /// The height of the scroll bar under the lanes.
 const BAR: f32 = 8.;
+/// The room kept clear of ruler labels around the cursor's chip.
+const CHIP_MARGIN: f32 = 4.;
 
 /// A press on the timeline being dragged.
 #[derive(Clone, Debug)]
@@ -270,7 +272,22 @@ impl Editor {
             }
         }
         let step = view::label_step(pps);
-        for time in view::label_times(first, last, step / 2., clip.duration) {
+        // The cursor's time, and the stretch's percentage beside it, are drawn over the ruler
+        // later: the labels under either stay out.
+        let cursor = self.studio.animation.time;
+        let chip = mapping.shows(cursor, 0.).then(|| {
+            let chip = cursor_chip(mapping.x(cursor), rect.top());
+            match self.stretch_percent() {
+                Some(text) => {
+                    let size = painter
+                        .layout_no_wrap(text, egui::FontId::monospace(10.5), theme::KEY_SPAN)
+                        .size();
+                    chip.union(stretch_rect(chip, size))
+                }
+                None => chip,
+            }
+        });
+        for time in view::label_times(first, last, view::tick_step(step), clip.duration) {
             let x = mapping.x(time);
             let major = ((time / step).round() * step - time).abs() < 1e-4;
             painter.line_segment(
@@ -281,13 +298,16 @@ impl Editor {
                 egui::Stroke::new(1.0, Color32::from_gray(if major { 92 } else { 66 })),
             );
             if major {
-                painter.text(
-                    Pos2::new(x, rect.top() + 8.0),
-                    egui::Align2::CENTER_CENTER,
+                let color = Color32::from_gray(150);
+                let text = painter.layout_no_wrap(
                     view::label(time, step),
                     egui::FontId::monospace(10.5),
-                    Color32::from_gray(150),
+                    color,
                 );
+                let at = Rect::from_center_size(Pos2::new(x, rect.top() + 8.0), text.size());
+                if !under_chip(at, chip) {
+                    painter.galley(at.min, text, color);
+                }
             }
         }
         painter.hline(
@@ -800,7 +820,7 @@ impl Editor {
             ruler.top()..=frame.area.bottom(),
             egui::Stroke::new(1.5, theme::ACCENT_BRIGHT),
         );
-        let label = Rect::from_center_size(Pos2::new(x, ruler.top() + 9.0), Vec2::new(40.0, 16.0));
+        let label = cursor_chip(x, ruler.top());
         painter.rect_filled(label, 4.0, theme::ACCENT);
         painter.text(
             label.center(),
@@ -809,14 +829,17 @@ impl Editor {
             egui::FontId::monospace(10.5),
             Color32::WHITE,
         );
-        if let Some(Gesture::Stretch { factor, .. }) = &self.studio.animation.gesture {
-            painter.text(
-                label.right_center() + Vec2::new(6., 0.),
-                egui::Align2::LEFT_CENTER,
-                selection::percent(*factor),
-                egui::FontId::monospace(10.5),
-                theme::KEY_SPAN,
-            );
+        if let Some(text) = self.stretch_percent() {
+            let text = painter.layout_no_wrap(text, egui::FontId::monospace(10.5), theme::KEY_SPAN);
+            let at = stretch_rect(label, text.size());
+            painter.galley(at.min, text, theme::KEY_SPAN);
+        }
+    }
+    /// The stretch's percentage while a handle of the span is dragged.
+    fn stretch_percent(&self) -> Option<String> {
+        match &self.studio.animation.gesture {
+            Some(Gesture::Stretch { factor, .. }) => Some(selection::percent(*factor)),
+            _ => None,
         }
     }
     /// Ctrl+wheel (or a pinch) zooms at the pointer and Shift+wheel scrolls in time, over the
@@ -969,6 +992,21 @@ impl Editor {
     }
 }
 
+/// The chip with the cursor's time, on the ruler whose top is `ruler_top`, centred on the
+/// cursor's line at `x`.
+fn cursor_chip(x: f32, ruler_top: f32) -> Rect {
+    Rect::from_center_size(Pos2::new(x, ruler_top + 9.0), Vec2::new(40.0, 16.0))
+}
+/// Where the stretch's percentage, a text `size` big, is drawn beside the cursor's `chip`.
+fn stretch_rect(chip: Rect, size: Vec2) -> Rect {
+    Rect::from_min_size(chip.right_center() + Vec2::new(6., -size.y / 2.), size)
+}
+/// Whether a label of the ruler drawn at `label` would sit under the cursor's chip, or so close
+/// to it that the two read as one.
+fn under_chip(label: Rect, chip: Option<Rect>) -> bool {
+    chip.is_some_and(|chip| chip.expand(CHIP_MARGIN).intersects(label))
+}
+
 fn diamond(center: Pos2, radius: f32) -> Vec<Pos2> {
     vec![
         center + Vec2::new(0.0, -radius),
@@ -1029,4 +1067,62 @@ fn draw_flag(painter: &egui::Painter, at: Pos2, name: &str, selected: bool) {
             Color32::from_rgb(232, 210, 160)
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Where a ruler label `text_width` wide is drawn for an instant at `x`.
+    fn label_at(x: f32, text_width: f32) -> Rect {
+        Rect::from_center_size(Pos2::new(x, 108.), Vec2::new(text_width, 13.))
+    }
+
+    #[test]
+    fn ruler_labels_under_the_cursor_chip_stay_out() {
+        // The captures: the cursor at 0.40 s with the label 0.42 a few points away, and the
+        // cursor at 0.267 s between the labels 0.25 and 0.33.
+        let chip = Some(cursor_chip(500., 100.));
+        assert!(
+            under_chip(label_at(500., 26.), chip),
+            "the label at the cursor"
+        );
+        assert!(under_chip(label_at(510., 26.), chip), "0.42 next to 0.40");
+        assert!(under_chip(label_at(480., 26.), chip), "0.25 next to 0.267");
+        // Just clear of the chip and its margin: drawn, on either side.
+        assert!(!under_chip(label_at(500. + 20. + 4. + 14., 26.), chip));
+        assert!(!under_chip(label_at(500. - 20. - 4. - 14., 26.), chip));
+        // Labels a whole gap away from the cursor always show.
+        assert!(!under_chip(label_at(500. + 48., 32.), chip));
+        // No cursor on screen: every label shows.
+        assert!(!under_chip(label_at(500., 26.), None));
+    }
+
+    #[test]
+    fn ruler_labels_under_the_stretch_percentage_stay_out() {
+        // While a handle is dragged, `150%` (four monospace characters at 10.5) follows the
+        // chip: a label 40 to 60 points right of the cursor sits under it.
+        let chip = cursor_chip(500., 100.);
+        let percent = Vec2::new(4. * 6.32, 13.);
+        let stretching = Some(chip.union(stretch_rect(chip, percent)));
+        for d in [40., 45., 50., 55., 60.] {
+            assert!(
+                !under_chip(label_at(500. + d, 26.), Some(chip)),
+                "{d} clear of the chip alone"
+            );
+            assert!(
+                under_chip(label_at(500. + d, 26.), stretching),
+                "{d} under the percentage"
+            );
+        }
+        // Past the percentage, and on the chip's other side, labels show.
+        assert!(!under_chip(
+            label_at(500. + 20. + 6. + 25.3 + 4. + 14., 26.),
+            stretching
+        ));
+        assert!(!under_chip(
+            label_at(500. - 20. - 4. - 14., 26.),
+            stretching
+        ));
+    }
 }
