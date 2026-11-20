@@ -4,6 +4,41 @@ use glam::{EulerRot, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
+// Editing tools over clips for the Studio's timeline. None of them is used while the game runs:
+// sampling and the player below are what the game plays.
+pub mod ghosts;
+pub mod keys;
+pub mod mirror;
+pub mod pose;
+
+/// The timeline grid: the frames of one second, as the game steps (`runtime::FIXED_DT`).
+pub const FRAMES_PER_SECOND: f32 = 60.0;
+/// Two keyframe times this close are the same instant, as [`Clip::insert_key`] matches them.
+pub const SAME_INSTANT: f32 = 0.00001;
+
+/// Whether edits in time land on the frame grid. `Free` is what holding Alt asks for, as Alt
+/// turns snapping off in the viewport.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Snap {
+    Frames,
+    Free,
+}
+impl Snap {
+    /// `time` on the grid for `Frames`, as it is for `Free`.
+    pub fn apply(self, time: f32) -> f32 {
+        match self {
+            Self::Frames => snap(time),
+            Self::Free => time,
+        }
+    }
+}
+
+/// `time` rounded to the nearest frame of the grid ([`FRAMES_PER_SECOND`]), as the timeline
+/// reads a click.
+pub fn snap(time: f32) -> f32 {
+    (time * FRAMES_PER_SECOND).round() / FRAMES_PER_SECOND
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Interpolation {
     Linear,

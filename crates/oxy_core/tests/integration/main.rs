@@ -1,5 +1,6 @@
 //! oxy_core's integration tests share one binary: one link of the crate and its dependencies
 //! instead of one per file. Each file stays a module, so tests keep their file in the name.
+mod animation_tools;
 mod asset_import;
 mod broadphase;
 mod camera_authoring;
