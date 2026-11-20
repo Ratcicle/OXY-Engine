@@ -149,6 +149,23 @@ enum Action {
     HoverFileWorld(&'static str, [f32; 3]),
     /// The file hovering is dropped where the pointer is.
     DropFile,
+    /// Ctrl+C (Copy) or Ctrl+V (Paste), with Shift held for the pose: the events egui-winit
+    /// makes of those keys, which never arrive as key presses.
+    Clipboard {
+        paste: bool,
+        shift: bool,
+    },
+    /// A drag on the timeline from the lane registered for QA as the first label, at this
+    /// fraction of its width, to the second lane at its fraction.
+    LaneDrag(&'static str, f32, &'static str, f32),
+    /// A drag from the control registered as the first label to this fraction of the width of
+    /// the lane registered as the second, at the control's own height.
+    DragToLane(&'static str, &'static str, f32),
+    /// Two clicks on the control registered as the label, then this text over its value and
+    /// Enter.
+    TypeInto(&'static str, &'static str),
+    /// The wheel over the control registered as the label, by this much, with these keys held.
+    WheelOver(&'static str, f32, Modifiers),
     ReopenProject,
     Idle,
 }
@@ -295,6 +312,9 @@ struct NativeQa {
     /// next frame.
     hovered_file: Option<PathBuf>,
     dropped_file: Option<PathBuf>,
+    /// The animation flow's zoom and count of ghost computations, from the last check.
+    anim_zoom: Option<f32>,
+    anim_ghosts: usize,
 }
 
 impl NativeQa {
@@ -622,6 +642,8 @@ impl NativeQa {
             undo_mark: 0,
             hovered_file: None,
             dropped_file: None,
+            anim_zoom: None,
+            anim_ghosts: 0,
         }
     }
 
@@ -1966,6 +1988,95 @@ impl NativeQa {
                     .ok_or("Nenhum arquivo de fora sobre a janela")?;
                 self.dropped_file = Some(file);
                 description = "Soltar o arquivo de fora".into();
+            }
+            Action::Clipboard { paste, shift } => {
+                let modifiers = Modifiers {
+                    ctrl: true,
+                    command: true,
+                    shift,
+                    ..Modifiers::NONE
+                };
+                // The release of the letter carries the keys held, as winit tells egui; it
+                // presses nothing.
+                let key = if paste { Key::V } else { Key::C };
+                let event = if paste {
+                    Event::Paste("Quadros da OXY Engine".into())
+                } else {
+                    Event::Copy
+                };
+                self.events.push_back(vec![
+                    Event::Key {
+                        key,
+                        physical_key: Some(key),
+                        pressed: false,
+                        repeat: false,
+                        modifiers,
+                    },
+                    event,
+                ]);
+                self.events.push_back(vec![]);
+                description = format!(
+                    "{} {}pela área de transferência",
+                    if paste { "Colar" } else { "Copiar" },
+                    if shift { "a pose " } else { "" }
+                );
+            }
+            Action::LaneDrag(from, at, to, until) => {
+                let start = self
+                    .editor
+                    .qa_icon_rect(from)
+                    .ok_or_else(|| format!("Trilha ausente: {from}"))?;
+                let end = self
+                    .editor
+                    .qa_icon_rect(to)
+                    .ok_or_else(|| format!("Trilha ausente: {to}"))?;
+                let point = |rect: Rect, fraction: f32| {
+                    Pos2::new(rect.left() + rect.width() * fraction, rect.center().y)
+                };
+                self.drag(point(start, at), point(end, until));
+                description = format!("Caixa na linha do tempo: {from} {at} → {to} {until}");
+            }
+            Action::DragToLane(control, lane, fraction) => {
+                let from = self
+                    .editor
+                    .qa_icon_rect(control)
+                    .ok_or_else(|| format!("Controle registrado não encontrado: {control}"))?
+                    .center();
+                let lane_rect = self
+                    .editor
+                    .qa_icon_rect(lane)
+                    .ok_or_else(|| format!("Trilha ausente: {lane}"))?;
+                let to = Pos2::new(lane_rect.left() + lane_rect.width() * fraction, from.y);
+                self.drag(from, to);
+                description = format!("Arrastar {control} até {fraction} de {lane}");
+            }
+            Action::TypeInto(control, text) => {
+                let point = self
+                    .editor
+                    .qa_icon_rect(control)
+                    .ok_or_else(|| format!("Controle registrado não encontrado: {control}"))?
+                    .center();
+                self.click(point);
+                self.click(point);
+                self.key(Key::A, true);
+                self.events.push_back(vec![Event::Text(text.into())]);
+                self.key(Key::Enter, false);
+                description = format!("Digitar {text} em {control}");
+            }
+            Action::WheelOver(control, delta, modifiers) => {
+                let point = self
+                    .editor
+                    .qa_icon_rect(control)
+                    .ok_or_else(|| format!("Controle registrado não encontrado: {control}"))?
+                    .center();
+                self.events.push_back(vec![Event::PointerMoved(point)]);
+                self.events.push_back(vec![Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: Vec2::new(0., delta),
+                    modifiers,
+                }]);
+                self.events.push_back(vec![]);
+                description = format!("Roda sobre {control}: {delta} com {modifiers:?}");
             }
             Action::Release => {
                 let at = ctx

@@ -496,6 +496,11 @@ impl Editor {
     fn animating(&self) -> bool {
         self.tab == Tab::Studio && self.studio.tab == StudioTab::Animation
     }
+    /// The egui context of the window, for what a step outside a `Ui` must tell it (the
+    /// system clipboard, a repaint).
+    pub(crate) fn egui_context(&self) -> &egui::Context {
+        &self.context
+    }
     fn dock_mode(&self) -> usize {
         match self.tab {
             Tab::Scene => 0,
@@ -1270,6 +1275,10 @@ impl Editor {
         if self.cancel_uv_gesture() {
             return Ok(());
         }
+        // So with a drag of keys on the timeline.
+        if self.cancel_timeline_gesture() {
+            return Ok(());
+        }
         self.forget_last_mesh_operation();
         self.cancel_body_drag();
         self.cancel_spatial_drag();
@@ -1993,8 +2002,9 @@ impl eframe::App for Editor {
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z));
         let mesh_cancelled = (escape || cancel_undo)
             && (self.cancel_box_selection() || self.cancel_mesh_operation());
-        // Esc lets go of a drag of the UV tab; Ctrl+Z does the same on its way to the undo.
-        let uv_cancelled = escape && self.cancel_uv_gesture();
+        // Esc lets go of a drag of the UV tab or of keys on the timeline; Ctrl+Z does the same
+        // on its way to the undo.
+        let uv_cancelled = escape && (self.cancel_uv_gesture() | self.cancel_timeline_gesture());
         let dialog_open = body_cancelled
             || uv_cancelled
             || self.body_dragging()

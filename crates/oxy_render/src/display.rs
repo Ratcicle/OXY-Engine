@@ -139,6 +139,24 @@ pub fn seen_side(view: CameraView, min: Vec3, max: Vec3) -> f32 {
     across.max(upward)
 }
 
+/// A piece as the animation poses it at another instant (onion skin): its edges alone, in its
+/// own colour, drawn over everything after the pieces so that it reads through the body. Set
+/// around the render of the Studio's Animação tab, like [`Display`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ghost {
+    pub piece: Id,
+    /// The piece's world matrix at that instant, before its dimensions.
+    pub world: Mat4,
+    /// Straight colour and opacity of the lines.
+    pub color: [f32; 4],
+}
+
+/// Whether a frame needs the pipelines of this module: another display, a reference picture or
+/// ghosts. The game's own display with none of them never makes them.
+pub(crate) fn needs_pipelines(display: Display, reference: bool, ghosts: bool) -> bool {
+    display != Display::default() || reference || ghosts
+}
+
 /// The pipelines of the display modes and of the reference picture, made by the first frame
 /// that asks for one: the player and the captures of a scene never make them.
 pub(crate) struct DisplayPipelines {
@@ -181,6 +199,11 @@ impl DisplayPipelines {
 
     pub(crate) fn reference(&self) -> &wgpu::RenderPipeline {
         &self.reference
+    }
+
+    /// The pipeline of the ghosts: their edges over everything, faces of the pose included.
+    pub(crate) fn ghosts(&self) -> &wgpu::RenderPipeline {
+        &self.edges_through
     }
 }
 
@@ -229,9 +252,16 @@ impl Renderer {
         Some((plane.vertices(), picture.bind_group.clone()))
     }
 
-    /// Makes the pipelines of this module when `display` or a reference picture needs them.
-    pub(crate) fn prepare_display(&mut self, rs: &RenderState, display: Display, reference: bool) {
-        if (display != Display::default() || reference) && self.display_pipelines.is_none() {
+    /// Makes the pipelines of this module when `display`, a reference picture or ghosts need
+    /// them.
+    pub(crate) fn prepare_display(
+        &mut self,
+        rs: &RenderState,
+        display: Display,
+        reference: bool,
+        ghosts: bool,
+    ) {
+        if needs_pipelines(display, reference, ghosts) && self.display_pipelines.is_none() {
             self.display_pipelines = Some(DisplayPipelines::new(
                 &rs.device,
                 &self.pipeline_layout,
@@ -291,6 +321,22 @@ mod tests {
         // Dark over the faces and light on the stage.
         assert!(line_rgba(theme::STUDIO_EDGE)[..3].iter().all(|c| *c < 0.2));
         assert!(line_rgba(theme::STUDIO_WIRE)[..3].iter().all(|c| *c > 0.85));
+    }
+
+    #[test]
+    fn ghosts_alone_ask_for_the_pipelines_of_the_editor_views() {
+        let game = Display::default();
+        assert!(!needs_pipelines(game, false, false), "the game makes none");
+        assert!(
+            needs_pipelines(game, false, true),
+            "ghosts in the game's display"
+        );
+        assert!(needs_pipelines(game, true, false));
+        let solid = Display {
+            mode: DisplayMode::Solid,
+            edges: false,
+        };
+        assert!(needs_pipelines(solid, false, false));
     }
 
     #[test]

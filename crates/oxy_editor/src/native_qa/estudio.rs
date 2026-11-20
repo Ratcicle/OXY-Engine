@@ -7,6 +7,7 @@
 //! joins pieces back by the Hierarchy's menu and by Ctrl+J, and adds the four new shapes.
 use super::*;
 use crate::app::StudioBackdrop;
+mod animation;
 use oxy_core::{
     animation::Clip,
     document::*,
@@ -176,6 +177,9 @@ impl NativeQa {
         Ok(())
     }
     pub(super) fn check_studio(&mut self, label: &str) -> Result<(), String> {
+        if label.starts_with("est_anim_") {
+            return self.check_studio_animation(label);
+        }
         if label.starts_with("est_uv_") {
             return self.check_studio_uv(label);
         }

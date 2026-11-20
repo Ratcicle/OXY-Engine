@@ -244,6 +244,8 @@ impl Editor {
             }
             if studio && self.studio.tab == StudioTab::Animation {
                 self.pose_base_toggle(&mut right);
+                // Their names go first where the row is short: the tools keep theirs longer.
+                self.onion_toggles(&mut right, rect.width() >= 640.);
             }
         }
         let mut left = crate::widgets::toolbar_left(ui, rect, &right);

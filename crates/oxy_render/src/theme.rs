@@ -61,6 +61,17 @@ pub const VIEW_TRACK: Color32 = Color32::from_rgb(30, 30, 32);
 pub const VIEW_SHORTCUT: Color32 = Color32::from_rgb(180, 180, 186);
 /// Note under the paint palette: it warns of a consequence, so it reads above the muted hints.
 pub const PALETTE_NOTE: Color32 = Color32::from_rgb(196, 196, 202);
+/// The Animação tab's onion skin: warm before the cursor, blue after it.
+pub const GHOST_BEFORE: Color32 = Color32::from_rgb(224, 112, 90);
+pub const GHOST_AFTER: Color32 = Color32::from_rgb(111, 160, 224);
+/// The path a piece travels (Rastro) and its dots.
+pub const TRAIL: Color32 = Color32::from_rgb(242, 210, 122);
+/// Gravar ao mover while it is on: its button and the dot of the status line.
+pub const RECORD: Color32 = Color32::from_rgb(224, 112, 90);
+pub const RECORD_FILL: Color32 = Color32::from_rgb(74, 42, 38);
+pub const RECORD_BORDER: Color32 = Color32::from_rgb(140, 74, 62);
+/// The span of the selected keys on the ruler, with a handle at each end.
+pub const KEY_SPAN: Color32 = Color32::from_rgb(224, 184, 104);
 
 /// Collapsible blocks in the inspector.
 pub const CARD_FILL: Color32 = Color32::from_rgb(42, 42, 45);

@@ -642,7 +642,10 @@ pub fn reverse_clip(clip: &mut Clip) -> Result<(), String> {
 /// Turns the keys `start..=end` of a track back to front with `to`, which maps times in
 /// reverse, and returns the index of the run's last key afterwards (the run may grow).
 ///
-/// A Linear segment plays the same backwards with its two keys swapped. Hold belongs to a
+/// A Linear segment plays the same backwards with its two keys swapped. So does a Smooth one
+/// when its neighbours turn with it, as in a whole track: each key's slope comes from its
+/// neighbours, which swap too. A run inside a track keeps the keys around it, so a Smooth
+/// curve may bend a little differently at the run's ends. Hold belongs to a
 /// segment's earlier key, so with k0..kn turned into kn'..k0' each kᵢ' (i ≥ 1) takes the flag
 /// of kᵢ₋₁, which held the same segment, and k0' takes kn's, which keeps the segment after the
 /// run as it was; the key before the run keeps its own. A held segment from a to b shows a and
@@ -1059,5 +1062,55 @@ mod tests {
         }
         // Mid-segment, k0's pose is held, not k1's.
         assert_eq!(sample_track(&turned, 0.9).unwrap().position[0], 0.);
+    }
+
+    #[test]
+    fn a_smooth_track_plays_backwards() {
+        let posed = |time: f32, x: f32, y: f32| Keyframe {
+            time,
+            transform: Transform {
+                position: [x, 0., 0.],
+                rotation: [0., y, 0.],
+                ..Transform::default()
+            },
+            interpolation: Interpolation::Smooth,
+        };
+        let open = vec![
+            posed(0., 0., 0.),
+            posed(0.3, 2., 0.5),
+            posed(0.6, -1., 1.),
+            posed(0.9, 3., 4.),
+        ];
+        let closed = vec![
+            posed(0., 0., 0.),
+            posed(0.3, 2., 0.5),
+            posed(0.7, -1., 3.),
+            posed(1., 0., std::f32::consts::TAU),
+        ];
+        for keyframes in [open, closed] {
+            let mut clip = Clip::new("ida");
+            clip.tracks.push(Track {
+                target: "a".into(),
+                keyframes,
+            });
+            let original = clip.tracks[0].clone();
+            reverse_clip(&mut clip).unwrap();
+            let turned = &clip.tracks[0];
+            assert!(
+                turned
+                    .keyframes
+                    .iter()
+                    .all(|k| k.interpolation == Interpolation::Smooth)
+            );
+            for step in 0..=100 {
+                let t = step as f32 / 100.;
+                let (a, b) = (
+                    sample_track(turned, t).unwrap(),
+                    sample_track(&original, 1. - t).unwrap(),
+                );
+                assert!((a.position[0] - b.position[0]).abs() < 1e-4, "{t}");
+                assert!((a.rotation[1] - b.rotation[1]).abs() < 1e-4, "{t}");
+            }
+        }
     }
 }

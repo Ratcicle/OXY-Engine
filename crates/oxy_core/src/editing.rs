@@ -378,8 +378,9 @@ fn offset_angles(key: &Transform, change: [f32; 3]) -> [f32; 3] {
 /// (x, y, z) and (x + 180°, 180° − y, z + 180°), each axis give or take full turns, and plain
 /// Euler angles keep Y within ±90°: a keyframe at 120° turned by 30° would read
 /// [180°, 30°, 180°] and one at -360° would read 30°. Near the expected angles they read 150°
-/// and -330°, keeping the turns and the winding that the timeline and `oxy_entity` show. The
-/// game turns the same either way, interpolation taking the short path between keyframes.
+/// and -330°, keeping the turns and the winding that the timeline and `oxy_entity` show. A
+/// Linear segment turns the same either way, taking the short path between keyframes; a
+/// Smooth one follows the stored angles, so there the winding is what plays.
 pub fn angles_near(rotation: Quat, near: [f32; 3]) -> [f32; 3] {
     use std::f32::consts::{PI, TAU};
     let (x, y, z) = rotation.to_euler(EulerRot::XYZ);

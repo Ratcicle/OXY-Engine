@@ -19,6 +19,9 @@ pub(super) struct Preferences {
     pub allow_agent_save: bool,
     /// The folder Exportar jogo last exported to; none until the first export.
     pub export_folder: Option<PathBuf>,
+    /// Gravar ao mover, in the Animação tab: a move of the gizmo or the pose card writes a key
+    /// at the cursor. Off by default, when the moves make a provisional pose.
+    pub record_on_move: bool,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -31,6 +34,7 @@ impl Default for Preferences {
             allow_agents: false,
             allow_agent_save: false,
             export_folder: None,
+            record_on_move: false,
         }
     }
 }
@@ -98,6 +102,12 @@ impl Preferences {
                         .ok_or("Pasta de exportação inválida")
                 })
                 .transpose()?,
+            // Optional and of the Animação tab alone: a file without it, or with a value of
+            // another kind, keeps every other preference and leaves the switch off.
+            record_on_move: json
+                .get("record_on_move")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
         };
         if !(80..=160).contains(&value.scale_percent) {
             return Err("A escala deve ficar entre 80% e 160%.".into());
@@ -132,7 +142,8 @@ impl Preferences {
             "tool_names":self.tool_names,"navigation_speed":self.navigation_speed,
             "navigation_sensitivity":self.navigation_sensitivity,
             "play_unfocused":self.play_unfocused,
-            "allow_agents":self.allow_agents,"allow_agent_save":self.allow_agent_save});
+            "allow_agents":self.allow_agents,"allow_agent_save":self.allow_agent_save,
+            "record_on_move":self.record_on_move});
         if let Some(folder) = &self.export_folder {
             json["export_folder"] = folder.to_string_lossy().into();
         }
@@ -159,6 +170,24 @@ fn local_number(
     Ok(value.clamp(min, max))
 }
 impl Editor {
+    /// Gravar ao mover, as the editor's preferences keep it.
+    pub(crate) fn record_on_move(&self) -> bool {
+        self.preferences.record_on_move
+    }
+    /// Turns Gravar ao mover on or off and keeps it for the next session. A pending change of
+    /// the preferences dialog takes it too, so Aplicar does not turn it back.
+    pub(crate) fn set_record_on_move(&mut self, on: bool) {
+        if self.preferences.record_on_move == on {
+            return;
+        }
+        self.preferences.record_on_move = on;
+        if let Some(pending) = &mut self.pending_preferences {
+            pending.record_on_move = on;
+        }
+        if let Err(error) = self.preferences.save() {
+            self.warn(format!("Não foi possível guardar a preferência: {error}"));
+        }
+    }
     pub(super) fn interface_button(&mut self, ui: &mut egui::Ui) {
         let label = egui::RichText::new(format!("Interface: {:.0}%", self.scale * 100.))
             .size(12.)
@@ -433,6 +462,35 @@ mod tests {
         assert_eq!(bounded.navigation_speed, navigation::MAX_SPEED);
         assert_eq!(bounded.navigation_sensitivity, navigation::MIN_SENSITIVITY);
         assert!(Preferences::decode(br#"{"scale_percent":100,"navigation_speed":"bad"}"#).is_err());
+    }
+    #[test]
+    fn gravar_ao_mover_is_optional_and_never_resets_the_rest() {
+        // An older file has no such field: everything it has stays, and the switch is off.
+        let old = Preferences::decode(
+            br#"{"scale_percent":125,"tool_names":true,"navigation_speed":9.5}"#,
+        )
+        .unwrap();
+        assert!(!old.record_on_move);
+        assert_eq!((old.scale_percent, old.tool_names), (125, true));
+        assert_eq!(old.navigation_speed, 9.5);
+        // A value of another kind is not a broken file: the rest is kept.
+        let odd = Preferences::decode(br#"{"scale_percent":150,"record_on_move":"sim"}"#).unwrap();
+        assert!(!odd.record_on_move);
+        assert_eq!(odd.scale_percent, 150);
+        let on = Preferences::decode(br#"{"scale_percent":100,"record_on_move":true}"#).unwrap();
+        assert!(on.record_on_move);
+        assert!(!Preferences::default().record_on_move, "off by default");
+        // It goes to the file and comes back.
+        let folder = std::env::temp_dir().join(format!("oxy-preferences-{}", new_id()));
+        let path = folder.join("interface.json");
+        on.save_to(&path).unwrap();
+        assert!(
+            Preferences::decode(&std::fs::read(&path).unwrap())
+                .unwrap()
+                .record_on_move
+        );
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_dir(&folder).unwrap();
     }
     #[test]
     fn preferences_validate_and_draft_is_independent() {

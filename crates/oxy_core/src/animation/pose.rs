@@ -73,10 +73,11 @@ fn write_time(clip: &Clip, time: f32) -> Result<f32, String> {
     Ok(snap(time).clamp(0., clip.duration))
 }
 
-/// How the angles of a written key are wound to follow its track. Sampled poses read their
-/// angles within ±180° (`interpolate` goes through Euler angles), so stored as they come they
-/// can sit a whole turn away from their neighbours and read as a long turn that was never
-/// there (see [`long_turns`]).
+/// How the angles of a written key are wound to follow its track. Poses sampled on a Linear
+/// segment read their angles within ±180° (`interpolate` goes through Euler angles), so stored
+/// as they come they can sit a whole turn away from their neighbours and read as a long turn
+/// that was never there (see [`long_turns`]); on a Smooth segment, which follows the stored
+/// angles, they would spin a whole turn.
 #[derive(Clone, Copy)]
 enum Winding<'a> {
     /// A pose: the rotation, at the angles nearest the track's.
@@ -146,8 +147,16 @@ fn write_key(
             .rev()
             .find(|k| k.time < time)
             .or_else(|| track.keyframes.iter().find(|k| k.time > time));
-        if let Some(neighbour) = neighbour {
-            transform.rotation = wound(&transform, neighbour.transform.rotation, winding);
+        // Inside a Smooth segment the curve's own angles carry the track's winding, which the
+        // key before cannot tell: halfway from 0° to 360° is 180°, as near 0° as −180° is.
+        let near = neighbour.map(|n| match sample_track(track, time) {
+            Some(curve) if n.interpolation == Interpolation::Smooth && n.time < time => {
+                curve.rotation
+            }
+            _ => n.transform.rotation,
+        });
+        if let Some(near) = near {
+            transform.rotation = wound(&transform, near, winding);
         }
     }
     let interpolation = clip
@@ -228,6 +237,42 @@ pub fn paste_pose(
     check_times(&next)?;
     *clip = next;
     Ok(KeySelection::new(written, Vec::new()))
+}
+
+/// Writes `transform` as `target`'s key at `time`, as the editor's + Quadro-chave records the
+/// pose on screen: over the key already there (within [`SAME_INSTANT`]), whose time and
+/// interpolation stay, or else as a new key that interpolates as the key before it (Linear when
+/// none), so recording inside a Suave run keeps it Suave. The transform is stored as given,
+/// angles included, so a turn typed on purpose stays. Returns the key's time.
+pub fn record_key(clip: &mut Clip, target: &str, time: f32, transform: Transform) -> f32 {
+    let mut interpolation = Interpolation::Linear;
+    if let Some(track) = clip.tracks.iter_mut().find(|t| t.target == target) {
+        if let Some(key) = track
+            .keyframes
+            .iter_mut()
+            .find(|k| (k.time - time).abs() < SAME_INSTANT)
+        {
+            key.transform = transform;
+            return key.time;
+        }
+        if let Some(before) = track
+            .keyframes
+            .iter()
+            .filter(|k| k.time < time)
+            .max_by(|a, b| a.time.total_cmp(&b.time))
+        {
+            interpolation = before.interpolation;
+        }
+    }
+    clip.insert_key(
+        target,
+        Keyframe {
+            time,
+            transform,
+            interpolation,
+        },
+    );
+    time
 }
 
 /// A piece moved on screen while recording: `before` is the pose shown when the gesture began.
@@ -322,7 +367,8 @@ fn long_turn(a: &Transform, b: &Transform) -> bool {
 }
 
 /// The (start, end) times of the Linear segments of `track` that turn more than half a turn
-/// as stored but play the short way (see [`split_long_turns`]).
+/// as stored but play the short way (see [`split_long_turns`]). A Smooth segment plays its
+/// stored angles, winding included, so it plays as it reads and is never one.
 pub fn long_turns(track: &Track) -> Vec<(f32, f32)> {
     track
         .keyframes
@@ -422,6 +468,56 @@ mod tests {
     }
 
     #[test]
+    fn recording_a_key_keeps_suave_on_the_key_replaced_and_after_a_suave_key() {
+        let mut clip = Clip::new("onda");
+        clip.duration = 1.;
+        clip.tracks.push(track(&[[0.; 3], [0.; 3], [0.; 3]]));
+        for (i, key) in clip.tracks[0].keyframes.iter_mut().enumerate() {
+            key.time = i as f32 * 0.5;
+            key.transform.position[0] = [0., 2., 0.][i];
+            key.interpolation = Interpolation::Smooth;
+        }
+        // Recorded again at 0.5: the pose changes, the key stays Suave at its time.
+        let mut pose = Transform::default();
+        pose.position[0] = 3.;
+        assert_eq!(record_key(&mut clip, "a", 0.5 + 4e-6, pose.clone()), 0.5);
+        let keys = &clip.tracks[0].keyframes;
+        assert_eq!(keys.len(), 3);
+        assert_eq!(keys[1].transform.position[0], 3.);
+        assert!(
+            keys.iter()
+                .all(|k| k.interpolation == Interpolation::Smooth)
+        );
+        // A new key inside the Suave run is Suave too, and the turn typed into it stays.
+        let mut typed = Transform::default();
+        typed.rotation[1] = TAU;
+        assert_eq!(record_key(&mut clip, "a", 0.25, typed), 0.25);
+        let keys = &clip.tracks[0].keyframes;
+        assert_eq!(keys.len(), 4);
+        assert_eq!(keys[1].time, 0.25);
+        assert_eq!(keys[1].interpolation, Interpolation::Smooth);
+        assert_eq!(keys[1].transform.rotation[1], TAU);
+        // Before any key, or on a new track, it is Linear; a Manter key before it hands on Manter.
+        clip.tracks[0].keyframes[0].time = 0.1;
+        assert_eq!(record_key(&mut clip, "a", 0., pose.clone()), 0.);
+        assert_eq!(
+            clip.tracks[0].keyframes[0].interpolation,
+            Interpolation::Linear
+        );
+        record_key(&mut clip, "b", 0.4, pose.clone());
+        assert_eq!(
+            clip.tracks[1].keyframes[0].interpolation,
+            Interpolation::Linear
+        );
+        clip.tracks[1].keyframes[0].interpolation = Interpolation::Hold;
+        record_key(&mut clip, "b", 0.8, pose);
+        assert_eq!(
+            clip.tracks[1].keyframes[1].interpolation,
+            Interpolation::Hold
+        );
+    }
+
+    #[test]
     fn the_other_angles_of_a_rotation_are_no_turn() {
         assert!(long_turns(&track(&[[0.; 3], [PI, PI, PI]])).is_empty());
         assert!(long_turns(&track(&[[0.; 3], [0., 1.2, 0.]])).is_empty());
@@ -454,6 +550,44 @@ mod tests {
         assert_eq!(angles, vec![0., 90., 180., 270., 360.]);
         assert!(long_turns(&clip.tracks[0]).is_empty());
         assert_eq!(split_long_turns(&mut clip, &scene, "a"), Ok(0));
+    }
+
+    #[test]
+    fn smooth_segments_keep_their_turns() {
+        let mut spin = track(&[[0.; 3], [0., TAU, 0.]]);
+        spin.keyframes[0].interpolation = Interpolation::Smooth;
+        assert!(long_turns(&spin).is_empty());
+        let mut clip = Clip::new("giro");
+        clip.tracks.push(spin);
+        let before = clip.clone();
+        let mut scene = Scene::new("Cena", SceneKind::ThreeD);
+        assert_eq!(split_long_turns(&mut clip, &scene, "a"), Ok(0));
+        assert_eq!(clip, before);
+
+        // A key recorded inside a Smooth segment is Smooth too, wound to its track.
+        let mut piece = crate::document::Entity::new("Roda", None);
+        piece.id = "a".into();
+        scene.entities.push(piece);
+        clip.tracks[0].keyframes[1].interpolation = Interpolation::Smooth;
+        let shown = sample_track(&clip.tracks[0], 0.5).unwrap();
+        assert!((shown.rotation[1] - PI).abs() < 1e-5);
+        let change = PoseChange {
+            target: "a".into(),
+            before: shown.clone(),
+            after: Transform {
+                position: [0., 1., 0.],
+                ..shown
+            },
+        };
+        record_change(&mut clip, &scene, "a", &[change], 0.5).unwrap();
+        let keys = &clip.tracks[0].keyframes;
+        assert_eq!(keys.len(), 3);
+        assert_eq!(keys[1].interpolation, Interpolation::Smooth);
+        assert!(
+            (keys[1].transform.rotation[1] - PI).abs() < 1e-4,
+            "{:?}",
+            keys[1].transform
+        );
     }
 
     #[test]

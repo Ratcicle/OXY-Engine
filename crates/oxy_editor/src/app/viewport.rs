@@ -172,6 +172,10 @@ impl Editor {
             .set_background_override(self.studio_backdrop());
         self.renderer.display = self.studio_display();
         self.renderer.reference = self.studio_reference();
+        let animating = self.tab == Tab::Studio && self.studio.tab == StudioTab::Animation;
+        if animating {
+            self.renderer.ghosts = self.animation_ghosts();
+        }
         let texture = self.renderer.render(
             &self.render_state,
             &self.state.project,
@@ -186,6 +190,7 @@ impl Editor {
         self.renderer.hide_selection_behind = false;
         self.renderer.display = Default::default();
         self.renderer.reference = None;
+        self.renderer.ghosts.clear();
         ui.painter().image(
             texture,
             rect,
@@ -232,6 +237,12 @@ impl Editor {
         if !blocked {
             self.viewport_tools(ui, &scene, rect, size, &response, painting);
             self.viewport_drop(ui, &scene, rect, size);
+        }
+        if animating {
+            self.note_animation_viewport(rect);
+            if !blocked {
+                self.draw_animation_trail(ui, rect, size);
+            }
         }
         self.orientation_widget(ui, rect, !blocked);
     }
@@ -626,11 +637,12 @@ impl Editor {
         }
     }
 
-    /// A pose from the gizmo: a draft in the Animation, otherwise the object's transform, its
-    /// keyframes following when its own animations move it.
+    /// A pose from the gizmo: a draft in the Animation (a key at the cursor with Gravar ao
+    /// mover on), otherwise the object's transform, its keyframes following when its own
+    /// animations move it.
     pub(crate) fn apply_pose(&mut self, id: &str, transform: Transform) {
         if self.tab == Tab::Studio && self.studio.tab == StudioTab::Animation {
-            self.set_animation_draft_transform(id, transform);
+            self.pose_animation_piece(id, transform);
         } else {
             editing::set_local_transform(self.scene_mut(), id, transform);
         }

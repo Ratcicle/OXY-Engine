@@ -1203,9 +1203,13 @@ move_tracks is true; by default when its own animations move it. set_visible {en
 set_material {entity, color?: [r,g,b,a] 0-1, texture?: asset ID, clear_texture?}
 - set_clip {entity, clip?, name, duration (s), looping?, tracks: [{target?: \"self\" (default) or \
 the ID of a piece under entity, keyframes: [{time, position?, rotation? (degrees), scale?, \
-interpolation?: linear|hold}]}], events?: [{time, name}]}: creates an animation of entity \
+interpolation?: linear|hold|smooth}]}], events?: [{time, name}]}: creates an animation of entity \
 (answers its ID) or replaces its animation `clip` (ID or name), keeping the ID logic uses. \
-Keyframes are local transforms; channels left out are the target's current ones. Play it with an \
+Keyframes are local transforms; channels left out are the target's current ones. Interpolation \
+is how a keyframe goes on to the next: linear (default; rotation takes the short way), hold \
+(keeps it until the next) or smooth (a curve through the keyframes with no corner at them; \
+rotation follows the stored degrees, so 0 to 360 is a whole turn; a project holding one does \
+not open in OXY 0.7.0). Play it with an \
 action.animation node (param clip). A clip poses its tracks while it plays and on the step it \
 ends; ended or paused, it leaves them where logic puts them (transform.write, which refuses \
 what a playing clip poses). delete_clip {entity, clip}, refused while a node plays it

@@ -62,6 +62,11 @@ pub enum Icon {
     Keyframe,
     Flag,
     Clip,
+    ZoomIn,
+    ZoomOut,
+    FitWidth,
+    Ghost,
+    Trail,
     // Logic: node categories and the Lógica toolbar.
     Bolt,
     Data,
@@ -1079,6 +1084,61 @@ fn draw(ui: &Ui, r: Rect, icon: Icon, color: Color32) {
             line(unit(7., 1.8), unit(7., 4.));
             for x in [5., 9.] {
                 p.circle_filled(unit(x, 7.2), r.width() * 0.07, color);
+            }
+        }
+        Icon::ZoomIn | Icon::ZoomOut => {
+            // A magnifier on a 16-unit grid, with a minus, and a plus to zoom in.
+            let unit = |x: f32, y: f32| at(x / 16., y / 16.);
+            p.circle_stroke(unit(7., 7.), r.width() * 0.28, Stroke::new(1.4, color));
+            p.line_segment(
+                [unit(10.5, 10.5), unit(14.5, 14.5)],
+                Stroke::new(1.6, color),
+            );
+            line(unit(5., 7.), unit(9., 7.));
+            if matches!(icon, Icon::ZoomIn) {
+                line(unit(7., 5.), unit(7., 9.));
+            }
+        }
+        Icon::FitWidth => {
+            // Four corners pulled out to the edges: the whole length in view.
+            let unit = |x: f32, y: f32| at(x / 16., y / 16.);
+            for (corner, across, down) in [
+                ((2., 2.), (6., 2.), (2., 6.)),
+                ((14., 2.), (10., 2.), (14., 6.)),
+                ((2., 14.), (6., 14.), (2., 10.)),
+                ((14., 14.), (10., 14.), (14., 10.)),
+            ] {
+                line(unit(corner.0, corner.1), unit(across.0, across.1));
+                line(unit(corner.0, corner.1), unit(down.0, down.1));
+            }
+        }
+        Icon::Ghost => {
+            // Two outlined figures, one behind the other: a pose and its ghost.
+            for (dx, alpha) in [(0.18, 0.45), (0., 1.)] {
+                let ink = color.gamma_multiply(alpha);
+                p.circle_stroke(at(0.42 + dx, 0.22), r.width() * 0.13, Stroke::new(1.2, ink));
+                p.rect_stroke(
+                    Rect::from_min_max(at(0.26 + dx, 0.42), at(0.58 + dx, 0.92)),
+                    2.,
+                    Stroke::new(1.2, ink),
+                    egui::StrokeKind::Middle,
+                );
+            }
+        }
+        Icon::Trail => {
+            // A curve through small dots, with a big dot at each end.
+            let points: Vec<_> = (0..=8)
+                .map(|i| {
+                    let t = i as f32 / 8.;
+                    at(0.1 + 0.8 * t, 0.85 - 0.7 * t * t)
+                })
+                .collect();
+            p.add(egui::Shape::line(points.clone(), Stroke::new(1.2, color)));
+            for point in &points[2..7] {
+                p.circle_filled(*point, 1., color);
+            }
+            for point in [points[0], points[8]] {
+                p.circle_stroke(point, r.width() * 0.1, Stroke::new(1.3, color));
             }
         }
         Icon::Move => {

@@ -276,6 +276,10 @@ impl Editor {
             let help = icons::small(&mut right, Icon::Help, uv_editor::SHORTCUTS_HELP, 26.);
             egui::Popup::menu(&help).show(uv_editor::shortcuts_list);
         }
+        if self.studio.tab == StudioTab::Animation {
+            let help = icons::small(&mut right, Icon::Help, animation::SHORTCUTS_HELP, 26.);
+            egui::Popup::menu(&help).show(animation::shortcuts_list);
+        }
         self.visualization_button(&mut right, false);
         let used = right.min_rect().width();
         let mut left = ui.new_child(

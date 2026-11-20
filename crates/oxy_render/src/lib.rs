@@ -15,7 +15,7 @@ pub mod offscreen;
 pub mod sky;
 pub mod theme;
 pub use camera::{CameraState, CameraView};
-pub use display::{Display, DisplayMode, ReferencePlane, seen_side};
+pub use display::{Display, DisplayMode, Ghost, ReferencePlane, seen_side};
 pub use game_ui::GameUi;
 pub use game_ui::pick_ui;
 #[cfg(test)]
@@ -160,6 +160,8 @@ pub struct Renderer {
     pub display: Display,
     /// A picture behind the pieces, set and taken away around the same render.
     pub reference: Option<ReferencePlane>,
+    /// The onion skin of the Animação tab, set and taken away around the same render.
+    pub ghosts: Vec<Ghost>,
     reference_images: HashMap<u64, TextureEntry>,
     edges: EdgeCache,
     /// For the pipelines only an editor view asks for, made when one first does.
@@ -282,6 +284,7 @@ impl Renderer {
             background_override: None,
             display: Display::default(),
             reference: None,
+            ghosts: Vec::new(),
             reference_images: HashMap::new(),
             edges: EdgeCache::default(),
             pipeline_layout: layout,
@@ -495,9 +498,11 @@ impl Renderer {
         // A preview shows the scene as the game draws it, whatever the view beside it asks for.
         let display = std::mem::take(&mut self.display);
         let reference = self.reference.take();
+        let ghosts = std::mem::take(&mut self.ghosts);
         let result = self.render(rs, project, scene, root, camera, size, None, false);
         self.display = display;
         self.reference = reference;
+        self.ghosts = ghosts;
         self.show_grid = grid;
         self.debug_colliders = debug;
         std::mem::swap(&mut self.target, &mut target);
@@ -624,8 +629,36 @@ impl Renderer {
                 }
             }
         }
+        // The ghosts: the edges of a shown piece, placed and coloured by their own instance.
+        let mut ghost_draws = Vec::new();
+        let ghosts = std::mem::take(&mut self.ghosts);
+        for ghost in &ghosts {
+            let Some((order, entity)) = entities
+                .iter()
+                .enumerate()
+                .find(|(_, entity)| entity.id == ghost.piece)
+            else {
+                continue;
+            };
+            let (edges, hit) = self.edges.get(&rs.device, entity);
+            self.stats.edge_uploads += u64::from(!hit);
+            self.stats.buffer_allocations += 2 * u64::from(!hit);
+            if edges.index_count == 0 {
+                continue;
+            }
+            let world = ghost.world * Mat4::from_scale(Vec3::from(entity.dimensions));
+            let instance = instances.len() as u32;
+            instances.push(InstanceData {
+                world: world.to_cols_array_2d(),
+                normal: Mat4::IDENTITY.to_cols_array_2d(),
+                color: ghost.color,
+                parameters: [0., 0., 0., order as f32],
+            });
+            ghost_draws.push(display::EdgeDraw { edges, instance });
+        }
+        self.ghosts = ghosts;
         let reference = self.reference_draw();
-        self.prepare_display(rs, display, reference.is_some());
+        self.prepare_display(rs, display, reference.is_some(), !ghost_draws.is_empty());
         // The picture leads the buffer of the grid: both are drawn behind the pieces.
         let mut grid = Vec::new();
         if let Some((vertices, _)) = &reference {
@@ -683,7 +716,7 @@ impl Renderer {
         if display.fills() {
             self.stats.draw_calls += draws.len() as u64;
         }
-        self.stats.draw_calls += edge_draws.len() as u64;
+        self.stats.draw_calls += (edge_draws.len() + ghost_draws.len()) as u64;
         let (clear, sky) = self.background(rs, scene, camera, size);
         let mut encoder = rs
             .device
@@ -759,6 +792,22 @@ impl Renderer {
                 pass.set_pipeline(pipelines.edges(display));
                 pass.set_bind_group(1, &self.white.bind_group, &[]);
                 for draw in &edge_draws {
+                    pass.set_vertex_buffer(0, draw.edges.vertices.slice(..));
+                    pass.set_index_buffer(draw.edges.indices.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(
+                        0..draw.edges.index_count,
+                        0,
+                        draw.instance..draw.instance + 1,
+                    );
+                }
+            }
+            if !ghost_draws.is_empty()
+                && let Some(pipelines) = &self.display_pipelines
+            {
+                // Over everything: a ghost reads through the pose it stands in.
+                pass.set_pipeline(pipelines.ghosts());
+                pass.set_bind_group(1, &self.white.bind_group, &[]);
+                for draw in &ghost_draws {
                     pass.set_vertex_buffer(0, draw.edges.vertices.slice(..));
                     pass.set_index_buffer(draw.edges.indices.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(

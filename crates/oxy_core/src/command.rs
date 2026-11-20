@@ -192,6 +192,8 @@ pub enum KeyInterpolation {
     Linear,
     /// Keeps this keyframe until the next one.
     Hold,
+    /// A curve through the keyframes with no corner at them ([`Interpolation::Smooth`]).
+    Smooth,
 }
 /// The keyframes of one object in [`Command::SetClip`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -4937,9 +4939,11 @@ fn set_clip(
             keyframes.push(Keyframe {
                 time: key.time,
                 transform,
+                // Unknown names never get here: parsing refuses them, listing these.
                 interpolation: match key.interpolation {
+                    None | Some(KeyInterpolation::Linear) => Interpolation::Linear,
                     Some(KeyInterpolation::Hold) => Interpolation::Hold,
-                    _ => Interpolation::Linear,
+                    Some(KeyInterpolation::Smooth) => Interpolation::Smooth,
                 },
             });
         }

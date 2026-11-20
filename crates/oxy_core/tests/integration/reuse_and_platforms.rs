@@ -444,12 +444,64 @@ fn clips_are_authored_replaced_played_and_deleted_by_command() {
         ))
         .is_err()
     );
+    // An unknown interpolation is refused, never read as linear, and the message lists them.
+    let error = command::parse(&set_clip(
+        json!([{"keyframes": [{"time": 0.0, "interpolation": "ease"}]}]),
+        json!({}),
+    ))
+    .unwrap_err();
     assert!(
-        command::parse(&set_clip(
-            json!([{"keyframes": [{"time": 0.0, "interpolation": "ease"}]}]),
-            json!({})
-        ))
-        .is_err()
+        ["`ease` desconhecido", "linear", "hold", "smooth"]
+            .iter()
+            .all(|part| error.contains(part)),
+        "{error}"
+    );
+
+    // Smooth is taken by name and read back as stored.
+    let smooth = apply(
+        &mut project,
+        &scene,
+        set_clip(
+            json!([{"keyframes": [{"time": 0.0, "interpolation": "smooth"},
+                                  {"time": 0.5, "position": [0.0, 2.0, 0.0], "interpolation": "smooth"},
+                                  {"time": 1.0}]}]),
+            json!({"name": "Suave"}),
+        ),
+    );
+    let owner = entity(&project, &scene, &lift);
+    let clip = owner
+        .clips
+        .iter()
+        .find(|c| c.id == smooth[0].created[0])
+        .unwrap();
+    let flags: Vec<_> = clip.tracks[0]
+        .keyframes
+        .iter()
+        .map(|k| k.interpolation)
+        .collect();
+    assert_eq!(
+        flags,
+        [
+            Interpolation::Smooth,
+            Interpolation::Smooth,
+            Interpolation::Linear
+        ]
+    );
+    let read = query::entity(&project, &scene, &lift).unwrap();
+    let read = read["clips"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "Suave")
+        .unwrap();
+    assert_eq!(
+        read["tracks"][0]["keyframes"][1]["interpolation"], "Smooth",
+        "{read}"
+    );
+    apply(
+        &mut project,
+        &scene,
+        json!({"op": "delete_clip", "entity": lift, "clip": "Suave"}),
     );
 
     // Deleting waits until no node plays the clip.
