@@ -672,6 +672,474 @@ fn fixed_keeps_the_view_shown_and_what_the_first_person_hid() {
     r.stop();
     assert_eq!(original, serde_json::to_value(&p).unwrap());
 }
+/// Puts the character at `at`, turned `yaw` degrees; the camera starts behind it.
+fn place(p: &mut Project, at: [f32; 3], yaw: f32) {
+    let body = p.scenes[0].entity_mut(BODY).unwrap();
+    body.transform.position = at;
+    body.transform.rotation = [0., yaw.to_radians(), 0.];
+}
+fn rig(p: &mut Project) -> &mut CameraRig {
+    p.scenes[0]
+        .entity_mut(CAMERA)
+        .unwrap()
+        .camera_rig
+        .as_mut()
+        .unwrap()
+}
+/// Plays `seconds`, with the movement `input` gives for the runtime and the time.
+fn play(r: &mut Runtime, seconds: f32, mut input: impl FnMut(&Runtime, f32) -> [f32; 2]) {
+    for i in 0..(seconds / FIXED_DT).round() as usize {
+        let movement = input(r, i as f32 * FIXED_DT);
+        r.advance(
+            FIXED_DT,
+            &InputFrame {
+                movement,
+                ..Default::default()
+            },
+        );
+    }
+}
+/// Where a camera with no history shows the character now: the sweep from the pivot to the
+/// desired point, `shoulder` metres to the side.
+fn fresh_view(r: &Runtime, shoulder: f32) -> Vec3 {
+    let camera = r.scene().entity(CAMERA).unwrap();
+    let rig = camera.camera_rig.as_ref().unwrap();
+    let fov = camera.camera.as_ref().unwrap().fov;
+    let feet = r.scene().world_matrix(BODY).unwrap().w_axis.truncate();
+    let pivot = feet + Vec3::Y * rig.follow_height;
+    let rotation = r.camera_orientation().unwrap();
+    let (yaw, _, _) = rotation.to_euler(glam::EulerRot::YXZ);
+    let desired =
+        pivot + rotation * Vec3::Z * rig.distance + Quat::from_rotation_y(yaw) * Vec3::X * shoulder;
+    let aspect = 16_f32 / 9.;
+    let radius = rig.collision_radius.max(
+        CAMERA_NEAR * (1. + (fov.to_radians() * 0.5).tan().powi(2) * (1. + aspect * aspect)).sqrt(),
+    ) + rig.collision_margin;
+    let options = QueryOptions {
+        camera: true,
+        exclude: [BODY.into()].into(),
+        ..Default::default()
+    };
+    let delta = desired - pivot;
+    let hit = r
+        .physics_world()
+        .unwrap()
+        .cast(&CollisionShape::Sphere { radius }, pivot, delta, &options)
+        .unwrap();
+    pivot + delta * hit.map_or(1., |h| (h.fraction - 0.001 / delta.length()).max(0.))
+}
+/// The character has landed and the camera shows it as a camera placed now would.
+fn assert_settled(r: &Runtime, case: &str) {
+    assert!(r.character_state(BODY).unwrap().grounded, "{case}");
+    let feet = r.scene().world_matrix(BODY).unwrap().w_axis.truncate();
+    let expected = fresh_view(r, 0.);
+    let shown = pose(r).position;
+    assert!(
+        shown.distance(expected) < 0.05,
+        "{case}: the camera stays at {shown:?}, {:.2} m from the feet at {feet:?}; the sweep \
+         from the pivot puts it at {expected:?}",
+        shown.distance(feet)
+    );
+    assert!(r.logs.is_empty(), "{case}: {:?}", r.logs);
+}
+/// Holds forward from `start` until the character leaves the ground, then lets go.
+fn walk_off(start: f32) -> impl FnMut(&Runtime, f32) -> [f32; 2] {
+    let mut airborne = false;
+    move |r, t| {
+        airborne |= t > start && !r.character_state(BODY).unwrap().grounded;
+        if t >= start && !airborne {
+            [0., 1.]
+        } else {
+            [0.; 2]
+        }
+    }
+}
+#[test]
+fn the_third_person_view_does_not_stay_on_the_corner_of_a_pillar_the_character_fell_past() {
+    // L42: the character walks off a 14 m pillar and lands beside it.
+    let mut p = fixture(CameraMode::ThirdPerson);
+    p.scenes[0]
+        .entities
+        .push(cube("Pilar", [10., 7., 27.], [2., 14., 2.]));
+    place(&mut p, [10., 14.01, 27.], -90.);
+    let mut r = runtime(&p);
+    play(&mut r, 2.5, |_, t| {
+        if (0.5..0.8).contains(&t) {
+            [0., 1.]
+        } else {
+            [0.; 2]
+        }
+    });
+    assert!(r.character_state(BODY).unwrap().position.x > 13.);
+    assert_settled(&r, "pilar");
+}
+#[test]
+fn the_third_person_view_follows_a_character_that_walks_off_a_platform() {
+    let mut p = fixture(CameraMode::ThirdPerson);
+    p.scenes[0]
+        .entities
+        .push(cube("Plataforma", [0., 10., -20.], [6., 1., 6.]));
+    place(&mut p, [0., 10.51, -20.], -90.);
+    let mut r = runtime(&p);
+    play(&mut r, 3., walk_off(0.3));
+    assert!(r.character_state(BODY).unwrap().position.y < 0.5);
+    assert_settled(&r, "plataforma");
+}
+#[test]
+fn the_third_person_view_does_not_catch_on_a_low_block_the_character_walked_past() {
+    // The character strafes past a block beside the camera's line and stops at a few places
+    // past it: the camera, pulled in by the block, goes back out past its corner.
+    for stop in [3.0_f32, 3.2, 3.4, 3.6, 3.8, 4.0, 4.2] {
+        let mut p = fixture(CameraMode::ThirdPerson);
+        p.scenes[0]
+            .entities
+            .push(cube("Bloco", [3., 0.75, 2.5], [1., 1.5, 1.]));
+        let mut r = runtime(&p);
+        let mut stopped = false;
+        play(&mut r, 3., |r, _| {
+            stopped |= r.character_state(BODY).unwrap().position.x >= stop;
+            if stopped { [0.; 2] } else { [1., 0.] }
+        });
+        assert_settled(&r, &format!("parada em x = {stop}"));
+    }
+}
+/// The settings of a game that met L42.
+fn game_rig(p: &mut Project) {
+    let rig = rig(p);
+    rig.distance = 6.5;
+    rig.follow_height = 1.5;
+    rig.position_smoothing = 0.;
+    rig.max_distance = 14.;
+}
+#[test]
+fn a_game_camera_follows_a_drop_off_a_turned_box() {
+    // The settings of a game that met L42, dropping 3 to 5 m off boxes turned on the ground.
+    for (height, turn) in [(3_f32, 25_f32), (4., 40.), (5., 15.), (4., 60.)] {
+        let mut p = fixture(CameraMode::ThirdPerson);
+        game_rig(&mut p);
+        let mut block = cube("Caixa", [-8., height * 0.5, 6.], [3., height, 3.]);
+        block.transform.rotation = [0., turn.to_radians(), 0.];
+        p.scenes[0].entities.push(block);
+        place(&mut p, [-8., height + 0.01, 6.], -90.);
+        let mut r = runtime(&p);
+        play(&mut r, 3., walk_off(0.3));
+        assert!(r.character_state(BODY).unwrap().position.y < 0.5);
+        assert_settled(&r, &format!("caixa de {height} m virada {turn}°"));
+    }
+}
+#[test]
+fn a_shoulder_change_past_a_pole_comes_in_front_of_it_and_goes_back_out() {
+    let mut p = fixture(CameraMode::ThirdPerson);
+    rig(&mut p).shoulder = 0.7;
+    // A thin pole right behind the character, between the two shoulders.
+    p.scenes[0]
+        .entities
+        .push(cube("Poste", [0., 1.5, 4.], [0.1, 3., 0.1]));
+    let mut r = runtime(&p);
+    tick(&mut r, 30);
+    let right = pose(&r).position;
+    assert!(right.distance(fresh_view(&r, 0.7)) < 0.01, "{right:?}");
+    r.advance(
+        FIXED_DT,
+        &InputFrame {
+            pressed: ["trocar_ombro".into()].into(),
+            ..Default::default()
+        },
+    );
+    // The view does not jump through the pole: it comes in front of it.
+    let feet = r.scene().world_matrix(BODY).unwrap().w_axis.truncate();
+    let pivot = feet + Vec3::Y * 1.4;
+    let swapped = pose(&r).position;
+    assert!(swapped.x < 0. && swapped.z < 3.85, "{swapped:?}");
+    assert!(swapped.distance(pivot) < 3.85, "{swapped:?}");
+    // And it goes back out on the other shoulder, rather than staying at the pole.
+    tick(&mut r, 60);
+    let left = pose(&r).position;
+    assert!(left.distance(fresh_view(&r, -0.7)) < 0.01, "{left:?}");
+    assert!(r.logs.is_empty(), "{:?}", r.logs);
+}
+/// The camera's distance from its anchor this frame, and the free length a camera with no
+/// history gets along the same line.
+fn shown_and_fresh(r: &Runtime) -> (f32, f32) {
+    let debug = r.camera_debug().unwrap();
+    let options = QueryOptions {
+        camera: true,
+        exclude: [BODY.into()].into(),
+        ..Default::default()
+    };
+    let delta = debug.desired - debug.anchor;
+    let hit = r
+        .physics_world()
+        .unwrap()
+        .cast(
+            &CollisionShape::Sphere {
+                radius: debug.radius,
+            },
+            debug.anchor,
+            delta,
+            &options,
+        )
+        .unwrap();
+    let fresh = hit.map_or(delta.length(), |h| (h.distance - 0.001).max(0.));
+    (debug.pose.position.distance(debug.anchor), fresh)
+}
+/// Plays `frames` with the look and movement `input` gives for each frame. With nothing
+/// for the line to swing across, the camera only comes in as far as today's line needs
+/// (`fresh`) and never closer than it was, so that every frame
+/// `shown >= min(fresh, shown before) - tolerance`.
+fn assert_no_extra_pull_in(
+    r: &mut Runtime,
+    frames: usize,
+    tolerance: f32,
+    case: &str,
+    mut input: impl FnMut(usize) -> ([f32; 2], [f32; 2]),
+) {
+    let (mut before, _) = shown_and_fresh(r);
+    for frame in 0..frames {
+        let (look, movement) = input(frame);
+        r.advance(
+            FIXED_DT,
+            &InputFrame {
+                look,
+                movement,
+                ..Default::default()
+            },
+        );
+        let (shown, fresh) = shown_and_fresh(r);
+        assert!(
+            shown >= fresh.min(before) - tolerance,
+            "{case}, quadro {frame}: a câmera ficou a {shown:.3} m, antes {before:.3} m, e a \
+             linha de hoje está livre até {fresh:.3} m"
+        );
+        assert!(
+            r.logs.is_empty(),
+            "{case}, quadro {frame}: {:?}; a câmera a {shown:.3} m, antes {before:.3} m, livre \
+             até {fresh:.3} m, em {:?} com contato {:?}",
+            r.logs,
+            r.camera_debug().unwrap().pose.position,
+            r.camera_debug().unwrap().contact
+        );
+        before = shown;
+    }
+}
+fn solid(name: &str, position: [f32; 3], shape: CollisionShape) -> Entity {
+    let mut e = Entity::new(name, None);
+    e.transform.position = position;
+    e.physics3d = Some(Collider3d {
+        shape,
+        ..Default::default()
+    });
+    e
+}
+#[test]
+fn an_orbit_reaching_the_end_of_a_wall_beside_the_character_comes_in_only_as_far_as_the_wall() {
+    // The wall runs along the character's side, `gap` metres from it, and ends 2.5 m behind.
+    for (gap, rate) in [
+        (0.45_f32, 5_f32),
+        (0.32, 5.),
+        (0.32, 2.),
+        (0.45, -5.),
+        (0.32, -2.),
+    ] {
+        let mut p = fixture(CameraMode::ThirdPerson);
+        p.scenes[0]
+            .entities
+            .push(cube("Parede", [-gap - 0.2, 1.5, -3.75], [0.4, 3., 12.5]));
+        let mut r = runtime(&p);
+        let case = format!("parede a {gap} m, giro {rate}");
+        assert_no_extra_pull_in(&mut r, 200, 0.01, &case, |_| ([rate, 0.], [0.; 2]));
+    }
+}
+#[test]
+fn an_orbit_into_a_round_object_comes_in_only_as_far_as_the_object() {
+    for rate in [4_f32, -4.] {
+        let mut p = fixture(CameraMode::ThirdPerson);
+        p.scenes[0].entities.push(solid(
+            "Bola",
+            [0.9, 1.4, 2.8],
+            CollisionShape::Sphere { radius: 1.3 },
+        ));
+        let mut r = runtime(&p);
+        let case = format!("bola, giro {rate}");
+        assert_no_extra_pull_in(&mut r, 300, 0.01, &case, |_| ([rate, 0.], [0.; 2]));
+        let mut p = fixture(CameraMode::ThirdPerson);
+        game_rig(&mut p);
+        p.scenes[0].entities.push(solid(
+            "Tambor",
+            [1.2, 1., 3.5],
+            CollisionShape::Capsule {
+                height: 2.,
+                radius: 0.7,
+            },
+        ));
+        let mut r = runtime(&p);
+        let case = format!("tambor, giro {rate}");
+        assert_no_extra_pull_in(&mut r, 300, 0.01, &case, |_| ([rate, 0.], [0.; 2]));
+    }
+}
+#[test]
+fn a_camera_leaving_an_obstruction_starts_easing_out_on_the_first_clear_frame() {
+    // Looking down from under a low ceiling, the character backs out from under it.
+    for game in [false, true] {
+        let mut p = fixture(CameraMode::ThirdPerson);
+        if game {
+            game_rig(&mut p);
+        }
+        p.scenes[0]
+            .entities
+            .push(cube("Teto", [0., 2.6, 0.], [6., 0.2, 6.]));
+        let mut r = runtime(&p);
+        r.advance(
+            FIXED_DT,
+            &InputFrame {
+                look: [0., 450.],
+                ..Default::default()
+            },
+        );
+        tick(&mut r, 10);
+        let (held, fresh) = shown_and_fresh(&r);
+        assert!(held < 1.5 && (held - fresh).abs() < 0.01, "{held} {fresh}");
+        let case = format!("teto, jogo {game}");
+        assert_no_extra_pull_in(&mut r, 150, 0.002, &case, |_| ([0.; 2], [0., -1.]));
+        let (shown, fresh) = shown_and_fresh(&r);
+        assert!(
+            shown > 3.9 && (shown - fresh).abs() < 0.01,
+            "{case}: {shown} {fresh}"
+        );
+    }
+    // An orbit past a tall box beside the line, at two speeds.
+    for rate in [5_f32, 12., 25., -5., -12., -25.] {
+        let mut p = fixture(CameraMode::ThirdPerson);
+        game_rig(&mut p);
+        p.scenes[0]
+            .entities
+            .push(cube("Caixa", [0.6, 1.5, 2.5], [1., 3., 1.]));
+        let mut r = runtime(&p);
+        let case = format!("caixa, giro {rate}");
+        assert_no_extra_pull_in(&mut r, 400, 0.002, &case, |_| ([rate, 0.], [0.; 2]));
+    }
+}
+#[test]
+fn an_idle_camera_held_by_an_edge_stays_still() {
+    // The character stands still, the camera looks down at it and a box edge stops the
+    // camera's line. The pivot moves by a fraction of a millimetre on its own while idle.
+    let look = InputFrame {
+        look: [0., 450.],
+        ..Default::default()
+    };
+    let p = fixture(CameraMode::ThirdPerson);
+    let mut r = runtime(&p);
+    r.advance(FIXED_DT, &look);
+    tick(&mut r, 60);
+    let debug = r.camera_debug().unwrap().clone();
+    let line = (debug.desired - debug.anchor).normalize();
+    // Height of the top edge of a face at z = 0.8 that the camera sphere just grazes.
+    let face = 0.8_f32;
+    assert!(
+        line.y > 0.5 && line.z > 0.3 && line.x.abs() < 1e-4,
+        "{line:?}"
+    );
+    let graze = debug.anchor.y + ((face - debug.anchor.z) * line.y - debug.radius) / line.z;
+    for overlap in [0.00002_f32, 0.00005, 0.0001, 0.001] {
+        let top = graze + overlap;
+        let mut p = fixture(CameraMode::ThirdPerson);
+        p.scenes[0]
+            .entities
+            .push(cube("Caixa", [0., top * 0.5, face + 1.5], [4., top, 3.]));
+        let mut r = runtime(&p);
+        r.advance(FIXED_DT, &look);
+        tick(&mut r, 60);
+        let (start, _) = shown_and_fresh(&r);
+        let case = format!("borda {overlap} m acima do toque");
+        assert!(
+            start < 2.,
+            "{case}: a borda não segura a câmera ({start} m)"
+        );
+        let mut lowest = f32::MAX;
+        let mut highest = 0_f32;
+        for frame in 0..600 {
+            r.advance(FIXED_DT, &InputFrame::default());
+            let (shown, fresh) = shown_and_fresh(&r);
+            assert!(
+                (shown - fresh).abs() < 0.01,
+                "{case}, quadro {frame}: a câmera está a {shown:.4} m, a linha livre até \
+                 {fresh:.4} m (começou a {start:.4} m)"
+            );
+            lowest = lowest.min(shown);
+            highest = highest.max(shown);
+        }
+        assert!(highest - lowest < 0.01, "{case}: {lowest} a {highest}");
+        assert!(r.logs.is_empty(), "{case}: {:?}", r.logs);
+    }
+}
+#[test]
+fn after_running_through_a_cluttered_course_the_idle_camera_settles_on_the_fresh_view() {
+    // Loose turned boxes of many sizes, a walk and orbit that change every half second, then
+    // the person lets go: the camera ends where a camera placed now would be, and stays.
+    let mut seed = 0x2545_f491_u32;
+    let mut random = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed as f32 / u32::MAX as f32
+    };
+    for course in 0..40 {
+        let mut p = fixture(CameraMode::ThirdPerson);
+        if course % 2 == 1 {
+            game_rig(&mut p);
+        }
+        for i in 0..14 {
+            let (angle, reach) = (random() * std::f32::consts::TAU, 1.5 + random() * 6.);
+            let size = [
+                0.3 + random() * 2.5,
+                0.3 + random() * 3.,
+                0.3 + random() * 2.5,
+            ];
+            let mut block = cube(
+                &format!("Caixa {i}"),
+                [angle.cos() * reach, size[1] * 0.5, angle.sin() * reach],
+                size,
+            );
+            block.transform.rotation = [0., random() * std::f32::consts::TAU, 0.];
+            p.scenes[0].entities.push(block);
+        }
+        let mut r = runtime(&p);
+        let mut input = ([0.; 2], [0.; 2]);
+        for frame in 0..360 {
+            if frame % 30 == 0 {
+                input = (
+                    [(random() - 0.5) * 40., (random() - 0.5) * 20.],
+                    [random() * 2. - 1., random() * 2. - 1.],
+                );
+            }
+            r.advance(
+                FIXED_DT,
+                &InputFrame {
+                    look: input.0,
+                    movement: input.1,
+                    ..Default::default()
+                },
+            );
+        }
+        tick(&mut r, 120);
+        let case = format!("percurso {course}");
+        for frame in 0..60 {
+            r.advance(FIXED_DT, &InputFrame::default());
+            let (shown, fresh) = shown_and_fresh(&r);
+            assert!(
+                (shown - fresh).abs() < 0.01,
+                "{case}, quadro {frame}: a câmera parada está a {shown:.3} m, a linha livre até \
+                 {fresh:.3} m"
+            );
+        }
+        // The character may report its own trouble among the boxes; the camera reports none.
+        assert!(
+            r.logs.iter().all(|l| !l.text.contains(CAMERA)),
+            "{case}: {:?}",
+            r.logs
+        );
+    }
+}
 #[test]
 fn an_inactive_camera_fixes_on_its_object_and_a_rig_hiding_in_every_mode_hides_when_fixed() {
     let mut p = fixture(CameraMode::FirstPerson);

@@ -524,17 +524,70 @@ impl Cameras {
                 desired.position =
                     anchor + (desired.position - anchor).normalize_or_zero() * distance;
             }
-            // Lateral movement and shoulder changes sweep too. A wall moving
-            // into the old pose forces recovery from today's safe anchor.
+            // Between frames the line from the anchor to the camera swings over the triangle
+            // anchor, old pose, new pose; its far side is the camera's own path. When that path
+            // meets an obstacle (a shoulder change past a pole, an orbit or a fall past a
+            // corner), the line may have swung across it: the camera then comes in along
+            // today's line of sight to the free length toward that obstacle, and from there
+            // returns as from any obstruction. It never rests where its path met the obstacle,
+            // which the same path would meet again every frame after. A wall moving into the
+            // old pose leaves the camera to today's line of sight alone.
             if let Some(old) = &self.pose
                 && !changed
                 && world
                     .penetrating(&CollisionShape::Sphere { radius }, old.position, &options)?
                     .is_empty()
             {
-                desired.position =
-                    sweep_camera(world, old.position, desired.position, radius, &options)?;
-                desired.position = sweep_camera(world, anchor, desired.position, radius, &options)?;
+                // What the old pose rests against was in front of yesterday's line, not across
+                // the swing: a camera held by an edge, or leaving one, starts its path touching
+                // it, and a tiny movement of the anchor must not count as crossing it.
+                let mut path_options = options.clone();
+                path_options.exclude.extend(world.penetrating(
+                    &CollisionShape::Sphere {
+                        radius: radius + CAMERA_RESTING,
+                    },
+                    old.position,
+                    &options,
+                )?);
+                if let (_, Some(hit)) =
+                    sweep_camera_hit(world, old.position, desired.position, radius, &path_options)?
+                {
+                    let line = desired.position - anchor;
+                    let length = line.length();
+                    // Aim at the point of the path nearest the obstacle's touched surface: it
+                    // stays between yesterday's line and today's, and for a pole or a corner the
+                    // line swung across it goes through the obstacle. The surface point itself
+                    // can lie past today's line, and a cast toward it would graze any face
+                    // beside the anchor.
+                    let path = desired.position - old.position;
+                    let along = ((hit.point - old.position).dot(path)
+                        / path.length_squared().max(1e-12))
+                    .clamp(0., 1.);
+                    let toward = (old.position + path * along - anchor).normalize_or_zero();
+                    if length > 1e-6 && toward != Vec3::ZERO {
+                        // Only an obstacle within today's line length is one the line swung
+                        // across; one farther out lets the camera move on. Nor does one that
+                        // already stops today's line: the camera is in front of it.
+                        if let (free, Some(crossed)) = sweep_camera_hit(
+                            world,
+                            anchor,
+                            anchor + toward * length,
+                            radius,
+                            &options,
+                        )? && contact.as_ref().is_none_or(|c| c.object != crossed.object)
+                        {
+                            let reach = free.distance(anchor).min(length);
+                            desired.position = anchor + line * (reach / length);
+                            contact = Some(hit);
+                            if mode == CameraMode::ThirdPerson
+                                && self.transition.is_none()
+                                && let Some(state) = self.states.get_mut(&entity.id)
+                            {
+                                state.shown_distance = Some(reach);
+                            }
+                        }
+                    }
+                }
             }
             if !world
                 .penetrating(
@@ -544,7 +597,12 @@ impl Cameras {
                 )?
                 .is_empty()
             {
-                return Err("Não há espaço livre para a câmera; última vista preservada.".into());
+                // A sweep grazing a curved surface can stop a fraction of a millimetre inside
+                // it, short of the millimetre it backs off by. Only that sliver is pushed out;
+                // anything deeper keeps the last view.
+                desired.position = world
+                    .recover_sphere(desired.position, radius, CAMERA_RESTING * 2., &options)
+                    .map_err(|_| "Não há espaço livre para a câmera; última vista preservada.")?;
             }
         }
         if !desired.position.is_finite() || !desired.rotation.is_finite() {
@@ -568,15 +626,9 @@ impl Cameras {
         Ok(())
     }
 }
-fn sweep_camera(
-    world: &PhysicsWorld,
-    from: Vec3,
-    to: Vec3,
-    radius: f32,
-    options: &QueryOptions,
-) -> Result<Vec3, String> {
-    sweep_camera_hit(world, from, to, radius, options).map(|(position, _)| position)
-}
+/// How close an obstacle is to the camera sphere for the camera to count as resting on it:
+/// a few times the millimetre the sweeps stop short by.
+const CAMERA_RESTING: f32 = 0.005;
 fn sweep_camera_hit(
     world: &PhysicsWorld,
     from: Vec3,
