@@ -26,7 +26,9 @@ struct LineInput {
     @location(4) lit: f32,
 };
 struct VertexOutput {
-    @builtin(position) position: vec4<f32>,
+    // The component overlay of the Studio places a face on the very triangle this draws and
+    // tells it from what is behind by the depth this writes: both must round alike.
+    @invariant @builtin(position) position: vec4<f32>,
     @location(0) normal: vec3<f32>,
     @location(1) uv: vec2<f32>,
     @location(2) color: vec4<f32>,

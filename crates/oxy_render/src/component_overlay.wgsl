@@ -1,8 +1,9 @@
 struct OverlayUniform {
-    mvp: mat4x4<f32>,
+    view_projection: mat4x4<f32>, // the scene's camera uniform
+    instance: mat4x4<f32>, // the scene's instance matrix of the piece: world and dimensions
     viewport: vec4<f32>, // physical width/height, pixels per point, through
     ranges: vec4<u32>, // mode, face count, edge count, vertex count
-    layer: vec4<f32>, // 2D, selected depth, number of scene draws, reserved
+    layer: vec4<f32>, // 2D, selected depth, number of scene draws, pull of the 2D layer depth
 };
 @group(0) @binding(0) var<uniform> overlay: OverlayUniform;
 @group(0) @binding(1) var<storage, read> selected: array<u32>;
@@ -13,7 +14,9 @@ struct Component {
     @location(3) ordinal: u32,
 };
 struct Output {
-    @builtin(position) position: vec4<f32>,
+    // The three passes classify each fragment as hidden or visible with complementary depth
+    // tests: they must place it at the very same depth, whichever entry point computes it.
+    @invariant @builtin(position) position: vec4<f32>,
     @location(0) local: vec2<f32>,
     @location(1) @interpolate(flat) kind: u32,
     @location(2) @interpolate(flat) chosen: u32,
@@ -26,18 +29,25 @@ fn clip_near(a0: vec4<f32>, b0: vec4<f32>) -> mat2x4<f32> {
     if b.z < 0.0 && a.z >= 0.0 { b = mix(b, a, b.z / (b.z - a.z)); }
     return mat2x4<f32>(a, b);
 }
+// A point of the piece, in the coordinates of the scene's own vertex buffer, placed by the very
+// expression of the scene's vs_main (shader.wgsl) on the very same bits: a face lands on the
+// depth the scene wrote for its triangle wherever the piece is, and needs no tolerance for the
+// rounding of large coordinates.
+fn scene_clip(p: vec3<f32>) -> vec4<f32> {
+    return overlay.view_projection * (overlay.instance * vec4<f32>(p, 1.0));
+}
 fn place_component(input: Component, vertex: u32) -> Output {
     var output: Output;
     output.kind = select(1u, 0u, input.ordinal < overlay.ranges.y);
     if input.ordinal >= overlay.ranges.y + overlay.ranges.z { output.kind = 2u; }
     output.chosen = selected[input.ordinal];
     output.local = vec2<f32>(0.0);
-    var a = overlay.mvp * vec4<f32>(input.a, 1.0);
+    var a = scene_clip(input.a);
     if output.kind == 0u {
         var p = input.a;
         if vertex == 1u { p = input.b; }
         if vertex == 2u { p = input.c; }
-        a = overlay.mvp * vec4<f32>(p, 1.0);
+        a = scene_clip(p);
         if output.chosen == 0u || overlay.ranges.x != 1u {
             a = vec4<f32>(2.0, 2.0, 2.0, 1.0);
         }
@@ -47,7 +57,7 @@ fn place_component(input: Component, vertex: u32) -> Output {
             vec2<f32>(0.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(0.0, 1.0));
         let corner = corners[vertex];
         if output.kind == 1u {
-            let clipped = clip_near(a, overlay.mvp * vec4<f32>(input.b, 1.0));
+            let clipped = clip_near(a, scene_clip(input.b));
             a = clipped[0];
             let b = clipped[1];
             let direction = (b.xy / max(b.w, 0.000001) - a.xy / max(a.w, 0.000001)) * overlay.viewport.xy;
@@ -64,9 +74,13 @@ fn place_component(input: Component, vertex: u32) -> Output {
         }
     }
     output.original_depth = a.z / a.w;
-    if overlay.layer.x > 0.5 { a.z = overlay.layer.y * a.w; }
-    // Small slope-independent offset keeps on-surface outlines readable without writing depth.
-    a.z -= 0.0000002 * a.w;
+    if overlay.layer.x > 0.5 {
+        // 2D: the layer order of the private depth replay, which the CPU divides on its own.
+        a.z = overlay.layer.y * a.w;
+        a.z -= overlay.layer.w * a.w;
+    }
+    // In 3D the depth is the scene's own; the pipelines' bias (`component_bias`) keeps it on
+    // the near side of the few steps the rasterizer may round two draws of a triangle apart.
     output.position = a;
     return output;
 }

@@ -126,7 +126,10 @@ pub struct Renderer {
     components: component_overlay::ComponentOverlay,
     last_draws: Vec<Draw>,
     last_kind: SceneKind,
-    last_selected_instance: Option<u32>,
+    /// How the last render drew the selected piece, for the component overlay to stand on.
+    last_selected: Option<component_overlay::DrawnPiece>,
+    /// Whether the last render pushed the faces back under their edges (`FACES_UNDER_EDGES`).
+    last_faces_under_edges: bool,
     last_entity_count: usize,
     pipeline_3d: wgpu::RenderPipeline,
     pipeline_2d: wgpu::RenderPipeline,
@@ -254,7 +257,8 @@ impl Renderer {
             ),
             last_draws: Vec::new(),
             last_kind: SceneKind::ThreeD,
-            last_selected_instance: None,
+            last_selected: None,
+            last_faces_under_edges: false,
             last_entity_count: 0,
             pipeline_3d,
             pipeline_2d,
@@ -552,7 +556,7 @@ impl Renderer {
         self.stats.visible_objects = 0;
         self.stats.component_draw_calls = 0;
         self.last_kind = scene.kind;
-        self.last_selected_instance = None;
+        self.last_selected = None;
         self.stats.draw_calls = 0;
         self.stats.vertices = 0;
         self.stats.triangles = 0;
@@ -563,11 +567,17 @@ impl Renderer {
         let entities = prepare_scene(scene, camera);
         self.last_entity_count = entities.len();
         for (order, entity) in entities.iter().enumerate() {
-            if selected.as_ref() == Some(&entity.id) {
-                self.last_selected_instance = Some(order as u32);
-            }
             let world = entity.world;
             let world = world * Mat4::from_scale(Vec3::from(entity.dimensions));
+            if selected.as_ref() == Some(&entity.id) {
+                self.last_selected = Some(component_overlay::DrawnPiece {
+                    order: order as u32,
+                    world: entity.world,
+                    instance: world,
+                    dimensions: Vec3::from(entity.dimensions),
+                    key: mesh::MeshKey::for_entity(entity),
+                });
+            }
             let (mesh, hit) = self.geometry.get(&rs.device, entity);
             if mesh.index_count == 0 {
                 continue;
@@ -659,6 +669,11 @@ impl Renderer {
         self.ghosts = ghosts;
         let reference = self.reference_draw();
         self.prepare_display(rs, display, reference.is_some(), !ghost_draws.is_empty());
+        // The same choice the pass below makes for the faces.
+        self.last_faces_under_edges = scene.kind == SceneKind::ThreeD
+            && display.fills()
+            && display.shows_edges()
+            && self.display_pipelines.is_some();
         // The picture leads the buffer of the grid: both are drawn behind the pieces.
         let mut grid = Vec::new();
         if let Some((vertices, _)) = &reference {

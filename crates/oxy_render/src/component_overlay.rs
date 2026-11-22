@@ -1,10 +1,19 @@
 //! GPU component overlays. One immutable local instance stream; depth is from this frame.
 //! No visibility rays, readback, per-camera geometry or egui shape per edge.
+//!
+//! Each fragment of a face, edge or vertex is told hidden or visible by the depth the scene
+//! wrote this frame. A face lies exactly on a triangle the scene drew, so the overlay places it
+//! as the scene does: the scene's own camera and instance matrices, the scene's own vertex
+//! bits, the same expression in the shader, `@invariant` on both. The depth of the two draws
+//! then agrees to the rasterizer's last steps wherever the piece is, and the bias of the passes
+//! only has to cover those.
 use super::*;
+use crate::mesh::MeshKey;
 use oxy_core::geometry::{
     EditableMesh,
     selection::{Mode, Selection},
 };
+use std::ops::Range;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -17,27 +26,201 @@ struct ComponentInstance {
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 struct Uniform {
-    mvp: [f32; 16],
+    /// The scene's camera uniform.
+    view_projection: [f32; 16],
+    /// The scene's instance matrix of the piece: its world and its dimensions.
+    instance: [f32; 16],
     viewport: [f32; 4],
     ranges: [u32; 4],
+    /// 2D, the selected piece's layer depth, the number of scene draws, the pull of the layer.
     layer: [f32; 4],
 }
+
+/// How the last render drew the selected piece.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DrawnPiece {
+    /// Its place among the scene's draws.
+    pub order: u32,
+    /// Its world matrix, before its dimensions.
+    pub world: Mat4,
+    /// The instance matrix the scene drew it with: `world` and its dimensions.
+    pub instance: Mat4,
+    pub dimensions: Vec3,
+    /// The mesh the scene drew it with.
+    pub key: Option<MeshKey>,
+}
+
+/// How the points of the edited mesh become the points of the scene's vertex buffer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Placement {
+    /// The dimensions the edited mesh has in its points and the scene in its instance matrix:
+    /// those of a primitive not yet converted, one for a mesh of its own.
+    unscale: Vec3,
+    /// The scene's mesh, whose own points the overlay takes where the edited ones fall on them.
+    key: Option<MeshKey>,
+}
+
+impl DrawnPiece {
+    /// The instance matrix for an overlay of this piece drawn at `world`, and how its points
+    /// map to the scene's. Where `world` is where the scene drew the piece, the matrix is the
+    /// scene's own, bit for bit, however the caller came to its world.
+    fn placement(&self, world: Mat4) -> (Mat4, Placement) {
+        let d = self.dimensions;
+        let unscale = if d.is_finite() && d.cmpne(Vec3::ZERO).all() {
+            d
+        } else {
+            Vec3::ONE
+        };
+        let instance = if unscale == d && same_place(world, self.world) {
+            self.instance
+        } else {
+            world * Mat4::from_scale(unscale)
+        };
+        (
+            instance,
+            Placement {
+                unscale,
+                key: self.key,
+            },
+        )
+    }
+}
+
+/// Whether two world matrices place a piece in the same spot, up to how two ways of composing a
+/// hierarchy round.
+fn same_place(a: Mat4, b: Mat4) -> bool {
+    let (a, b) = (a.to_cols_array(), b.to_cols_array());
+    let reach = a.iter().chain(&b).fold(1f32, |m, x| m.max(x.abs()));
+    a.iter().zip(&b).all(|(x, y)| (x - y).abs() <= 1e-5 * reach)
+}
+
+/// How near, relative to the size of the scene's mesh, an edited point must be to a point of
+/// the scene's vertex buffer to be taken for it. Two generators of a primitive, or a point
+/// scaled by the dimensions and divided back, differ by a few roundings: millions of times less.
+const SNAP: f32 = 1e-5;
+
+/// The points of the scene's vertex buffer, found by place.
+struct ScenePoints {
+    cell: f32,
+    cells: HashMap<[i32; 3], Vec<Vec3>>,
+}
+
+impl ScenePoints {
+    fn new(points: impl IntoIterator<Item = Vec3>) -> Self {
+        let points: Vec<Vec3> = points.into_iter().filter(|p| p.is_finite()).collect();
+        let reach = points
+            .iter()
+            .map(|p| p.abs().max_element())
+            .fold(0., f32::max);
+        let cell = SNAP * (1. + reach);
+        let mut cells: HashMap<[i32; 3], Vec<Vec3>> = HashMap::new();
+        for p in points {
+            let list = cells.entry(Self::key(p, cell)).or_default();
+            let bits = p.to_array().map(f32::to_bits);
+            if !list.iter().any(|q| q.to_array().map(f32::to_bits) == bits) {
+                list.push(p);
+            }
+        }
+        Self { cell, cells }
+    }
+    fn key(p: Vec3, cell: f32) -> [i32; 3] {
+        (p / cell).floor().as_ivec3().to_array()
+    }
+    /// The scene's point at `p`, or `p` where the scene has none.
+    fn snap(&self, p: Vec3) -> Vec3 {
+        let [x, y, z] = Self::key(p, self.cell);
+        let mut best = (self.cell, p);
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    let Some(list) = self.cells.get(&[x + dx, y + dy, z + dz]) else {
+                        continue;
+                    };
+                    for q in list {
+                        let distance = q.distance(p);
+                        if distance <= best.0 {
+                            best = (distance, *q);
+                        }
+                    }
+                }
+            }
+        }
+        best.1
+    }
+}
+
+/// The function that takes a point of the edited mesh to the scene's vertex buffer.
+fn scene_points(placement: Placement) -> impl Fn(Vec3) -> Vec3 {
+    // A mesh of its own is drawn from its own points; a primitive from the scene's generator.
+    let points = placement
+        .key
+        .filter(|key| !matches!(key, MeshKey::Authored(_)))
+        .map(|key| {
+            ScenePoints::new(
+                mesh::cached_primitive(key)
+                    .vertices
+                    .iter()
+                    .map(|v| v.position),
+            )
+        });
+    move |p| {
+        let unit = p / placement.unscale;
+        points.as_ref().map_or(unit, |points| points.snap(unit))
+    }
+}
+
 struct Geometry {
     revision: u64,
+    placement: Placement,
     instances: wgpu::Buffer,
     flags: wgpu::Buffer,
     group: wgpu::BindGroup,
+    /// The instances of the faces' triangles, which come first; edges and vertices follow.
+    triangles: u32,
     count: u32,
     bytes: u64,
     selection: Option<(Mode, Vec<u32>)>,
+}
+/// The three draws of the overlay with one depth bias.
+struct Passes {
+    hidden: wgpu::RenderPipeline,
+    visible: wgpu::RenderPipeline,
+    chosen: wgpu::RenderPipeline,
+}
+impl Passes {
+    fn new(
+        device: &wgpu::Device,
+        layout: &wgpu::PipelineLayout,
+        shader: &wgpu::ShaderModule,
+        pushed: bool,
+    ) -> Self {
+        let make = |pass| component_pipeline(device, layout, shader, pass, pushed);
+        Self {
+            hidden: make(Pass::Hidden),
+            visible: make(Pass::Visible),
+            chosen: make(Pass::Chosen),
+        }
+    }
+    fn get(&self, pass: Pass) -> &wgpu::RenderPipeline {
+        match pass {
+            Pass::Hidden => &self.hidden,
+            Pass::Visible => &self.visible,
+            Pass::Chosen => &self.chosen,
+        }
+    }
 }
 pub(crate) struct ComponentOverlay {
     layout: wgpu::BindGroupLayout,
     uniform: wgpu::Buffer,
     previous: Option<Uniform>,
-    visible: wgpu::RenderPipeline,
-    chosen: wgpu::RenderPipeline,
-    hidden: wgpu::RenderPipeline,
+    pipeline_layout: wgpu::PipelineLayout,
+    shader: wgpu::ShaderModule,
+    /// Every component on the surface it lies on: the edges and vertices always, the faces
+    /// where the scene drew its faces as they are.
+    level: Passes,
+    /// The faces where the scene pushed its faces back under their edges, pushed as much; made
+    /// when a view first shows them.
+    pushed: Option<Passes>,
     depth_2d: wgpu::RenderPipeline,
     geometry: Option<Geometry>,
 }
@@ -87,9 +270,7 @@ impl ComponentOverlay {
             label: Some("OXY component shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("component_overlay.wgsl").into()),
         });
-        let visible = component_pipeline(device, &pipeline_layout, &shader, Pass::Visible);
-        let chosen = component_pipeline(device, &pipeline_layout, &shader, Pass::Chosen);
-        let hidden = component_pipeline(device, &pipeline_layout, &shader, Pass::Hidden);
+        let level = Passes::new(device, &pipeline_layout, &shader, false);
         let depth_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("OXY private 2D depth layout"),
             bind_group_layouts: &[camera, texture, &layout],
@@ -104,9 +285,10 @@ impl ComponentOverlay {
             layout,
             uniform,
             previous: None,
-            visible,
-            chosen,
-            hidden,
+            pipeline_layout,
+            shader,
+            level,
+            pushed: None,
             depth_2d,
             geometry: None,
         }
@@ -118,10 +300,33 @@ impl ComponentOverlay {
     pub fn bytes(&self) -> u64 {
         self.geometry.as_ref().map_or(0, |g| g.bytes)
     }
+    /// Makes the passes of the faces over faces drawn under their edges the first time a view
+    /// needs them.
+    fn make_passes(&mut self, device: &wgpu::Device, under_edges: bool) {
+        if under_edges && self.pushed.is_none() {
+            self.pushed = Some(Passes::new(
+                device,
+                &self.pipeline_layout,
+                &self.shader,
+                true,
+            ));
+        }
+    }
+    /// The draws of one pass: the passes and the instances each draws.
+    fn draws(&self, under_edges: bool, geometry: &Geometry) -> Vec<(&Passes, Range<u32>)> {
+        instance_draws(under_edges, geometry.triangles, geometry.count)
+            .into_iter()
+            .map(|(pushed, instances)| match &self.pushed {
+                Some(passes) if pushed => (passes, instances),
+                _ => (&self.level, instances),
+            })
+            .collect()
+    }
     fn prepare(
         &mut self,
         rs: &RenderState,
         mesh: &EditableMesh,
+        placement: Placement,
         selection: &Selection,
         uniform: Uniform,
         stats: &mut RendererStats,
@@ -129,14 +334,16 @@ impl ComponentOverlay {
         if self
             .geometry
             .as_ref()
-            .is_none_or(|g| g.revision != mesh.revision())
+            .is_none_or(|g| g.revision != mesh.revision() || g.placement != placement)
         {
             let data = mesh.data();
+            let scene = scene_points(placement);
+            let at = |p: Vec3| scene(p).to_array();
             let mut instances = Vec::with_capacity(
                 mesh.prepared().triangles.len() + data.edges.len() + data.vertices.len(),
             );
             for triangle in &mesh.prepared().triangles {
-                let [a, b, c] = mesh.triangle_points(triangle).map(|p| p.to_array());
+                let [a, b, c] = mesh.triangle_points(triangle).map(at);
                 instances.push(ComponentInstance {
                     a,
                     b,
@@ -148,7 +355,7 @@ impl ComponentOverlay {
             for (i, edge) in data.edges.iter().enumerate() {
                 let [a, b] = edge
                     .vertices
-                    .map(|id| mesh.position(id).expect("Validated edge").to_array());
+                    .map(|id| at(mesh.position(id).expect("Validated edge")));
                 instances.push(ComponentInstance {
                     a,
                     b,
@@ -158,10 +365,11 @@ impl ComponentOverlay {
             }
             let vertices_offset = edges_offset + data.edges.len() as u32;
             for (i, vertex) in data.vertices.iter().enumerate() {
+                let p = at(Vec3::from(vertex.position));
                 instances.push(ComponentInstance {
-                    a: vertex.position,
-                    b: vertex.position,
-                    c: vertex.position,
+                    a: p,
+                    b: p,
+                    c: p,
                     ordinal: vertices_offset + i as u32,
                 });
             }
@@ -199,10 +407,12 @@ impl ComponentOverlay {
             });
             self.geometry = Some(Geometry {
                 revision: mesh.revision(),
+                placement,
                 bytes: instances_buffer.size() + flags.size(),
                 instances: instances_buffer,
                 flags,
                 group,
+                triangles: mesh.prepared().triangles.len() as u32,
                 count: instances.len() as u32,
                 selection: None,
             });
@@ -260,14 +470,16 @@ impl Renderer {
         selection: &Selection,
         temporary_through: bool,
     ) {
-        let Some(selected_instance) = self.last_selected_instance else {
+        let Some(piece) = self.last_selected else {
             return;
         };
         let size = self.target.size;
         let data = mesh.data();
         let is_2d = self.last_kind == SceneKind::TwoD;
+        let (instance, placement) = piece.placement(world);
         let uniform = Uniform {
-            mvp: (camera.matrix(size) * world).to_cols_array(),
+            view_projection: camera.matrix(size).to_cols_array(),
+            instance: instance.to_cols_array(),
             viewport: [
                 size[0] as f32,
                 size[1] as f32,
@@ -287,14 +499,18 @@ impl Renderer {
             ],
             layer: [
                 u8::from(is_2d) as f32,
-                1. - (selected_instance + 1) as f32 / (self.last_entity_count + 1) as f32,
+                1. - (piece.order + 1) as f32 / (self.last_entity_count + 1) as f32,
                 self.last_entity_count as f32,
-                0.,
+                if is_2d { LAYER_PULL } else { 0. },
             ],
         };
         self.components
-            .prepare(rs, mesh, selection, uniform, &mut self.stats);
-        let geometry = self.components.geometry.as_ref().expect("Prepared overlay");
+            .prepare(rs, mesh, placement, selection, uniform, &mut self.stats);
+        let under_edges = !is_2d && self.last_faces_under_edges;
+        self.components.make_passes(&rs.device, under_edges);
+        let components = &self.components;
+        let geometry = components.geometry.as_ref().expect("Prepared overlay");
+        let draws = components.draws(under_edges, geometry);
         let mut encoder = rs
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -324,7 +540,7 @@ impl Renderer {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-            pass.set_pipeline(&self.components.depth_2d);
+            pass.set_pipeline(&components.depth_2d);
             pass.set_bind_group(0, &self.uniform_group, &[]);
             pass.set_bind_group(2, &geometry.group, &[]);
             pass.set_vertex_buffer(1, self.instances.buffer.slice(..));
@@ -366,13 +582,15 @@ impl Renderer {
             });
             pass.set_bind_group(0, &geometry.group, &[]);
             pass.set_vertex_buffer(0, geometry.instances.slice(..));
-            pass.set_pipeline(&self.components.hidden);
-            pass.draw(0..6, 0..geometry.count);
-            pass.set_pipeline(&self.components.visible);
-            pass.draw(0..6, 0..geometry.count);
-            pass.set_pipeline(&self.components.chosen);
-            pass.draw(0..6, 0..geometry.count);
-            self.stats.component_draw_calls += 3;
+            // Each instance keeps one bias through the three passes, so the hidden one still
+            // keeps exactly what the others reject.
+            for step in [Pass::Hidden, Pass::Visible, Pass::Chosen] {
+                for (passes, instances) in &draws {
+                    pass.set_pipeline(passes.get(step));
+                    pass.draw(0..6, instances.clone());
+                }
+            }
+            self.stats.component_draw_calls += 3 * draws.len() as u64;
         }
         rs.queue.submit([encoder.finish()]);
     }
@@ -383,11 +601,85 @@ impl Renderer {
 }
 
 /// The draws of the overlay, in the order they paint.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Pass {
     Hidden,
     Visible,
     Chosen,
+}
+
+/// How far toward the eye every pass places a component, in steps of the depth buffer at the
+/// triangle's depth and in its slope per pixel (negative: the scene clears depth to 1 and keeps
+/// the nearer fragment). A face of the overlay is the scene's own triangle on the same bits, but
+/// the rasterizer sets up and interpolates each draw on its own, and a primitive not yet
+/// converted may be split another way than the scene's (the other diagonal of a sphere's or a
+/// cylinder's quads, another fan of a cap): the two depths differ by a few steps, and on an
+/// oblique face by what snapping its corners to the rasterizer's subpixel grid (1/256 of a
+/// pixel) tilts the plane, a small part of a sixteenth of its slope.
+///
+/// No more: what lies behind a surface must stay behind it. With the Studio's near plane of 2
+/// cm, the far side of a plank 2 cm thick stays behind its near side up to 35 m on every
+/// target, and a 30 m rail as `frame_camera` frames it, at 37.5 m, on a laptop's view or a full
+/// screen (in a 512 by 384 window it is at the limit there). Past that the depth buffer itself
+/// runs out: from about 60 m its four steps alone are more than the plank
+/// (`what_is_really_behind_a_thin_plate_stays_behind`).
+const ON_THE_SURFACE: wgpu::DepthBiasState = wgpu::DepthBiasState {
+    constant: -4,
+    slope_scale: -0.0625,
+    clamp: 0.,
+};
+
+/// The bias of a pass. `pushed` is for the faces over faces the scene pushed back under their
+/// edges: the overlay pushes them back by as much, so that what it compares is where the faces
+/// really are, a face against itself, a face against the one in front of it. Edges and
+/// vertices are never pushed (`ComponentOverlay::draws`).
+fn component_bias(pushed: bool) -> wgpu::DepthBiasState {
+    if !pushed {
+        return ON_THE_SURFACE;
+    }
+    let pushed = display::FACES_UNDER_EDGES;
+    wgpu::DepthBiasState {
+        constant: pushed.constant + ON_THE_SURFACE.constant,
+        slope_scale: pushed.slope_scale + ON_THE_SURFACE.slope_scale,
+        clamp: 0.,
+    }
+}
+
+/// Which instances each pass draws pushed back with the faces (`true`) and which on the
+/// surface, of `count` whose first `triangles` are the faces'. Under the edges only the faces
+/// are pushed: an edge or a vertex keeps to the surface, in front of the pushed face it lies on
+/// as the scene's own lines are. Pushed with the faces by their slope along the edge, the far
+/// edges of an oblique face would be hatched along their inner half, as the face was.
+fn instance_draws(under_edges: bool, triangles: u32, count: u32) -> Vec<(bool, Range<u32>)> {
+    let triangles = triangles.min(count);
+    if !under_edges || triangles == 0 {
+        return vec![(false, 0..count)];
+    }
+    let mut draws = vec![(true, 0..triangles)];
+    if triangles < count {
+        draws.push((false, triangles..count));
+    }
+    draws
+}
+
+/// The fixed pull of the 2D overlay on its layer depth, in NDC: the CPU and the private depth
+/// replay divide the layer order on their own.
+const LAYER_PULL: f32 = 0.0000002;
+
+/// The depth test of one pass. The hidden pass keeps exactly what the others reject: the same
+/// bias on the same invariant position, with the complementary comparison.
+fn component_depth(pass: Pass, pushed: bool) -> wgpu::DepthStencilState {
+    wgpu::DepthStencilState {
+        format: wgpu::TextureFormat::Depth32Float,
+        depth_write_enabled: false,
+        depth_compare: if pass == Pass::Hidden {
+            wgpu::CompareFunction::Greater
+        } else {
+            wgpu::CompareFunction::LessEqual
+        },
+        stencil: Default::default(),
+        bias: component_bias(pushed),
+    }
 }
 
 fn component_pipeline(
@@ -395,6 +687,7 @@ fn component_pipeline(
     layout: &wgpu::PipelineLayout,
     shader: &wgpu::ShaderModule,
     pass: Pass,
+    pushed: bool,
 ) -> wgpu::RenderPipeline {
     const ATTR: [wgpu::VertexAttribute; 4] =
         wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x3,3=>Uint32];
@@ -421,17 +714,7 @@ fn component_pipeline(
             cull_mode: None,
             ..Default::default()
         },
-        depth_stencil: Some(wgpu::DepthStencilState {
-            format: wgpu::TextureFormat::Depth32Float,
-            depth_write_enabled: false,
-            depth_compare: if hidden {
-                wgpu::CompareFunction::Greater
-            } else {
-                wgpu::CompareFunction::LessEqual
-            },
-            stencil: Default::default(),
-            bias: Default::default(),
-        }),
+        depth_stencil: Some(component_depth(pass, pushed)),
         multisample: Default::default(),
         fragment: Some(wgpu::FragmentState {
             module: shader,
@@ -498,3 +781,6 @@ fn depth_pipeline(
         cache: None,
     })
 }
+
+#[cfg(test)]
+mod tests;

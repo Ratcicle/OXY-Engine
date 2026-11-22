@@ -68,7 +68,7 @@ fn line_rgba(color: egui::Color32) -> [f32; 4] {
 /// How much farther than they are the faces are drawn under their edges, in steps of the depth
 /// buffer and in the slope of the face: the edges lie on them and must win the depth test, and
 /// wgpu has no depth bias for lines.
-const FACES_UNDER_EDGES: wgpu::DepthBiasState = wgpu::DepthBiasState {
+pub(crate) const FACES_UNDER_EDGES: wgpu::DepthBiasState = wgpu::DepthBiasState {
     constant: 4,
     slope_scale: 2.,
     clamp: 0.,
