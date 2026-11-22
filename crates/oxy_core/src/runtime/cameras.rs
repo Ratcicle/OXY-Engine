@@ -47,6 +47,11 @@ pub(super) struct Cameras {
     pub(super) worlds: Option<Arc<HashMap<Id, Mat4>>>,
     query_world: Option<PhysicsWorld>,
     pub(super) pose: Option<GameCameraPose>,
+    /// Where the line of sight of `pose` started, for the next presentation's sweep.
+    anchor: Option<Vec3>,
+    /// How long a third person view that hides the model for being close has stood clear of
+    /// the body, in seconds.
+    clear_for: f32,
     aspect: f32,
     reported: HashMap<Id, String>,
     key: Option<(Id, CameraMode, Option<Id>)>,
@@ -101,10 +106,17 @@ impl Cameras {
         use super::state_hash::sorted;
         // Every field, so that a new one is read here or left out on purpose.
         let Self {
-            // Rebuilt for every presentation, and the editor's preview.
+            // Rebuilt for every presentation, and the editor's preview. The anchor of the pose
+            // shown, like the debug's copy of it, follows from the bodies' presentation; the
+            // next presentation reads it only to sweep the line of sight between the two. The
+            // time a close view has stood clear only delays, by a fraction of a second, showing
+            // again the model the pose read here hides; like the anchor, it follows from the
+            // poses shown.
             debug: _,
             worlds: _,
             query_world: _,
+            anchor: _,
+            clear_for: _,
             active_override,
             states,
             pose,
@@ -372,20 +384,23 @@ impl Cameras {
                         == Some(entity.transform.position)
             }
         };
-        let mut hidden = Vec::new();
-        if hides {
+        // What the rig hides, with its descendants, in scene order.
+        let parts: Vec<Id> = {
             let mut ids: HashSet<_> = settings.hidden.iter().cloned().collect();
             for id in &settings.hidden {
                 ids.extend(scene.descendants(id));
             }
-            hidden.extend(
-                scene
-                    .entities
-                    .iter()
-                    .filter(|e| ids.contains(&e.id))
-                    .map(|e| e.id.clone()),
-            );
-        }
+            scene
+                .entities
+                .iter()
+                .filter(|e| ids.contains(&e.id))
+                .map(|e| e.id.clone())
+                .collect()
+        };
+        let hidden = if hides { parts.clone() } else { Vec::new() };
+        // A third person view that would show what the rig hides, as the vertical capsule that
+        // holds the followed body: the ends of its core and its radius.
+        let mut close_body = None;
         if mode == CameraMode::Fixed {
             let (position, rotation, _) =
                 crate::physics3d::world_pose(view.world_matrix(&entity.id)?)?;
@@ -400,7 +415,7 @@ impl Cameras {
             let target = rig
                 .and_then(|r| r.target.as_ref())
                 .ok_or("Escolha o personagem acompanhado pela câmera.")?;
-            let (feet, _, scale) = crate::physics3d::world_pose(
+            let (feet, turn, scale) = crate::physics3d::world_pose(
                 view.world_matrix(target)
                     .map_err(|_| "Alvo da câmera ausente; última vista preservada.")?,
             )?;
@@ -454,6 +469,35 @@ impl Cameras {
                         * settings.shoulder
                         * state.shoulder_sign;
                 anchor = pivot;
+                if !hides && !parts.is_empty() {
+                    // A target with no body of its own counts as one of a new character's.
+                    let standing_in;
+                    let config = match view.entity(target).and_then(|e| e.character3d.as_ref()) {
+                        Some(config) => config,
+                        None => {
+                            standing_in = CharacterConfig::default();
+                            &standing_in
+                        }
+                    };
+                    let crouched = character.is_some_and(|s| s.posture != Posture::Standing);
+                    let body = config
+                        .body
+                        .prepare(crouched, config.crouch_height, scale.y, angles(turn).0)
+                        .ok();
+                    // A body that cannot be prepared is the pivot.
+                    close_body = Some(body.map_or((pivot, pivot, 0.), |body| {
+                        let bounds = body.geometry.compute_local_aabb();
+                        let (low, high) = (
+                            Vec3::new(bounds.mins.x, bounds.mins.y, bounds.mins.z),
+                            Vec3::new(bounds.maxs.x, bounds.maxs.y, bounds.maxs.z),
+                        );
+                        let center = body.at(feet) + body.rotation * ((low + high) * 0.5);
+                        let half = (high - low) * 0.5;
+                        let radius = half.x.max(half.z);
+                        let core = Vec3::Y * (half.y - radius).max(0.);
+                        (center - core, center + core, radius)
+                    }));
+                }
             }
             desired = GameCameraPose {
                 position,
@@ -497,11 +541,9 @@ impl Cameras {
         } else {
             16. / 9.
         };
-        let radius = settings.collision_radius.max(
-            CAMERA_NEAR
-                * (1. + (desired.fov.to_radians() * 0.5).tan().powi(2) * (1. + aspect * aspect))
-                    .sqrt(),
-        ) + settings.collision_margin;
+        let near = CAMERA_NEAR
+            * (1. + (desired.fov.to_radians() * 0.5).tan().powi(2) * (1. + aspect * aspect)).sqrt();
+        let radius = settings.collision_radius.max(near) + settings.collision_margin;
         let proposed = desired.position;
         let mut contact = None;
         if let Some(world) = &self.query_world {
@@ -524,11 +566,11 @@ impl Cameras {
                 desired.position =
                     anchor + (desired.position - anchor).normalize_or_zero() * distance;
             }
-            // Between frames the line from the anchor to the camera swings over the triangle
-            // anchor, old pose, new pose; its far side is the camera's own path. When that path
-            // meets an obstacle (a shoulder change past a pole, an orbit or a fall past a
-            // corner), the line may have swung across it: the camera then comes in along
-            // today's line of sight to the free length toward that obstacle, and from there
+            // Between frames the line of sight sweeps from yesterday's, old anchor to old pose,
+            // to today's, anchor to new pose; its far side is the camera's own path. When that
+            // path meets an obstacle (a shoulder change past a pole, an orbit or a fall past a
+            // corner), the line may have swept across it: the camera then comes in along
+            // today's line of sight until it stands in front of that obstacle, and from there
             // returns as from any obstruction. It never rests where its path met the obstacle,
             // which the same path would meet again every frame after. A wall moving into the
             // old pose leaves the camera to today's line of sight alone.
@@ -549,42 +591,76 @@ impl Cameras {
                     old.position,
                     &options,
                 )?);
-                if let (_, Some(hit)) =
+                if let (touch, Some(hit)) =
                     sweep_camera_hit(world, old.position, desired.position, radius, &path_options)?
                 {
                     let line = desired.position - anchor;
                     let length = line.length();
-                    // Aim at the point of the path nearest the obstacle's touched surface: it
-                    // stays between yesterday's line and today's, and for a pole or a corner the
-                    // line swung across it goes through the obstacle. The surface point itself
-                    // can lie past today's line, and a cast toward it would graze any face
-                    // beside the anchor.
-                    let path = desired.position - old.position;
-                    let along = ((hit.point - old.position).dot(path)
-                        / path.length_squared().max(1e-12))
-                    .clamp(0., 1.);
-                    let toward = (old.position + path * along - anchor).normalize_or_zero();
-                    if length > 1e-6 && toward != Vec3::ZERO {
-                        // Only an obstacle within today's line length is one the line swung
-                        // across; one farther out lets the camera move on. Nor does one that
-                        // already stops today's line: the camera is in front of it.
-                        if let (free, Some(crossed)) = sweep_camera_hit(
-                            world,
-                            anchor,
-                            anchor + toward * length,
-                            radius,
-                            &options,
-                        )? && contact.as_ref().is_none_or(|c| c.object != crossed.object)
+                    let previous = self.anchor.unwrap_or(anchor);
+                    let only = QueryOptions {
+                        only: Some(hit.object.clone()),
+                        ..options.clone()
+                    };
+                    // The line swept across the obstacle when the surface it swept meets it:
+                    // the two triangles between the anchor's path, since the anchor moves too
+                    // (a fall drops it half a metre a step), and the eye's own path. The sphere
+                    // around the camera brushing an obstacle beyond the eye lets the camera
+                    // move on. Nor does an obstacle that already stops today's line count: the
+                    // camera is in front of it.
+                    if length > 1e-6
+                        && contact.as_ref().is_none_or(|c| c.object != hit.object)
+                        && [
+                            [previous, old.position, desired.position],
+                            [previous, desired.position, anchor],
+                        ]
+                        .into_iter()
+                        .try_fold(false, |crossed, triangle| {
+                            Ok::<_, String>(crossed || world.triangle_overlaps(triangle, &only)?)
+                        })?
+                    {
+                        // The line of sight when the camera's path met the obstacle: from where
+                        // the anchor was then to the point of the path nearest the obstacle's
+                        // touched surface. The surface point itself can lie past today's line,
+                        // and a cast toward it would graze any face beside the anchor. Where
+                        // that line meets the obstacle, it gives the face the obstacle shows;
+                        // when it passes beside it, the face the camera's path met does.
+                        let path = desired.position - old.position;
+                        let along = ((hit.point - old.position).dot(path)
+                            / path.length_squared().max(1e-12))
+                        .clamp(0., 1.);
+                        let from = previous.lerp(anchor, along);
+                        let to = old.position + path * along;
+                        let (bound, centre, normal, point) =
+                            match sweep_camera_hit(world, from, to, radius, &only)? {
+                                (free, Some(front)) => {
+                                    (free.distance(from), free, front.normal, front.point)
+                                }
+                                (_, None) => (0., touch, hit.normal, hit.point),
+                            };
+                        // Today's line comes in only as far as it must to stand in front of
+                        // the obstacle: to the plane its touched surface lies behind, which
+                        // the whole of a convex obstacle lies behind, and at least to where
+                        // the obstacle stopped the line of sight.
+                        let direction = line / length;
+                        let normal = if normal.dot(centre - point) < 0. {
+                            -normal
+                        } else {
+                            normal
+                        };
+                        let approach = direction.dot(normal);
+                        let plane = if approach < -1e-6 {
+                            (anchor - centre).dot(normal) / -approach
+                        } else {
+                            length
+                        };
+                        let reach = plane.max(bound).clamp(0., length);
+                        desired.position = anchor + direction * reach;
+                        contact = Some(hit);
+                        if mode == CameraMode::ThirdPerson
+                            && self.transition.is_none()
+                            && let Some(state) = self.states.get_mut(&entity.id)
                         {
-                            let reach = free.distance(anchor).min(length);
-                            desired.position = anchor + line * (reach / length);
-                            contact = Some(hit);
-                            if mode == CameraMode::ThirdPerson
-                                && self.transition.is_none()
-                                && let Some(state) = self.states.get_mut(&entity.id)
-                            {
-                                state.shown_distance = Some(reach);
-                            }
+                            state.shown_distance = Some(reach);
                         }
                     }
                 }
@@ -608,6 +684,38 @@ impl Cameras {
         if !desired.position.is_finite() || !desired.rotation.is_finite() {
             return Err("Pose de câmera inválida; última vista preservada.".into());
         }
+        // A third person view brought right up to the body (a wall behind it, the zoom) would
+        // show the inside of the model. From where the camera finally stands this frame, a view
+        // nearer the body's axis than the body, the near plane's corners and a part of the
+        // body's radius more hides what the first person hides, at once. It shows it again
+        // only once it has stood a little farther out for a moment, so that neither hovering
+        // at the limit nor a fall past rungs that cut the view in every few frames flickers.
+        // The camera's protection radius, which keeps it off walls, says nothing about the
+        // model and moves neither limit.
+        let mut clear_for = 0.;
+        if let Some((low, high, body)) = close_body {
+            let core = high - low;
+            let nearest = low
+                + core
+                    * ((desired.position - low).dot(core) / core.length_squared().max(1e-12))
+                        .clamp(0., 1.);
+            let reach = desired.position.distance(nearest);
+            let hiding = !changed && self.pose.as_ref().is_some_and(|p| !p.hidden.is_empty());
+            let hide = if !hiding {
+                reach < near + body * CLOSE_HIDES
+            } else if reach < near + body * CLOSE_SHOWS {
+                true
+            } else {
+                clear_for = self.clear_for + dt;
+                clear_for < CLOSE_SHOW_HOLD
+            };
+            if hide {
+                desired.hidden = parts;
+            } else {
+                clear_for = 0.;
+            }
+        }
+        self.clear_for = clear_for;
         // Obstruction can move the camera after orbit evaluation. Assisted aim
         // uses its final safe origin, rather than aiming from behind the wall.
         if let Some(focus) = self.states.get(&entity.id).and_then(|s| s.look_at.as_ref())
@@ -623,12 +731,22 @@ impl Cameras {
             contact,
         });
         self.pose = Some(desired);
+        self.anchor = Some(anchor);
         Ok(())
     }
 }
 /// How close an obstacle is to the camera sphere for the camera to count as resting on it:
 /// a few times the millimetre the sweeps stop short by.
 const CAMERA_RESTING: f32 = 0.005;
+/// How near the body's axis a third person camera comes before it hides what the first person
+/// hides, and how far it moves away before showing it again, past the near plane's corners:
+/// in radii of the body, whose model may stand out of it a little. For a body of radius
+/// 0.3 m and the default field of view, that is about 0.56 m and 0.63 m from the axis.
+const CLOSE_HIDES: f32 = 1.75;
+const CLOSE_SHOWS: f32 = 2.;
+/// How long, in seconds, a view that hid the model for being close stands clear of it before
+/// showing it again.
+const CLOSE_SHOW_HOLD: f32 = 0.15;
 fn sweep_camera_hit(
     world: &PhysicsWorld,
     from: Vec3,

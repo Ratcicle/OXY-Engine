@@ -3,7 +3,7 @@ use oxy_core::{
     character::*,
     document::*,
     physics3d::*,
-    runtime::{FIXED_DT, InputFrame, Runtime},
+    runtime::{FIXED_DT, InputFrame, ObjectComponent, Runtime},
     scene_view::SceneView,
 };
 use std::{collections::HashMap, sync::Arc};
@@ -858,6 +858,45 @@ fn a_shoulder_change_past_a_pole_comes_in_front_of_it_and_goes_back_out() {
     assert!(left.distance(fresh_view(&r, -0.7)) < 0.01, "{left:?}");
     assert!(r.logs.is_empty(), "{:?}", r.logs);
 }
+#[test]
+fn a_shoulder_change_past_a_pole_anywhere_between_the_shoulders_comes_in_front_of_it() {
+    // The pole stands between yesterday's line of sight and today's, off the camera's own
+    // path and on either side of where the camera's sphere first touches it: the line sweeps
+    // across it all the same.
+    for z in [3.8_f32, 3.85] {
+        for x in [-0.4_f32, -0.3, -0.2, -0.1, 0., 0.1, 0.2, 0.4] {
+            let mut p = fixture(CameraMode::ThirdPerson);
+            rig(&mut p).shoulder = 0.7;
+            p.scenes[0]
+                .entities
+                .push(cube("Poste", [x, 1.5, z], [0.1, 3., 0.1]));
+            let mut r = runtime(&p);
+            tick(&mut r, 30);
+            let right = pose(&r).position;
+            assert!(right.distance(fresh_view(&r, 0.7)) < 0.01, "{right:?}");
+            r.advance(
+                FIXED_DT,
+                &InputFrame {
+                    pressed: ["trocar_ombro".into()].into(),
+                    ..Default::default()
+                },
+            );
+            let feet = r.scene().world_matrix(BODY).unwrap().w_axis.truncate();
+            let pivot = feet + Vec3::Y * 1.4;
+            let swapped = pose(&r).position;
+            let case = format!("poste em x = {x}, z = {z}: a câmera em {swapped:?}");
+            assert!(swapped.x < 0. && swapped.z < z - 0.05 - 0.1, "{case}");
+            assert!(swapped.distance(pivot) < z - 0.05, "{case}");
+            tick(&mut r, 60);
+            let left = pose(&r).position;
+            assert!(
+                left.distance(fresh_view(&r, -0.7)) < 0.01,
+                "{case}: {left:?}"
+            );
+            assert!(r.logs.is_empty(), "{case}: {:?}", r.logs);
+        }
+    }
+}
 /// The camera's distance from its anchor this frame, and the free length a camera with no
 /// history gets along the same line.
 fn shown_and_fresh(r: &Runtime) -> (f32, f32) {
@@ -1186,4 +1225,283 @@ fn an_inactive_camera_fixes_on_its_object_and_a_rig_hiding_in_every_mode_hides_w
     tick(&mut r, 1);
     assert_eq!(pose(&r).hidden, ["head"]);
     assert!(r.logs.is_empty(), "{:?}", r.logs);
+}
+/// A head the first person hides, a child of the character as a game's model is, with its
+/// centre just above the third person pivot.
+fn with_head(p: &mut Project) {
+    let mut head = Entity::new("Cabeça", Some(Primitive::Sphere));
+    head.id = "head".into();
+    head.parent = Some(BODY.into());
+    head.transform.position = [0., 1.56, 0.];
+    head.transform.scale = [0.3; 3];
+    p.scenes[0].entities.push(head);
+    rig(p).hidden.push("head".into());
+}
+#[test]
+fn a_third_person_view_brought_up_to_the_character_hides_what_the_first_person_hides() {
+    // E1: the character stands with its back `gap` metres from a wall and the camera comes in
+    // to the wall: from 0.18 m, inside the head, to 0.5 m, the back of the head filling the
+    // view, the model is hidden; from a metre away it shows.
+    for (gap, close) in [(0.05_f32, true), (0.37, true), (1., false), (3., false)] {
+        let mut p = fixture(CameraMode::ThirdPerson);
+        game_rig(&mut p);
+        with_head(&mut p);
+        p.scenes[0]
+            .entities
+            .push(cube("Parede", [0., 2., 0.3 + gap + 0.25], [4., 4., 0.5]));
+        let mut r = runtime(&p);
+        tick(&mut r, 30);
+        let (shown, fresh) = shown_and_fresh(&r);
+        assert!(
+            (shown - fresh).abs() < 0.01,
+            "parede a {gap} m: {shown} {fresh}"
+        );
+        let hidden = pose(&r).hidden;
+        let expected: &[&str] = if close { &["head"] } else { &[] };
+        assert_eq!(
+            hidden, expected,
+            "parede a {gap} m: a câmera a {shown:.2} m do pivô"
+        );
+        assert!(r.logs.is_empty(), "{:?}", r.logs);
+        // The first person hides the head wherever the third person stood.
+        r.set_camera_mode(CAMERA, CameraMode::FirstPerson, 0.)
+            .unwrap();
+        tick(&mut r, 1);
+        assert_eq!(pose(&r).hidden, ["head"], "parede a {gap} m");
+    }
+    // A rig hiding in every mode hides the head far from it too.
+    let mut p = fixture(CameraMode::ThirdPerson);
+    with_head(&mut p);
+    rig(&mut p).hide_first_person_only = false;
+    let mut r = runtime(&p);
+    tick(&mut r, 5);
+    assert!(shown_and_fresh(&r).0 > 3.9);
+    assert_eq!(pose(&r).hidden, ["head"]);
+}
+#[test]
+fn a_third_person_view_hovering_at_the_closeness_limit_does_not_flicker() {
+    let mut p = fixture(CameraMode::ThirdPerson);
+    with_head(&mut p);
+    let rig = rig(&mut p);
+    rig.min_distance = 0.05;
+    // The zoom comes in and goes out at once.
+    rig.obstruction_return = 0.;
+    let mut r = runtime(&p);
+    // Puts the camera `distance` metres away for a frame: whether it hides the head.
+    let at = |r: &mut Runtime, distance: f32| {
+        r.set_camera_setting(CAMERA, "distance", distance, 0.)
+            .unwrap();
+        r.advance(FIXED_DT, &InputFrame::default());
+        let (shown, _) = shown_and_fresh(r);
+        assert!((shown - distance).abs() < 0.01, "{shown} {distance}");
+        assert!(r.logs.is_empty(), "{:?}", r.logs);
+        !pose(r).hidden.is_empty()
+    };
+    // Moved away, the view shows the model again within a fraction of a second.
+    let away = |r: &mut Runtime, distance: f32| {
+        let frames: Vec<bool> = (0..15).map(|_| at(r, distance)).collect();
+        frames[12..].iter().all(|hidden| !hidden)
+    };
+    assert!(at(&mut r, 0.2), "dentro da cabeça");
+    assert!(away(&mut r, 1.5), "longe");
+    // Hovering 2 cm either side of every distance between, coming in and going back out: the
+    // model hides or shows at most once at each.
+    let centres: Vec<f32> = (0..=14).map(|i| 0.3 + i as f32 * 0.05).collect();
+    for centre in centres.iter().rev().chain(&centres) {
+        let mut changes = 0;
+        let mut last = None;
+        for frame in 0..30 {
+            let hidden = at(&mut r, centre + if frame % 2 == 0 { 0.02 } else { -0.02 });
+            changes += usize::from(last.is_some_and(|l| l != hidden));
+            last = Some(hidden);
+        }
+        assert!(
+            changes <= 1,
+            "perto de {centre:.2} m o modelo trocou {changes} vezes"
+        );
+    }
+    assert!(away(&mut r, 2.), "afastada de novo");
+    assert!(at(&mut r, 0.3), "perto de novo");
+}
+#[test]
+fn a_larger_camera_protection_does_not_keep_the_model_hidden_once_the_camera_is_clear() {
+    // E1: the protection radius keeps the camera off walls and says nothing about the model.
+    // A camera that came up to the character at a wall shows the model again at the rig's
+    // own distance once the wall is gone, as a camera placed there now does, and a zoom to
+    // under a metre shows it too.
+    for (radius, distance) in [(0.15_f32, 1.2_f32), (0.5, 1.2), (0.5, 0.9), (1., 2.)] {
+        let start = |wall: bool| {
+            let mut p = fixture(CameraMode::ThirdPerson);
+            with_head(&mut p);
+            let rig = rig(&mut p);
+            rig.collision_radius = radius;
+            rig.distance = distance;
+            rig.min_distance = 0.4;
+            rig.shoulder = 0.45;
+            if wall {
+                // 0.1 m behind the character's back.
+                p.scenes[0].entities.push(cube(
+                    "Parede",
+                    [0., 2., 0.3 + 0.1 + 0.25],
+                    [4., 4., 0.5],
+                ));
+            }
+            let mut r = runtime(&p);
+            tick(&mut r, 30);
+            r
+        };
+        let case = format!("proteção de {radius} m, distância {distance} m");
+        let mut fresh = start(false);
+        let (open, free) = shown_and_fresh(&fresh);
+        assert!((open - free).abs() < 0.01, "{case}: {open} {free}");
+        assert!(pose(&fresh).hidden.is_empty(), "{case}: a {open:.2} m");
+        let mut r = start(true);
+        if radius < 1. {
+            // The camera comes up into the head.
+            assert_eq!(pose(&r).hidden, ["head"], "{case}, com a parede");
+        }
+        let wall = r
+            .scene()
+            .entities
+            .iter()
+            .find(|e| e.name == "Parede")
+            .unwrap()
+            .id
+            .clone();
+        r.set_component_enabled(&wall, ObjectComponent::Collider, false)
+            .unwrap();
+        tick(&mut r, 180);
+        tick(&mut fresh, 180);
+        let (shown, free) = shown_and_fresh(&r);
+        assert!((shown - free).abs() < 0.01, "{case}: {shown} {free}");
+        assert!((shown - open).abs() < 0.01, "{case}: {shown} {open}");
+        assert!(
+            pose(&r).hidden.is_empty(),
+            "{case}: sem a parede, a câmera a {shown:.2} m ainda esconde o modelo"
+        );
+        assert!(pose(&fresh).hidden.is_empty(), "{case}");
+        assert!(r.logs.is_empty(), "{case}: {:?}", r.logs);
+    }
+}
+#[test]
+fn a_fast_fall_past_rungs_right_behind_the_character_does_not_flicker_the_model() {
+    // E1: the character falls fast past a ladder of thin rungs just behind its back. Each
+    // rung cuts the view in to it for a frame, close enough to hide the model, and the next
+    // frame eases it back out: the model hides once for the ladder and shows once after it,
+    // rather than blinking at every rung.
+    for (behind, every) in [(0.75_f32, 1_f32), (0.75, 2.), (0.7, 1.)] {
+        let mut p = fixture(CameraMode::ThirdPerson);
+        game_rig(&mut p);
+        with_head(&mut p);
+        place(&mut p, [0., 80., 0.], 0.);
+        let mut y = 50.;
+        while y < 75. {
+            p.scenes[0]
+                .entities
+                .push(cube("Degrau", [0., y, behind], [3., 0.06, 0.06]));
+            y += every;
+        }
+        let mut r = runtime(&p);
+        r.add_character_velocity(BODY, Vec3::new(0., -25., 0.))
+            .unwrap();
+        let mut frames = String::new();
+        let (mut changes, mut hid, mut last) = (0, false, false);
+        for _ in 0..(2.5 / FIXED_DT) as usize {
+            r.advance(FIXED_DT, &InputFrame::default());
+            let hidden = !pose(&r).hidden.is_empty();
+            changes += usize::from(hidden != last);
+            hid |= hidden;
+            last = hidden;
+            let (shown, _) = shown_and_fresh(&r);
+            frames += &format!(" {shown:.2}{}", if hidden { "H" } else { "" });
+            assert!(r.logs.is_empty(), "{:?}", r.logs);
+        }
+        let case = format!("degraus a {behind} m, a cada {every} m:{frames}");
+        assert!(r.character_state(BODY).unwrap().position.y < 45., "{case}");
+        assert!(hid, "{case}");
+        assert!(changes <= 2, "{case}: o modelo trocou {changes} vezes");
+        assert!(!last, "{case}");
+    }
+}
+#[test]
+fn a_fast_fall_past_a_thin_bar_beyond_the_camera_keeps_the_camera_at_its_distance() {
+    // E2: the character falls at over 30 m/s, and between two steps the camera's sphere
+    // crosses a thin bar just beyond it, never between it and the character.
+    let fall = |bar: Option<f32>| {
+        let mut p = fixture(CameraMode::ThirdPerson);
+        place(&mut p, [0., 40., 0.], 0.);
+        if let Some(y) = bar {
+            p.scenes[0]
+                .entities
+                .push(cube("Barra", [0., y, 4.07], [4., 0.06, 0.1]));
+        }
+        let mut r = runtime(&p);
+        r.add_character_velocity(BODY, Vec3::new(0., -30., 0.))
+            .unwrap();
+        let mut frames = Vec::new();
+        for _ in 0..40 {
+            r.advance(FIXED_DT, &InputFrame::default());
+            let speed = -r.character_state(BODY).unwrap().velocity.y;
+            frames.push((pose(&r).position, shown_and_fresh(&r).0, speed));
+            assert!(r.logs.is_empty(), "{:?}", r.logs);
+        }
+        frames
+    };
+    let free = fall(None);
+    let (k, step) = free
+        .windows(2)
+        .enumerate()
+        .find(|(_, w)| w[0].2 > 30. && w[0].0.y - w[1].0.y > 0.48)
+        .map(|(k, w)| (k, w[0].0.y - w[1].0.y))
+        .unwrap();
+    assert!(free.iter().all(|f| (f.1 - 4.).abs() < 0.01));
+    assert!(free[k].0.z > 3.99 && free[k].0.z < 4.01, "{:?}", free[k].0);
+    // The bar, 6 cm thick, midway between the camera's heights at the two steps: 2 cm beyond
+    // the eye, within the camera's sphere as it passes, and clear of it at both steps.
+    let y = (free[k].0.y + free[k + 1].0.y) * 0.5;
+    assert!(step * 0.5 - 0.03 > 0.17 + 0.01, "{step}");
+    for (frame, (position, shown, _)) in fall(Some(y)).into_iter().enumerate() {
+        assert!(
+            shown > 3.99,
+            "quadro {frame}: a câmera em {position:?} ficou a {shown:.3} m, com a barra a \
+             {y:.2} m de altura além dela"
+        );
+    }
+}
+#[test]
+fn an_orbit_onto_a_wall_of_two_pieces_comes_in_only_as_far_as_the_wall() {
+    // E2: in one frame the view turns 40° onto a wall made of two pieces with one face: today's
+    // line stops at the far piece, 4.4 m out, and the camera's path crosses the near one.
+    let mut p = fixture(CameraMode::ThirdPerson);
+    game_rig(&mut p);
+    let turn = 40_f32.to_radians();
+    let face = 4.4 * turn.cos() + 0.171;
+    p.scenes[0]
+        .entities
+        .push(cube("Perto", [1.55, 1.5, face + 0.15], [2.1, 3., 0.3]));
+    p.scenes[0]
+        .entities
+        .push(cube("Longe", [3.6, 1.5, face + 0.15], [2., 3., 0.3]));
+    let mut r = runtime(&p);
+    tick(&mut r, 10);
+    let (before, _) = shown_and_fresh(&r);
+    assert!((before - 6.5).abs() < 0.01, "{before}");
+    r.advance(
+        FIXED_DT,
+        &InputFrame {
+            look: [-40. / 0.12, 0.],
+            ..Default::default()
+        },
+    );
+    assert!(pose(&r).position.x > 2.5, "{:?}", pose(&r).position);
+    for frame in 0..30 {
+        let (shown, fresh) = shown_and_fresh(&r);
+        assert!((fresh - 4.4).abs() < 0.02, "quadro {frame}: {fresh}");
+        assert!(
+            shown > fresh - 0.01,
+            "quadro {frame}: a câmera a {shown:.3} m, a parede a {fresh:.3} m"
+        );
+        assert!(r.logs.is_empty(), "{:?}", r.logs);
+        tick(&mut r, 1);
+    }
 }
