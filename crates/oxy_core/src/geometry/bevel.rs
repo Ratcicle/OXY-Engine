@@ -13,6 +13,7 @@ use super::{
 };
 use glam::{Vec2, Vec3};
 use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 #[derive(Clone, Copy)]
 struct Plane {
     normal: Vec3,
@@ -26,6 +27,13 @@ struct Owner {
     /// planes are not part of the corner. A vertex has none: every face around it is cut.
     wedge: Option<(Vec3, Vec3, Vec3)>,
 }
+/// How long the editor's preview may take before it stops and refuses. The cost is the number
+/// of profile planes times the size of the piece, at a per-face price that changes tenfold
+/// between a small piece and a dense one, so no count of components or planes predicts it:
+/// time does. 0.2 s keeps eight cube corners at 12 segments (0.13 s) and stops them at 16
+/// (0.27 s) or a 256 x 128 cylinder rim (0.8 s for 16 edges). Measured by the ignored test
+/// `mesh_bevel_cost::bevel_cost_table`.
+pub const PREVIEW_LIMIT: Duration = Duration::from_millis(200);
 const REACH: &str = "O arredondamento alcançaria outro vértice. Reduza a largura.";
 const JUNCTION: &str = "O arredondamento não fecha de forma limpa nesta junção. Reduza a largura ou triangule as faces em volta da quina.";
 /// Whether the two faces of an edge meet pointing out of the piece.
@@ -76,16 +84,31 @@ pub fn apply(
     width: f32,
     segments: u32,
 ) -> Result<Output, String> {
+    apply_within(mesh, selection, width, segments, None)
+}
+/// The refusal of a bevel that ran past its time limit.
+fn too_slow(limit: Duration) -> String {
+    let seconds = format!("{:.1}", limit.as_secs_f32()).replace('.', ",");
+    format!(
+        "Esta prévia levaria mais de {seconds} s nesta peça e foi interrompida para o editor não travar. Selecione menos arestas ou vértices, ou use menos segmentos."
+    )
+}
+/// `apply` that stops and refuses once it has run for `limit`: the editor recomputes the
+/// preview on every change of a value, on the thread that draws the window.
+pub fn apply_within(
+    mesh: &EditableMesh,
+    selection: &Selection,
+    width: f32,
+    segments: u32,
+    limit: Option<Duration>,
+) -> Result<Output, String> {
+    let start = Instant::now();
+    let over = || limit.is_some_and(|limit| start.elapsed() >= limit);
     if !matches!(selection.mode, Mode::Edge | Mode::Vertex) || selection.ids.is_empty() {
         return Err("Arredondar aceita arestas ou vértices convexos selecionados.".into());
     }
     if !(1..=16).contains(&segments) || !width.is_finite() || width <= 0. {
         return Err("Use largura positiva e de 1 a 16 segmentos.".into());
-    }
-    if selection.ids.len() > 64 {
-        return Err(
-            "Arredonde até 64 componentes por operação para manter a prévia responsiva.".into(),
-        );
     }
     if mesh
         .prepared()
@@ -143,6 +166,10 @@ pub fn apply(
     let mut planes = Vec::new();
     let mut owners = Vec::new();
     for &id in &selection.ids {
+        // each component scans the edges of the piece
+        if over() {
+            return Err(too_slow(limit.unwrap_or_default()));
+        }
         let (created, corner_ids, wedge) = if selection.mode == Mode::Edge {
             let ei = *mesh.prepared().edges.get(&id).ok_or("Aresta ausente.")?;
             let edge = &mesh.data().edges[ei];
@@ -292,13 +319,6 @@ pub fn apply(
     for &corner in owners.iter().flat_map(|owner| &owner.corners) {
         lineage.entry(corner).or_insert_with(|| vec![corner]);
     }
-    if planes
-        .len()
-        .saturating_mul(mesh.data().faces.len() + planes.len())
-        > 4_000_000
-    {
-        return Err("Esta prévia excede o limite de trabalho. Reduza a seleção ou os segmentos antes de arredondar.".into());
-    }
     let mut data = mesh.data().clone();
     let old_faces = mesh
         .data()
@@ -307,6 +327,10 @@ pub fn apply(
         .map(|f| f.id)
         .collect::<HashSet<_>>();
     for (plane, owner) in planes {
+        // each plane goes over the whole piece, which grows with every cut
+        if over() {
+            return Err(too_slow(limit.unwrap_or_default()));
+        }
         clip(
             &mut data,
             plane,

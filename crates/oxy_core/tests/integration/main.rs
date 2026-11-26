@@ -18,6 +18,7 @@ mod input_actions;
 mod library;
 mod logic_math;
 mod mesh_bevel;
+mod mesh_bevel_cost;
 mod mesh_bevel_preservation;
 mod mesh_cuts;
 mod mesh_dissolve;

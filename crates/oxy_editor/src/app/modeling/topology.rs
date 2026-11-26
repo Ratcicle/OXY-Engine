@@ -177,11 +177,12 @@ impl Editor {
                 Operation::Knife => {
                     cuts::knife(&preview.source, &preview.path.segments).map(|c| c.output)
                 }
-                Operation::Bevel => bevel::apply(
+                Operation::Bevel => bevel::apply_within(
                     &preview.source,
                     &preview.selection,
                     preview.values[0],
                     preview.count,
+                    Some(bevel::PREVIEW_LIMIT),
                 ),
                 Operation::Extrude | Operation::Inset => {
                     let delta = preview.displacement(None);
