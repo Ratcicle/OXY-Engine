@@ -2,7 +2,7 @@
 //! projection. A folded one bends along a diagonal, chosen by its corner order: starting the
 //! list one real corner later bends it along the other diagonal, with no extra stored data.
 use super::ComponentId;
-use glam::{DVec2, DVec3, Vec3};
+use glam::{DVec2, DVec3, Vec2, Vec3};
 
 /// How far a corner may leave the plane of its face, relative to the size of the face, and still
 /// count as planar. Below it the face keeps the exact triangles it always had.
@@ -23,6 +23,9 @@ const EPS: f64 = 1e-10;
 /// as the rounding of a float position. Three corners in line there, as along a ridge, must stay
 /// in line when the face is rotated.
 const FOLDED_EPS: f64 = 1e-6;
+/// The refusal of a face whose outline crosses or touches itself. A drawn curve tells it apart,
+/// to say it in its own words.
+pub(crate) const CROSSED: &str = "O contorno de uma face cruza ou toca a si mesmo.";
 
 /// What ear clipping takes for a corner in line.
 #[derive(Clone, Copy)]
@@ -66,6 +69,18 @@ fn relative(points: &[Vec3]) -> Result<Vec<DVec3>, String> {
         .iter()
         .map(|p| ((*p - origin) / scale).as_dvec3())
         .collect())
+}
+/// `relative` for an outline already flat in its plane, as a drawn curve is: the coordinates a
+/// face of it gets when the plane is not turned. None when it has no size.
+pub(crate) fn relative_flat(points: &[Vec2]) -> Option<Vec<DVec2>> {
+    let lifted: Vec<Vec3> = points.iter().map(|p| p.extend(0.)).collect();
+    Some(
+        relative(&lifted)
+            .ok()?
+            .into_iter()
+            .map(|v| DVec2::new(v.x, v.y))
+            .collect(),
+    )
 }
 fn outline_normal(p: &[DVec3]) -> DVec3 {
     p.iter()
@@ -210,7 +225,7 @@ fn fold_diagonal(p: &[DVec3], [a, b, c, d]: [usize; 4]) -> Result<[usize; 2], St
         (None, None) => return Err("Uma face ficaria sem área.".into()),
     };
     if cosine < OVERLAPPING {
-        return Err("O contorno de uma face cruza ou toca a si mesmo.".into());
+        return Err(CROSSED.into());
     }
     Ok(diagonal)
 }
@@ -244,6 +259,42 @@ fn planar(p: &[DVec3], ids: &[usize]) -> Result<Vec<[usize; 3]>, String> {
         .map(|triangle| triangle.map(|i| ids[i]))
         .collect())
 }
+/// Whether the sides `i` and `j` of the closed outline `flat`, which do not follow each other,
+/// cross or touch. The one test of a self-crossing outline: `clip` refuses a face with it, and
+/// a drawn curve paints the sides it finds before the face exists.
+fn sides_touch(flat: &[DVec2], i: usize, j: usize) -> bool {
+    let n = flat.len();
+    let (a, b, c, d) = (flat[i], flat[(i + 1) % n], flat[j], flat[(j + 1) % n]);
+    let overlaps = (a.min(b) - DVec2::splat(EPS)).cmple(c.max(d)).all()
+        && (c.min(d) - DVec2::splat(EPS)).cmple(a.max(b)).all();
+    overlaps
+        && cross(a, b, c) * cross(a, b, d) <= EPS * EPS
+        && cross(c, d, a) * cross(c, d, b) <= EPS * EPS
+}
+/// The pairs of sides of the closed outline `flat` that cross or touch, each pair in order and
+/// the pairs in order of their first side. Side `i` runs from corner `i` to the next one.
+/// `flat` must be normalised as a face's outline is: relative to its first corner and divided
+/// by its largest distance from it.
+pub(crate) fn touching_sides(flat: &[DVec2]) -> Vec<[usize; 2]> {
+    let n = flat.len();
+    let mut pairs = Vec::new();
+    for i in 0..n {
+        for j in i + 1..n {
+            if j == (i + 1) % n || i == (j + 1) % n {
+                continue;
+            }
+            if sides_touch(flat, i, j) {
+                pairs.push([i, j]);
+            }
+        }
+    }
+    pairs
+}
+/// Whether the side from `b` to `c` goes back along the side from `a` to `b`, which it follows:
+/// the two overlap from `b` on. Normalised as for [`touching_sides`], which never pairs them.
+pub(crate) fn folds_back(a: DVec2, b: DVec2, c: DVec2) -> bool {
+    cross(a, b, c).abs() <= EPS && (b - a).dot(c - b) < 0.
+}
 /// Ear clipping of a simple outline, already flat. A corner turns, and lies inside an ear, by
 /// more than `straight`.
 fn clip(flat: &[DVec2], straight: Straight) -> Result<Vec<[usize; 3]>, String> {
@@ -256,14 +307,8 @@ fn clip(flat: &[DVec2], straight: Straight) -> Result<Vec<[usize; 3]>, String> {
             if j == (i + 1) % n || i == (j + 1) % n {
                 continue;
             }
-            let (a, b, c, d) = (flat[i], flat[(i + 1) % n], flat[j], flat[(j + 1) % n]);
-            let overlaps = (a.min(b) - DVec2::splat(EPS)).cmple(c.max(d)).all()
-                && (c.min(d) - DVec2::splat(EPS)).cmple(a.max(b)).all();
-            if overlaps
-                && cross(a, b, c) * cross(a, b, d) <= EPS * EPS
-                && cross(c, d, a) * cross(c, d, b) <= EPS * EPS
-            {
-                return Err("O contorno de uma face cruza ou toca a si mesmo.".into());
+            if sides_touch(flat, i, j) {
+                return Err(CROSSED.into());
             }
         }
     }

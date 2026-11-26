@@ -1,6 +1,7 @@
 //! Authored polygon topology. GPU triangles, indices and cache identity are derived only.
 pub mod atlas;
 pub mod bevel;
+pub mod curve;
 pub mod cuts;
 pub mod dissolve;
 pub mod duplicate;
@@ -11,6 +12,7 @@ pub mod merge;
 pub mod mirror;
 pub mod operations;
 pub mod primitives;
+pub mod proportional;
 pub mod ray;
 pub mod selection;
 pub mod separate;

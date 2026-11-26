@@ -242,15 +242,22 @@ pub fn convert(entity: &mut Entity) -> Result<(), String> {
     entity.dimensions = [1.; 3];
     Ok(())
 }
+/// Writes a generated mesh: one normal for a face is flat lighting, one per corner is authored
+/// smooth lighting.
 #[derive(Default)]
-struct Builder {
-    data: MeshData,
+pub(crate) struct Builder {
+    pub(crate) data: MeshData,
 }
 impl Builder {
-    fn vertex(&mut self, p: Vec3) -> Result<u32, String> {
+    pub(crate) fn vertex(&mut self, p: Vec3) -> Result<u32, String> {
         self.data.add_vertex(p)
     }
-    fn face(&mut self, ids: &[u32], uvs: &[Vec2], normals: &[Vec3]) -> Result<(), String> {
+    pub(crate) fn face(
+        &mut self,
+        ids: &[u32],
+        uvs: &[Vec2],
+        normals: &[Vec3],
+    ) -> Result<(), String> {
         self.data.add_face(
             ids.iter()
                 .enumerate()
