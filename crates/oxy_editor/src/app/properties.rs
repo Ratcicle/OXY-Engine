@@ -478,6 +478,11 @@ impl Editor {
     fn properties_body(&mut self, ui: &mut egui::Ui) {
         use crate::widgets::{card, property_row, vec3_row};
         let modeling = self.modeling_active() || self.modeling.preview.is_some();
+        // Desenhar curva owns the inspector while it is open.
+        if self.curve_active() {
+            self.curve_panel(ui);
+            return;
+        }
         if self.modeling.preview.is_some() {
             // An operation in progress owns the inspector until it is applied or cancelled.
             if let Some(mut entity) = self

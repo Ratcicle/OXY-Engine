@@ -405,6 +405,13 @@ fn sampled(
 pub fn sample(points: &[Point], closed: bool, segments: u32) -> Result<Vec<Vec2>, String> {
     Ok(sampled(points, closed, segments, None)?.points)
 }
+/// The samples a lathe of `curve` around `axis` is turned from, exactly as [`build`] takes
+/// them: a smooth end on the axis is left square, so they can differ from [`sample`] near it.
+/// What [`across_axis`] finds in them is what the lathe refuses.
+pub fn lathe_samples(curve: &Curve, axis: Line) -> Result<Vec<Vec2>, String> {
+    let (points, closed) = full_points(curve)?;
+    Ok(sampled(&points, closed, curve.segments, Some(axis))?.points)
+}
 
 /// The pairs of segments of `polyline` that cross or touch, each pair in order and the pairs in
 /// order of their first segment. It is the test a face of the outline is checked with, on the

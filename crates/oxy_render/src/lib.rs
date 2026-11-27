@@ -165,6 +165,10 @@ pub struct Renderer {
     pub reference: Option<ReferencePlane>,
     /// The onion skin of the Animação tab, set and taken away around the same render.
     pub ghosts: Vec<Ghost>,
+    /// Pieces whose faces keep the opacity of their material whatever the display asks, set
+    /// and taken away around the same render: a result still being drawn over a reference
+    /// picture lets the picture show through it, in Sólido too.
+    pub see_through: Vec<Id>,
     reference_images: HashMap<u64, TextureEntry>,
     edges: EdgeCache,
     /// For the pipelines only an editor view asks for, made when one first does.
@@ -289,6 +293,7 @@ impl Renderer {
             display: Display::default(),
             reference: None,
             ghosts: Vec::new(),
+            see_through: Vec::new(),
             reference_images: HashMap::new(),
             edges: EdgeCache::default(),
             pipeline_layout: layout,
@@ -503,10 +508,12 @@ impl Renderer {
         let display = std::mem::take(&mut self.display);
         let reference = self.reference.take();
         let ghosts = std::mem::take(&mut self.ghosts);
+        let see_through = std::mem::take(&mut self.see_through);
         let result = self.render(rs, project, scene, root, camera, size, None, false);
         self.display = display;
         self.reference = reference;
         self.ghosts = ghosts;
+        self.see_through = see_through;
         self.show_grid = grid;
         self.debug_colliders = debug;
         std::mem::swap(&mut self.target, &mut target);
@@ -590,11 +597,15 @@ impl Renderer {
                 self.stats.vertices += u64::from(mesh.vertex_count);
                 self.stats.triangles += u64::from(mesh.index_count / 3);
             }
+            let mut color = display.piece_color(entity.material.color);
+            if self.see_through.contains(&entity.id) {
+                color[3] = color[3].min(entity.material.color[3]);
+            }
             let instance = instances.len() as u32;
             instances.push(InstanceData {
                 world: world.to_cols_array_2d(),
                 normal: world.inverse().transpose().to_cols_array_2d(),
-                color: display.piece_color(entity.material.color),
+                color,
                 parameters: [
                     if scene.kind == SceneKind::ThreeD {
                         1.

@@ -43,18 +43,26 @@ pub(crate) fn frame_camera(
             }
         }
     }
-    if min.is_finite() && max.is_finite() {
-        camera.focus((min + max) * 0.5);
-        let aspect = size[0].max(1) as f32 / size[1].max(1) as f32;
-        let radius = ((max - min).length() * 0.5).max(0.25);
-        let vertical = camera.fov.to_radians() * 0.5;
-        let half_angle = vertical.min((vertical.tan() * aspect).atan());
-        camera.distance = (radius / half_angle.sin() * 1.25).clamp(0.1, 1000.);
-        camera.orthographic_size =
-            ((max.y - min.y).max((max.x - min.x) / aspect) * 0.65).clamp(0.5, 1000.);
-    } else {
+    if !frame_box(camera, min, max, size) {
         camera.focus(editing::selection_center(scene, selection));
     }
+}
+
+/// Points the camera at the world box from `min` to `max` and takes all of it in, keeping its
+/// direction and projection. Answers false, with the camera untouched, for a box not finite.
+pub(crate) fn frame_box(camera: &mut CameraState, min: Vec3, max: Vec3, size: [u32; 2]) -> bool {
+    if !min.is_finite() || !max.is_finite() {
+        return false;
+    }
+    camera.focus((min + max) * 0.5);
+    let aspect = size[0].max(1) as f32 / size[1].max(1) as f32;
+    let radius = ((max - min).length() * 0.5).max(0.25);
+    let vertical = camera.fov.to_radians() * 0.5;
+    let half_angle = vertical.min((vertical.tan() * aspect).atan());
+    camera.distance = (radius / half_angle.sin() * 1.25).clamp(0.1, 1000.);
+    camera.orthographic_size =
+        ((max.y - min.y).max((max.x - min.x) / aspect) * 0.65).clamp(0.5, 1000.);
+    true
 }
 
 /// Frames the Studio's selection or, with nothing selected, the piece on its stage. Unlike
@@ -84,7 +92,14 @@ impl Editor {
             self.scene().clone()
         };
         if self.tab == Tab::Studio {
-            crate::studio::isolate(scene, self.studio.focus.as_deref())
+            let mut scene = crate::studio::isolate(scene, self.studio.focus.as_deref());
+            // What Desenhar curva would make, inside the piece it goes into.
+            if self.studio.tab == StudioTab::Model
+                && let Some(candidate) = self.curve_view_candidate()
+            {
+                scene.entities.push(candidate);
+            }
+            scene
         } else {
             scene
         }
@@ -176,6 +191,11 @@ impl Editor {
         if animating {
             self.renderer.ghosts = self.animation_ghosts();
         }
+        // The result of a curve over its picture: faint faces and its edges over everything.
+        if let Some(ghost) = self.curve_ghost(&scene) {
+            self.renderer.see_through.push(ghost.piece.clone());
+            self.renderer.ghosts.push(ghost);
+        }
         let texture = self.renderer.render(
             &self.render_state,
             &self.state.project,
@@ -191,6 +211,7 @@ impl Editor {
         self.renderer.display = Default::default();
         self.renderer.reference = None;
         self.renderer.ghosts.clear();
+        self.renderer.see_through.clear();
         ui.painter().image(
             texture,
             rect,

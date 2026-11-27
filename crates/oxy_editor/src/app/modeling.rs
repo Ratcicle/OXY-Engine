@@ -3,6 +3,8 @@ use super::*;
 #[cfg(test)]
 mod atlas_tests;
 mod creation;
+mod curve;
+pub(super) use curve::{TIP as CURVE_TIP, operation_blocks_navigation};
 mod cutting;
 mod direct;
 mod help;
@@ -49,6 +51,24 @@ pub(super) struct ModelState {
     note: Option<Note>,
     /// Edição proporcional: the switch of this session and the weights it shows.
     proportional: proportional::Session,
+    /// Desenhar curva while it is open, and the last curve applied or cancelled, which
+    /// "Reabrir a última curva" brings back. Neither enters the project.
+    curve: Option<curve::Session>,
+    curve_memory: Option<curve::Memory>,
+}
+
+/// Commits the pending step of the undo, unless a mesh operation still owns it: what the end of
+/// every idle frame does. Answers the commit's result when there was one to make.
+pub(super) fn close_pending_step(
+    modeling: &ModelState,
+    history: &mut CommandHistory,
+    project: &Project,
+    images: &mut TextureCache,
+) -> Option<Result<bool, String>> {
+    if modeling.operation_active() || !history.is_pending() {
+        return None;
+    }
+    Some(history.commit(project, images))
 }
 /// What the last weld did, told in the status line while its result is what the person sees:
 /// the same piece, mesh and selection.
@@ -407,12 +427,7 @@ impl Editor {
         )
     }
     pub(crate) fn mesh_operation_active(&self) -> bool {
-        self.modeling
-            .preview
-            .as_ref()
-            .is_some_and(|p| p.started || !p.path.segments.is_empty())
-            || self.modeling.creation.is_some()
-            || self.modeling.snap.is_some()
+        self.modeling.operation_active()
     }
     pub(crate) fn open_model_help(&mut self) {
         self.modeling.help = true;
@@ -707,6 +722,7 @@ impl Editor {
             Operation::Solidify,
         );
         self.separate_item(ui);
+        self.curve_menu_items(ui);
         menu_label(ui, "Todas as operações");
         self.topology_menu(ui);
         ui.separator();
@@ -817,6 +833,9 @@ impl Editor {
     /// Short description of the Modelagem state for the viewport status line.
     pub(super) fn model_status(&self) -> (egui::Color32, String, std::borrow::Cow<'static, str>) {
         use crate::theme;
+        if let Some(status) = self.curve_status() {
+            return status;
+        }
         if let Some(p) = &self.modeling.preview {
             let hint = match p.operation {
                 Operation::Knife => {
@@ -1119,6 +1138,9 @@ impl Editor {
                 }
             });
         }
+        if self.cancel_curve() {
+            return true;
+        }
         if let Some(snap) = self.modeling.snap.take() {
             self.history
                 .cancel(&mut self.state.project, &mut self.state.images);
@@ -1160,6 +1182,10 @@ impl Editor {
         if !self.modeling_active() {
             return false;
         }
+        // While drawing a curve only its own keys work.
+        if self.curve_shortcuts(ctx) {
+            return true;
+        }
         // Read before a gesture swallows the keys: the switch and the radius work mid-drag.
         if self.proportional_shortcuts(ctx) {
             return true;
@@ -1182,6 +1208,15 @@ impl Editor {
         }
         if ctx.input(|i| i.modifiers == egui::Modifiers::SHIFT && i.key_pressed(egui::Key::V)) {
             self.begin_snap();
+            return true;
+        }
+        // Not with a button held: the press under it belongs to another gesture.
+        if ctx.input(|i| {
+            i.modifiers == egui::Modifiers::SHIFT
+                && crate::widgets::pressed_once(i, egui::Key::C)
+                && !i.pointer.any_down()
+        }) {
+            self.begin_curve();
             return true;
         }
         if ctx.input(|i| i.modifiers.is_none()) {

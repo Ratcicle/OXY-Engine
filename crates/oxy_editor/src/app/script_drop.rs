@@ -308,6 +308,23 @@ fn outside_pointer(ctx: &egui::Context) -> Option<Pos2> {
     ctx.input(|i| i.pointer.latest_pos())
 }
 
+/// Why files dropped from outside on `target` are not taken now, if so. During a mesh operation
+/// nothing is taken, the Library included: an import is a step of the undo, and the operation
+/// (Desenhar curva, the creation card) owns the step still pending.
+fn drop_refusal(target: &Target, playing: bool, operation: bool) -> Option<&'static str> {
+    if playing {
+        Some(if *target == Target::Library {
+            library::PLAYING
+        } else {
+            library::EDIT_DURING_TEST
+        })
+    } else if operation {
+        Some(MESH_OPERATION)
+    } else {
+        None
+    }
+}
+
 impl Editor {
     /// Why the scene takes no script now, if so.
     fn drop_blocked(&self) -> Option<&'static str> {
@@ -626,16 +643,8 @@ impl Editor {
         if nowhere {
             return;
         }
-        if self.playing() {
-            self.warn(if target == Target::Library {
-                library::PLAYING
-            } else {
-                library::EDIT_DURING_TEST
-            });
-            return;
-        }
-        if target != Target::Library && self.mesh_operation_active() {
-            self.warn(MESH_OPERATION);
+        if let Some(why) = drop_refusal(&target, self.playing(), self.mesh_operation_active()) {
+            self.warn(why);
             return;
         }
         // As the Library's Importar: a project never saved is saved first, in the folder the
@@ -936,6 +945,27 @@ mod tests {
 
     fn told(text: &str) -> Option<Plan> {
         Some(Plan::Told(text.into()))
+    }
+
+    #[test]
+    fn nothing_dropped_is_taken_while_a_mesh_operation_owns_the_step() {
+        // Not even into the Library: its import would take the pending step of the drawing.
+        for target in [
+            Target::Library,
+            Target::Properties,
+            Target::Object("Chão".into()),
+        ] {
+            assert_eq!(drop_refusal(&target, false, true), Some(MESH_OPERATION));
+            assert_eq!(drop_refusal(&target, false, false), None);
+        }
+        assert_eq!(
+            drop_refusal(&Target::Library, true, true),
+            Some(library::PLAYING)
+        );
+        assert_eq!(
+            drop_refusal(&Target::Properties, true, false),
+            Some(library::EDIT_DURING_TEST)
+        );
     }
 
     #[test]

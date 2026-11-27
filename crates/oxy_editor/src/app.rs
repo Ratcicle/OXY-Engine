@@ -1212,11 +1212,15 @@ impl Editor {
         if self.mesh_operation_active() {
             return;
         }
-        if force && self.history.is_pending() {
-            if let Err(error) = self
-                .history
-                .commit(&self.state.project, &mut self.state.images)
-            {
+        if force
+            && let Some(committed) = modeling::close_pending_step(
+                &self.modeling,
+                &mut self.history,
+                &self.state.project,
+                &mut self.state.images,
+            )
+        {
+            if let Err(error) = committed {
                 self.log(error);
                 self.notice_last(false);
             }
@@ -1266,6 +1270,12 @@ impl Editor {
     /// [`Self::undo`], answering why nothing was undone (told in the Console too).
     pub(crate) fn undo_step(&mut self, redo: bool) -> Result<(), String> {
         if self.cancel_box_selection() {
+            return Ok(());
+        }
+        // While drawing a curve the undo is the curve's own: its last step goes back, and with
+        // none left the tool is cancelled.
+        if self.curve_active() {
+            self.curve_undo(redo);
             return Ok(());
         }
         if self.cancel_mesh_operation() {
@@ -1990,6 +2000,8 @@ impl eframe::App for Editor {
             if self.mesh_input_gesture_active() {
                 self.cancel_mesh_operation();
             }
+            // Only a point being dragged: the drawing stays.
+            self.cancel_curve_drag();
         }
         let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let body_cancelled = (escape
@@ -2000,10 +2012,16 @@ impl eframe::App for Editor {
             || self.pending_preferences.is_some())
             && self.cancel_body_drag();
         let camera_cancelled = (escape || !ctx.input(|i| i.focused)) && self.cancel_camera_drag();
-        let cancel_undo = self.mesh_operation_active()
+        // Desenhar curva reads Esc and the undo keys first: Ctrl+Z there undoes the last curve
+        // step, and while a card field has the focus both are the field's.
+        let drawing = self.curve_active();
+        let curve_keys = self.curve_keys(ctx);
+        let cancel_undo = !drawing
+            && self.mesh_operation_active()
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z));
-        let mesh_cancelled = (escape || cancel_undo)
-            && (self.cancel_box_selection() || self.cancel_mesh_operation());
+        let mesh_cancelled = curve_keys
+            || ((escape && !drawing || cancel_undo)
+                && (self.cancel_box_selection() || self.cancel_mesh_operation()));
         // Esc lets go of a drag of the UV tab or of keys on the timeline; Ctrl+Z does the same
         // on its way to the undo.
         let uv_cancelled = escape && (self.cancel_uv_gesture() | self.cancel_timeline_gesture());
@@ -2160,6 +2178,7 @@ impl eframe::App for Editor {
                 .begin("Gesto de edição", &self.state.project, &self.state.images);
         }
         self.script_drop_begin(ctx);
+        self.curve_step();
         self.toolbar(ctx);
         if !self.play.capture || !self.showing_game() {
             oxy_render::input::release_cursor(ctx);

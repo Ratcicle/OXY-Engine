@@ -66,6 +66,15 @@ pub const GHOST_BEFORE: Color32 = Color32::from_rgb(224, 112, 90);
 pub const GHOST_AFTER: Color32 = Color32::from_rgb(111, 160, 224);
 /// The path a piece travels (Rastro) and its dots.
 pub const TRAIL: Color32 = Color32::from_rgb(242, 210, 122);
+/// Desenhar curva: the drawn line, its points and samples.
+pub const CURVE: Color32 = Color32::from_rgb(242, 210, 122);
+/// The middle of a clicked point, inside its ring.
+pub const CURVE_POINT: Color32 = Color32::from_rgb(20, 20, 22);
+/// The middle line or the axis of a curve, and the tab it is moved by.
+pub const CURVE_LINE: Color32 = Color32::from_rgb(185, 198, 216);
+pub const CURVE_TAB: Color32 = Color32::from_rgb(58, 74, 96);
+/// What the curve cannot be built with: spans that cross, samples past the axis.
+pub const CURVE_ERROR: Color32 = Color32::from_rgb(229, 83, 75);
 /// Gravar ao mover while it is on: its button and the dot of the status line.
 pub const RECORD: Color32 = Color32::from_rgb(224, 112, 90);
 pub const RECORD_FILL: Color32 = Color32::from_rgb(74, 42, 38);

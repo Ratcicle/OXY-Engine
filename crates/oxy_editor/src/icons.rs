@@ -99,6 +99,8 @@ pub enum Icon {
     FalloffSmooth,
     FalloffRound,
     FalloffSharp,
+    /// Desenhar curva: a line through clicked points.
+    Curve,
 }
 pub fn width(ui: &mut Ui, label: &str, names: bool) -> f32 {
     if names {
@@ -1251,6 +1253,25 @@ fn draw(ui: &Ui, r: Rect, icon: Icon, color: Color32) {
             for point in [points[0], points[8]] {
                 p.circle_stroke(point, r.width() * 0.1, Stroke::new(1.3, color));
             }
+        }
+        Icon::Curve => {
+            // An S through three clicked points: round ones at the ends, a square in the middle.
+            let points: Vec<Pos2> = (0..=16)
+                .map(|i| {
+                    let t = i as f32 / 16.;
+                    let wave = (t * std::f32::consts::TAU).sin();
+                    at(0.12 + 0.76 * t, 0.5 - 0.3 * wave)
+                })
+                .collect();
+            p.add(egui::Shape::line(points.clone(), Stroke::new(1.3, color)));
+            for point in [points[0], points[16]] {
+                p.circle_filled(point, r.width() * 0.09, color);
+            }
+            p.rect_filled(
+                Rect::from_center_size(points[8], Vec2::splat(r.width() * 0.17)),
+                0.,
+                color,
+            );
         }
         Icon::Proportional => {
             // A point with the arcs of its reach around it, the outer one fainter; 16-unit grid.

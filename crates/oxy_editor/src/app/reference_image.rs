@@ -27,6 +27,10 @@ pub(crate) struct ReferenceImage {
 }
 
 impl ReferenceImage {
+    /// The middle of the picture, in the world: a curve drawn over it lies on it.
+    pub(crate) fn center(&self) -> Vec3 {
+        self.plane.center
+    }
     /// The picture as the view draws it now.
     fn shown(&self) -> ReferencePlane {
         ReferencePlane {
@@ -144,7 +148,7 @@ fn thumbnail(picture: &PaintImage) -> egui::ColorImage {
 
 impl Editor {
     /// The box, in the world, of what the Studio shows: the piece in it and its children.
-    fn studio_piece_bounds(&self) -> Option<(Vec3, Vec3)> {
+    pub(super) fn studio_piece_bounds(&self) -> Option<(Vec3, Vec3)> {
         let focus = self.studio.focus.clone()?;
         let bounds = oxy_render::offscreen::framed_bounds(self.scene(), &[focus]).ok()?;
         Some((bounds.min, bounds.max))

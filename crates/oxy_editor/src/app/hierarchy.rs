@@ -103,6 +103,18 @@ impl Editor {
                         ui.close();
                     }
                 }
+                if self.tab == Tab::Studio && self.scene().kind == SceneKind::ThreeD {
+                    ui.separator();
+                    let reason = self.curve_refusal();
+                    let response = ui
+                        .add_enabled(reason.is_none(), egui::Button::new("Desenhar curva…"))
+                        .on_hover_text(modeling::CURVE_TIP)
+                        .on_disabled_hover_text(reason.unwrap_or_default());
+                    if response.clicked() {
+                        self.begin_curve();
+                        ui.close();
+                    }
+                }
                 if ui.button("Grupo vazio").clicked() {
                     self.add_entity(None, "Grupo");
                     ui.close();

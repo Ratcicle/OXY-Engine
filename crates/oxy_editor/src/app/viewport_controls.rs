@@ -126,6 +126,14 @@ pub(super) fn view_name(view: CameraView) -> &'static str {
         .map_or("", |(_, name, ..)| name)
 }
 
+/// The shortcut of a ready-made view, as drawn: "Alt+1".
+pub(super) fn view_shortcut(view: CameraView) -> &'static str {
+    STUDIO_VIEWS
+        .iter()
+        .find(|(listed, ..)| *listed == view)
+        .map_or("", |(_, _, shortcut, _)| shortcut)
+}
+
 /// How this frame's view draws the pieces: the Studio's choice in its 3D view (`studio_3d`),
 /// and as the game does in the Scene, in the game and everywhere else.
 fn display_for(studio_3d: bool, view: &ViewOptions) -> Display {

@@ -941,6 +941,28 @@ fn a_bottle_closes_on_the_axis_at_both_ends() {
     assert!((volume(&other.mesh) - volume(&built.mesh)).abs() < 1e-5);
 }
 #[test]
+fn the_lathe_samples_are_the_ones_it_is_turned_from() {
+    // A smooth end on the axis: the line the lathe takes differs from the plain sampling.
+    let points = vec![smooth(0., 0.), smooth(0.3, 0.3), smooth(0.3, 1.0)];
+    let curve = open(points, 16);
+    let samples = curve::lathe_samples(&curve, Line::Vertical).unwrap();
+    let built = build(&curve, Shape::Lathe(lathe(8)));
+    assert_eq!(samples, built.outline);
+    assert_ne!(
+        samples,
+        curve::sample(&curve.points, false, curve.segments).unwrap()
+    );
+    // Where the lathe refuses a span past the axis, its samples show it.
+    let curve = open(
+        vec![smooth(0., 0.), smooth(0.0153, 0.157), smooth(0.308, 0.422)],
+        3,
+    );
+    let refused = refusal(&curve, Shape::Lathe(lathe(8)));
+    assert!(refused.contains("passa do eixo"), "{refused}");
+    let samples = curve::lathe_samples(&curve, Line::Vertical).unwrap();
+    assert!(!curve::across_axis(&samples, Line::Vertical).is_empty());
+}
+#[test]
 fn a_smooth_pole_leaves_the_axis_square_and_a_corner_pole_in_a_point() {
     // The first span of a smooth end on the axis starts across the axis, so the bottom
     // turns round; a corner there keeps its point, and a plate is not touched.

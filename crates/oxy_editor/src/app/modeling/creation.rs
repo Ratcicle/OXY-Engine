@@ -23,7 +23,9 @@ impl Editor {
         entity.segments = primitives::default_segments(primitive);
         entity.dimensions = primitives::default_dimensions(primitive, parameters);
         entity.primitive_parameters = Some(parameters);
-        let candidate = entity.clone();
+        // Made inside a model's piece, it is one of the model's pieces too.
+        curve::adopt_parent_source(self.scene_mut(), &id);
+        let candidate = self.scene().entity(&id).unwrap().clone();
         self.modeling.selection = Components::default();
         self.modeling.creation = Some(Creation {
             candidate,

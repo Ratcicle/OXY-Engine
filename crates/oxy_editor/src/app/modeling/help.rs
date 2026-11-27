@@ -237,6 +237,60 @@ const TOPICS: &[Topic] = &[
                verso e as paredes da espessura recebem espaço novo na textura.",
     },
     Topic {
+        title: "Desenhar curvas",
+        lead: "Clicar pontos por cima da imagem de referência e fazer deles uma peça.",
+        rows: &[
+            (
+                &["Shift", "C"],
+                "Abre a ferramenta; também em + Objeto e no menu Malha, seção Peça",
+            ),
+            (
+                &["Clique"],
+                "Põe um ponto no fim da curva; em cima de um ponto, escolhe esse ponto",
+            ),
+            (
+                &["Clique no primeiro"],
+                "Fecha o contorno, com 3 pontos ou mais",
+            ),
+            (&["Duplo clique no último"], "Termina a curva"),
+            (
+                &["Arrastar ponto"],
+                "Move o ponto; Esc ou Ctrl+Z põe de volta",
+            ),
+            (
+                &["Shift", "Clique na linha"],
+                "Põe um ponto no meio do trecho",
+            ),
+            (&["V"], "Troca o ponto escolhido entre suave e canto"),
+            (
+                &["Arrastar a aba"],
+                "Move a linha do meio ou o eixo; o campo Posição também",
+            ),
+            (&["Alt"], "Sem encaixe: nem na linha, nem na grade"),
+            (&["Backspace"], "Tira o ponto escolhido, ou o último"),
+            (
+                &["Ctrl", "Z"],
+                "Desfaz o último passo da curva; sem nenhum, cancela, e Reabrir traz de volta",
+            ),
+            (&["Enter"], "Aplica: a curva vira uma peça; Esc cancela"),
+        ],
+        note: "Funciona numa vista pronta (Alt+1 a Alt+6), num plano de frente para a câmera, \
+               no centro da imagem de referência quando ela aparece; aberta fora de uma, o \
+               cartão pede para escolher a vista. Fora dessa vista a curva continua à mostra, \
+               mas os cliques só dizem como voltar. A linha passa por todos os pontos clicados; \
+               um trecho entre dois cantos é reto. Placa preenche o contorno fechado e dá \
+               espessura; uma espessura pequena demais sai como uma face só. Com Metade \
+               espelhada, desenhe só um lado até a linha do meio, e o primeiro ponto já vai \
+               para ela. Torno gira o perfil em volta do eixo; uma silhueta inteira, dos dois \
+               lados do eixo, vira perfil com Usar a metade da direita ou Usar a da esquerda. \
+               Na vista, o resultado aparece transparente, para a foto continuar visível por \
+               dentro; os trechos em vermelho mostram onde a linha se cruza ou passa do eixo. \
+               Uma face só tem a borda para mover; Anéis põe pontos por dentro, para arquear o \
+               tampo com a edição proporcional. Encaixar na grade começa desligado. Até 256 \
+               pontos; Reabrir a última curva, no menu Malha, traz de volta a última aplicada \
+               ou cancelada.",
+    },
+    Topic {
         title: "Separar e unir peças",
         lead: "Tirar faces de uma peça para outra, e juntar peças numa só.",
         rows: &[

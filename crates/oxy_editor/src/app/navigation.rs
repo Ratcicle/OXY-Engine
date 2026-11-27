@@ -229,7 +229,8 @@ impl Editor {
             || self.play.capture
             || self.modeling.creation.is_some()
             || self.modeling.help
-            || self.mesh_operation_active()
+            // Drawing a curve leaves the wheel, the pan and the fly free, to trace a picture.
+            || modeling::operation_blocks_navigation(&self.modeling)
             || self.transform_ui.gizmo_drag.is_some()
             || self.spatial_active_drag()
             || self.camera_dragging()

@@ -30,6 +30,10 @@ impl Editor {
         {
             self.cancel_mesh_operation();
         }
+        // Desenhar curva runs in Object mode with nothing selected, before every other tool.
+        if self.curve_viewport(ui, scene, rect, response) {
+            return true;
+        }
         if self.snap_viewport(ui, scene, rect, response) {
             return true;
         }
