@@ -72,9 +72,42 @@ const TOPICS: &[Topic] = &[
                 "Troca a diagonal das faces dobradas selecionadas",
             ),
         ],
-        note: "Armar uma ferramenta não altera a peça. Mover um vértice ou uma aresta pode \
-               dobrar as faces em volta numa diagonal; borda interna e arredondar pedem faces \
-               planas.",
+        note: "Armar uma ferramenta não altera a peça. Com a edição proporcional (O), os pontos \
+               em volta acompanham. Mover um vértice ou uma aresta pode dobrar as faces em volta \
+               numa diagonal; borda interna e arredondar pedem faces planas.",
+    },
+    Topic {
+        title: "Edição proporcional",
+        lead: "Mover, girar ou escalar componentes levando junto os pontos em volta.",
+        rows: &[
+            (&["O"], "Liga ou desliga, também no meio do arrasto"),
+            (
+                &["Roda ao arrastar"],
+                "Aumenta ou diminui o raio enquanto a alça é arrastada",
+            ),
+            (&["[", "]"], "Raio menor e maior fora do arrasto"),
+            (
+                &["Raio"],
+                "Até onde os pontos acompanham, em metros do mundo; automático até você escolher",
+            ),
+            (
+                &["Forma"],
+                "Suave, Redonda ou Pontuda: como o movimento cai até a borda do raio",
+            ),
+            (
+                &["Só a parte ligada"],
+                "Só leva os pontos ligados à seleção pelas arestas",
+            ),
+            (
+                &["Pontos"],
+                "Mostram quem acompanha; os de trás da peça aparecem mais fracos",
+            ),
+        ],
+        note: "Vale nos modos Face, Aresta e Vértice, para Mover, Girar e Escalar, pela alça ou \
+               pelos campos. O botão Proporcional e a seta das opções ficam na primeira linha do \
+               Estúdio. Numa vista pronta, o raio mede como a vista vê. Logo depois de aplicar, \
+               [ e ] ajustam o raio da mesma operação. A escala precisa ser maior que zero. Em \
+               peças simétricas, ajuste uma metade e use Espelhar geometria no fim.",
     },
     Topic {
         title: "Vistas e projeção",

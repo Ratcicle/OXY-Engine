@@ -46,16 +46,10 @@ pub(crate) enum PaintKey {
 /// once for each press; the brackets repeat while held, and count with the AltGr some keyboards
 /// need to type them.
 pub(crate) fn paint_key(input: &egui::InputState) -> Option<PaintKey> {
-    let modifiers = input.modifiers;
-    let alt_gr = modifiers.ctrl && modifiers.alt && !modifiers.shift;
-    if modifiers.is_none() || alt_gr {
-        for (key, larger) in [(Key::OpenBracket, false), (Key::CloseBracket, true)] {
-            if input.key_pressed(key) {
-                return Some(PaintKey::Radius { larger });
-            }
-        }
+    if let Some(larger) = widgets::bracket_step(input) {
+        return Some(PaintKey::Radius { larger });
     }
-    if !modifiers.is_none() {
+    if !input.modifiers.is_none() {
         return None;
     }
     if widgets::pressed_once(input, Key::X) {

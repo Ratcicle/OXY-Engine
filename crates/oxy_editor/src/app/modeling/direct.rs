@@ -1,5 +1,6 @@
 //! Direct gestures and bounded adjustment of the last committed operation.
 use super::*;
+use oxy_core::geometry::proportional::{Falloff, MAX_RADIUS, MIN_RADIUS, Reach};
 use oxy_render::collider_debug::project;
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -287,11 +288,19 @@ impl Editor {
             self.warn(reason);
             return;
         }
+        // A proportional Transform released on an error keeps its last valid values.
+        let mut kept = None;
         if let Some(error) = p.error.clone() {
-            self.cancel_mesh_operation();
-            self.warn(format!("Operação cancelada: {error}"));
-            return;
+            kept = self.keep_last_valid_transform();
+            if kept.is_none() {
+                self.cancel_mesh_operation();
+                self.warn(format!("Operação cancelada: {error}"));
+                return;
+            }
         }
+        let Some(p) = self.modeling.preview.as_ref() else {
+            return;
+        };
         if !p.started {
             self.cancel_mesh_operation();
             return;
@@ -344,6 +353,9 @@ impl Editor {
             self.transform_ui.gizmo = Gizmo::Move;
         }
         self.modeling.note = None;
+        if let Some(said) = kept {
+            self.warn(said);
+        }
         if let Some((total, removed)) = welded {
             let text = merge_summary(total, removed, true);
             let revision = self
@@ -372,6 +384,7 @@ impl Editor {
         // Only the small controls are copied during drawing. The immutable mesh,
         // original entity/graph and selected component IDs remain borrowed.
         let mut controls = Controls::from(candidate);
+        let before = controls.reach();
         let mut edit = Edit::default();
         let (title, trailing) = if armed {
             (candidate.title().to_owned(), "Em prévia")
@@ -469,6 +482,10 @@ impl Editor {
             }
             self.warn("Valor inválido. A operação foi restaurada; informe um número dentro dos limites do campo.");
             return;
+        }
+        // A radius, shape or "Só a parte ligada" chosen on the card is the next default too.
+        if edit.changed {
+            self.adopt_card_reach(before, controls.reach());
         }
         if armed {
             let candidate = self.modeling.preview.as_mut().unwrap();
@@ -691,33 +708,52 @@ struct Edit {
     ended: bool,
     invalid: bool,
 }
-/// UI values have no mesh, pixels, graph, component arrays or gesture ownership.
+/// UI values have no mesh, pixels, graph, component arrays or gesture ownership. The edição
+/// proporcional is kept flat, so the whole stays within 32 bytes: a nested `Reach` would bring
+/// its own padding.
 #[derive(Clone, Copy, PartialEq)]
 struct Controls {
     values: [f32; 3],
     inner_size: f32,
     count: u32,
+    prop_radius: f32,
     per_face: bool,
     direction: Direction,
     allow_expansion: bool,
     axis: mirror::Axis,
     weld: bool,
+    prop_on: bool,
+    prop_falloff: Falloff,
+    prop_connected: bool,
 }
+const _: () = assert!(std::mem::size_of::<Controls>() <= 32);
 impl From<&Preview> for Controls {
     fn from(p: &Preview) -> Self {
+        let reach = p.proportional.reach;
         Self {
             values: p.values,
             inner_size: p.inner_size,
             count: p.count,
+            prop_radius: reach.radius,
             per_face: p.per_face,
             direction: p.direction,
             allow_expansion: p.allow_expansion,
             axis: p.axis,
             weld: p.weld,
+            prop_on: p.proportional.on,
+            prop_falloff: reach.falloff,
+            prop_connected: reach.connected,
         }
     }
 }
 impl Controls {
+    fn reach(&self) -> Reach {
+        Reach {
+            radius: self.prop_radius,
+            falloff: self.prop_falloff,
+            connected: self.prop_connected,
+        }
+    }
     fn apply(self, p: &mut Preview) {
         p.values = self.values;
         p.inner_size = self.inner_size;
@@ -727,6 +763,8 @@ impl Controls {
         p.allow_expansion = self.allow_expansion;
         p.axis = self.axis;
         p.weld = self.weld;
+        // Only a Transform takes it, and its weights are computed again only on a change.
+        p.set_proportional(self.prop_on, self.reach());
     }
 }
 fn vector_direction(world: Mat4, global: bool, axis: Vec3) -> Vec3 {
@@ -798,6 +836,10 @@ fn parameters(
             "Eixo",
             "Soldar no plano",
             "Espessura",
+            "Proporcional",
+            "Raio",
+            "Forma",
+            "Só a parte ligada",
         ],
     );
     // Numeric fields fill the field column, as in the other inspector rows.
@@ -832,6 +874,7 @@ fn parameters(
                     }
                 },
             );
+            proportional_rows(ui, p, controls, edit, column, &mut invalid);
         }
         Operation::Extrude | Operation::Inset => {
             if p.operation == Operation::Extrude {
@@ -1128,6 +1171,103 @@ fn parameters(
     }
     edit.invalid = invalid;
 }
+/// The rows of the edição proporcional under a Transform's values, and what it took along. The
+/// card is also the last operation's, so turning it on there runs the move again with it, as
+/// one step.
+fn proportional_rows(
+    ui: &mut egui::Ui,
+    p: &Preview,
+    controls: &mut Controls,
+    edit: &mut Edit,
+    column: f32,
+    invalid: &mut bool,
+) {
+    use crate::widgets::{hint, property_row_with, segmented_icons, toggle};
+    let label = |ui: &mut egui::Ui, text: &str| {
+        ui.label(egui::RichText::new(text).size(12.5));
+    };
+    property_row_with(
+        ui,
+        column,
+        "Proporcional",
+        "Leva também os pontos em volta, dentro do raio.",
+        |ui| {
+            let response = toggle(ui, &mut controls.prop_on, "Proporcional");
+            edit.choice(response.changed());
+            label(
+                ui,
+                if controls.prop_on {
+                    "Ligada"
+                } else {
+                    "Desligada"
+                },
+            );
+        },
+    );
+    if !controls.prop_on {
+        return;
+    }
+    property_row_with(
+        ui,
+        column,
+        "Raio",
+        "Até onde os pontos em volta acompanham, em metros do mundo.",
+        |ui| {
+            ui.spacing_mut().interact_size.x = ui.available_width().clamp(24., 90.);
+            edit.numeric(super::numeric::metres(
+                ui,
+                "",
+                &mut controls.prop_radius,
+                0.01,
+                MIN_RADIUS..=MAX_RADIUS,
+                invalid,
+            ));
+        },
+    );
+    property_row_with(
+        ui,
+        column,
+        "Forma",
+        "Como o movimento cai até a borda do raio.",
+        |ui| {
+            let changed = segmented_icons(
+                ui,
+                &mut controls.prop_falloff,
+                &super::proportional::SHAPES,
+                false,
+            );
+            edit.choice(changed);
+            label(ui, super::proportional::falloff_name(controls.prop_falloff));
+        },
+    );
+    property_row_with(
+        ui,
+        column,
+        "Só a parte ligada",
+        super::proportional::CONNECTED_TIP,
+        |ui| {
+            let response = toggle(ui, &mut controls.prop_connected, "Só a parte ligada");
+            edit.choice(response.changed());
+            label(
+                ui,
+                if controls.prop_connected {
+                    "Ligado"
+                } else {
+                    "Desligado"
+                },
+            );
+        },
+    );
+    if let Some(note) = p.proportional_note() {
+        hint(ui, &note);
+    }
+    if let Some(folds) = p.folds_note() {
+        hint(ui, &folds);
+    }
+    if let Some(view) = p.proportional.view_name {
+        hint(ui, &super::proportional::view_note(view));
+    }
+}
 /// Which vertices a weld by distance looks at, as the card says it.
 fn merge_reach(selection: &Components) -> &'static str {
     if selection.ids.is_empty() {
@@ -1279,7 +1419,7 @@ mod tests {
             )
         };
         let output = frame(&mut controls, true, vec![]);
-        let start = text_center(&output, "0.05");
+        let start = text_center(&output, "0,05");
         let press = egui::Event::PointerButton {
             pos: start,
             button: egui::PointerButton::Primary,
@@ -1412,7 +1552,7 @@ mod tests {
         let shown = texts(&p, &mut controls);
         for text in [
             "Distância",
-            "0.010",
+            "0,010",
             "Alcance",
             "Peça inteira",
             "6 vértices viram 2",
@@ -1500,13 +1640,13 @@ mod tests {
         let shown = painted(&output);
         for text in [
             "Espessura",
-            "0.05",
+            "0,05",
             "Transforma uma superfície aberta numa peça com paredes. Valor positivo cresce para dentro; negativo, para fora. No modo Objeto vale para a peça inteira.",
         ] {
             assert!(shown.iter().any(|(t, _)| t == text), "{text}: {shown:?}");
         }
         // Dragged to the left the thickness goes below zero: the piece grows outwards.
-        let start = shown.iter().find(|(t, _)| t == "0.05").unwrap().1;
+        let start = shown.iter().find(|(t, _)| t == "0,05").unwrap().1;
         let button = |pos, pressed| egui::Event::PointerButton {
             pos,
             button: egui::PointerButton::Primary,
@@ -1566,5 +1706,125 @@ mod tests {
         assert_eq!(candidate.source.revision(), p.source.revision());
         assert_eq!(candidate.selection, p.selection);
         assert_eq!(candidate.original, original);
+    }
+    /// A move of one vertex of a 1 m plate of 8 by 8 quads, with the edição proporcional on.
+    fn proportional_move() -> Preview {
+        let parameters = primitives::Parameters {
+            plane_divisions: [8, 8],
+            ..Default::default()
+        };
+        let source = primitives::generate(Primitive::Plane, 8, parameters).unwrap();
+        let centre = source
+            .data()
+            .vertices
+            .iter()
+            .find(|v| Vec3::from(v.position).length() < 1e-6)
+            .unwrap()
+            .id;
+        let selection = Components {
+            mode: Mode::Vertex,
+            ids: vec![centre],
+            through: false,
+        };
+        let mut p = Preview::sample(source, selection, Operation::Transform(Gizmo::Move));
+        p.started = true;
+        p.set_proportional(
+            true,
+            Reach {
+                radius: 0.3,
+                falloff: Falloff::Smooth,
+                connected: true,
+            },
+        );
+        p
+    }
+    #[test]
+    fn controls_carry_the_proportional_setting_flat_and_small() {
+        assert!(std::mem::size_of::<Controls>() <= 32);
+        let mut p = proportional_move();
+        let mut controls = Controls::from(&p);
+        assert!(controls.prop_on && controls.prop_radius == 0.3);
+        assert!(controls.prop_connected && controls.prop_falloff == Falloff::Smooth);
+        let before = p.proportional_weights().unwrap().affected();
+        // Applying what did not change computes nothing again and skips no preview.
+        p.previous = [0.; 3];
+        controls.apply(&mut p);
+        assert_eq!(p.previous, [0.; 3]);
+        controls.prop_radius = 0.45;
+        controls.prop_falloff = Falloff::Sharp;
+        controls.apply(&mut p);
+        assert_eq!(p.proportional.reach.radius, 0.45);
+        assert_eq!(p.proportional.reach.falloff, Falloff::Sharp);
+        assert!(p.proportional_weights().unwrap().affected() > before);
+        assert!(
+            p.previous[0].is_nan(),
+            "the next preview must not be skipped"
+        );
+        // Off, the weights are not used, and the plain cards keep theirs untouched.
+        controls.prop_on = false;
+        controls.apply(&mut p);
+        assert!(p.proportional_weights().is_none());
+        let mut mirror = card_of(Operation::Mirror, whole());
+        Controls::from(&mirror).apply(&mut mirror);
+        assert!(!mirror.proportional.on);
+    }
+    #[test]
+    fn the_transform_card_shows_the_proportional_rows_and_what_moved() {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let p = proportional_move();
+        let moved = p.proportional_weights().unwrap().affected();
+        let mut controls = Controls::from(&p);
+        card(&ctx, &p, &mut controls, vec![]);
+        let (edit, output) = card(&ctx, &p, &mut controls, vec![]);
+        assert!(!edit.changed);
+        let shown: Vec<String> = painted(&output).into_iter().map(|(t, _)| t).collect();
+        for text in [
+            "Deslocamento",
+            "Proporcional",
+            "Ligada",
+            "Raio",
+            "Forma",
+            "Suave",
+            "Só a parte ligada",
+            "Ligado",
+            // The field writes the radius as the ring and the status line do.
+            "0,30 m",
+            &format!("Proporcional · raio 0,30 m · moveu também {moved} pontos"),
+        ] {
+            assert!(shown.iter().any(|t| t == text), "{text}: {shown:?}");
+        }
+        // Started in a ready view, the card names it; folds around the selection are said.
+        let mut framed = p.clone();
+        framed.proportional.view_name = Some("Frente");
+        framed.values = [0., 0.2, 0.];
+        let lifted = framed.transform_mesh(Gizmo::Move);
+        framed.note_transform(&lifted);
+        let mut controls = Controls::from(&framed);
+        card(&ctx, &framed, &mut controls, vec![]);
+        let (_, output) = card(&ctx, &framed, &mut controls, vec![]);
+        let shown: Vec<String> = painted(&output).into_iter().map(|(t, _)| t).collect();
+        assert!(
+            shown
+                .iter()
+                .any(|t| t == "Na vista Frente, o raio mede como a vista vê."),
+            "{shown:?}"
+        );
+        assert!(
+            shown.iter().any(|t| t.contains("ficaram dobradas")),
+            "{shown:?}"
+        );
+        // Off, only the switch is left.
+        let mut plain = p.clone();
+        plain.set_proportional(false, plain.proportional.reach);
+        let mut controls = Controls::from(&plain);
+        card(&ctx, &plain, &mut controls, vec![]);
+        let (_, output) = card(&ctx, &plain, &mut controls, vec![]);
+        let shown: Vec<String> = painted(&output).into_iter().map(|(t, _)| t).collect();
+        assert!(shown.iter().any(|t| t == "Desligada"), "{shown:?}");
+        assert!(
+            !shown.iter().any(|t| t == "Raio" || t == "Forma"),
+            "{shown:?}"
+        );
     }
 }

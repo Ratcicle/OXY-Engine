@@ -10,11 +10,33 @@ struct Notice {
     expires: f64,
     last_seen: f64,
 }
+/// A toast that only tells: no failure, so it is not logged, not kept in Avisos and not
+/// counted as unread. It goes by itself.
+#[derive(Clone)]
+struct Info {
+    text: String,
+    expires: f64,
+}
+/// How long an informative toast stays.
+const INFO_SECONDS: f64 = 3.;
 #[derive(Default)]
 pub(super) struct Notices {
     entries: Vec<Notice>,
+    info: Option<Info>,
 }
 impl Notices {
+    fn inform(&mut self, text: String, now: f64) {
+        self.info = Some(Info {
+            text,
+            expires: now + INFO_SECONDS,
+        });
+    }
+    /// The informative toast shown at `now`, when no notice is.
+    fn info_shown(&self, now: f64) -> Option<&Info> {
+        self.info
+            .as_ref()
+            .filter(|info| now < info.expires && self.shown(now).is_none())
+    }
     /// Texts of the notices still in the history.
     pub(super) fn texts(&self) -> impl Iterator<Item = &str> {
         self.entries.iter().map(|e| e.text.as_str())
@@ -67,6 +89,12 @@ impl Editor {
     pub(crate) fn warn(&mut self, text: impl Into<String>) {
         self.log(text);
         self.notice_last(false);
+    }
+    /// A short toast that only tells something, such as a switch turned on: it stays out of
+    /// the Console and the Avisos, and a newer one replaces it.
+    pub(crate) fn inform(&mut self, text: impl Into<String>) {
+        let now = raised_at(self.context.input(|i| i.time), self.frame.started);
+        self.notices.inform(text.into(), now);
     }
     /// What a rename or a deletion of the person's checks the scripts against: the project as
     /// it is before the edit and the scripts of its folder; none without a folder or scripts.
@@ -123,6 +151,44 @@ impl Editor {
     }
     pub(super) fn notices_ui(&mut self, ctx: &egui::Context) {
         let (now, frame) = ctx.input(|i| (i.time, i.predicted_dt));
+        if let Some(info) = self.notices.info_shown(now).cloned() {
+            use crate::theme;
+            ctx.request_repaint_after(until_expiry(info.expires - now, frame));
+            egui::Area::new("operation_info".into())
+                .order(egui::Order::Middle)
+                .interactable(false)
+                .anchor(
+                    egui::Align2::RIGHT_BOTTOM,
+                    [-12., -(theme::STATUS_HEIGHT + 10.)],
+                )
+                .show(ctx, |ui| {
+                    egui::Frame::new()
+                        .fill(theme::BG_RAISED)
+                        .stroke(egui::Stroke::new(1., theme::BORDER))
+                        .corner_radius(8)
+                        .inner_margin(egui::Margin::symmetric(10, 8))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                let (dot, _) =
+                                    ui.allocate_exact_size(Vec2::splat(8.), Sense::hover());
+                                ui.painter()
+                                    .circle_filled(dot.center(), 4., theme::ACCENT_BRIGHT);
+                                ui.label(
+                                    egui::RichText::new(&info.text)
+                                        .size(12.5)
+                                        .color(theme::TEXT),
+                                );
+                            });
+                        });
+                });
+        } else if self
+            .notices
+            .info
+            .as_ref()
+            .is_some_and(|info| now >= info.expires)
+        {
+            self.notices.info = None;
+        }
         if let Some(index) = self.notices.shown(now) {
             let entry = self.notices.entries[index].clone();
             if !entry.persistent {
@@ -238,6 +304,27 @@ mod tests {
             notices.push(format!("Aviso {i}"), false, 300.);
         }
         assert_eq!(notices.entries.len(), 64);
+    }
+
+    /// A toast that only tells (the switch of the edição proporcional) is not a failure: it is
+    /// not kept in Avisos, not counted as unread, goes by itself, and gives way to a notice.
+    #[test]
+    fn an_informative_toast_stays_out_of_the_history() {
+        let mut notices = Notices::default();
+        for i in 0..5 {
+            notices.inform(format!("Edição proporcional ligada · raio 0,{i}0 m"), 10.);
+        }
+        assert_eq!(notices.unread(), 0);
+        assert_eq!(notices.texts().count(), 0);
+        assert_eq!(
+            notices.info_shown(12.).map(|info| info.text.as_str()),
+            Some("Edição proporcional ligada · raio 0,40 m")
+        );
+        assert!(notices.info_shown(10. + INFO_SECONDS + 0.1).is_none());
+        notices.inform("Edição proporcional desligada".into(), 20.);
+        notices.push("Recusada".into(), false, 20.5);
+        assert!(notices.info_shown(21.).is_none());
+        assert_eq!(notices.unread(), 1);
     }
 
     /// A timed notice wakes the editor once, at its expiry: egui's repaint comes no earlier, so

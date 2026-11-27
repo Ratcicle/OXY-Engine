@@ -39,6 +39,14 @@ fn multiplier(m: Modifiers) -> f32 {
         _ => 1.,
     }
 }
+/// Notches of one wheel event, up positive: a mouse gives whole lines, a touchpad points, about
+/// 40 of them a notch, so its steps come in fractions.
+pub(super) fn wheel_steps(unit: egui::MouseWheelUnit, delta: Vec2, pixels_per_point: f32) -> f32 {
+    match unit {
+        egui::MouseWheelUnit::Line | egui::MouseWheelUnit::Page => delta.y,
+        egui::MouseWheelUnit::Point => delta.y * pixels_per_point / 40.,
+    }
+}
 fn scroll_speed(speed: f32, steps: f32) -> f32 {
     if !steps.is_finite() {
         return speed;
@@ -135,10 +143,7 @@ impl Navigation {
                     has_relative = true;
                 }
                 Event::MouseWheel { unit, delta, .. } if self.active => {
-                    self.wheel += match unit {
-                        egui::MouseWheelUnit::Line | egui::MouseWheelUnit::Page => delta.y,
-                        egui::MouseWheelUnit::Point => delta.y * pixels_per_point / 40.,
-                    };
+                    self.wheel += wheel_steps(*unit, *delta, pixels_per_point);
                     return false;
                 }
                 Event::Key {

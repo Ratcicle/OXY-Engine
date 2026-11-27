@@ -10,6 +10,7 @@ mod help;
 mod measure;
 mod numeric;
 pub(super) mod pieces;
+mod proportional;
 mod selection;
 mod snapping;
 mod topology;
@@ -46,6 +47,8 @@ pub(super) struct ModelState {
     snap: Option<snapping::Snap>,
     hovered_edge: Option<u32>,
     note: Option<Note>,
+    /// Edição proporcional: the switch of this session and the weights it shows.
+    proportional: proportional::Session,
 }
 /// What the last weld did, told in the status line while its result is what the person sees:
 /// the same piece, mesh and selection.
@@ -230,6 +233,18 @@ fn selection_status(mode: Mode, n: usize, folds: usize) -> (String, &'static str
     (format!("{n} {word} {chosen}"), hint)
 }
 
+/// A hint of the status line with the edição proporcional's segment, when the switch is on,
+/// appended: the hint keeps saying what it says without the switch.
+fn with_segment(
+    hint: std::borrow::Cow<'static, str>,
+    segment: Option<String>,
+) -> std::borrow::Cow<'static, str> {
+    match segment {
+        Some(segment) => format!("{hint} · {segment}").into(),
+        None => hint,
+    }
+}
+
 /// The keys of the component modes that came with the selection and weld operations. Each one
 /// acts once per press: held down, it must not repeat step after step in the undo.
 fn component_key(input: &egui::InputState, mode: Mode) -> Option<ComponentKey> {
@@ -287,6 +302,8 @@ pub(super) struct Preview {
     weld: bool,
     /// The vertices in reach of the last weld previewed and how many of them it removes.
     merged: Option<(usize, usize)>,
+    /// Edição proporcional of a Transform: its setting and its weights.
+    proportional: proportional::Gesture,
 }
 #[derive(Clone)]
 struct Drag {
@@ -350,6 +367,7 @@ impl Preview {
             axis: mirror::Axis::X,
             weld: true,
             merged: None,
+            proportional: proportional::Gesture::off(),
         }
     }
     /// A preview on a piece of its own, for the tests of the cards and of what they compute.
@@ -490,8 +508,11 @@ impl Editor {
         let labels = modes.map(|(_, _, label, _)| label);
         let spaces = [(false, "Local"), (true, "Global")];
         let space_width = segmented_width(ui, &["Local", "Global"]) + ui.spacing().item_spacing.x;
-        let available = ui.available_width() - space_width;
-        let names = available >= segmented_icons_width(ui, &labels, true);
+        // The switch of the edição proporcional and its arrow come last, and give way first.
+        let switch = Self::proportional_controls_width(ui, false);
+        let named_switch = Self::proportional_controls_width(ui, true);
+        let available = ui.available_width() - space_width - switch;
+        let names = available >= segmented_icons_width(ui, &labels, true) + named_switch - switch;
         let inline = names || available >= segmented_icons_width(ui, &labels, false);
         ui.add_enabled_ui(!self.mesh_operation_active(), |ui| {
             if inline {
@@ -500,6 +521,7 @@ impl Editor {
                     self.model_mode(mode);
                 }
                 segmented(ui, &mut self.modeling.global, &spaces);
+                self.proportional_controls(ui, names);
             } else {
                 let (_, icon, label, _) = modes
                     .into_iter()
@@ -524,6 +546,16 @@ impl Editor {
                         crate::widgets::menu_label(ui, "Espaço da transformação");
                         ui.selectable_value(&mut self.modeling.global, false, "Local");
                         ui.selectable_value(&mut self.modeling.global, true, "Global");
+                        crate::widgets::menu_label(ui, "Edição proporcional");
+                        let mut on = self.modeling.proportional.on;
+                        if ui
+                            .checkbox(&mut on, "Ligada (O)")
+                            .on_hover_text(proportional::TIP)
+                            .changed()
+                        {
+                            self.toggle_proportional();
+                        }
+                        self.proportional_options(ui, false);
                     },
                 );
             }
@@ -541,6 +573,17 @@ impl Editor {
         if self.selected.as_deref().and_then(|id|self.scene().entity(id)).is_some_and(|e|e.primitive.is_some())
             && ui.button("Converter em malha editável").on_hover_text("A primeira edição também converte a forma automaticamente, junto de seu comando de desfazer.").clicked() {
             self.convert_selected_mesh();ui.close();
+        }
+        menu_label(ui, "Mover");
+        let on = self.modeling.proportional.on;
+        let enabled = !self.mesh_operation_active();
+        if ui
+            .add_enabled_ui(enabled, |ui| proportional::menu_entry(ui, on))
+            .inner
+            .on_hover_text(proportional::TIP)
+            .clicked()
+        {
+            self.toggle_proportional();
         }
         if self.components_active() {
             menu_label(ui, "Seleção");
@@ -787,12 +830,27 @@ impl Editor {
                 }
                 _ => "arraste a alça ou digite um valor · Enter aplica · Esc cancela",
             };
-            return (
-                theme::ACCENT_BRIGHT,
-                format!("{} em prévia", p.title()),
-                hint.into(),
-            );
+            // A proportional Transform names the gesture and says its radius and what it takes
+            // along, or its error.
+            let hint = p
+                .proportional_hint()
+                .map_or(std::borrow::Cow::Borrowed(hint), std::borrow::Cow::Owned);
+            let dot = if p.proportional.on && p.error.is_some() {
+                theme::WARNING
+            } else {
+                theme::ACCENT_BRIGHT
+            };
+            let title = p
+                .proportional_title()
+                .unwrap_or_else(|| format!("{} em prévia", p.title()));
+            return (dot, title, hint);
         }
+        let mesh = self
+            .selected
+            .as_deref()
+            .and_then(|id| self.scene().entity(id))
+            .and_then(|e| e.mesh.as_ref());
+        let proportional = self.proportional_status();
         let name = self
             .selected
             .as_deref()
@@ -803,11 +861,14 @@ impl Editor {
                 Some(name) => (
                     theme::ACCENT_BRIGHT,
                     format!("{name} selecionado"),
-                    if self.scene().kind == SceneKind::ThreeD {
-                        self.view_state_hint().into()
-                    } else {
-                        "W mover · E girar · R escalar · duplo clique enquadra".into()
-                    },
+                    with_segment(
+                        if self.scene().kind == SceneKind::ThreeD {
+                            self.view_state_hint().into()
+                        } else {
+                            "W mover · E girar · R escalar · duplo clique enquadra".into()
+                        },
+                        proportional,
+                    ),
                 ),
                 None => (
                     theme::TEXT_MUTED,
@@ -817,11 +878,6 @@ impl Editor {
             },
             mode => {
                 let n = self.modeling.selection.ids.len();
-                let mesh = self
-                    .selected
-                    .as_deref()
-                    .and_then(|id| self.scene().entity(id))
-                    .and_then(|e| e.mesh.as_ref());
                 let folds = mesh.map_or(0, |mesh| self.selected_folds(mesh));
                 let (title, hint) = selection_status(mode, n, folds);
                 // What a weld just did, until the person selects or edits something else.
@@ -837,7 +893,11 @@ impl Editor {
                         theme::HIGHLIGHT
                     },
                     title,
-                    note.map_or(hint.into(), |note| note.text.clone().into()),
+                    // With the switch on, its segment comes after the hint or a weld's note.
+                    with_segment(
+                        note.map_or(hint.into(), |note| note.text.clone().into()),
+                        proportional,
+                    ),
                 )
             }
         }
@@ -952,6 +1012,7 @@ impl Editor {
             cut_edge,
             ..Preview::armed(original, source, self.modeling.selection.clone(), operation)
         });
+        self.arm_proportional();
         if operation == Operation::Knife {
             self.modeling.selection.mode = Mode::Edge;
         }
@@ -1014,38 +1075,8 @@ impl Editor {
             self.update_topology_preview();
             return;
         }
-        let center = if preview.global {
-            preview.world.transform_point3(preview.center)
-        } else {
-            preview.center
-        };
         let result = match preview.operation {
-            Operation::Transform(tool) => {
-                let delta = match tool {
-                    Gizmo::Move => Mat4::from_translation(Vec3::from(preview.values)),
-                    Gizmo::Rotate => {
-                        Mat4::from_translation(center)
-                            * Mat4::from_quat(glam::Quat::from_euler(
-                                glam::EulerRot::XYZ,
-                                preview.values[0].to_radians(),
-                                preview.values[1].to_radians(),
-                                preview.values[2].to_radians(),
-                            ))
-                            * Mat4::from_translation(-center)
-                    }
-                    Gizmo::Scale => {
-                        Mat4::from_translation(center)
-                            * Mat4::from_scale(Vec3::from(preview.values))
-                            * Mat4::from_translation(-center)
-                    }
-                };
-                let delta = if preview.global {
-                    preview.world.inverse() * delta * preview.world
-                } else {
-                    delta
-                };
-                oxy_core::geometry::edit::transform(&preview.source, &preview.selection, delta)
-            }
+            Operation::Transform(tool) => preview.transform_mesh(tool),
             Operation::Delete => oxy_core::geometry::edit::delete(
                 &preview.source,
                 &preview.selection,
@@ -1059,6 +1090,7 @@ impl Editor {
             }
             _ => unreachable!(),
         };
+        preview.note_transform(&result);
         match result {
             Ok(mesh) => {
                 preview.error = None;
@@ -1127,6 +1159,10 @@ impl Editor {
     pub(super) fn mesh_shortcuts(&mut self, ctx: &egui::Context) -> bool {
         if !self.modeling_active() {
             return false;
+        }
+        // Read before a gesture swallows the keys: the switch and the radius work mid-drag.
+        if self.proportional_shortcuts(ctx) {
+            return true;
         }
         if self.modeling.preview.is_some() {
             if ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
@@ -1542,6 +1578,23 @@ mod tests {
                 )
             );
         }
+    }
+
+    #[test]
+    fn the_proportional_segment_is_appended_to_the_hint_never_in_its_place() {
+        let (_, folded) = selection_status(Mode::Face, 1, 1);
+        let segment = "Proporcional · raio 0,40 m · 23 pontos no raio".to_owned();
+        assert_eq!(
+            with_segment(folded.into(), Some(segment.clone())),
+            "Shift+D troca a diagonal · Shift+E extrudir · Proporcional · raio 0,40 m · 23 \
+             pontos no raio"
+        );
+        let (_, nothing) = selection_status(Mode::Vertex, 0, 0);
+        assert_eq!(
+            with_segment(nothing.into(), Some("Proporcional ligada".into())),
+            "clique ou arraste um retângulo para selecionar · Proporcional ligada"
+        );
+        assert_eq!(with_segment(nothing.into(), None), nothing);
     }
 
     /// What a key press asks for in `mode`; `held` looks at the frame after it, while it repeats.

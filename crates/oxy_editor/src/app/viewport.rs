@@ -220,6 +220,10 @@ impl Editor {
                 super::script_drop::HINT,
             );
         } else if self.tab == Tab::Studio {
+            if self.studio.tab == StudioTab::Model {
+                // The weights the ring, the dots and the status line show, before the line.
+                self.proportional_frame(ui.ctx());
+            }
             let (dot, title, hint) = match self.studio.tab {
                 StudioTab::Model => self.model_status(),
                 StudioTab::Uv => self.uv_status(),

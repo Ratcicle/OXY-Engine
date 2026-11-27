@@ -61,6 +61,11 @@ fn finish(response: &egui::Response, parsed: Option<bool>, invalid: &mut bool) {
     });
 }
 
+/// A number as the person reads it, with the Brazilian decimal comma: the parser takes it back.
+fn brazilian(number: f64, decimals: RangeInclusive<usize>) -> String {
+    egui::emath::format_with_decimals_in_range(number, decimals).replace('.', ",")
+}
+
 /// Mouse dragging respects `limits`; typed values are validated before egui can clamp them.
 /// `invalid` becomes true only when a bad draft is completed, never for a transient "-".
 pub(super) fn float(
@@ -71,6 +76,31 @@ pub(super) fn float(
     limits: Option<RangeInclusive<f32>>,
     invalid: &mut bool,
 ) -> egui::Response {
+    float_with(ui, label, value, speed, limits, invalid, None)
+}
+
+/// A length in metres: two decimals and the unit in the field, "0,40 m", as the ring and the
+/// status line write it.
+pub(super) fn metres(
+    ui: &mut egui::Ui,
+    label: &str,
+    value: &mut f32,
+    speed: f64,
+    limits: RangeInclusive<f32>,
+    invalid: &mut bool,
+) -> egui::Response {
+    float_with(ui, label, value, speed, Some(limits), invalid, Some(" m"))
+}
+
+fn float_with(
+    ui: &mut egui::Ui,
+    label: &str,
+    value: &mut f32,
+    speed: f64,
+    limits: Option<RangeInclusive<f32>>,
+    invalid: &mut bool,
+    unit: Option<&str>,
+) -> egui::Response {
     let before = *value;
     let parsed = Cell::new(None);
     let bounds = limits
@@ -80,6 +110,7 @@ pub(super) fn float(
         .push_id(label, |ui| {
             let mut widget = egui::DragValue::new(value)
                 .speed(speed)
+                .custom_formatter(brazilian)
                 .custom_parser(|text| {
                     let result = parse(text, bounds, false);
                     parsed.set(Some(result.is_some()));
@@ -87,6 +118,9 @@ pub(super) fn float(
                 });
             if !label.is_empty() {
                 widget = widget.prefix(format!("{label} "));
+            }
+            if let Some(unit) = unit {
+                widget = widget.suffix(unit).fixed_decimals(2);
             }
             if let Some(range) = limits {
                 widget = widget.range(range);
@@ -101,6 +135,48 @@ pub(super) fn float(
         .set(egui::response::Flags::CHANGED, *value != before);
     finish(&response, parsed.get(), invalid);
     response
+}
+
+/// An empty field for a number not known yet, with `hint` in it. A number typed and finished
+/// (Enter or leaving the field) is answered; one outside `limits`, or no number, sets
+/// `invalid`. Esc leaves it empty.
+pub(super) fn blank(
+    ui: &mut egui::Ui,
+    salt: &str,
+    hint: &str,
+    limits: RangeInclusive<f32>,
+    invalid: &mut bool,
+) -> egui::InnerResponse<Option<f32>> {
+    let id = ui.id().with(("oxy_blank_number", salt));
+    let mut text = ui
+        .data_mut(|data| data.get_temp::<String>(id))
+        .unwrap_or_default();
+    let response = ui.add(
+        egui::TextEdit::singleline(&mut text)
+            .id(id.with("field"))
+            .hint_text(hint)
+            .desired_width(ui.spacing().interact_size.x),
+    );
+    let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+    let mut typed = None;
+    if response.lost_focus() || escape {
+        if !escape && !text.trim().is_empty() {
+            let bounds = (f64::from(*limits.start()), f64::from(*limits.end()));
+            match parse(&text, Some(bounds), false) {
+                Some(number) => typed = Some(number as f32),
+                None => *invalid = true,
+            }
+        }
+        text.clear();
+    }
+    ui.data_mut(|data| {
+        if text.is_empty() {
+            data.remove::<String>(id);
+        } else {
+            data.insert_temp(id, text);
+        }
+    });
+    egui::InnerResponse::new(typed, response)
 }
 
 pub(super) fn integer(

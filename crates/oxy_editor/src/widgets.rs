@@ -259,6 +259,23 @@ pub fn pressed_once(input: &egui::InputState, key: egui::Key) -> bool {
     })
 }
 
+/// `[` (false) or `]` (true) pressed this frame: the radius keys of Pintura and Modelagem. They
+/// repeat while held, and count with the AltGr some keyboards need to type them.
+pub fn bracket_step(input: &egui::InputState) -> Option<bool> {
+    let modifiers = input.modifiers;
+    let alt_gr = modifiers.ctrl && modifiers.alt && !modifiers.shift;
+    if !modifiers.is_none() && !alt_gr {
+        return None;
+    }
+    [
+        (egui::Key::OpenBracket, false),
+        (egui::Key::CloseBracket, true),
+    ]
+    .into_iter()
+    .find(|(key, _)| input.key_pressed(*key))
+    .map(|(_, larger)| larger)
+}
+
 /// Segmented choice whose items carry an icon. Without `names` only icons are shown; the
 /// label stays the accessible name and the tooltip carries the full description.
 pub fn segmented_icons<T: PartialEq + Copy>(

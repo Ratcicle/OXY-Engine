@@ -118,8 +118,8 @@ fn orientation_marks(view: glam::Mat4) -> Vec<OrientationMark> {
     marks.into_iter().map(|(_, mark)| mark).collect()
 }
 
-/// The name of a ready-made view, as the menu and the status line write it.
-fn view_name(view: CameraView) -> &'static str {
+/// The name of a ready-made view, as the menu, the status line and the cards write it.
+pub(super) fn view_name(view: CameraView) -> &'static str {
     STUDIO_VIEWS
         .iter()
         .find(|(listed, ..)| *listed == view)

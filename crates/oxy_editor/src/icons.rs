@@ -94,6 +94,11 @@ pub enum Icon {
     AlignLeft,
     AlignCenter,
     AlignRight,
+    // Edição proporcional: the switch, and the three ways the motion falls off.
+    Proportional,
+    FalloffSmooth,
+    FalloffRound,
+    FalloffSharp,
 }
 pub fn width(ui: &mut Ui, label: &str, names: bool) -> f32 {
     if names {
@@ -197,6 +202,112 @@ pub fn button(
         );
     }
     response.on_hover_text(tooltip)
+}
+/// The width of the arrow half of a [`split_button`].
+const SPLIT_ARROW: f32 = 20.;
+/// A toggle with an options arrow joined to it: one control of two halves, lit together while
+/// `selected`, with no gap between them.
+pub struct Split<'a> {
+    pub icon: Icon,
+    pub label: &'a str,
+    pub tooltip: &'a str,
+    /// The accessible name and the tooltip of the arrow.
+    pub arrow: &'a str,
+    pub selected: bool,
+    pub names: bool,
+    /// Drawn with muted ink while it does not apply here, though it still works.
+    pub muted: bool,
+}
+pub fn split_width(ui: &mut Ui, label: &str, names: bool) -> f32 {
+    width(ui, label, names) + SPLIT_ARROW
+}
+/// Draws a [`Split`]; answers the toggle's response and the arrow's.
+pub fn split_button(ui: &mut Ui, split: Split) -> (Response, Response) {
+    let Split {
+        icon,
+        label,
+        tooltip,
+        arrow,
+        selected,
+        names,
+        muted,
+    } = split;
+    let main_width = width(ui, label, names);
+    let (whole, _) = ui.allocate_exact_size(
+        Vec2::new(main_width + SPLIT_ARROW, theme::CONTROL_HEIGHT),
+        Sense::hover(),
+    );
+    let (left, right) = whole.split_left_right_at_x(whole.left() + main_width);
+    let main = ui.interact(left, ui.id().with(("split", label)), Sense::click());
+    let more = ui.interact(right, ui.id().with(("split_arrow", label)), Sense::click());
+    register_qa(ui, label, left);
+    register_qa(ui, arrow, right);
+    main.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::SelectableLabel,
+            ui.is_enabled(),
+            selected,
+            label,
+        )
+    });
+    more.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), arrow)
+    });
+    let half = |response: &Response, corners: egui::CornerRadius| {
+        let visuals = ui.style().interact_selectable(response, selected);
+        ui.painter().rect(
+            response.rect,
+            corners,
+            visuals.bg_fill,
+            visuals.bg_stroke,
+            egui::StrokeKind::Inside,
+        );
+        let quiet = muted && !response.hovered() && !response.has_focus();
+        if quiet {
+            theme::TEXT_MUTED
+        } else {
+            visuals.fg_stroke.color
+        }
+    };
+    let ink = half(
+        &main,
+        egui::CornerRadius {
+            nw: 3,
+            sw: 3,
+            ne: 0,
+            se: 0,
+        },
+    );
+    let r = Rect::from_center_size(
+        Pos2::new(left.left() + 13., left.center().y),
+        Vec2::splat(theme::ICON_SIZE),
+    );
+    draw(ui, r, icon, ink);
+    if names {
+        ui.painter().text(
+            Pos2::new(left.left() + 26., left.center().y),
+            egui::Align2::LEFT_CENTER,
+            label,
+            egui::FontId::proportional(theme::LABEL_SIZE),
+            ink,
+        );
+    }
+    let arrow_ink = half(
+        &more,
+        egui::CornerRadius {
+            nw: 0,
+            sw: 0,
+            ne: 3,
+            se: 3,
+        },
+    );
+    draw(
+        ui,
+        Rect::from_center_size(right.center(), Vec2::splat(10.)),
+        Icon::ChevronDown,
+        arrow_ink,
+    );
+    (main.on_hover_text(tooltip), more.on_hover_text(arrow))
 }
 /// Records an unlabeled control under its accessible name, so native QA can click it
 /// by the same text a labelled button would show.
@@ -1140,6 +1251,45 @@ fn draw(ui: &Ui, r: Rect, icon: Icon, color: Color32) {
             for point in [points[0], points[8]] {
                 p.circle_stroke(point, r.width() * 0.1, Stroke::new(1.3, color));
             }
+        }
+        Icon::Proportional => {
+            // A point with the arcs of its reach around it, the outer one fainter; 16-unit grid.
+            let unit = r.width() / 16.;
+            let arc = |center: Pos2, radius: f32, from: f32, to: f32, ink: Color32| {
+                let points: Vec<Pos2> = (0..=12)
+                    .map(|i| {
+                        let angle = (from + (to - from) * i as f32 / 12.).to_radians();
+                        center + Vec2::angled(angle) * radius * unit
+                    })
+                    .collect();
+                p.add(egui::Shape::line(points, Stroke::new(1.3, ink)));
+            };
+            p.circle_filled(r.center(), 1.6 * unit, color);
+            arc(r.center(), 5.4, -135., -45., color);
+            arc(r.center(), 5.4, 45., 135., color);
+            arc(
+                at(0.5, 0.53),
+                8.4,
+                -135.6,
+                -44.4,
+                color.gamma_multiply(0.55),
+            );
+        }
+        Icon::FalloffSmooth | Icon::FalloffRound | Icon::FalloffSharp => {
+            use oxy_core::geometry::proportional::Falloff;
+            let falloff = match icon {
+                Icon::FalloffSmooth => Falloff::Smooth,
+                Icon::FalloffRound => Falloff::Round,
+                _ => Falloff::Sharp,
+            };
+            // The shape itself, from the selection (top left) to the edge of the radius.
+            let points: Vec<Pos2> = (0..=16)
+                .map(|i| {
+                    let t = i as f32 / 16.;
+                    at(0.04 + 0.92 * t, 0.14 + 0.72 * (1. - falloff.weight(t)))
+                })
+                .collect();
+            p.add(egui::Shape::line(points, Stroke::new(1.4, color)));
         }
         Icon::Move => {
             for end in [at(0.5, 0.), at(1., 0.5), at(0.5, 1.), at(0., 0.5)] {

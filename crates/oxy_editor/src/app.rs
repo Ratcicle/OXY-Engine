@@ -1908,6 +1908,8 @@ impl Editor {
 impl eframe::App for Editor {
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
         self.navigation_input(ctx, input);
+        // During a Transform drag with the edição proporcional, the wheel is the radius.
+        self.proportional_wheel(ctx, input);
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
