@@ -24,6 +24,10 @@ pub const MAX_LISTED: usize = 4096;
 /// The slowest and the fastest an animation may play, as the Velocidade dialog allows (10% to
 /// 1000%).
 pub const SPEEDS: (f32, f32) = (0.1, 10.);
+/// How far a time an agent gives may sit from the key it means: the MCP reads round times to
+/// 4 decimals (5e-5 s at most), so a key on the 60 fps grid read as 0.1167 still finds the key
+/// at 7/60. Wider than [`SAME_INSTANT`], narrower than any two keys a frame apart.
+pub const GIVEN: f32 = 1e-4;
 /// The forms `keys` takes, as messages give them.
 const FORMS: &str = "[{target, time}…], {all: true}, {column: t}, {before: t}, {after: t} ou \
     {targets: [peças]}";
@@ -165,11 +169,11 @@ pub struct KeyAt {
 /// The keys (and markers) of the animation an edit takes, as an agent names them.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Keys {
-    /// These keys, each of which must exist.
+    /// These keys, each of which must exist (within [`GIVEN`] of its time).
     Listed(Vec<KeyAt>),
     /// Every key of the owner's pieces and every marker (Selecionar tudo).
     All,
-    /// Every key and marker at this time (Selecionar coluna).
+    /// Every key and marker at this time, within [`GIVEN`] (Selecionar coluna).
     Column(f32),
     /// Every key and marker up to this time, it included.
     Before(f32),
@@ -451,33 +455,85 @@ pub fn piece(scene: &Scene, owner: &str, given: &str) -> Result<Id, String> {
     }
 }
 
-/// The keys `keys` names in `clip`: never empty; a listed key must exist.
+/// The exact time of `target`'s key that `time`, as an agent gives it, means: the nearest one
+/// within [`SAME_INSTANT`], or else the only one within [`GIVEN`]. `None` when there is none;
+/// refused when two keys sit within [`GIVEN`] and neither is the time given.
+fn given_key(clip: &Clip, scene: &Scene, target: &str, time: f32) -> Result<Option<f32>, String> {
+    let near = |within: f32| {
+        let mut times: Vec<f32> = clip
+            .tracks
+            .iter()
+            .filter(|t| t.target == target)
+            .flat_map(|t| t.keyframes.iter().map(|k| k.time))
+            .filter(|t| (t - time).abs() <= within)
+            .collect();
+        times.sort_by(|a, b| (a - time).abs().total_cmp(&(b - time).abs()));
+        times.dedup_by(|a, b| (*a - *b).abs() < SAME_INSTANT);
+        times
+    };
+    if let Some(&exact) = near(SAME_INSTANT).first() {
+        return Ok(Some(exact));
+    }
+    match near(GIVEN).as_slice() {
+        [] => Ok(None),
+        [one] => Ok(Some(*one)),
+        many => Err(format!(
+            "{} tem {} quadros a menos de 0,0001 s de {} s na animação {}; dê o tempo exato de \
+             um deles",
+            name(scene, target),
+            many.len(),
+            seconds_text(time),
+            clip.name
+        )),
+    }
+}
+
+/// Every key of the pieces of `owner` and every marker whose time `keep` takes.
+fn select_times(
+    clip: &Clip,
+    scene: &Scene,
+    owner: &str,
+    keep: impl Fn(f32) -> bool,
+) -> KeySelection {
+    let all = clip_keys::select_all(clip, scene, owner);
+    KeySelection::new(
+        all.keys()
+            .iter()
+            .filter(|k| keep(k.time))
+            .cloned()
+            .collect(),
+        all.events()
+            .iter()
+            .filter(|e| keep(e.time))
+            .cloned()
+            .collect(),
+    )
+}
+
+/// The keys `keys` names in `clip`: never empty; a listed key must exist. Times match within
+/// [`GIVEN`], so a time read rounded from the MCP still names its key.
 fn selection(clip: &Clip, scene: &Scene, owner: &str, keys: &Keys) -> Result<KeySelection, String> {
     let chosen = match keys {
         Keys::Listed(listed) => {
             let mut found = Vec::with_capacity(listed.len());
             for key in listed {
                 let target = piece(scene, owner, &key.target)?;
-                let wanted = KeySelection::key(&target, key.time);
-                if wanted.resolve(clip).is_empty() {
+                let Some(time) = given_key(clip, scene, &target, key.time)? else {
                     return Err(format!(
                         "{} não tem quadro em {} s na animação {}",
                         name(scene, &target),
                         seconds_text(key.time),
                         clip.name
                     ));
-                }
-                found.push(KeyRef {
-                    target,
-                    time: key.time,
-                });
+                };
+                found.push(KeyRef { target, time });
             }
             KeySelection::new(found, Vec::new())
         }
         Keys::All => clip_keys::select_all(clip, scene, owner),
-        Keys::Column(t) => clip_keys::select_column(clip, scene, owner, *t),
-        Keys::Before(t) => clip_keys::select_before(clip, scene, owner, *t),
-        Keys::After(t) => clip_keys::select_after(clip, scene, owner, *t),
+        Keys::Column(at) => select_times(clip, scene, owner, |t| (t - at).abs() <= GIVEN),
+        Keys::Before(cursor) => select_times(clip, scene, owner, |t| t <= cursor + GIVEN),
+        Keys::After(cursor) => select_times(clip, scene, owner, |t| t >= cursor - GIVEN),
         Keys::Targets(targets) => {
             let targets = targets
                 .iter()
@@ -625,9 +681,13 @@ pub fn edit(
             transform,
         } => {
             let target = piece(scene, owner, target)?;
-            let time = grid
-                .apply(within(&next, *time, "time")?)
-                .clamp(0., next.duration);
+            let given = within(&next, *time, "time")?;
+            // Over the key the agent read (rounded) at that time, at its exact time, rather
+            // than a twin a few microseconds from it.
+            let time = match given_key(&next, scene, &target, given)? {
+                Some(exact) => exact,
+                None => grid.apply(given).clamp(0., next.duration),
+            };
             let mut posed = pose_at(scene, &next, std::slice::from_ref(&target), time)
                 .pieces
                 .pop()
@@ -669,7 +729,7 @@ pub fn edit(
             pieces: given,
         } => {
             let from_time = within(&next, *from_time, "from_time")?;
-            let at = finite(*at, "at")?;
+            let at = within(&next, *at, "at")?;
             let given = pieces(scene, owner, given.as_deref())?;
             let chosen = pose_pieces(scene, &next, owner, &given);
             if chosen.is_empty() {
@@ -687,7 +747,7 @@ pub fn edit(
             axis,
             pieces: given,
         } => {
-            let time = finite(*time, "time")?;
+            let time = within(&next, *time, "time")?;
             let given = pieces(scene, owner, given.as_deref())?;
             let pairing = mirror::pair_pieces(scene, owner, axis.axis());
             let chosen = mirror_pieces(scene, &next, owner, &given, &pairing);

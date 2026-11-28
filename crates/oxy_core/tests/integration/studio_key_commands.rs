@@ -12,7 +12,7 @@ use oxy_core::{
     document::*,
     editing,
     script::ScriptSources,
-    studio::keys::{long_turn_targets, pose_pieces},
+    studio::keys::{long_turn_targets, mirror_pieces, piece, pose_pieces},
     texture_cache::TextureCache,
 };
 use serde_json::{Value as Json, json};
@@ -313,7 +313,7 @@ fn speed_interpolation_and_split_long_turns_are_the_timeline_calls() {
         report["notes"],
         json!({"0": ["3 quadros novos dividem as voltas longas."]})
     );
-    // Nothing left to split, and keys naming other pieces split nothing.
+    // Nothing left to split.
     let error = apply(
         &mut project,
         json!([{"op": "edit_keys", "entity": "Boneco", "clip": "Andar",
@@ -321,6 +321,36 @@ fn speed_interpolation_and_split_long_turns_are_the_timeline_calls() {
     )
     .unwrap_err();
     assert!(error.contains("Nenhuma volta passa de 180°."), "{error}");
+
+    // keys limits it to their pieces: the arm has no long turn, so nothing is split; the
+    // head's keys split the head as the menu does.
+    let long_turn_doll = || {
+        let (mut project, doll) = make_doll();
+        let owner = project.scenes[0].entity_mut(&doll.root).unwrap();
+        owner.clips[0].tracks[1].keyframes[2].transform.rotation[1] = TAU;
+        owner.clips[0].tracks[1].keyframes[1].transform.rotation[1] = 0.;
+        (project, doll)
+    };
+    let (mut project, doll) = long_turn_doll();
+    let kept = project.clone();
+    let error = apply(
+        &mut project,
+        json!([{"op": "edit_keys", "entity": "Boneco", "clip": "Andar",
+                "keys": {"targets": ["Braço Esq"]}, "edit": {"type": "split_long_turns"}}]),
+    )
+    .unwrap_err();
+    assert!(error.contains("Nenhuma volta passa de 180°."), "{error}");
+    assert_eq!(project, kept);
+    let mut expected = clip(&project, &doll);
+    pose::split_long_turns(&mut expected, &project.scenes[0].clone(), &doll.head).unwrap();
+    apply(
+        &mut project,
+        json!([{"op": "edit_keys", "entity": "Boneco", "clip": "Andar",
+                "keys": {"targets": ["Cabeça"]}, "edit": {"type": "split_long_turns"}}]),
+    )
+    .unwrap();
+    assert_eq!(clip(&project, &doll), expected);
+    assert_eq!(expected.tracks[1].keyframes.len(), 6);
 }
 
 #[test]
@@ -394,6 +424,107 @@ fn recording_takes_the_pose_shown_for_what_is_left_out() {
     }
 }
 
+/// The doll with one more key of the left arm on frame 7 (7/60 s), which oxy_entity reads
+/// rounded as 0.1167.
+fn doll_with_frame_seven() -> (Project, Doll) {
+    let (mut project, doll) = make_doll();
+    let owner = project.scenes[0].entity_mut(&doll.root).unwrap();
+    owner.clips[0].insert_key(&doll.left, key(7. / 60., [-1., 1.1, 0.], 0.1));
+    (project, doll)
+}
+
+#[test]
+fn a_time_read_rounded_names_its_key() {
+    const READ: f64 = 0.1167;
+    let seven = 7_f32 / 60.;
+    assert!((seven - READ as f32).abs() > 1e-5);
+    let run = |keys: Json, edit: Json| {
+        let (mut project, doll) = doll_with_frame_seven();
+        apply(
+            &mut project,
+            json!([{"op": "edit_keys", "entity": "Boneco", "clip": "Andar",
+                    "keys": keys, "edit": edit}]),
+        )
+        .unwrap();
+        clip(&project, &doll)
+    };
+    let (project, doll) = doll_with_frame_seven();
+    let scene = project.scenes[0].clone();
+    let deleted = {
+        let mut expected = clip(&project, &doll);
+        keys::delete_keys(&mut expected, &KeySelection::key(&doll.left, seven)).unwrap();
+        expected
+    };
+    // Listed and as a column, the key at 7/60 is the one deleted.
+    assert_eq!(
+        run(
+            json!([{"target": "Braço Esq", "time": READ}]),
+            json!({"type": "delete"})
+        ),
+        deleted
+    );
+    assert_eq!(
+        run(json!({"column": READ}), json!({"type": "delete"})),
+        deleted
+    );
+    // From it on, it included.
+    let mut expected = clip(&project, &doll);
+    let after = keys::select_after(&expected, &scene, &doll.root, seven);
+    assert_eq!(after.key_count(), 5);
+    keys::delete_keys(&mut expected, &after).unwrap();
+    assert_eq!(
+        run(json!({"after": READ}), json!({"type": "delete"})),
+        expected
+    );
+    // Up to it, it included.
+    let mut expected = clip(&project, &doll);
+    let before = keys::select_before(&expected, &scene, &doll.root, seven);
+    assert_eq!(before.key_count(), 3);
+    keys::delete_keys(&mut expected, &before).unwrap();
+    assert_eq!(
+        run(json!({"before": READ}), json!({"type": "delete"})),
+        expected
+    );
+
+    // Recording there writes over that key, at its exact time, instead of a twin 33 µs away.
+    let recorded = {
+        let (mut project, doll) = doll_with_frame_seven();
+        apply(
+            &mut project,
+            json!([{"op": "edit_keys", "entity": "Boneco", "clip": "Andar",
+                    "edit": {"type": "record", "target": "Braço Esq", "time": READ,
+                             "transform": {"position": [-1, 4, 0]}}}]),
+        )
+        .unwrap();
+        clip(&project, &doll)
+    };
+    let track = &recorded.tracks[0];
+    assert_eq!(track.target, doll.left);
+    assert_eq!(track.keyframes.len(), 4);
+    assert_eq!(track.keyframes[1].time, seven);
+    assert_eq!(track.keyframes[1].transform.position, [-1., 4., 0.]);
+    // What was left out is the pose there: that key's own.
+    assert!((track.keyframes[1].transform.rotation[1] - 0.1).abs() < 1e-5);
+
+    // Two keys within 0.0001 s of the time given, neither of them at it, are not guessed at.
+    let (mut project, doll) = make_doll();
+    let owner = project.scenes[0].entity_mut(&doll.root).unwrap();
+    owner.clips[0].insert_key(&doll.left, key(0.30004, [0.; 3], 0.));
+    owner.clips[0].insert_key(&doll.left, key(0.29996, [0.; 3], 0.));
+    let kept = project.clone();
+    let error = apply(
+        &mut project,
+        json!([{"op": "edit_keys", "entity": "Boneco", "clip": "Andar",
+                "keys": [{"target": "Braço Esq", "time": 0.3}], "edit": {"type": "delete"}}]),
+    )
+    .unwrap_err();
+    assert!(
+        error.contains("Braço Esq tem 2 quadros a menos de 0,0001 s de 0,3 s na animação Andar"),
+        "{error}"
+    );
+    assert_eq!(project, kept);
+}
+
 #[test]
 fn poses_paste_and_mirror_as_the_menus_do() {
     // Colar pose: the pose at 0 of the animated pieces, written at 0.75.
@@ -435,6 +566,34 @@ fn poses_paste_and_mirror_as_the_menus_do() {
         report["notes"],
         json!({"0": ["Esq e Dir trocaram de lado."]})
     );
+
+    // Only the pieces asked for, with no partner added: the head flips in place, and the left
+    // arm alone takes its mirrored pose.
+    for (asked, note) in [
+        ("Cabeça", "Espelhada."),
+        ("Braço Esq", "Esq e Dir trocaram de lado."),
+    ] {
+        let (project, doll, report) = edit(
+            None,
+            json!({"type": "mirror_pose", "time": 0.5, "pieces": [asked]}),
+            false,
+        );
+        let (mut expected, scene, _) = before();
+        let id = piece(&scene, &doll.root, asked).unwrap();
+        let pieces = mirror_pieces(
+            &scene,
+            &expected,
+            &doll.root,
+            std::slice::from_ref(&id),
+            &pairing,
+        );
+        assert_eq!(pieces, vec![id]);
+        let shown = pose::pose_at(&scene, &expected, &pieces, 0.5);
+        let mirrored = mirror::mirror_pose(&scene, &doll.root, &shown, &pairing, Axis::X).unwrap();
+        pose::paste_pose(&mut expected, &scene, &doll.root, &mirrored, &[], 0.5).unwrap();
+        assert_eq!(clip(&project, &doll), expected, "{asked}");
+        assert_eq!(report["notes"], json!({"0": [note]}), "{asked}");
+    }
 
     // Espelhar animação: the arms' tracks swap sides.
     let (project, doll, report) = edit(None, json!({"type": "mirror_clip", "axis": "x"}), false);
@@ -513,6 +672,23 @@ fn every_refusal_names_what_is_wrong_and_leaves_the_project_as_it_was() {
         (
             json!({"edit": {"type": "paste_pose", "from_time": 3, "at": 0}}),
             "from_time 3 s fica fora da animação Andar",
+        ),
+        // The instant written is the instant given: never wrapped, never clamped onto a key.
+        (
+            json!({"edit": {"type": "paste_pose", "from_time": 0.5, "at": -1}}),
+            "at -1 s fica fora da animação Andar, que dura 1 s",
+        ),
+        (
+            json!({"edit": {"type": "mirror_pose", "time": -0.25}}),
+            "time -0,25 s fica fora da animação Andar, que dura 1 s",
+        ),
+        (
+            json!({"edit": {"type": "mirror_pose", "time": 1.5}}),
+            "time 1,5 s fica fora da animação Andar, que dura 1 s",
+        ),
+        (
+            json!({"edit": {"type": "paste_pose", "from_time": 0, "at": 1.5}}),
+            "at 1,5 s fica fora da animação Andar, que dura 1 s",
         ),
     ];
     for (fields, message) in cases {

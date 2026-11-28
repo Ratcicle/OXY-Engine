@@ -1502,7 +1502,9 @@ carry_paint measure there by the texture's saved PNG.
 false}: the Estúdio's timeline menus on that animation, times in seconds. keys: [{target, time}…] \
 (target: \"self\" for the model, or a piece under it by ID or name; each key must exist) | {all: \
 true} | {column: t} | {before: t} | {after: t} (at, up to or from t, t included; these four take \
-the markers too) | {targets: [pieces]} (every key of those pieces). edit, tagged by type, \
+the markers too) | {targets: [pieces]} (every key of those pieces). Times match keys within \
+0.0001 s, so a time read rounded names its key, and record over it keeps its exact time. Times \
+outside the clip are refused. edit, tagged by type, \
 with keys: move {by} (held within the clip, told in notes; landing on a key left out is \
 refused); scale {factor, pivot? (the first key's time)}; delete; duplicate (a frame after the \
 keys end); reverse (each piece's keys one run); interpolation {value: linear|hold|smooth}. \
