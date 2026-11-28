@@ -802,13 +802,17 @@ impl Edit {
 }
 /// Field IDs independent of what comes before them. The hint above the fields disappears
 /// once a gesture starts; positional IDs would then hand an ongoing drag to the next field.
+/// Laid out within the card's width, so a row that asked for more never widens the side
+/// panel and pushes what follows past its edge.
 fn parameters_scope(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
-    ui.scope_builder(
-        egui::UiBuilder::new()
-            .id_salt("mesh_operation_parameters")
-            .global_scope(true),
-        add,
-    );
+    crate::widgets::keep_width(ui, |ui| {
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .id_salt("mesh_operation_parameters")
+                .global_scope(true),
+            add,
+        );
+    });
 }
 fn parameters(
     ui: &mut egui::Ui,
@@ -820,28 +824,39 @@ fn parameters(
     use crate::widgets::{hint, label_column, property_row_with, toggle};
     let applied = p.started || p.amendment.is_some() || adjusting;
     let mut invalid = false;
-    // One label column per block, wide enough that no label is cut.
-    let column = label_column(
-        ui,
-        &[
-            "Tamanho interno",
-            "Distância",
-            "Direção",
-            "Cada face",
-            "Largura",
-            "Segmentos",
-            "Quantidade de cortes",
-            "Deslizamento",
-            "Alcance",
-            "Eixo",
-            "Soldar no plano",
-            "Espessura",
-            "Proporcional",
-            "Raio",
-            "Forma",
-            "Só a parte ligada",
-        ],
-    );
+    // One label column per block, wide enough that no label of that block is cut: a column
+    // sized for every operation's labels would leave the Transform's three fields no room.
+    let column = match p.operation {
+        Operation::Transform(_) => label_column(
+            ui,
+            &[
+                "Deslocamento",
+                "Rotação",
+                "Escala",
+                "Proporcional",
+                "Raio",
+                "Forma",
+                "Só a parte ligada",
+            ],
+        ),
+        _ => label_column(
+            ui,
+            &[
+                "Tamanho interno",
+                "Distância",
+                "Direção",
+                "Cada face",
+                "Largura",
+                "Segmentos",
+                "Quantidade de cortes",
+                "Deslizamento",
+                "Alcance",
+                "Eixo",
+                "Soldar no plano",
+                "Espessura",
+            ],
+        ),
+    };
     // Numeric fields fill the field column, as in the other inspector rows.
     let fill = |ui: &mut egui::Ui, parts: f32| {
         let gap = ui.spacing().item_spacing.x;
@@ -855,22 +870,28 @@ fn parameters(
                 Gizmo::Rotate => "Rotação",
                 Gizmo::Scale => "Escala",
             };
-            property_row_with(
+            // Beside the label while each field can show a value with two decimals; on a line
+            // of its own under it in a narrower panel.
+            let width = super::numeric::axis_fields_width(ui);
+            crate::widgets::property_row_fit(
                 ui,
                 column,
                 label,
                 "Valores aplicados aos componentes selecionados.",
+                width,
                 |ui| {
-                    fill(ui, 3.);
-                    for (axis, label) in ["X", "Y", "Z"].into_iter().enumerate() {
-                        edit.numeric(super::numeric::float(
-                            ui,
-                            label,
-                            &mut controls.values[axis],
-                            if tool == Gizmo::Rotate { 1. } else { 0.02 },
-                            None,
-                            &mut invalid,
-                        ));
+                    // Each field keeps its share of the row, two decimals at most (Y and Z
+                    // show two already), so the card never grows past the panel.
+                    let speed = if tool == Gizmo::Rotate { 1. } else { 0.02 };
+                    let fields = super::numeric::axis_fields(
+                        ui,
+                        &mut controls.values,
+                        speed,
+                        2,
+                        &mut invalid,
+                    );
+                    for response in fields {
+                        edit.numeric(response);
                     }
                 },
             );
@@ -1182,10 +1203,27 @@ fn proportional_rows(
     column: f32,
     invalid: &mut bool,
 ) {
-    use crate::widgets::{hint, property_row_with, segmented_icons, toggle};
-    let label = |ui: &mut egui::Ui, text: &str| {
-        ui.label(egui::RichText::new(text).size(12.5));
+    use crate::widgets::{hint, property_row_with, segmented_glyphs, toggle};
+    // What a switch or a choice is set to, beside it, only where the longest of its words fits:
+    // a narrow panel would cut it at its edge, and the control itself shows it.
+    let state = |ui: &mut egui::Ui, shown: &str, words: &[&str]| {
+        let width = |text: &str| {
+            ui.painter()
+                .layout_no_wrap(
+                    text.to_owned(),
+                    egui::FontId::proportional(12.5),
+                    egui::Color32::WHITE,
+                )
+                .size()
+                .x
+        };
+        let longest = words.iter().map(|w| width(w)).fold(0., f32::max);
+        if longest <= ui.available_width() - ui.spacing().item_spacing.x {
+            ui.label(egui::RichText::new(shown).size(12.5));
+        }
     };
+    // The values above, the edição proporcional below, as on the board.
+    ui.separator();
     property_row_with(
         ui,
         column,
@@ -1194,14 +1232,12 @@ fn proportional_rows(
         |ui| {
             let response = toggle(ui, &mut controls.prop_on, "Proporcional");
             edit.choice(response.changed());
-            label(
-                ui,
-                if controls.prop_on {
-                    "Ligada"
-                } else {
-                    "Desligada"
-                },
-            );
+            let shown = if controls.prop_on {
+                "Ligada"
+            } else {
+                "Desligada"
+            };
+            state(ui, shown, &["Ligada", "Desligada"]);
         },
     );
     if !controls.prop_on {
@@ -1224,20 +1260,36 @@ fn proportional_rows(
             ));
         },
     );
-    property_row_with(
+    let shapes = crate::widgets::segmented_glyphs_width(
+        super::proportional::SHAPES.len(),
+        super::proportional::SHAPE_CELL,
+    );
+    crate::widgets::property_row_fit(
         ui,
         column,
         "Forma",
         "Como o movimento cai até a borda do raio.",
+        shapes,
         |ui| {
-            let changed = segmented_icons(
+            // The curves need room to tell apart: glyphs wider than an icon cell's.
+            let width = super::proportional::SHAPE_CELL;
+            let changed = segmented_glyphs(
                 ui,
                 &mut controls.prop_falloff,
                 &super::proportional::SHAPES,
-                false,
+                width,
+                super::proportional::SHAPE_GLYPH,
             );
             edit.choice(changed);
-            label(ui, super::proportional::falloff_name(controls.prop_falloff));
+            // The name only where the longest one fits, so it never shows for some shapes
+            // and not others; each button names its shape on hover.
+            ui.spacing_mut().item_spacing.x = 4.;
+            let names = super::proportional::SHAPES.map(|(_, _, name, _)| name);
+            state(
+                ui,
+                super::proportional::falloff_name(controls.prop_falloff),
+                &names,
+            );
         },
     );
     property_row_with(
@@ -1248,14 +1300,12 @@ fn proportional_rows(
         |ui| {
             let response = toggle(ui, &mut controls.prop_connected, "Só a parte ligada");
             edit.choice(response.changed());
-            label(
-                ui,
-                if controls.prop_connected {
-                    "Ligado"
-                } else {
-                    "Desligado"
-                },
-            );
+            let shown = if controls.prop_connected {
+                "Ligado"
+            } else {
+                "Desligado"
+            };
+            state(ui, shown, &["Ligado", "Desligado"]);
         },
     );
     if let Some(note) = p.proportional_note() {

@@ -76,7 +76,7 @@ pub(super) fn float(
     limits: Option<RangeInclusive<f32>>,
     invalid: &mut bool,
 ) -> egui::Response {
-    float_with(ui, label, value, speed, limits, invalid, None)
+    float_with(ui, label, value, speed, limits, invalid, Shown::Free)
 }
 
 /// A length in metres: two decimals and the unit in the field, "0,40 m", as the ring and the
@@ -89,7 +89,113 @@ pub(super) fn metres(
     limits: RangeInclusive<f32>,
     invalid: &mut bool,
 ) -> egui::Response {
-    float_with(ui, label, value, speed, Some(limits), invalid, Some(" m"))
+    float_with(
+        ui,
+        label,
+        value,
+        speed,
+        Some(limits),
+        invalid,
+        Shown::Metres,
+    )
+}
+
+/// The space between the three fields of [`axis_fields`], and at each side of their values.
+const AXIS_GAP: f32 = 4.;
+const AXIS_PADDING: f32 = 3.;
+/// The size of their values, a little under the buttons' so two decimals fit a narrow card.
+const AXIS_FONT: f32 = 12.;
+
+/// The least room three [`axis_fields`] need for each to show a value such as "X -0,04" whole.
+pub(super) fn axis_fields_width(ui: &egui::Ui) -> f32 {
+    let sample = ui
+        .painter()
+        .layout_no_wrap(
+            "X -0,04".to_owned(),
+            egui::FontId::proportional(AXIS_FONT),
+            egui::Color32::WHITE,
+        )
+        .size()
+        .x;
+    3. * (sample + 2. * AXIS_PADDING) + 2. * AXIS_GAP
+}
+
+/// X/Y/Z fields sharing the room `ui` has left, each exactly its share wide: a field that grew
+/// to fit its value would widen the card past the side panel. A value shows at most `decimals`
+/// decimals, fewer where they do not fit, and the whole value on hover; while it is typed in,
+/// the field holds the decimals it always had.
+pub(super) fn axis_fields(
+    ui: &mut egui::Ui,
+    values: &mut [f32; 3],
+    speed: f64,
+    decimals: usize,
+    invalid: &mut bool,
+) -> [egui::Response; 3] {
+    ui.spacing_mut().item_spacing.x = AXIS_GAP;
+    // Rounded down: three widths rounded up to the pixel grid add up to more than the row.
+    let width = ((ui.available_width() - 2. * AXIS_GAP) / 3.)
+        .floor()
+        .max(12.);
+    let font = egui::FontId::proportional(AXIS_FONT);
+    let aim = f64::from(ui.input(|i| i.aim_radius()));
+    let auto = (aim / speed.abs()).log10().ceil().clamp(0., 15.) as usize;
+    let mut field = |axis: usize, value: &mut f32| {
+        let label = ["X", "Y", "Z"][axis];
+        let (_, rect) = ui.allocate_space(egui::vec2(width, crate::theme::CONTROL_HEIGHT));
+        let mut cell = ui.new_child(
+            egui::UiBuilder::new().max_rect(rect).layout(
+                egui::Layout::left_to_right(egui::Align::Center)
+                    .with_main_justify(true)
+                    .with_cross_justify(true),
+            ),
+        );
+        // Only a value too long even with no decimals is cut at the field's edge.
+        cell.shrink_clip_rect(rect);
+        cell.spacing_mut().button_padding.x = AXIS_PADDING;
+        cell.spacing_mut().interact_size.x = width;
+        let style = cell.style().drag_value_text_style.clone();
+        cell.style_mut().text_styles.insert(style, font.clone());
+        let editing_key = ui.id().with(("oxy_axis_field_editing", axis));
+        let editing = ui
+            .data(|data| data.get_temp::<bool>(editing_key))
+            .unwrap_or(false);
+        let text = |value: f32, d: usize| {
+            format!("{label} {}", brazilian(f64::from(value), auto.min(d)..=d))
+        };
+        let before = *value;
+        let fits = |d: usize| {
+            cell.painter()
+                .layout_no_wrap(text(before, d), font.clone(), egui::Color32::WHITE)
+                .size()
+                .x
+                + 2. * AXIS_PADDING
+                <= width
+        };
+        let shown = (!editing).then(|| (0..=decimals).rev().find(|d| fits(*d)).unwrap_or(0));
+        let format = shown.map_or(Shown::Free, Shown::Decimals);
+        let mut response = float_with(&mut cell, label, value, speed, None, invalid, format);
+        // Asked outside `data_mut`: both lock the context.
+        let focused = response.has_focus();
+        ui.data_mut(|data| data.insert_temp(editing_key, focused));
+        let full = text(*value, auto + 2);
+        if shown.is_some_and(|d| text(*value, d) != full) {
+            response = response.on_hover_text(full);
+        }
+        response
+    };
+    let [x, y, z] = values;
+    [field(0, x), field(1, y), field(2, z)]
+}
+
+/// How a number field writes its value.
+#[derive(Clone, Copy)]
+enum Shown {
+    /// As many decimals as the drag speed asks for.
+    Free,
+    /// Metres: two decimals and the unit.
+    Metres,
+    /// At most this many decimals.
+    Decimals(usize),
 }
 
 fn float_with(
@@ -99,7 +205,7 @@ fn float_with(
     speed: f64,
     limits: Option<RangeInclusive<f32>>,
     invalid: &mut bool,
-    unit: Option<&str>,
+    shown: Shown,
 ) -> egui::Response {
     let before = *value;
     let parsed = Cell::new(None);
@@ -119,8 +225,10 @@ fn float_with(
             if !label.is_empty() {
                 widget = widget.prefix(format!("{label} "));
             }
-            if let Some(unit) = unit {
-                widget = widget.suffix(unit).fixed_decimals(2);
+            match shown {
+                Shown::Free => {}
+                Shown::Metres => widget = widget.suffix(" m").fixed_decimals(2),
+                Shown::Decimals(decimals) => widget = widget.max_decimals(decimals),
             }
             if let Some(range) = limits {
                 widget = widget.range(range);

@@ -166,6 +166,26 @@ enum Action {
     TypeInto(&'static str, &'static str),
     /// The wheel over the control registered as the label, by this much, with these keys held.
     WheelOver(&'static str, f32, Modifiers),
+    /// The wheel by this many notches where the pointer is, without moving it: over a drag
+    /// that GizmoHold keeps holding.
+    WheelHold(f32),
+    /// The X handle of the gizmo dragged as far as the selected piece's local point `local`
+    /// would go to `local + by` on the screen; still held with `hold`, until `Release`.
+    GizmoBy {
+        local: [f32; 3],
+        by: [f32; 3],
+        hold: bool,
+    },
+    /// A click on the plane of the curve being drawn, at this point in plane coordinates,
+    /// with these keys held; a double click with `true`.
+    PlaneClick([f32; 2], Modifiers, bool),
+    /// A drag on the plane of the curve, between two points in plane coordinates.
+    PlaneDrag([f32; 2], [f32; 2]),
+    /// A click on the middle of this segment of the curve's sampled line, with these keys held.
+    LineClick(usize, Modifiers),
+    /// The tab of the curve's middle line or axis dragged this many metres along the plane's
+    /// right.
+    TabDrag(f32),
     ReopenProject,
     Idle,
 }
@@ -201,6 +221,8 @@ struct Surface {
     dock: Option<Rect>,
     /// Dashes painted in the colour of a fold line.
     fold_dashes: usize,
+    /// The whole window, in points.
+    screen: Option<Rect>,
 }
 
 /// The middle of the text `label` names on `surface` (only on the logic canvas with
@@ -315,6 +337,11 @@ struct NativeQa {
     /// The animation flow's zoom and count of ghost computations, from the last check.
     anim_zoom: Option<f32>,
     anim_ghosts: usize,
+    /// A mesh kept by the proportional and curve flows to compare with later.
+    mesh_before: Option<oxy_core::geometry::EditableMesh>,
+    mesh_after: Option<oxy_core::geometry::EditableMesh>,
+    /// The curve flow's sampled line or points, kept to compare with later.
+    curve_before: Vec<glam::Vec2>,
 }
 
 impl NativeQa {
@@ -644,7 +671,21 @@ impl NativeQa {
             dropped_file: None,
             anim_zoom: None,
             anim_ghosts: 0,
+            mesh_before: None,
+            mesh_after: None,
+            curve_before: Vec::new(),
         }
+    }
+
+    /// Where the point `at` of the plane of the curve being drawn shows in the scene view.
+    fn plane_position(&self, at: [f32; 2]) -> Result<Pos2, String> {
+        let rect = self.surface.native_viewport.ok_or("Viewport ausente")?;
+        let curve = self
+            .editor
+            .qa_curve(rect)
+            .ok_or("Nenhuma curva em desenho")?;
+        let (origin, right, up, _) = curve.frame.ok_or("A curva ainda não tem plano")?;
+        self.world_position((origin + right * at[0] + up * at[1]).to_array())
     }
 
     /// Where the point `world` of the scene shows in the scene view.
@@ -2078,6 +2119,85 @@ impl NativeQa {
                 self.events.push_back(vec![]);
                 description = format!("Roda sobre {control}: {delta} com {modifiers:?}");
             }
+            Action::WheelHold(steps) => {
+                self.events.push_back(vec![Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Line,
+                    delta: Vec2::new(0., steps),
+                    modifiers: Modifiers::NONE,
+                }]);
+                self.events.push_back(vec![]);
+                description = format!("Roda do mouse por {steps} passos, sem mover o ponteiro");
+            }
+            Action::GizmoBy { local, by, hold } => {
+                let from = self
+                    .surface
+                    .gizmo_x
+                    .ok_or("Controle visual vermelho do eixo X não encontrado")?;
+                let to = std::array::from_fn(|i| local[i] + by[i]);
+                let delta = self.component_point(to)? - self.component_point(local)?;
+                self.drag(from, from + delta);
+                if hold {
+                    self.events.pop_back();
+                }
+                description = format!(
+                    "Arrastar o eixo X por {by:?} m{}",
+                    if hold { " e segurar" } else { "" }
+                );
+            }
+            Action::PlaneClick(at, modifiers, double) => {
+                let point = self.plane_position(at)?;
+                self.events.push_back(vec![Event::PointerMoved(point)]);
+                for _ in 0..=usize::from(double) {
+                    for pressed in [true, false] {
+                        self.events.push_back(vec![Event::PointerButton {
+                            pos: point,
+                            button: PointerButton::Primary,
+                            pressed,
+                            modifiers,
+                        }]);
+                    }
+                }
+                self.events.push_back(vec![]);
+                description = format!(
+                    "{} no plano da curva em {at:?}, com {modifiers:?}",
+                    if double { "Duplo clique" } else { "Clique" }
+                );
+            }
+            Action::PlaneDrag(from, to) => {
+                let (start, end) = (self.plane_position(from)?, self.plane_position(to)?);
+                self.drag(start, end);
+                self.events.push_back(vec![]);
+                description = format!("Arrastar no plano da curva de {from:?} até {to:?}");
+            }
+            Action::LineClick(segment, modifiers) => {
+                let rect = self.surface.native_viewport.ok_or("Viewport ausente")?;
+                let curve = self
+                    .editor
+                    .qa_curve(rect)
+                    .ok_or("Nenhuma curva em desenho")?;
+                let n = curve.outline.len();
+                let (a, b) = (
+                    *curve.outline.get(segment).ok_or("Trecho fora da linha")?,
+                    curve.outline[(segment + 1) % n],
+                );
+                let middle = (a + b) * 0.5;
+                let point = self.plane_position(middle.to_array())?;
+                self.click_with(point, PointerButton::Primary, modifiers);
+                description =
+                    format!("Clique no meio do trecho {segment} da linha, com {modifiers:?}");
+            }
+            Action::TabDrag(metres) => {
+                let rect = self.surface.native_viewport.ok_or("Viewport ausente")?;
+                let curve = self
+                    .editor
+                    .qa_curve(rect)
+                    .ok_or("Nenhuma curva em desenho")?;
+                let tab = curve.tab.ok_or("A alça da linha não foi desenhada")?;
+                let delta = self.plane_position([metres, 0.])? - self.plane_position([0., 0.])?;
+                self.drag(tab.center(), tab.center() + delta);
+                self.events.push_back(vec![]);
+                description = format!("Arrastar a alça da linha por {metres} m");
+            }
             Action::Release => {
                 let at = ctx
                     .input(|i| i.pointer.latest_pos())
@@ -3039,6 +3159,7 @@ fn capture_surface(ctx: &egui::Context) -> Surface {
         dock: egui::containers::panel::PanelState::load(ctx, egui::Id::new("dock"))
             .map(|state| state.rect),
         pixels_per_point: ctx.pixels_per_point(),
+        screen: Some(ctx.content_rect()),
         ..Default::default()
     };
     /// `in_modal`: from the open modal's layer or one above it.

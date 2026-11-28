@@ -4,6 +4,8 @@ use super::*;
 mod atlas_tests;
 mod creation;
 mod curve;
+#[cfg(test)]
+pub(crate) use curve::QaCurve;
 pub(super) use curve::{TIP as CURVE_TIP, operation_blocks_navigation};
 mod cutting;
 mod direct;
@@ -585,6 +587,8 @@ impl Editor {
     pub(super) fn model_secondary_menu(&mut self, ui: &mut egui::Ui) {
         use crate::widgets::{menu_item, menu_label};
         ui.set_min_width(250.);
+        // Every name starts past the check mark's column, as Edição proporcional's does.
+        proportional::indent_menu(ui);
         if self.selected.as_deref().and_then(|id|self.scene().entity(id)).is_some_and(|e|e.primitive.is_some())
             && ui.button("Converter em malha editável").on_hover_text("A primeira edição também converte a forma automaticamente, junto de seu comando de desfazer.").clicked() {
             self.convert_selected_mesh();ui.close();

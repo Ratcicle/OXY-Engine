@@ -529,6 +529,24 @@ impl Editor {
             Kind::Plate => "Placa",
             Kind::Lathe => "Torno",
         };
+        // A result ready to apply names the status, in green; while drawing, the dot is the
+        // curve's yellow. What the pointer is over changes only the hint.
+        let ready = outcome
+            .filter(|o| o.error.is_none())
+            .and_then(|o| o.placed.as_ref())
+            .map(|placed| {
+                let faces = placed.built.mesh.data().faces.len();
+                if tool.drawing.closed {
+                    format!("Curva fechada · {kind} · {faces} faces")
+                } else {
+                    format!("Curva · {kind} · {faces} faces")
+                }
+            });
+        let drawing = format!("Desenhando curva · {view}");
+        let (over_dot, over_title) = match &ready {
+            Some(title) => (theme::SUCCESS, title.clone()),
+            None => (theme::CURVE, drawing.clone()),
+        };
         // What the pointer holds or is over comes first: it is what the next click does.
         let line_name = if tool.settings().kind == Kind::Lathe {
             "o eixo"
@@ -538,36 +556,36 @@ impl Editor {
         match (session.pointer.press, session.pointer.hover) {
             (Some(gesture::Press::Dragging), _) => {
                 return Some((
-                    theme::ACCENT_BRIGHT,
+                    theme::CURVE,
                     format!("Movendo ponto · {view}"),
                     "solte para deixar · Alt sem encaixe · Esc põe de volta".into(),
                 ));
             }
             (Some(gesture::Press::Line(_)), _) => {
                 return Some((
-                    theme::ACCENT_BRIGHT,
+                    theme::CURVE,
                     format!("Movendo {line_name} · {view}"),
                     "solte para deixar · Alt sem encaixe · Esc põe de volta".into(),
                 ));
             }
             (None, Some(gesture::Target::Point(0))) if gesture::can_close(tool) => {
                 return Some((
-                    theme::ACCENT_BRIGHT,
-                    format!("Desenhando curva · {view}"),
+                    theme::CURVE,
+                    drawing,
                     "clique para fechar o contorno · Esc cancela".into(),
                 ));
             }
             (None, Some(gesture::Target::Insert { .. })) => {
                 return Some((
-                    theme::ACCENT_BRIGHT,
-                    format!("Desenhando curva · {view}"),
+                    over_dot,
+                    over_title,
                     "Shift+clique põe um ponto aqui na linha · Esc cancela".into(),
                 ));
             }
             (None, Some(gesture::Target::Tab)) => {
                 return Some((
-                    theme::ACCENT_BRIGHT,
-                    format!("Desenhando curva · {view}"),
+                    over_dot,
+                    over_title,
                     format!("arraste para mover {line_name} · Alt sem encaixe").into(),
                 ));
             }
@@ -576,19 +594,13 @@ impl Editor {
         if let Some(error) = outcome.and_then(|o| o.error.clone()) {
             return Some((theme::WARNING, format!("Curva · {kind}"), error.into()));
         }
-        if let Some(placed) = outcome.and_then(|o| o.placed.as_ref()) {
-            let faces = placed.built.mesh.data().faces.len();
-            let title = if tool.drawing.closed {
-                format!("Curva fechada · {kind} · {faces} faces")
-            } else {
-                format!("Curva · {kind} · {faces} faces")
-            };
+        if let Some(title) = ready {
             let hint = if tool.finished() {
                 "arraste os pontos para ajustar · Enter aplica · Esc cancela"
             } else {
                 "clique põe mais pontos · duplo clique no último termina · Enter aplica · Esc cancela"
             };
-            return Some((theme::ACCENT_BRIGHT, title, hint.into()));
+            return Some((theme::SUCCESS, title, hint.into()));
         }
         let next = if tool.mirrored() {
             "termine na linha do meio"
@@ -598,8 +610,8 @@ impl Editor {
             "duplo clique no último termina"
         };
         Some((
-            theme::ACCENT_BRIGHT,
-            format!("Desenhando curva · {view}"),
+            theme::CURVE,
+            drawing,
             format!(
                 "clique para pôr pontos · {next} · V troca suave e canto · Ctrl+Z desfaz o último · Esc cancela"
             )
@@ -862,6 +874,107 @@ fn back_to_view(view: CameraView) -> String {
         super::super::viewport_controls::view_name(view),
         super::super::viewport_controls::view_shortcut(view)
     )
+}
+
+/// What the native QA reads of a curve being drawn.
+#[cfg(test)]
+#[derive(Debug)]
+pub(crate) struct QaCurve {
+    /// The clicked points in plane coordinates, and whether each is a Canto.
+    pub points: Vec<(glam::Vec2, bool)>,
+    pub selected: Option<usize>,
+    pub closed: bool,
+    pub ended: bool,
+    pub lathe: bool,
+    pub mirror: bool,
+    pub axis_offset: f32,
+    pub fill_rings: bool,
+    /// The drawing plane: its origin, right and up, and where the origin came from.
+    pub frame: Option<(Vec3, Vec3, Vec3, &'static str)>,
+    pub in_view: bool,
+    /// The sampled line in plane coordinates (not relative to the line).
+    pub outline: Vec<glam::Vec2>,
+    pub crossings: usize,
+    pub across: usize,
+    /// The samples painted red past the axis, in plane coordinates.
+    pub across_at: Vec<glam::Vec2>,
+    pub error: Option<String>,
+    pub waiting: Option<String>,
+    /// The result's mesh, while there is one.
+    pub result: Option<EditableMesh>,
+    pub halves: [bool; 2],
+    /// The tab of the line in `rect`.
+    pub tab: Option<Rect>,
+    pub parent: Id,
+}
+#[cfg(test)]
+impl Editor {
+    /// The curve being drawn, as the view `rect` shows it.
+    pub(crate) fn qa_curve(&self, rect: Rect) -> Option<QaCurve> {
+        let session = self.modeling.curve.as_ref()?;
+        let tool = &session.tool;
+        let outcome = tool.outcome();
+        let origin = tool.line_origin();
+        let tab = self.curve_shown(rect).tab;
+        Some(QaCurve {
+            points: tool
+                .drawing
+                .points
+                .iter()
+                .map(|p| (p.at, p.corner))
+                .collect(),
+            selected: tool.drawing.selected,
+            closed: tool.drawing.closed,
+            ended: tool.drawing.ended,
+            lathe: tool.settings().kind == Kind::Lathe,
+            mirror: tool.settings().mirror,
+            axis_offset: tool.settings().axis_offset,
+            fill_rings: tool.settings().fill_rings,
+            frame: tool.frame().map(|f| {
+                let from = match f.from {
+                    Origin::Reference => "imagem",
+                    Origin::Piece => "peça",
+                    Origin::Camera => "câmera",
+                };
+                (f.origin, f.right, f.up, from)
+            }),
+            in_view: self.curve_in_view(),
+            outline: outcome.map_or_else(Vec::new, |o| {
+                o.outline.iter().map(|c| *c + origin).collect()
+            }),
+            crossings: outcome.map_or(0, |o| o.crossings.len()),
+            across: outcome.map_or(0, |o| o.across.len()),
+            across_at: outcome.map_or_else(Vec::new, |o| {
+                o.across
+                    .iter()
+                    .filter_map(|&i| o.outline.get(i).map(|c| *c + origin))
+                    .collect()
+            }),
+            error: outcome.and_then(|o| o.error.clone()),
+            waiting: outcome.and_then(|o| o.waiting.clone()),
+            result: outcome
+                .and_then(|o| o.placed.as_ref())
+                .map(|p| p.built.mesh.clone()),
+            halves: outcome.map_or([false; 2], |o| o.halves),
+            tab,
+            parent: session.parent.clone(),
+        })
+    }
+    /// The undo's length, whether a step is pending and the label of the last one.
+    pub(crate) fn qa_history(&self) -> (usize, bool, Option<String>) {
+        (
+            self.history.undo_len(),
+            self.history.is_pending(),
+            self.history.undo_label().map(str::to_owned),
+        )
+    }
+    /// Whether "Reabrir a última curva" has a curve to bring back.
+    pub(crate) fn qa_curve_memory(&self) -> Option<usize> {
+        self.modeling
+            .curve_memory
+            .as_ref()
+            .map(|m| m.drawing.points.len())
+    }
 }
 
 #[cfg(test)]

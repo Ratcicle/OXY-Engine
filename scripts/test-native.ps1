@@ -34,6 +34,8 @@ if (!$GraphicsOnly) {
         @('oxy_editor','native_estudio_painting_workflow'),
         @('oxy_editor','native_estudio_uv_workflow'),
         @('oxy_editor','native_estudio_animation_workflow'),
+        @('oxy_editor','native_estudio_proportional_workflow'),
+        @('oxy_editor','native_estudio_curves_workflow'),
         @('oxy_editor','native_guide_recipes_workflow'),
         @('oxy_editor','native_layout_matrix_workflow'),
         @('oxy_editor','native_final_creation_workflow'),

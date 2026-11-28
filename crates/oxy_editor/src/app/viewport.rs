@@ -222,6 +222,10 @@ impl Editor {
         let dragged = self
             .dragged_script()
             .map(|script| format!("Arrastando {script}"));
+        // The status line is worked out here, from the state the tools start the frame with,
+        // and painted after them: it sits over what they draw (a curve's middle line across
+        // the view, a ring, a handle), never under it.
+        let mut chip: Option<(Color32, String, std::borrow::Cow<'static, str>)> = None;
         if self.tab == Tab::Studio && self.studio.focus.is_none() {
             crate::widgets::empty_state(
                 ui,
@@ -231,15 +235,13 @@ impl Editor {
                 "Escolha um objeto na Cena ou crie uma peça em + Objeto.",
                 |_| {},
             );
-        } else if let Some(title) = &dragged {
+        } else if let Some(title) = dragged {
             // While a script is dragged the status line says where it can be dropped.
-            crate::widgets::viewport_chip(
-                ui,
-                rect,
+            chip = Some((
                 crate::theme::ACCENT_BRIGHT,
                 title,
-                super::script_drop::HINT,
-            );
+                super::script_drop::HINT.into(),
+            ));
         } else if self.tab == Tab::Studio {
             if self.studio.tab == StudioTab::Model {
                 // The weights the ring, the dots and the status line show, before the line.
@@ -257,11 +259,14 @@ impl Editor {
                     (dot, title, hint.into())
                 }
             };
-            crate::widgets::viewport_chip(ui, rect, dot, &title, &hint);
+            chip = Some((dot, title, hint));
         }
         if !blocked {
             self.viewport_tools(ui, &scene, rect, size, &response, painting);
             self.viewport_drop(ui, &scene, rect, size);
+        }
+        if let Some((dot, title, hint)) = chip {
+            crate::widgets::viewport_chip(ui, rect, dot, &title, &hint);
         }
         if animating {
             self.note_animation_viewport(rect);

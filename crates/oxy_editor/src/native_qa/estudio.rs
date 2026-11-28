@@ -8,6 +8,8 @@
 use super::*;
 use crate::app::StudioBackdrop;
 mod animation;
+mod curves;
+mod proportional;
 use oxy_core::{
     animation::Clip,
     document::*,
@@ -96,6 +98,29 @@ impl NativeQa {
     fn studio_shows(&self, part: &str) -> bool {
         self.surface.texts.iter().any(|t| t.text.contains(part))
     }
+    /// Every text of the Propriedades panel beside the view ends inside the window, short of
+    /// its card's right margin: a card wider than the panel pushes its right column past the
+    /// edge, where it is cut (a cut text ends at the window's edge).
+    pub(super) fn studio_panel_fits(&self) -> Result<(), String> {
+        let view = self.surface.native_viewport.ok_or("Viewport ausente")?;
+        let screen = self.surface.screen.ok_or("Janela ausente")?;
+        let cut: Vec<String> = self
+            .surface
+            .texts
+            .iter()
+            .filter(|t| t.rect.left() > view.right() && view.y_range().contains(t.rect.center().y))
+            .filter(|t| t.rect.right() > screen.right() - 6.)
+            .map(|t| format!("{:?} até {:.0}", t.text, t.rect.right()))
+            .collect();
+        ensure(
+            cut.is_empty(),
+            &format!(
+                "O painel Propriedades passa da borda da janela ({:.0}): {}",
+                screen.right(),
+                cut.join(", ")
+            ),
+        )
+    }
     /// The selection is `count` components of `mode`, and the status line counts them as `title`.
     fn studio_selected(&self, mode: Mode, count: usize, title: &str) -> Result<(), String> {
         let (found, selected, preview, _) = self.editor.qa_mesh_info();
@@ -182,6 +207,12 @@ impl NativeQa {
         }
         if label.starts_with("est_uv_") {
             return self.check_studio_uv(label);
+        }
+        if label.starts_with("est_prop_") {
+            return self.check_studio_proportional(label);
+        }
+        if label.starts_with("est_curve_") {
+            return self.check_studio_curves(label);
         }
         let collider_shown = self
             .surface

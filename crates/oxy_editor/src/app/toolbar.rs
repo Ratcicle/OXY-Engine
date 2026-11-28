@@ -129,10 +129,30 @@ impl Editor {
         ui.add_space(6.);
         self.project_menu(ui, ctx);
         if !compact {
-            ui.add(
-                egui::Label::new(RichText::new(&self.state.project.name).color(theme::TEXT_MUTED))
+            // The name gives way first: what follows it (undo, redo and the save status) keeps
+            // its room before the mode switch in the middle.
+            let spacing = ui.spacing().item_spacing.x;
+            let (status, _) = self.save_status();
+            let status_width = ui
+                .painter()
+                .layout_no_wrap(
+                    status.to_owned(),
+                    egui::FontId::proportional(12.),
+                    Color32::WHITE,
+                )
+                .size()
+                .x;
+            let after = 4. + 28. + 28. + 14. + status_width + 5. * spacing;
+            let room = (ui.max_rect().right() - ui.cursor().left() - after).max(0.);
+            ui.scope(|ui| {
+                ui.set_max_width(room);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(&self.state.project.name).color(theme::TEXT_MUTED),
+                    )
                     .truncate(),
-            );
+                );
+            });
         }
         ui.add_space(4.);
         ui.add_enabled_ui(self.history.can_undo(), |ui| {
@@ -299,9 +319,23 @@ impl Editor {
                 }
                 let compact = Self::compact_layout(ctx);
                 let rect = ui.max_rect();
+                // Beside the mode switch the left side stops short of it, so the project's name
+                // is cut before the save status slides under the switch.
+                let center = Rect::from_center_size(
+                    rect.center(),
+                    Vec2::new(Self::mode_switch_width(ui), rect.height()),
+                );
+                let left_rect = if compact {
+                    rect
+                } else {
+                    Rect::from_min_max(
+                        rect.min,
+                        egui::pos2((center.left() - 12.).max(rect.left()), rect.max.y),
+                    )
+                };
                 let mut left = ui.new_child(
                     UiBuilder::new()
-                        .max_rect(rect)
+                        .max_rect(left_rect)
                         .layout(Layout::left_to_right(Align::Center)),
                 );
                 self.toolbar_left(&mut left, ctx, compact);
@@ -312,9 +346,6 @@ impl Editor {
                 );
                 self.toolbar_right(&mut right, compact);
                 if !compact {
-                    let width = Self::mode_switch_width(ui);
-                    let center =
-                        Rect::from_center_size(rect.center(), Vec2::new(width, rect.height()));
                     let mut middle = ui.new_child(
                         UiBuilder::new()
                             .max_rect(center)
@@ -355,59 +386,76 @@ impl Editor {
             )
             .show(ctx, |ui| {
                 let muted = |text: String| RichText::new(text).size(12.).color(theme::TEXT_MUTED);
-                ui.horizontal_centered(|ui| {
-                    let scene = self.scene();
-                    ui.label(muted(format!(
+                // The buttons at the right first: the texts at the left take only the room they
+                // leave, cut short before they reach them.
+                let rect = ui.max_rect();
+                let mut right = ui.new_child(
+                    UiBuilder::new()
+                        .max_rect(rect)
+                        .layout(Layout::right_to_left(Align::Center)),
+                );
+                right.label(muted(
+                    concat!("OXY Engine ", env!("OXY_APP_VERSION")).into(),
+                ));
+                self.interface_button(&mut right);
+                self.agent_indicator(&mut right);
+                let performance = right
+                    .add(egui::Button::selectable(
+                        self.frame.visible,
+                        muted("Desempenho".into()),
+                    ))
+                    .on_hover_text("Tempos medidos, objetos, texturas, malhas e tarefas do jogo.");
+                if performance.clicked() {
+                    self.frame.visible = !self.frame.visible;
+                }
+                let console = right.add(egui::Button::selectable(
+                    self.console_visible(),
+                    muted("Console".into()),
+                ));
+                if console.clicked() {
+                    if self.console_visible() {
+                        self.set_dock_open(false);
+                    } else {
+                        self.show_dock(DockTab::Console);
+                    }
+                }
+                if Self::compact_layout(ctx) {
+                    self.panels_menu(&mut right);
+                }
+                let buttons = right.min_rect();
+                let left_rect = Rect::from_min_max(
+                    rect.min,
+                    egui::pos2((buttons.left() - 12.).max(rect.left()), rect.max.y),
+                );
+                let mut left = ui.new_child(
+                    UiBuilder::new()
+                        .max_rect(left_rect)
+                        .layout(Layout::left_to_right(Align::Center)),
+                );
+                left.shrink_clip_rect(left_rect);
+                let scene = self.scene();
+                left.add(
+                    egui::Label::new(muted(format!(
                         "{} · {} objetos",
                         scene.name,
                         scene.entities.len()
-                    )));
-                    if let Some(name) = self
-                        .selected
-                        .as_deref()
-                        .and_then(|id| self.scene().entity(id))
-                        .map(|e| e.name.clone())
-                    {
-                        ui.add_space(8.);
-                        ui.add(egui::Label::new(muted(format!("Selecionado: {name}"))).truncate());
-                    }
-                    if let Some(place) = self.library_status() {
-                        ui.add_space(8.);
-                        ui.add(egui::Label::new(muted(place)).truncate());
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(muted(
-                            concat!("OXY Engine ", env!("OXY_APP_VERSION")).into(),
-                        ));
-                        self.interface_button(ui);
-                        self.agent_indicator(ui);
-                        let performance = ui
-                            .add(egui::Button::selectable(
-                                self.frame.visible,
-                                muted("Desempenho".into()),
-                            ))
-                            .on_hover_text(
-                                "Tempos medidos, objetos, texturas, malhas e tarefas do jogo.",
-                            );
-                        if performance.clicked() {
-                            self.frame.visible = !self.frame.visible;
-                        }
-                        let console = ui.add(egui::Button::selectable(
-                            self.console_visible(),
-                            muted("Console".into()),
-                        ));
-                        if console.clicked() {
-                            if self.console_visible() {
-                                self.set_dock_open(false);
-                            } else {
-                                self.show_dock(DockTab::Console);
-                            }
-                        }
-                        if Self::compact_layout(ctx) {
-                            self.panels_menu(ui);
-                        }
-                    });
-                });
+                    )))
+                    .truncate(),
+                );
+                if let Some(name) = self
+                    .selected
+                    .as_deref()
+                    .and_then(|id| self.scene().entity(id))
+                    .map(|e| e.name.clone())
+                {
+                    left.add_space(8.);
+                    left.add(egui::Label::new(muted(format!("Selecionado: {name}"))).truncate());
+                }
+                if let Some(place) = self.library_status() {
+                    left.add_space(8.);
+                    left.add(egui::Label::new(muted(place)).truncate());
+                }
+                ui.advance_cursor_after_rect(rect);
             });
     }
 }

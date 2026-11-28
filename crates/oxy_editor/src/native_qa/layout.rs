@@ -99,6 +99,30 @@ impl NativeQa {
                     ));
                 }
             }
+            "l7_move_card" | "l7_curve_card" => {
+                let shown = |text: &str| self.surface.texts.iter().any(|t| t.text == text);
+                // The first rows: a short window scrolls the rest of the panel out of sight.
+                let (title, rows): (&str, &[&str]) = if label == "l7_move_card" {
+                    ("Última operação · Mover componentes", &["Deslocamento"])
+                } else {
+                    ("Desenhar curva", &["Resultado"])
+                };
+                // A narrow panel cuts the title short, with "…".
+                let titled = self.surface.texts.iter().any(|t| {
+                    t.text == title
+                        || t.text
+                            .strip_suffix('…')
+                            .is_some_and(|start| title.starts_with(start))
+                });
+                if !titled {
+                    return Err(format!("O cartão {title} deveria estar aberto"));
+                }
+                if let Some(row) = rows.iter().find(|row| !shown(row)) {
+                    return Err(format!("O cartão {title} deveria mostrar {row}"));
+                }
+                // Neither card is wider than the panel at any size or scale.
+                self.studio_panel_fits()?;
+            }
             _ => return Err(format!("Check desconhecido {label}")),
         }
         Ok(())
@@ -201,6 +225,10 @@ fn native_layout_matrix_workflow() {
                     };
                     let logic: &'static str =
                         Box::leak(paint.replace("-paint", "-logic").into_boxed_str());
+                    let moved: &'static str =
+                        Box::leak(model.replace("-model", "-proporcional").into_boxed_str());
+                    let curve: &'static str =
+                        Box::leak(model.replace("-model", "-curva").into_boxed_str());
                     let interface = if applied == 0.8 {
                         "Interface: 80%"
                     } else if applied == 1.6 {
@@ -250,6 +278,42 @@ fn native_layout_matrix_workflow() {
                         Action::PanZoom,
                         Action::ComponentClick([0.1767767, 0.25, 0.4267767], false),
                         Action::Check("l7_selection"),
+                        // The wider Studio toolbar lit and the Estúdio's cards at every size
+                        // and scale: a proportional move of the face, then Desenhar curva in a
+                        // ready view. Both are undone; a narrow window shows Propriedades alone.
+                        // The refusal's toast would cover the gizmo in a small window.
+                        Action::OptionalClick("Dispensar"),
+                        Action::Wait(3),
+                        Action::Key(Key::O, false),
+                        Action::Wait(3),
+                        // Past half the 0,25 m grid step, so the snapped move is never zero.
+                        Action::GizmoBy {
+                            local: [0.1767767, 0.25, 0.4267767],
+                            by: [0.3, 0., 0.],
+                            hold: false,
+                        },
+                        Action::Wait(4),
+                        Action::OptionalClick("Painéis"),
+                        Action::OptionalClick("Propriedades"),
+                        Action::Wait(3),
+                        Action::Screenshot(moved),
+                        Action::Check("l7_move_card"),
+                        Action::Key(Key::Z, true),
+                        Action::Wait(3),
+                        Action::Key(Key::O, false),
+                        Action::Chord(Key::Num1, Modifiers::ALT),
+                        Action::Wait(3),
+                        Action::Chord(Key::C, Modifiers::SHIFT),
+                        Action::Wait(4),
+                        Action::Screenshot(curve),
+                        Action::Check("l7_curve_card"),
+                        Action::Key(Key::Escape, false),
+                        Action::Wait(3),
+                        Action::OptionalClick("Painéis"),
+                        Action::OptionalClick("Hierarquia"),
+                        Action::Click("Visualização"),
+                        Action::Click("Restaurar vista"),
+                        Action::Check("ux_unchanged"),
                         Action::OptionalClick("Dispensar"),
                         Action::Click("Pintura"),
                         Action::OptionalClick("Ferramentas"),

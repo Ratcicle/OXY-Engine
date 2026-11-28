@@ -24,10 +24,14 @@ pub(super) const OPTIONS: &str = "Opções da edição proporcional";
 /// Said when a radius typed in the options is out of range; the old one stays.
 pub(super) const RADIUS_RANGE: &str = "O raio vai de 0,01 m a 100 m.";
 const COMPONENT_MODES: &str = "vale nos modos Face, Aresta e Vértice";
+/// The toast of O while a radius can be worked out, before that radius.
+const ON_RADIUS: &str = "Edição proporcional ligada · raio ";
 const KEPT_LAST: &str = "A posição final cruzaria uma face; ficou a última posição válida.";
 const KEPT_LAST_SCALE: &str =
     "Com a edição proporcional, a escala precisa ser maior que zero; ficou a última escala válida.";
-const OPTIONS_HINT: &str = "Ao arrastar, a roda do mouse muda o raio; fora do arrasto, [ e ].";
+/// The two keys are joined by no-break spaces, so a line never ends between them.
+const OPTIONS_HINT: &str =
+    "Ao arrastar, a roda do mouse muda o raio; fora do arrasto, [\u{a0}e\u{a0}].";
 /// What the popover and the card say of a radius measured in the plane of a ready view.
 pub(super) fn view_note(view: &str) -> String {
     format!("Na vista {view}, o raio mede como a vista vê.")
@@ -49,6 +53,19 @@ const DOT_BUDGET: usize = 4096;
 const SEEN_RAYS: usize = 1024;
 /// How much of its colour a dot behind the piece, or one not tested, keeps.
 const BEHIND: f32 = 0.35;
+/// A weight dot: its colour, its radius, clearly over the vertex markers, and the opacity of
+/// the lightest weight, out of 255, before the full one at weight 1.
+const DOT: egui::Color32 = egui::Color32::from_rgb(91, 143, 214);
+const DOT_RADIUS: f32 = 4.5;
+const DOT_ALPHA_FLOOR: f32 = 70.;
+
+/// The widest the content of the options' popover gets, inside its 12-point margin, as on the
+/// approved board.
+pub(super) const POPOVER_WIDTH: f32 = 288.;
+/// The Forma buttons of the card: each this wide, with the curve drawn this big; narrower
+/// than the board's 34 so the shape's name still fits beside them in the 290-point panel.
+pub(super) const SHAPE_CELL: f32 = 26.;
+pub(super) const SHAPE_GLYPH: Vec2 = Vec2::new(22., 14.);
 
 /// The three shapes in the order the options show them, with their names and tips.
 pub(super) const SHAPES: [(Falloff, crate::icons::Icon, &str, &str); 3] = [
@@ -714,7 +731,7 @@ impl Editor {
         } else if !self.components_active() {
             format!("Edição proporcional ligada · {COMPONENT_MODES}")
         } else if let Some(radius) = radius.or_else(|| self.session_radius()) {
-            format!("Edição proporcional ligada · raio {}", metres(radius))
+            format!("{ON_RADIUS}{}", metres(radius))
         } else {
             "Edição proporcional ligada".to_owned()
         };
@@ -767,6 +784,11 @@ impl Editor {
             }
         }
         self.modeling.proportional.unsaved = true;
+        // The toast of O said the radius it had then; it follows the new one while it shows.
+        if let Some(radius) = radius {
+            let radius = radius.clamp(MIN_RADIUS, MAX_RADIUS);
+            self.revise_inform(ON_RADIUS, format!("{ON_RADIUS}{}", metres(radius)));
+        }
     }
     /// The radius the person chose with the options, the wheel or the brackets.
     pub(super) fn set_proportional_radius(&mut self, radius: f32) {
@@ -1043,7 +1065,10 @@ impl Editor {
         if switch.clicked() {
             self.toggle_proportional();
         }
+        // A popover with the board's 12-point margin, not a menu's narrow one.
+        let frame = egui::Frame::menu(ui.style()).inner_margin(12);
         egui::Popup::menu(&options)
+            .frame(frame)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| self.proportional_options(ui, true));
     }
@@ -1056,6 +1081,16 @@ impl Editor {
     pub(super) fn proportional_options(&mut self, ui: &mut egui::Ui, header: bool) {
         use crate::widgets::{label_column, property_row_with, toggle};
         ui.set_min_width(280.);
+        if header {
+            // A popover as wide as the board's: the right-aligned key and the wrapped hint
+            // would otherwise stretch it to the widest a popup may be.
+            ui.set_max_width(POPOVER_WIDTH);
+            // The menu style of the popup makes a field's box transparent and its padding
+            // narrow; the Raio field reads as an input only with the usual look.
+            let usual = ui.ctx().style();
+            ui.style_mut().visuals.widgets = usual.visuals.widgets.clone();
+            ui.spacing_mut().button_padding = usual.spacing.button_padding;
+        }
         ui.spacing_mut().item_spacing.y = 8.;
         if header {
             ui.horizontal(|ui| {
@@ -1103,7 +1138,11 @@ impl Editor {
                 egui::RichText::new(if connected { "Ligado" } else { "Desligado" }).size(12.5),
             );
         });
-        crate::widgets::hint(ui, &format!("{OPTIONS_HINT} {}", view_note("pronta")));
+        // Left-aligned: the popover's justified menu layout would stretch the spaces of a line
+        // that ends early before the two keys kept together.
+        ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+            crate::widgets::hint(ui, &format!("{OPTIONS_HINT} {}", view_note("pronta")));
+        });
     }
     /// The ring of the radius around each selected vertex (one at the middle past eight), and a
     /// dot on each vertex taken along, as strong as its weight. Dots behind the piece show
@@ -1171,6 +1210,11 @@ impl Editor {
             // Larger than the view the ring says nothing: only its label shows.
             if radius <= largest {
                 painter.circle_stroke(origin, radius, stroke);
+                crate::icons::register_qa(
+                    ui,
+                    "Anel da edição proporcional",
+                    Rect::from_center_size(origin, Vec2::splat(radius * 2.)),
+                );
                 label.get_or_insert(
                     origin + Vec2::new(radius, -radius) * std::f32::consts::FRAC_1_SQRT_2,
                 );
@@ -1200,6 +1244,7 @@ impl Editor {
                 egui::StrokeKind::Inside,
             );
             painter.galley(chip.min + Vec2::new(6., 2.), galley, theme::ACCENT_BRIGHT);
+            crate::icons::register_qa(ui, "Raio da edição proporcional", chip);
         }
         let Some(weights) = weights.filter(|w| w.affected() <= DOT_BUDGET) else {
             return;
@@ -1254,8 +1299,15 @@ impl Editor {
                 continue;
             };
             let strength = if *sight == Sight::Seen { 1. } else { BEHIND };
-            let alpha = (40. + 215. * weight) / 255. * strength;
-            painter.circle_filled(*pixel, 2.5, theme::ACCENT.gamma_multiply(alpha));
+            // Bigger than the vertex markers under them, and never so faint that a light
+            // weight vanishes on the piece; a dark rim parts the blue from a light fill.
+            let alpha = (DOT_ALPHA_FLOOR + (255. - DOT_ALPHA_FLOOR) * weight) / 255. * strength;
+            painter.circle(
+                *pixel,
+                DOT_RADIUS,
+                DOT.gamma_multiply(alpha),
+                egui::Stroke::new(1., theme::BG_PANEL.gamma_multiply(0.6 * strength)),
+            );
         }
     }
 }
@@ -1291,29 +1343,48 @@ fn sights(
         .collect()
 }
 
-/// "Edição proporcional" in the Malha menu: a check mark at the left while the switch is on,
-/// and the key at the right, as the menu's other entries.
-pub(super) fn menu_entry(ui: &mut egui::Ui, on: bool) -> egui::Response {
-    let mark = egui::Id::new("proportional_menu_mark");
-    let entry = egui::Button::selectable(
-        on,
-        (
-            egui::Atom::custom(mark, Vec2::splat(12.)),
-            "Edição proporcional",
-        ),
-    )
-    .shortcut_text("O")
-    .atom_ui(ui);
-    if on && let Some(rect) = entry.rect(mark) {
-        let ink = ui
-            .style()
-            .interact_selectable(&entry.response, on)
-            .fg_stroke
-            .color;
-        crate::icons::paint(ui, rect, crate::icons::Icon::Check, ink);
-    }
-    entry.response
+/// The size of a check mark at the left of a menu entry.
+const MENU_MARK: f32 = 12.;
+/// Where the names of the Malha menu start, and the middle of the column before them: the
+/// same as an entry with an icon (`icons::button`), so the check mark sits where its icon does.
+const MENU_TEXT: f32 = 26.;
+const MENU_MARK_CENTRE: f32 = 13.;
+
+/// Moves every entry of the menu `ui` builds past the column of [`menu_entry`]'s check mark,
+/// so all the names start at one left edge whether the mark shows or not.
+pub(super) fn indent_menu(ui: &mut egui::Ui) {
+    ui.spacing_mut().button_padding.x = MENU_TEXT;
 }
+
+/// "Edição proporcional" in the Malha menu: a check mark at the left while the switch is on,
+/// in the column [`indent_menu`] keeps free, and the key at the right, as the menu's other
+/// entries. Checked, it is white on the selection's blue.
+pub(super) fn menu_entry(ui: &mut egui::Ui, on: bool) -> egui::Response {
+    let (text, key) = if on {
+        (
+            egui::RichText::new("Edição proporcional").color(egui::Color32::WHITE),
+            egui::RichText::new("O").color(MENU_KEY_ON),
+        )
+    } else {
+        (
+            egui::RichText::new("Edição proporcional"),
+            egui::RichText::new("O"),
+        )
+    };
+    let response = ui.add(egui::Button::selectable(on, text).shortcut_text(key));
+    if on {
+        // In the column before the name; with no room for one (no indent), over its start.
+        let centre = MENU_MARK_CENTRE.min(ui.spacing().button_padding.x / 2.);
+        let rect = Rect::from_center_size(
+            egui::pos2(response.rect.left() + centre, response.rect.center().y),
+            Vec2::splat(MENU_MARK),
+        );
+        crate::icons::paint(ui, rect, crate::icons::Icon::Check, egui::Color32::WHITE);
+    }
+    response
+}
+/// The key of a checked menu entry, a light blue that still reads as secondary.
+const MENU_KEY_ON: egui::Color32 = egui::Color32::from_rgb(200, 214, 234);
 
 /// The Raio row of the options. `shown` is the radius the next gesture uses, `None` when none
 /// can be worked out yet: the field is then empty, with "automático" in it, and a number typed
@@ -1420,6 +1491,78 @@ impl Editor {
             .as_ref()
             .is_some_and(|p| p.error.is_none())
             .then_some(said)
+    }
+}
+
+/// What the native QA reads of the edição proporcional.
+#[cfg(test)]
+#[derive(Debug)]
+pub(crate) struct QaProportional {
+    pub on: bool,
+    /// The radius of the Transform in preview, else the one of the idle weights of the current
+    /// selection, else the chosen one.
+    pub radius: Option<f32>,
+    /// The radius was chosen, by a field, the wheel or the brackets.
+    pub explicit: bool,
+    pub connected: bool,
+    /// The vertices taken along and their weights: the preview's, else the idle ones.
+    pub weights: Option<Vec<(oxy_core::geometry::ComponentId, f32)>>,
+    /// A Transform with the switch on is in preview, and being dragged.
+    pub previewing: bool,
+    pub dragging: bool,
+    pub error: Option<String>,
+    /// The idle dots last tested for sight: in sight, and behind the piece or not tested.
+    pub seen: usize,
+    pub behind: usize,
+    /// The ready view the preview measures in.
+    pub view: Option<&'static str>,
+}
+#[cfg(test)]
+impl Editor {
+    pub(crate) fn qa_proportional(&self) -> QaProportional {
+        let preview = self
+            .modeling
+            .preview
+            .as_ref()
+            .filter(|p| p.transforms() && p.proportional.on);
+        let shown = self
+            .modeling
+            .source
+            .as_ref()
+            .filter(|(key, _)| Some(&key.id) == self.selected.as_ref())
+            .and_then(|(_, mesh)| self.shown_for(mesh.revision()));
+        let list = |weights: &Weights| weights.iter().collect::<Vec<_>>();
+        let (radius, weights) = match (preview, shown) {
+            (Some(p), _) => (
+                Some(p.proportional.reach.radius),
+                p.proportional_weights().map(list),
+            ),
+            (None, Some(shown)) => (
+                Some(shown.key.reach.radius),
+                shown.weights.as_ref().ok().map(|w| list(w)),
+            ),
+            (None, None) => (self.explicit_radius(), None),
+        };
+        let sights = self
+            .modeling
+            .proportional
+            .seen
+            .as_ref()
+            .map_or(&[][..], |seen| &seen.sights[..]);
+        let seen = sights.iter().filter(|s| **s == Sight::Seen).count();
+        QaProportional {
+            on: self.modeling.proportional.on,
+            radius,
+            explicit: self.explicit_radius().is_some(),
+            connected: self.preferences.proportional_connected,
+            weights,
+            previewing: preview.is_some(),
+            dragging: preview.is_some_and(|p| p.drag.is_some()),
+            error: preview.and_then(|p| p.error.clone()),
+            seen,
+            behind: sights.len() - seen,
+            view: preview.and_then(|p| p.proportional.view_name),
+        }
     }
 }
 

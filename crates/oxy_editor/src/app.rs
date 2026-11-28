@@ -13,6 +13,8 @@ mod home;
 mod library;
 mod logic;
 mod modeling;
+#[cfg(test)]
+pub(crate) use modeling::QaCurve;
 mod navigation;
 mod notices;
 mod physics;

@@ -207,11 +207,81 @@ pub fn segmented_columns_sized<T: PartialEq + Copy>(
     width: f32,
     height: f32,
 ) -> bool {
+    segmented_cells(ui, current, items, width, height, false)
+}
+
+/// [`segmented_columns`] whose buttons share `width` by their labels: each takes its label's
+/// width and an equal part of what is left, so a long label keeps as much room at its sides
+/// as a short one beside it. A label that still does not fit is cut at its button's edge.
+pub fn segmented_fitted<T: PartialEq + Copy>(
+    ui: &mut Ui,
+    current: &mut T,
+    items: &[(T, &str)],
+    width: f32,
+) -> bool {
+    segmented_cells(ui, current, items, width, theme::CONTROL_HEIGHT, true)
+}
+
+/// The label font of [`segmented_columns`] and [`segmented_fitted`].
+const COLUMN_FONT: f32 = 12.;
+
+/// The buttons of a [`segmented_fitted`] track `rect`, each as wide as its label of `widths`
+/// plus an equal share of the room left; shrunk alike where there is none.
+fn fitted_rects(rect: Rect, widths: &[f32]) -> Vec<Rect> {
+    let inner = rect.shrink(COLUMN_INSET);
+    let count = widths.len().max(1) as f32;
+    let room = inner.width() - COLUMN_INSET * (count - 1.);
+    let labels: f32 = widths.iter().sum();
+    let extra = (room - labels) / count;
+    let scale = if extra < 0. && labels > 0. {
+        room / labels
+    } else {
+        1.
+    };
+    let mut x = inner.left();
+    widths
+        .iter()
+        .map(|w| {
+            let width = if extra < 0. { w * scale } else { w + extra };
+            let cell =
+                Rect::from_min_size(egui::pos2(x, inner.top()), Vec2::new(width, inner.height()));
+            x += width + COLUMN_INSET;
+            cell
+        })
+        .collect()
+}
+
+fn segmented_cells<T: PartialEq + Copy>(
+    ui: &mut Ui,
+    current: &mut T,
+    items: &[(T, &str)],
+    width: f32,
+    height: f32,
+    fitted: bool,
+) -> bool {
     let size = Vec2::new(width, height + 2. * COLUMN_INSET);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     ui.painter().rect_filled(rect, 5., theme::VIEW_TRACK);
+    let cells = if fitted {
+        let widths: Vec<f32> = items
+            .iter()
+            .map(|(_, label)| {
+                ui.painter()
+                    .layout_no_wrap(
+                        (*label).to_owned(),
+                        egui::FontId::proportional(COLUMN_FONT),
+                        Color32::WHITE,
+                    )
+                    .size()
+                    .x
+            })
+            .collect();
+        fitted_rects(rect, &widths)
+    } else {
+        column_rects(rect, items.len())
+    };
     let mut changed = false;
-    for ((value, label), cell) in items.iter().zip(column_rects(rect, items.len())) {
+    for ((value, label), cell) in items.iter().zip(cells) {
         let id = ui.id().with(("segmented_columns", *label));
         let response = ui.interact(cell, id, Sense::click());
         icons::register_qa(ui, label, cell);
@@ -229,11 +299,12 @@ pub fn segmented_columns_sized<T: PartialEq + Copy>(
         } else if response.hovered() && ui.is_enabled() {
             ui.painter().rect_filled(cell, 3., theme::BG_RAISED);
         }
-        ui.painter().text(
+        // Cut at the button's edge, never over the next label.
+        ui.painter_at(cell).text(
             cell.center(),
             egui::Align2::CENTER_CENTER,
             *label,
-            egui::FontId::proportional(12.),
+            egui::FontId::proportional(COLUMN_FONT),
             if active {
                 Color32::WHITE
             } else {
@@ -284,6 +355,33 @@ pub fn segmented_icons<T: PartialEq + Copy>(
     items: &[(T, Icon, &str, &str)],
     names: bool,
 ) -> bool {
+    segmented_icons_in(ui, current, items, names, None)
+}
+
+/// Icon-only [`segmented_icons`] whose glyphs are `glyph` big, each in a button `width` wide:
+/// for icons that are small drawings, such as the shapes of a falloff curve.
+pub fn segmented_glyphs<T: PartialEq + Copy>(
+    ui: &mut Ui,
+    current: &mut T,
+    items: &[(T, Icon, &str, &str)],
+    width: f32,
+    glyph: Vec2,
+) -> bool {
+    segmented_icons_in(ui, current, items, false, Some((width, glyph)))
+}
+
+/// The width of a [`segmented_glyphs`] control of `count` buttons `width` wide.
+pub fn segmented_glyphs_width(count: usize, width: f32) -> f32 {
+    count as f32 * width + 2. * (count.max(1) as f32 - 1.) + 6.
+}
+
+fn segmented_icons_in<T: PartialEq + Copy>(
+    ui: &mut Ui,
+    current: &mut T,
+    items: &[(T, Icon, &str, &str)],
+    names: bool,
+    glyphs: Option<(f32, Vec2)>,
+) -> bool {
     let mut changed = false;
     egui::Frame::new()
         .fill(theme::BG_BASE)
@@ -304,7 +402,9 @@ pub fn segmented_icons<T: PartialEq + Copy>(
                     } else {
                         0.
                     };
-                    let width = if names {
+                    let width = if let Some((width, _)) = glyphs {
+                        width
+                    } else if names {
                         8. + 14. + 6. + text_width + 10.
                     } else {
                         theme::CONTROL_HEIGHT + 2.
@@ -339,12 +439,8 @@ pub fn segmented_icons<T: PartialEq + Copy>(
                     } else {
                         rect.center()
                     };
-                    icons::paint(
-                        ui,
-                        Rect::from_center_size(icon_center, Vec2::splat(14.)),
-                        *icon,
-                        color,
-                    );
+                    let glyph = glyphs.map_or(Vec2::splat(14.), |(_, glyph)| glyph);
+                    icons::paint(ui, Rect::from_center_size(icon_center, glyph), *icon, color);
                     if names {
                         ui.painter().text(
                             egui::pos2(rect.left() + 28., rect.center().y),
@@ -1196,6 +1292,54 @@ pub fn property_row_with<R>(
                 ui.add(
                     egui::Label::new(RichText::new(label).size(12.).color(theme::TEXT_MUTED))
                         .truncate(),
+                )
+            })
+            .inner;
+        if !hint.is_empty() {
+            response.on_hover_text(hint);
+        }
+        add(ui)
+    })
+    .inner
+}
+
+/// The least room [`property_row_wrap`] leaves a field beside its label; with less, the label
+/// takes a line of its own over the field.
+const WRAP_FIELD: f32 = 120.;
+
+/// [`property_row_with`] whose label takes a second line where it is longer than the column,
+/// instead of being cut short: for a narrow card whose fields need the room. In a panel too
+/// narrow for a field beside the column, the label goes over the field, which then takes the
+/// whole width.
+pub fn property_row_wrap<R>(
+    ui: &mut Ui,
+    column: f32,
+    label: &str,
+    hint: &str,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    if ui.available_width() - column - ui.spacing().item_spacing.x < WRAP_FIELD {
+        let response = ui
+            .add(egui::Label::new(RichText::new(label).size(12.).color(theme::TEXT_MUTED)).wrap());
+        if !hint.is_empty() {
+            response.on_hover_text(hint);
+        }
+        return ui
+            .horizontal(|ui| {
+                ui.set_min_height(theme::CONTROL_HEIGHT);
+                add(ui)
+            })
+            .inner;
+    }
+    ui.horizontal(|ui| {
+        ui.set_min_height(theme::CONTROL_HEIGHT);
+        let label_size = Vec2::new(column, theme::CONTROL_HEIGHT);
+        let response = ui
+            .allocate_ui_with_layout(label_size, Layout::left_to_right(Align::Center), |ui| {
+                ui.set_width(column);
+                ui.add(
+                    egui::Label::new(RichText::new(label).size(12.).color(theme::TEXT_MUTED))
+                        .wrap(),
                 )
             })
             .inner;

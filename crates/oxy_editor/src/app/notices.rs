@@ -31,6 +31,17 @@ impl Notices {
             expires: now + INFO_SECONDS,
         });
     }
+    /// Rewrites the informative toast still showing at `now` that starts with `prefix`, so it
+    /// never contradicts what changed since; it keeps its time.
+    fn revise_info(&mut self, prefix: &str, text: String, now: f64) {
+        if let Some(info) = self
+            .info
+            .as_mut()
+            .filter(|info| now < info.expires && info.text.starts_with(prefix))
+        {
+            info.text = text;
+        }
+    }
     /// The informative toast shown at `now`, when no notice is.
     fn info_shown(&self, now: f64) -> Option<&Info> {
         self.info
@@ -95,6 +106,12 @@ impl Editor {
     pub(crate) fn inform(&mut self, text: impl Into<String>) {
         let now = raised_at(self.context.input(|i| i.time), self.frame.started);
         self.notices.inform(text.into(), now);
+    }
+    /// Rewrites the informative toast still showing, if it starts with `prefix`, as `text`:
+    /// for a value it said that has changed since.
+    pub(crate) fn revise_inform(&mut self, prefix: &str, text: impl Into<String>) {
+        let now = raised_at(self.context.input(|i| i.time), self.frame.started);
+        self.notices.revise_info(prefix, text.into(), now);
     }
     /// What a rename or a deletion of the person's checks the scripts against: the project as
     /// it is before the edit and the scripts of its folder; none without a folder or scripts.

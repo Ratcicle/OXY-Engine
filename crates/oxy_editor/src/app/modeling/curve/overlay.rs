@@ -99,9 +99,15 @@ impl Editor {
             draw_tab(&painter, tab, tool, held);
         }
         let outcome = tool.outcome();
-        // The other side: the mirrored half of a Placa, the turned side of a Torno.
-        let mirrored_segment =
-            |k: usize| tool.mirrored() && tool.span_of_segment(k).is_some_and(|span| span.mirrored);
+        // The other side: the mirrored half of a Placa, the turned side of a Torno. It is faint
+        // only while the half is open; once it is closed on the line, the whole outline is the
+        // curve and reads as one.
+        let half_open = outcome.is_some_and(|o| !o.outline_closed);
+        let mirrored_segment = |k: usize| {
+            tool.mirrored()
+                && half_open
+                && tool.span_of_segment(k).is_some_and(|span| span.mirrored)
+        };
         let faint = Stroke::new(1.2, theme::CURVE.gamma_multiply(0.45));
         // A Torno, and a half not ended on the line yet, show their other side reflected; a
         // finished half has it among its own samples.
@@ -131,8 +137,23 @@ impl Editor {
         // The drawn line, red where it crosses itself or passes the axis.
         let red: std::collections::HashSet<usize> = outcome
             .map(|o| {
+                // A crossing paints its whole span red, between the two clicked points: the
+                // card's "trecho" is a span.
+                let spans: std::collections::HashSet<usize> = o
+                    .crossings
+                    .iter()
+                    .flatten()
+                    .filter_map(|&k| o.spans.get(k).copied())
+                    .collect();
                 let mut red: std::collections::HashSet<usize> =
                     o.crossings.iter().flatten().copied().collect();
+                red.extend(
+                    o.spans
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, span)| spans.contains(span))
+                        .map(|(k, _)| k),
+                );
                 let n = o.outline.len();
                 for &sample in &o.across {
                     red.insert(sample);
@@ -205,7 +226,18 @@ impl Editor {
                     .curve_world(other)
                     .and_then(|w| project(&self.camera, rect, w))
                 {
-                    painter.circle_stroke(at, POINT_RADIUS - 1., Stroke::new(1.5, faint.color));
+                    // The copy takes its point's shape: square for a Canto.
+                    let stroke = Stroke::new(1.5, faint.color);
+                    if point.corner {
+                        painter.rect_stroke(
+                            Rect::from_center_size(at, egui::Vec2::splat((POINT_RADIUS - 1.) * 2.)),
+                            0.,
+                            stroke,
+                            StrokeKind::Middle,
+                        );
+                    } else {
+                        painter.circle_stroke(at, POINT_RADIUS - 1., stroke);
+                    }
                 }
             }
         }

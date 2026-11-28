@@ -1016,6 +1016,21 @@ impl CurveTool {
                 // A whole silhouette across the axis, said as the card shows it, with the
                 // halves it can keep under it.
                 let error = if outcome.halves.iter().any(|&h| h) {
+                    // Red marks the side the first half offered leaves out ("Usar a metade da
+                    // direita" keeps the positive side), not the side the core takes as drawn,
+                    // which a symmetric silhouette leaves to chance.
+                    let keep = if outcome.halves[0] { 1. } else { -1. };
+                    let tolerance = ON_LINE * core::size(&outcome.outline);
+                    outcome.across = (0..outcome.outline.len())
+                        .filter(|&i| {
+                            let p = outcome.outline[i];
+                            let across = match settings.line {
+                                Line::Vertical => p.x,
+                                Line::Horizontal => p.y,
+                            };
+                            across * keep < -tolerance
+                        })
+                        .collect();
                     SILHOUETTE.into()
                 } else {
                     error

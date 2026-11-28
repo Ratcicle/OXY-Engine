@@ -145,9 +145,10 @@ pub fn menu_button(
     } else {
         egui::RectAlign::BOTTOM_START
     };
-    // The menu scrolls within the space below its button, so it never has to be pushed
-    // back inside the window and stays where it first opened.
-    let below = ui.ctx().content_rect().bottom() - response.rect.bottom() - 28.;
+    // The menu scrolls within the space below its button, above the status bar, so it never
+    // has to be pushed back inside the window and stays where it first opened.
+    let below =
+        ui.ctx().content_rect().bottom() - response.rect.bottom() - theme::STATUS_HEIGHT - 16.;
     egui::Popup::menu(&response)
         .align(align)
         .align_alternatives(&[])
@@ -155,6 +156,9 @@ pub fn menu_button(
             ui.set_max_width(330.);
             // An area starts at egui's default 400 points, which would cap the scroll area.
             ui.set_max_height(below.max(120.));
+            // A menu cut by a short window shows its bar, not only under the pointer: the
+            // last line cut at the bottom then reads as more below.
+            ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
             egui::ScrollArea::vertical()
                 .id_salt(("tool_menu", label))
                 .max_height(below.max(120.))
@@ -207,6 +211,8 @@ pub fn button(
 }
 /// The width of the arrow half of a [`split_button`].
 const SPLIT_ARROW: f32 = 20.;
+/// The arrow half of a [`split_button`] while its popover is open: lighter than the lit switch.
+const SPLIT_OPEN: Color32 = Color32::from_rgb(61, 95, 140);
 /// A toggle with an options arrow joined to it: one control of two halves, lit together while
 /// `selected`, with no gap between them.
 pub struct Split<'a> {
@@ -255,18 +261,24 @@ pub fn split_button(ui: &mut Ui, split: Split) -> (Response, Response) {
     more.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), arrow)
     });
-    let half = |response: &Response, corners: egui::CornerRadius| {
-        let visuals = ui.style().interact_selectable(response, selected);
+    // While the arrow's popover is open, its half is a lighter blue than the switch's.
+    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&more));
+    let half = |response: &Response, corners: egui::CornerRadius, opened: bool| {
+        let visuals = ui.style().interact_selectable(response, selected || opened);
+        let fill = if opened { SPLIT_OPEN } else { visuals.bg_fill };
         ui.painter().rect(
             response.rect,
             corners,
-            visuals.bg_fill,
+            fill,
             visuals.bg_stroke,
             egui::StrokeKind::Inside,
         );
         let quiet = muted && !response.hovered() && !response.has_focus();
         if quiet {
             theme::TEXT_MUTED
+        } else if selected || opened {
+            // White on the lit blue: the accent's own light blue would barely read on it.
+            Color32::WHITE
         } else {
             visuals.fg_stroke.color
         }
@@ -279,6 +291,7 @@ pub fn split_button(ui: &mut Ui, split: Split) -> (Response, Response) {
             ne: 0,
             se: 0,
         },
+        false,
     );
     let r = Rect::from_center_size(
         Pos2::new(left.left() + 13., left.center().y),
@@ -302,6 +315,7 @@ pub fn split_button(ui: &mut Ui, split: Split) -> (Response, Response) {
             ne: 3,
             se: 3,
         },
+        open,
     );
     draw(
         ui,

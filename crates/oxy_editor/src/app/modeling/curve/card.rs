@@ -4,11 +4,14 @@ use super::tool::{
     self, Field, Kind, LINE_REACH, Origin, Settings, cap_label, ends_hint, half_labels, measures,
 };
 use super::*;
-use crate::widgets::{hint, label_column, property_row_with, segmented_columns, toggle};
+use crate::widgets::{hint, label_column, property_row_wrap, segmented_fitted, toggle};
 use oxy_core::geometry::curve::{
     Half, Line, MAX_RINGS, MAX_SEGMENTS, MAX_SIDES, MAX_THICKNESS, MIN_SIDES, Side,
 };
 
+/// The label column, as on the board: the card is narrow and its choices need the room, so a
+/// longer label takes a second line, and the choices share the width by their labels.
+const COLUMN: f32 = 104.;
 /// The views the card offers when the tool starts outside one, first the three most used.
 const MAIN_VIEWS: [CameraView; 3] = [CameraView::Front, CameraView::Right, CameraView::Top];
 const OTHER_VIEWS: [CameraView; 3] = [CameraView::Back, CameraView::Left, CameraView::Bottom];
@@ -217,17 +220,18 @@ impl Editor {
                         "Tampar em cima",
                         "Tampar à esquerda",
                     ],
-                );
+                )
+                .min(COLUMN);
                 let fill = |ui: &mut egui::Ui| {
                     ui.spacing_mut().interact_size.x = ui.available_width().max(24.);
                 };
-                property_row_with(
+                property_row_wrap(
                     ui,
                     column,
                     "Resultado",
                     "Placa: o contorno fechado preenchido, com espessura. Torno: o perfil girado em volta do eixo.",
                     |ui| {
-                        let changed = segmented_columns(
+                        let changed = segmented_fitted(
                             ui,
                             &mut settings.kind,
                             &[(Kind::Plate, "Placa"), (Kind::Lathe, "Torno")],
@@ -237,7 +241,7 @@ impl Editor {
                     },
                 );
                 if settings.kind == Kind::Plate {
-                    property_row_with(ui, column, "Metade espelhada", MIRROR_TIP, |ui| {
+                    property_row_wrap(ui, column, "Metade espelhada", MIRROR_TIP, |ui| {
                         let mut on = settings.mirror;
                         if toggle(ui, &mut on, "Metade espelhada").changed() {
                             asked.mirror = Some(on);
@@ -269,8 +273,8 @@ impl Editor {
                     } else {
                         ("Eixo", "A linha em volta da qual o perfil gira.")
                     };
-                    property_row_with(ui, column, label, tip, |ui| {
-                        let changed = segmented_columns(
+                    property_row_wrap(ui, column, label, tip, |ui| {
+                        let changed = segmented_fitted(
                             ui,
                             &mut settings.line,
                             &[
@@ -281,7 +285,7 @@ impl Editor {
                         );
                         choice(&settings, &mut asked, changed);
                     });
-                    property_row_with(
+                    property_row_wrap(
                         ui,
                         column,
                         "Posição",
@@ -300,7 +304,7 @@ impl Editor {
                         },
                     );
                 }
-                property_row_with(ui, column, "Segmentos por trecho", SEGMENTS_TIP, |ui| {
+                property_row_wrap(ui, column, "Segmentos por trecho", SEGMENTS_TIP, |ui| {
                     fill(ui);
                     let response = super::super::numeric::integer(
                         ui,
@@ -311,7 +315,7 @@ impl Editor {
                     );
                     field(&mut asked, &settings, &response, Field::Segments);
                 });
-                property_row_with(
+                property_row_wrap(
                     ui,
                     column,
                     "Ponto escolhido",
@@ -325,7 +329,7 @@ impl Editor {
                         let key_width = 16.;
                         ui.add_enabled_ui(selected.is_some(), |ui| {
                             let mut corner = selected.unwrap_or(false);
-                            let changed = segmented_columns(
+                            let changed = segmented_fitted(
                                 ui,
                                 &mut corner,
                                 &[(false, "Suave"), (true, "Canto")],
@@ -340,13 +344,15 @@ impl Editor {
                         ui.add(key);
                     },
                 );
+                // The drawing above, what it becomes below, as on the board.
+                ui.separator();
                 match settings.kind {
                     Kind::Plate => {
                         plate_rows(ui, column, &mut settings, &mut thickness, &mut asked)
                     }
                     Kind::Lathe => lathe_rows(ui, column, &mut settings, ends, &mut asked),
                 }
-                property_row_with(
+                property_row_wrap(
                     ui,
                     column,
                     "Encaixar na grade",
@@ -364,7 +370,8 @@ impl Editor {
                         );
                     },
                 );
-                ui.add_space(2.);
+                // And the counts and measures under a line of their own.
+                ui.separator();
                 if let Some((samples, faces, vertices, size)) = shown.result {
                     let what = if settings.kind == Kind::Plate {
                         "contorno"
@@ -396,20 +403,7 @@ impl Editor {
                     }
                     if closed && shown.halves.iter().any(|&h| h) {
                         let labels = half_labels(settings.line);
-                        ui.horizontal_wrapped(|ui| {
-                            for ((which, label), available) in [Half::Positive, Half::Negative]
-                                .into_iter()
-                                .zip(labels)
-                                .zip(shown.halves)
-                            {
-                                if ui
-                                    .add_enabled(available, egui::Button::new(label))
-                                    .clicked()
-                                {
-                                    asked.half = Some(which);
-                                }
-                            }
-                        });
+                        half_buttons(ui, labels, shown.halves, &mut asked);
                         hint(ui, HALF_HINT);
                     }
                 }
@@ -563,6 +557,51 @@ fn view_buttons(ui: &mut egui::Ui, asked: &mut Asked) {
     });
 }
 
+/// "Usar a metade da direita" and "Usar a da esquerda" side by side on one row, each half the
+/// card's width; a name longer than its half takes a second line, and both buttons are then
+/// as tall, rather than cut short.
+fn half_buttons(ui: &mut egui::Ui, labels: [&str; 2], halves: [bool; 2], asked: &mut Asked) {
+    let gap = ui.spacing().item_spacing.x;
+    let width = ((ui.available_width() - gap) / 2.).floor();
+    let padding = ui.spacing().button_padding;
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let tallest = labels
+        .iter()
+        .map(|label| {
+            ui.painter()
+                .layout(
+                    (*label).to_owned(),
+                    font.clone(),
+                    egui::Color32::WHITE,
+                    width - 2. * padding.x,
+                )
+                .size()
+                .y
+        })
+        .fold(0., f32::max);
+    let size = egui::vec2(
+        width,
+        (tallest + 2. * padding.y).max(crate::theme::CONTROL_HEIGHT),
+    );
+    ui.horizontal(|ui| {
+        for ((which, label), available) in [Half::Positive, Half::Negative]
+            .into_iter()
+            .zip(labels)
+            .zip(halves)
+        {
+            let clicked = ui
+                .allocate_ui(size, |ui| {
+                    ui.add_enabled(available, egui::Button::new(label).wrap().min_size(size))
+                })
+                .inner
+                .clicked();
+            if clicked {
+                asked.half = Some(which);
+            }
+        }
+    });
+}
+
 fn plate_rows(
     ui: &mut egui::Ui,
     column: f32,
@@ -573,7 +612,7 @@ fn plate_rows(
     let fill = |ui: &mut egui::Ui| {
         ui.spacing_mut().interact_size.x = ui.available_width().max(24.);
     };
-    property_row_with(
+    property_row_wrap(
         ui,
         column,
         "Espessura",
@@ -594,13 +633,13 @@ fn plate_rows(
             field(asked, settings, &response, Field::Thickness);
         },
     );
-    property_row_with(
+    property_row_wrap(
         ui,
         column,
         "Lado da espessura",
         "Para onde a espessura cresce a partir do desenho: Atrás é para longe da câmera.",
         |ui| {
-            if segmented_columns(
+            if segmented_fitted(
                 ui,
                 &mut settings.side,
                 &[
@@ -614,13 +653,13 @@ fn plate_rows(
             }
         },
     );
-    property_row_with(
+    property_row_wrap(
         ui,
         column,
         "Laterais",
         "Lisas: a borda parece redonda. Facetadas: cada face da borda aparece.",
         |ui| {
-            if segmented_columns(
+            if segmented_fitted(
                 ui,
                 &mut settings.smooth_walls,
                 &[(true, "Lisas"), (false, "Facetadas")],
@@ -630,8 +669,8 @@ fn plate_rows(
             }
         },
     );
-    property_row_with(ui, column, "Preenchimento", FILL_TIP, |ui| {
-        if segmented_columns(
+    property_row_wrap(ui, column, "Preenchimento", FILL_TIP, |ui| {
+        if segmented_fitted(
             ui,
             &mut settings.fill_rings,
             &[(false, "Uma face"), (true, "Anéis")],
@@ -641,7 +680,7 @@ fn plate_rows(
         }
     });
     if settings.fill_rings {
-        property_row_with(
+        property_row_wrap(
             ui,
             column,
             "Anéis",
@@ -668,7 +707,7 @@ fn lathe_rows(
     ends: [Option<tool::End>; 2],
     asked: &mut Asked,
 ) {
-    property_row_with(
+    property_row_wrap(
         ui,
         column,
         "Lados",
@@ -691,7 +730,7 @@ fn lathe_rows(
     present.dedup();
     for end in present {
         let label = cap_label(end, settings.line);
-        property_row_with(
+        property_row_wrap(
             ui,
             column,
             &label,
@@ -711,13 +750,13 @@ fn lathe_rows(
             },
         );
     }
-    property_row_with(
+    property_row_wrap(
         ui,
         column,
         "Superfície",
         "Lisa: a volta parece redonda. Facetada: cada lado aparece.",
         |ui| {
-            if segmented_columns(
+            if segmented_fitted(
                 ui,
                 &mut settings.smooth,
                 &[(true, "Lisa"), (false, "Facetada")],
