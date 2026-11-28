@@ -155,7 +155,7 @@ impl Editor {
         // The commands of the Estúdio paint the images the editor shows, all or nothing with
         // the batch; the step keeps their pixels to undo.
         let applied = match &root {
-            Some(root) => command::apply_on_files(
+            Some(root) => command::apply_on_files_live(
                 &mut self.state.project,
                 &mut self.state.images,
                 &self.scene_id,
@@ -165,7 +165,7 @@ impl Editor {
                 &label,
             )
             .map(|done| (done.report, done.files)),
-            None => command::apply_and_report_with_scripts(
+            None => command::apply_and_report_live(
                 &mut self.state.project,
                 &mut self.state.images,
                 &self.scene_id,
@@ -197,7 +197,11 @@ impl Editor {
                 ) {
                     self.log(error);
                 }
-                // What the batch painted shows at once, as an undo shows it.
+                // What the batch painted shows at once, as an undo shows it, and a Shift+click
+                // no longer draws on from a stroke whose pixels the batch moved or resized.
+                if !self.history.last_texture_changes().is_empty() {
+                    self.studio.forget_stroke();
+                }
                 self.refresh_changed_textures();
                 if moved {
                     self.rebase_scan();

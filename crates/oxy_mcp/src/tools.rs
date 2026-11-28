@@ -1443,6 +1443,40 @@ beside it (under parent's parent), else at the root of the scene, lying where it
 world, pivot at the plate's middle (on the middle line) or on the lathe's axis at its lower end; \
 a piece inside a piece of a model joins that model. created: the piece, named Placa or Torneado \
 unless name; notes: its faces and size. Only in 3D scenes.
+- uv_edit {entity, select? (faces; every face without it), islands?: false, edit, carry_paint?: \
+true}: the Estúdio's UV tab on those faces (with islands, the whole islands they are in), in \
+pixels of the entity's texture (512×512 without one), origin at its top-left, y down. edit, tagged \
+by type: auto {density? (pixels per metre)} (free room, flat, at their real size); project {view: \
+front|back|left|right|top|bottom | {eye: [x, y, z], target: [x, y, z]} (world), target?: {min: \
+[px, px], max: [px, px]}} (as that view sees them, into target or where they are now); move {by: \
+[px, px]}; scale {by: n | [x, y], about?: [px, px]}; rotate {degrees (clockwise on the image), \
+about?}; quarter {turns}; mirror {axis: u|v}; snap (points on pixel corners); separate_overlaps \
+(whole piece, no select). A corner leaving the image is refused. With carry_paint the paint of the \
+faces that move goes with them on the texture, in the same undo step. A ready-made shape becomes a \
+mesh. The faces it took are its selection ({from: N}). Only in 3D scenes; live in the editor, \
+auto and separate_overlaps are refused on a texture over 2048 pixels a side.
+- texture {entity, edit}: the Estúdio's Textura menu. edit: create {size: [w, h] (1..4096), \
+color?: #RRGGBB(AA)} (a new image the entity shows under a white material; created: it, named \
+\"Pintura <w>×<h> · <entity>\", or \"Pintura <side> · <entity>\" when square); copy (the entity shows \
+an independent copy of its texture; created: it); resize {size: [w, h] (1..8192), mode?: \
+stretch|canvas, anchor?: top_left|top|top_right|left|center|right|bottom_left|bottom|\
+bottom_right, allow_loss?: false} (stretch keeps every UV; canvas keeps the pixels where they are \
+and gives every piece that shows the texture the UVs that keep its look, refusing a change that \
+cuts what a face shows unless allow_loss).
+- paint {entity | texture (ID or name), only_faces? (a select of the entity's faces: only the \
+pixels they show change), steps}: the Estúdio's Pintura tab, up to 64 steps in one undo step, \
+tagged by type: stroke {points (up to 4096), space?: pixels|uv|face, face? (for space face), \
+brush: {radius (0.5..2048 px), shape?: round|square, opacity?: 0..1 (1), softness?: 0..1 (0)}, \
+color? | erase: true} (one coat along the points; pixels: [x, y] is the pixel x, y, its centre; \
+uv: 0..1 across the image; face: 0..1 across the rectangle that face takes on the image); line \
+{from: [x, y], to: [x, y], brush, color? | erase} (pixel to pixel); fill {mode?: connected|color, \
+at: [x, y], tolerance?: 0..255, color} (the joined pixels of that pixel's colour, or every pixel \
+of it); fill_faces {select | piece: true, color} (what those faces or the whole piece show); \
+pixels {at: [[x, y]…] (up to 4096), color} (set as given, alpha too). Colours are #RRGGBB or \
+#RRGGBBAA. Notes tell when no pixel changed and when other pieces show the same texture (texture \
+copy gives one its own). The PNG is written when the project is saved (on files, at once, keeping \
+the old one as previous_textures). setup in oxy_simulate and oxy_screenshot does not paint: \
+texture, paint and uv_edit with carry_paint are refused there.
 Project, scene, asset, input action, surface and variable commands take no `scene`; the others \
 accept it, and the tool's `scene` fills it when absent (for copy_entities, the scene copied from). \
 Wherever a command or a node takes a scene (scene, to_scene, the scene parameter of \
@@ -3793,6 +3827,34 @@ mod tests {
                    "points": [[0, 0.2], [0.2, 0], [0, -0.2]], "mirror": "vertical",
                    "shape": {"type": "plate", "thickness": 0.05, "side": "back",
                    "smooth_walls": false, "rings": 2}}),
+            json!({"op": "uv_edit", "entity": "e", "select": {"from": 0}, "islands": true,
+                   "edit": {"type": "project", "view": {"eye": [0, 1, 2], "target": [0, 0, 0]},
+                   "target": {"min": [0, 0], "max": [64, 64]}}, "carry_paint": false,
+                   "scene": "s"}),
+            json!({"op": "uv_edit", "entity": "e", "edit": {"type": "scale", "by": [2, 1],
+                   "about": [3, 4]}}),
+            json!({"op": "uv_edit", "entity": "e", "edit": {"type": "separate_overlaps"}}),
+            json!({"op": "texture", "entity": "e", "edit": {"type": "create",
+                   "size": [256, 128], "color": "#102030"}, "scene": "s"}),
+            json!({"op": "texture", "entity": "e", "edit": {"type": "copy"}}),
+            json!({"op": "texture", "entity": "e", "edit": {"type": "resize",
+                   "size": [64, 64], "mode": "canvas", "anchor": "bottom_right",
+                   "allow_loss": true}}),
+            json!({"op": "paint", "entity": "e", "only_faces": {"mode": "face", "ids": [1]},
+                   "steps": [
+                       {"type": "stroke", "points": [[0, 0], [1, 1]], "space": "face",
+                        "face": 1, "brush": {"radius": 2, "shape": "square", "opacity": 0.5,
+                        "softness": 0.2}, "erase": true},
+                       {"type": "line", "from": [0, 0], "to": [3, 3], "brush": {"radius": 1},
+                        "color": "#FFFFFF"},
+                       {"type": "fill", "mode": "color", "at": [1, 1], "tolerance": 3,
+                        "color": "#000000"},
+                       {"type": "fill_faces", "piece": true, "color": "#00FF0080"},
+                       {"type": "pixels", "at": [[1, 2]], "color": "#123456"}],
+                   "scene": "s"}),
+            json!({"op": "paint", "texture": "Pele", "steps": [
+                       {"type": "stroke", "space": "uv", "points": [[0.5, 0.5]],
+                        "brush": {"radius": 3}, "color": "#FFFFFF"}]}),
         ] {
             command::parse(&command).unwrap();
         }
@@ -3824,6 +3886,10 @@ mod tests {
             "shape {type: plate, thickness?",
             "shape {type: lathe, axis?: vertical|horizontal",
             "— atlas ampliado",
+            "uv_edit {entity, select? (faces; every face without it), islands?: false, edit",
+            "texture {entity, edit}",
+            "paint {entity | texture (ID or name), only_faces?",
+            "setup in oxy_simulate and oxy_screenshot does not paint",
             "schema-N.….backup.json",
         ] {
             assert!(APPLY_DESCRIPTION.contains(text), "{text}");
@@ -6061,6 +6127,120 @@ mod tests {
             assert_eq!(summary["assets"][0]["path"], "Pista/Pedra.png");
             assert!(summary.get("open_warnings").is_none(), "{summary}");
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn files_paint_writes_the_png_keeps_the_old_one_and_makes_new_textures() {
+        use oxy_core::painting::PaintImage;
+        let dir = std::env::temp_dir().join(format!("oxy-mcp-pintura-{}", new_id()));
+        std::fs::create_dir_all(dir.join("Imagens")).unwrap();
+        let original = PaintImage::new(8, 8, [30, 90, 160, 255])
+            .unwrap()
+            .to_png()
+            .unwrap();
+        std::fs::write(dir.join("Imagens/Pele.png"), &original).unwrap();
+        let mut project = editing::blank_project("Pintura", SceneKind::ThreeD).unwrap();
+        project.layout = Layout::Tree;
+        let skin = new_id();
+        project.assets.push(Asset {
+            id: skin.clone(),
+            name: "Pele".into(),
+            path: "Imagens/Pele.png".into(),
+            kind: AssetKind::Texture,
+            model: None,
+        });
+        let mut mug = Entity::new("Caneca", Some(Primitive::Cube));
+        mug.material.texture = Some(skin.clone());
+        project.scenes[0].entities.push(mug);
+        project.scenes[0]
+            .entities
+            .push(Entity::new("Caixa", Some(Primitive::Cube)));
+        let file = dir.join(persistence::PROJECT_FILE);
+        persistence::save_project(&file, &project).unwrap();
+        let project_arg = dir.display().to_string();
+        let mut tools = Tools::default();
+        let report = on_files(
+            &mut tools,
+            &project_arg,
+            "oxy_apply",
+            json!({"commands": [
+                {"op": "paint", "entity": "Caneca", "steps": [
+                    {"type": "pixels", "at": [[0, 0], [7, 7]], "color": "#FFFFFF"},
+                    {"type": "line", "from": [0, 4], "to": [7, 4], "brush": {"radius": 0.5},
+                     "color": "#FF0000"}]},
+                {"op": "texture", "entity": "Caixa",
+                 "edit": {"type": "create", "size": [16, 8], "color": "#00FF00"}},
+            ]}),
+        )
+        .unwrap();
+        // The PNG has the new pixels, and the old one is kept once for the session.
+        assert_eq!(
+            report["previous_textures"],
+            json!([".oxy/agente/Imagens/Pele.png.bak"]),
+            "{report}"
+        );
+        assert_eq!(
+            std::fs::read(dir.join(".oxy/agente/Imagens/Pele.png.bak")).unwrap(),
+            original
+        );
+        let painted = PaintImage::load(&dir.join("Imagens/Pele.png")).unwrap();
+        assert_eq!(painted.pixel(0, 0), [255, 255, 255, 255]);
+        assert_eq!(painted.pixel(7, 7), [255, 255, 255, 255]);
+        assert_eq!(painted.pixel(3, 4), [255, 0, 0, 255]);
+        assert_eq!(painted.pixel(3, 3), [30, 90, 160, 255]);
+        // The new texture has its file, and the project saved shows it on Caixa.
+        let made = report["created"]["1"][0]["id"].as_str().unwrap().to_owned();
+        let (saved, _) = open_file(&file).unwrap();
+        let asset = saved.asset(&made).unwrap().clone();
+        let new = PaintImage::load(&dir.join(&asset.path)).unwrap();
+        assert_eq!([new.width, new.height], [16, 8]);
+        assert_eq!(new.pixel(5, 5), [0, 255, 0, 255]);
+        let caixa = saved.scenes[0]
+            .entities
+            .iter()
+            .find(|e| e.name == "Caixa")
+            .unwrap();
+        assert_eq!(caixa.material.texture.as_deref(), Some(made.as_str()));
+        // A second paint keeps the first backup, of the PNG as it was before the session.
+        let report = on_files(
+            &mut tools,
+            &project_arg,
+            "oxy_apply",
+            json!({"commands": [{"op": "paint", "texture": "Pele", "steps": [
+                {"type": "fill", "at": [3, 3], "color": "#000000"}]}]}),
+        )
+        .unwrap();
+        assert_eq!(
+            report["previous_textures"],
+            json!([".oxy/agente/Imagens/Pele.png.bak"]),
+            "{report}"
+        );
+        assert_eq!(
+            std::fs::read(dir.join(".oxy/agente/Imagens/Pele.png.bak")).unwrap(),
+            original
+        );
+        let filled = PaintImage::load(&dir.join("Imagens/Pele.png")).unwrap();
+        assert_eq!(filled.pixel(3, 3), [0, 0, 0, 255]);
+        assert_eq!(filled.pixel(3, 4), [255, 0, 0, 255]);
+        // A batch that fails writes nothing.
+        let error = on_files(
+            &mut tools,
+            &project_arg,
+            "oxy_apply",
+            json!({"commands": [{"op": "paint", "texture": "Pele", "steps": [
+                {"type": "pixels", "at": [[0, 0]], "color": "#123456"},
+                {"type": "pixels", "at": [[9, 0]], "color": "#123456"}]}]}),
+        )
+        .unwrap_err();
+        assert!(
+            error.contains("o pixel [9, 0] fica fora da textura (8×8)"),
+            "{error}"
+        );
+        assert_eq!(
+            PaintImage::load(&dir.join("Imagens/Pele.png")).unwrap(),
+            filled
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -36,8 +36,11 @@ mod tree;
 pub use crate::studio::{
     curve::{CurvePlane, CurvePoint, CurveShape, LineName as CurveLine},
     mesh::{MeshEdit, PiecePlace},
+    paint::PaintStep,
     select::Spec as SelectSpec,
     shape::ShapeParameters,
+    texture::TextureEdit,
+    uv::UvEdit,
 };
 pub use studio::StudioCtx;
 pub(crate) use tree::follow_files;
@@ -897,6 +900,47 @@ pub enum Command {
         mirror: Option<CurveLine>,
         shape: CurveShape,
     },
+    /// Edits the UVs of an object as the Estúdio's UV tab does (see [`crate::studio::uv::edit`]),
+    /// of the faces `select` names (every face without it; with `islands`, of the whole islands
+    /// they are in), in pixels of its texture. With `carry_paint` the painting of the faces that
+    /// move goes with them on the texture.
+    UvEdit {
+        #[serde(default)]
+        scene: Option<Id>,
+        entity: Id,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        select: Option<SelectSpec>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        islands: bool,
+        edit: UvEdit,
+        #[serde(default = "yes")]
+        carry_paint: bool,
+    },
+    /// Changes the texture an object shows, as the Estúdio's Textura menu does: a new one, an
+    /// independent copy, another size (see [`crate::studio::texture`]).
+    Texture {
+        #[serde(default)]
+        scene: Option<Id>,
+        entity: Id,
+        edit: TextureEdit,
+    },
+    /// Paints the texture of `entity` (or the texture `texture`, by ID or name) as the
+    /// Estúdio's Pintura tab does, `steps` in order (see [`crate::studio::paint::paint`]); with
+    /// `only_faces`, only the pixels those faces of the entity show change.
+    Paint {
+        #[serde(default)]
+        scene: Option<Id>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        entity: Option<Id>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        texture: Option<Id>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        only_faces: Option<SelectSpec>,
+        steps: Vec<PaintStep>,
+    },
+}
+fn yes() -> bool {
+    true
 }
 impl Command {
     /// The command's name as written in JSON.
@@ -971,6 +1015,9 @@ impl Command {
             Self::SeparatePiece { .. } => "Separar em nova peça",
             Self::JoinPieces { .. } => "Unir peças",
             Self::CreateCurve { .. } => "Desenhar curva",
+            Self::UvEdit { .. } => "Editar UV",
+            Self::Texture { .. } => "Textura",
+            Self::Paint { .. } => "Pintar",
         }
     }
 }
@@ -1093,16 +1140,27 @@ pub fn apply_with_images(
     commands: &[Command],
     scripts: &ScriptSources,
 ) -> Result<Vec<Applied>, CommandError> {
-    let ctx = StudioCtx { root: None };
-    let (draft, drawn, applied) = plan(
+    apply_with_images_in(
         project,
         images,
-        &ctx,
+        &StudioCtx::default(),
         default_scene,
         commands,
         scripts,
-        None,
-    )?;
+    )
+}
+
+/// [`apply_with_images`] where `ctx` says.
+fn apply_with_images_in(
+    project: &mut Project,
+    images: &mut TextureCache,
+    ctx: &StudioCtx,
+    default_scene: &str,
+    commands: &[Command],
+    scripts: &ScriptSources,
+) -> Result<Vec<Applied>, CommandError> {
+    let (draft, drawn, applied) =
+        plan(project, images, ctx, default_scene, commands, scripts, None)?;
     *project = draft;
     *images = drawn;
     Ok(applied)
@@ -1112,6 +1170,30 @@ pub fn apply_with_images(
 /// on files load them only then ([`TextureCache::configure`]), and save the ones it painted.
 pub fn needs_images(commands: &[Command]) -> bool {
     commands.iter().any(studio::needs_images)
+}
+
+/// Why `commands`, the setup of a test, are refused: the first that changes pixels (texture,
+/// paint, and uv_edit carrying the paint), which a test's copy of the project has no images to
+/// change, as `Comando 1 (paint, o 2º do lote): …`.
+pub fn refuse_painting(commands: &[Command]) -> Result<(), String> {
+    let painting = |command: &Command| {
+        matches!(
+            command,
+            Command::Texture { .. }
+                | Command::Paint { .. }
+                | Command::UvEdit {
+                    carry_paint: true,
+                    ..
+                }
+        )
+    };
+    match commands.iter().position(painting) {
+        Some(index) => Err(format!(
+            "{}: setup não pinta; use oxy_apply",
+            which(index, &commands[index].op())
+        )),
+        None => Ok(()),
+    }
 }
 
 /// Plans `commands` as [`apply`] would apply them, on `view`, the project's tree as read from
@@ -1129,7 +1211,7 @@ pub fn plan_with_files(
     plan(
         project,
         &TextureCache::default(),
-        &StudioCtx { root: None },
+        &StudioCtx::default(),
         default_scene,
         commands,
         &ScriptSources::default(),
@@ -1946,8 +2028,42 @@ pub fn apply_and_report_with_scripts(
     commands: &[Command],
     scripts: &ScriptSources,
 ) -> Result<Json, CommandError> {
+    apply_and_report_in(
+        project,
+        images,
+        &StudioCtx::default(),
+        default_scene,
+        commands,
+        scripts,
+    )
+}
+
+/// [`apply_and_report_with_scripts`] in the editor, live (see [`StudioCtx::live`]), for a
+/// project never saved.
+pub fn apply_and_report_live(
+    project: &mut Project,
+    images: &mut TextureCache,
+    default_scene: &str,
+    commands: &[Command],
+    scripts: &ScriptSources,
+) -> Result<Json, CommandError> {
+    let ctx = StudioCtx {
+        root: None,
+        live: true,
+    };
+    apply_and_report_in(project, images, &ctx, default_scene, commands, scripts)
+}
+
+fn apply_and_report_in(
+    project: &mut Project,
+    images: &mut TextureCache,
+    ctx: &StudioCtx,
+    default_scene: &str,
+    commands: &[Command],
+    scripts: &ScriptSources,
+) -> Result<Json, CommandError> {
     let before = batch_warnings(project);
-    let applied = apply_with_images(project, images, default_scene, commands, scripts)?;
+    let applied = apply_with_images_in(project, images, ctx, default_scene, commands, scripts)?;
     Ok(report(project, &applied, &before))
 }
 
@@ -1998,12 +2114,56 @@ pub fn apply_on_files(
     known: &mut crate::persistence::KnownFiles,
     label: &str,
 ) -> Result<OnFiles, FilesError> {
+    apply_on_files_in(
+        project,
+        images,
+        default_scene,
+        commands,
+        (root, false),
+        known,
+        label,
+    )
+}
+
+/// [`apply_on_files`] in the editor, live (see [`StudioCtx::live`]).
+pub fn apply_on_files_live(
+    project: &mut Project,
+    images: &mut TextureCache,
+    default_scene: &str,
+    commands: &[Command],
+    root: &std::path::Path,
+    known: &mut crate::persistence::KnownFiles,
+    label: &str,
+) -> Result<OnFiles, FilesError> {
+    apply_on_files_in(
+        project,
+        images,
+        default_scene,
+        commands,
+        (root, true),
+        known,
+        label,
+    )
+}
+
+fn apply_on_files_in(
+    project: &mut Project,
+    images: &mut TextureCache,
+    default_scene: &str,
+    commands: &[Command],
+    (root, live): (&std::path::Path, bool),
+    known: &mut crate::persistence::KnownFiles,
+    label: &str,
+) -> Result<OnFiles, FilesError> {
     let failed = |message: String| FilesError {
         message,
         kept: Vec::new(),
     };
     let before = batch_warnings(project);
-    let ctx = StudioCtx { root: Some(root) };
+    let ctx = StudioCtx {
+        root: Some(root),
+        live,
+    };
     if !needs_files(project, commands) {
         // The scripts tell the names they give that the batch takes away, when they can be read.
         let scripts = if renames_script_names(commands) {
@@ -4465,7 +4625,10 @@ fn apply_one(
         | C::MeshEdit { .. }
         | C::SeparatePiece { .. }
         | C::JoinPieces { .. }
-        | C::CreateCurve { .. } => Err(format!("{} é um comando do Estúdio", command.op())),
+        | C::CreateCurve { .. }
+        | C::UvEdit { .. }
+        | C::Texture { .. }
+        | C::Paint { .. } => Err(format!("{} é um comando do Estúdio", command.op())),
     }
 }
 

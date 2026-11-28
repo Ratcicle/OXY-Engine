@@ -28,50 +28,7 @@ const OPACITY_TIP: &str = "Força da pincelada: uma só demão por traço, por c
 const SOFTNESS_TIP: &str = "Quanto do pincel desbota até a borda: 0% é inteiro, 100% desbota \
                             desde o centro.";
 
-/// What Preencher changes with a click.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum FillMode {
-    /// The pixels joined to the clicked one that have its colour.
-    #[default]
-    Connected,
-    /// The face under the click.
-    Face,
-    /// Everything the piece shows of the image.
-    Piece,
-    /// Every pixel of the image with the clicked colour.
-    Color,
-}
-impl FillMode {
-    /// The modes in the order of the menu, with their entry there.
-    pub(crate) const ALL: [(Self, &'static str); 4] = [
-        (Self::Connected, "Pixels vizinhos da mesma cor"),
-        (Self::Face, "Face"),
-        (Self::Piece, "Peça inteira"),
-        (Self::Color, "Toda a cor clicada"),
-    ];
-    /// The mode on the button of the row and on the status line.
-    pub(crate) fn short(self) -> &'static str {
-        match self {
-            Self::Connected => "vizinhos",
-            Self::Face => "face",
-            Self::Piece => "peça",
-            Self::Color => "cor",
-        }
-    }
-    /// Whether the mode compares colours, so the tolerance counts.
-    pub(crate) fn compares_colors(self) -> bool {
-        matches!(self, Self::Connected | Self::Color)
-    }
-    /// What the status line asks for.
-    pub(crate) fn hint(self) -> &'static str {
-        match self {
-            Self::Connected => "clique numa área de pixels conectados",
-            Self::Face => "clique numa face, na peça ou na textura",
-            Self::Piece => "clique na peça ou numa ilha dela",
-            Self::Color => "clique na cor a trocar na imagem inteira",
-        }
-    }
-}
+pub(crate) use oxy_core::studio::paint::FillMode;
 
 /// How the tools paint, besides the two colours.
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -1,9 +1,9 @@
 //! The texture a piece is painted on: making one, copying a shared one, and the Textura menu
 //! and card that reach it.
 use super::resize;
-use crate::app::Editor;
+use crate::app::{Editor, Snapshot};
 use egui::{Color32, Rect};
-use oxy_core::{document::*, painting::PaintImage, persistence};
+use oxy_core::{document::*, studio::texture};
 
 impl Editor {
     /// The texture of the selected piece, or of the selected image of the interface.
@@ -21,64 +21,25 @@ impl Editor {
     /// How many pieces and images of the interface show the texture `id`, in the scenes and in
     /// the models.
     pub(in crate::studio) fn texture_uses(&self, id: &str) -> usize {
-        self.state
-            .project
-            .scenes
-            .iter()
-            .flat_map(|s| &s.entities)
-            .chain(
-                self.state
-                    .project
-                    .assets
-                    .iter()
-                    .filter_map(|a| a.model.as_ref())
-                    .flatten(),
-            )
-            .filter(|e| {
-                e.material.texture.as_deref() == Some(id)
-                    || e.ui.as_ref().and_then(|u| u.texture.as_deref()) == Some(id)
-            })
-            .count()
-    }
-    /// The name and path a new image called `name` gets, its file written at the next save (see
-    /// `persistence::new_asset_file`).
-    fn new_texture_file(&self, id: &str, name: &str) -> (String, String) {
-        let root = self.path.as_deref().and_then(std::path::Path::parent);
-        persistence::new_asset_file(&self.state.project, root, id, name, AssetKind::Texture)
+        texture::texture_uses(&self.state.project, id)
     }
     fn create_texture(&mut self, size: u32) {
         let Some(entity_id) = self.selected.clone() else {
             return;
         };
-        let id = new_id();
-        let name = format!(
-            "Pintura {size} · {}",
-            self.scene()
-                .entity(&entity_id)
-                .map(|e| e.name.as_str())
-                .unwrap_or("peça")
-        );
-        match PaintImage::new(size, size, [235, 231, 218, 255]) {
-            Ok(image) => {
-                self.state.images.insert(id.clone(), image);
-                let (name, path) = self.new_texture_file(&id, &name);
-                self.state.project.assets.push(Asset {
-                    id: id.clone(),
-                    name,
-                    path,
-                    kind: AssetKind::Texture,
-                    model: None,
-                });
-                if let Some(e) = self.scene_mut().entity_mut(&entity_id) {
-                    if !e.has_geometry()
-                        && let Some(element) = &mut e.ui
-                    {
-                        element.texture = Some(id.clone());
-                    } else {
-                        e.material.texture = Some(id.clone());
-                    }
-                    e.material.color = [1.; 4];
-                }
+        let root = self.project_root();
+        let scene = self.scene_id.clone();
+        let Snapshot { project, images } = &mut self.state;
+        match texture::create_texture(
+            project,
+            images,
+            root.as_deref(),
+            &scene,
+            &entity_id,
+            [size, size],
+            texture::BLANK,
+        ) {
+            Ok(id) => {
                 self.refresh_texture(&id);
                 self.studio.shared_edit = Some(id);
             }
@@ -89,39 +50,19 @@ impl Editor {
         if !self.ensure_texture(id) {
             return;
         }
-        let Some(image) = self.state.images.get(id).cloned() else {
-            return;
-        };
         let Some(entity_id) = self.selected.clone() else {
             return;
         };
-        let copy = new_id();
-        let name = self
-            .state
-            .project
-            .asset(id)
-            .map(|a| format!("{} (cópia)", a.name))
-            .unwrap_or("Textura independente".into());
-        let (name, path) = self.new_texture_file(&copy, &name);
-        self.state.project.assets.push(Asset {
-            id: copy.clone(),
-            name,
-            path,
-            kind: AssetKind::Texture,
-            model: None,
-        });
-        self.state.images.insert(copy.clone(), image);
-        if let Some(e) = self.scene_mut().entity_mut(&entity_id) {
-            if !e.has_geometry()
-                && let Some(element) = &mut e.ui
-            {
-                element.texture = Some(copy.clone());
-            } else {
-                e.material.texture = Some(copy.clone());
+        let root = self.project_root();
+        let scene = self.scene_id.clone();
+        let Snapshot { project, images } = &mut self.state;
+        match texture::copy_texture(project, images, root.as_deref(), &scene, &entity_id, id) {
+            Ok(copy) => {
+                self.refresh_texture(&copy);
+                self.studio.shared_edit = Some(copy);
             }
+            Err(e) => self.log(e),
         }
-        self.refresh_texture(&copy);
-        self.studio.shared_edit = Some(copy);
     }
     /// The entries of the Textura menu of the second Pintura row.
     pub(in crate::studio) fn paint_texture_actions(&mut self, ui: &mut egui::Ui) {

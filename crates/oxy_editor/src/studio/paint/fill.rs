@@ -1,71 +1,12 @@
-//! Preencher and the lock to the selected faces: the pixels each of them may change.
-use super::options::FillMode;
+//! The lock to the selected faces: the pixels painting may change, kept from frame to frame.
+//! Preencher and the mask of the faces are the core's ([`oxy_core::studio::paint`]).
+pub(crate) use oxy_core::studio::paint::{Fill, faces_mask};
 use oxy_core::{
     document::{Entity, Id, Primitive},
     geometry::{ComponentId, EditableMesh, primitives::Parameters},
-    painting::{
-        PaintImage, PixelMask,
-        mask::{face_mask, padded_face_mask, piece_mask},
-    },
+    painting::PixelMask,
 };
 use std::sync::Arc;
-
-/// The pixels `faces` show on an image of `size` under a material of this filter: with a smooth
-/// filter, also the ones around them that it blends into their edges and no other face shows.
-pub(crate) fn faces_mask(
-    mesh: &EditableMesh,
-    faces: &[ComponentId],
-    size: [u32; 2],
-    nearest: bool,
-) -> Result<PixelMask, String> {
-    if nearest {
-        face_mask(mesh, faces, size)
-    } else {
-        padded_face_mask(mesh, faces, size)
-    }
-}
-
-/// One click of Preencher.
-pub(crate) struct Fill<'a> {
-    pub(crate) mode: FillMode,
-    /// The clicked pixel.
-    pub(crate) at: [u32; 2],
-    /// The face under the click, when there is one.
-    pub(crate) face: Option<ComponentId>,
-    pub(crate) color: [u8; 4],
-    pub(crate) tolerance: u8,
-    /// The filter of the piece's material.
-    pub(crate) nearest: bool,
-    /// The piece, for the modes that fill by its faces.
-    pub(crate) mesh: Option<&'a EditableMesh>,
-    /// The pixels painting is locked to, when it is.
-    pub(crate) lock: Option<&'a PixelMask>,
-}
-impl Fill<'_> {
-    /// Fills `image`; true when a pixel changed. A click that names no face, in the modes that
-    /// need one, fills nothing.
-    pub(crate) fn apply(&self, image: &mut PaintImage) -> Result<bool, String> {
-        let size = [image.width, image.height];
-        let mut mask = match (self.mode, self.mesh) {
-            (FillMode::Connected, _) => {
-                return image.fill_connected(self.at, self.color, self.tolerance, self.lock);
-            }
-            (FillMode::Color, _) => {
-                return image.fill_color(self.at, self.color, self.tolerance, self.lock);
-            }
-            (FillMode::Face, Some(mesh)) => match self.face {
-                Some(face) => faces_mask(mesh, &[face], size, self.nearest)?,
-                None => return Ok(false),
-            },
-            (FillMode::Piece, Some(mesh)) => piece_mask(mesh, size)?,
-            (FillMode::Face | FillMode::Piece, None) => return Ok(false),
-        };
-        if let Some(lock) = self.lock {
-            mask.intersect(lock)?;
-        }
-        image.fill_mask(&mask, self.color)
-    }
-}
 
 /// What a mask of the selected faces was made from: while it is the same, the mask is too.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -158,178 +99,12 @@ impl FaceLock {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use oxy_core::geometry::primitives;
+    use oxy_core::{geometry::primitives, painting::mask::face_mask};
 
-    const BASE: [u8; 4] = [235, 231, 218, 255];
-    const RED: [u8; 4] = [198, 82, 63, 255];
     const SIZE: [u32; 2] = [64, 64];
 
-    fn cube() -> EditableMesh {
-        primitives::generate(Primitive::Cube, 8, Parameters::default()).unwrap()
-    }
     fn faces(mesh: &EditableMesh) -> Vec<ComponentId> {
         mesh.data().faces.iter().map(|face| face.id).collect()
-    }
-    fn image() -> PaintImage {
-        PaintImage::new(SIZE[0], SIZE[1], BASE).unwrap()
-    }
-    /// The pixels of `image` that are not the base colour.
-    fn painted(image: &PaintImage) -> Vec<[u32; 2]> {
-        (0..image.height)
-            .flat_map(|y| (0..image.width).map(move |x| [x, y]))
-            .filter(|[x, y]| image.pixel(*x, *y) != BASE)
-            .collect()
-    }
-    /// A pixel well inside `mask`.
-    fn inside(mask: &PixelMask) -> [u32; 2] {
-        let [left, top, right, bottom] = mask.bounds().unwrap();
-        [(left + right) / 2, (top + bottom) / 2]
-    }
-    fn fill<'a>(mode: FillMode, at: [u32; 2], mesh: &'a EditableMesh) -> Fill<'a> {
-        Fill {
-            mode,
-            at,
-            face: None,
-            color: RED,
-            tolerance: 0,
-            nearest: true,
-            mesh: Some(mesh),
-            lock: None,
-        }
-    }
-
-    #[test]
-    fn a_fill_by_face_takes_the_face_under_the_click_and_no_other() {
-        let mesh = cube();
-        let ids = faces(&mesh);
-        let face = face_mask(&mesh, &ids[2..3], SIZE).unwrap();
-        let mut image = image();
-        let click = Fill {
-            face: Some(ids[2]),
-            ..fill(FillMode::Face, inside(&face), &mesh)
-        };
-        assert_eq!(click.apply(&mut image), Ok(true));
-        assert_eq!(painted(&image), face.pixels().collect::<Vec<_>>());
-        // The same click again changes nothing, and a click off every face fills nothing.
-        assert_eq!(click.apply(&mut image), Ok(false));
-        let mut untouched = self::image();
-        let miss = fill(FillMode::Face, [0, 0], &mesh);
-        assert_eq!(miss.apply(&mut untouched), Ok(false));
-        assert!(painted(&untouched).is_empty());
-    }
-
-    #[test]
-    fn a_fill_of_the_piece_takes_everything_it_shows() {
-        let mesh = cube();
-        let whole = piece_mask(&mesh, SIZE).unwrap();
-        let mut image = image();
-        assert_eq!(
-            fill(FillMode::Piece, [3, 3], &mesh).apply(&mut image),
-            Ok(true)
-        );
-        assert_eq!(painted(&image).len(), whole.count());
-        // Without a piece, the modes that go by faces have nothing to fill.
-        let mut plain = self::image();
-        for mode in [FillMode::Face, FillMode::Piece] {
-            let no_piece = Fill {
-                mesh: None,
-                face: Some(1),
-                ..fill(mode, [3, 3], &mesh)
-            };
-            assert_eq!(no_piece.apply(&mut plain), Ok(false));
-        }
-        assert!(painted(&plain).is_empty());
-    }
-
-    #[test]
-    fn the_modes_by_colour_fill_as_the_core_does() {
-        let mesh = cube();
-        let mut image = image();
-        // An island of another colour, apart from the rest.
-        for (x, y) in [(10, 10), (11, 10), (40, 40)] {
-            image.set_pixel(x, y, [10, 10, 10, 255]);
-        }
-        let mut near = image.clone();
-        assert_eq!(
-            fill(FillMode::Connected, [10, 10], &mesh).apply(&mut near),
-            Ok(true)
-        );
-        assert_eq!(near.pixel(11, 10), RED);
-        assert_eq!(near.pixel(40, 40), [10, 10, 10, 255]);
-        let mut all = image.clone();
-        assert_eq!(
-            fill(FillMode::Color, [10, 10], &mesh).apply(&mut all),
-            Ok(true)
-        );
-        assert_eq!(all.pixel(40, 40), RED);
-        assert_eq!(all.pixel(0, 0), BASE);
-        // The tolerance takes the colours near the clicked one.
-        image.set_pixel(12, 10, [14, 10, 10, 255]);
-        let mut loose = image.clone();
-        let click = Fill {
-            tolerance: 4,
-            ..fill(FillMode::Connected, [10, 10], &mesh)
-        };
-        assert_eq!(click.apply(&mut loose), Ok(true));
-        assert_eq!(loose.pixel(12, 10), RED);
-    }
-
-    #[test]
-    fn with_the_lock_every_fill_stays_inside_the_selected_faces() {
-        let mesh = cube();
-        let ids = faces(&mesh);
-        let lock = face_mask(&mesh, &ids[..1], SIZE).unwrap();
-        let at = inside(&lock);
-        for mode in [
-            FillMode::Connected,
-            FillMode::Face,
-            FillMode::Piece,
-            FillMode::Color,
-        ] {
-            let mut image = image();
-            let click = Fill {
-                face: Some(ids[0]),
-                lock: Some(&lock),
-                ..fill(mode, at, &mesh)
-            };
-            assert_eq!(click.apply(&mut image), Ok(true), "{mode:?}");
-            assert_eq!(
-                painted(&image),
-                lock.pixels().collect::<Vec<_>>(),
-                "{mode:?}"
-            );
-            // The face of another click is outside the lock: nothing of it is filled.
-            let mut other = self::image();
-            let outside = Fill {
-                face: Some(ids[3]),
-                lock: Some(&lock),
-                ..fill(
-                    FillMode::Face,
-                    inside(&face_mask(&mesh, &ids[3..4], SIZE).unwrap()),
-                    &mesh,
-                )
-            };
-            assert_eq!(outside.apply(&mut other), Ok(false));
-        }
-        // A lock made for an image of another size is refused, as the core says.
-        let small = PixelMask::new([32, 32]).unwrap();
-        let mut image = image();
-        let click = Fill {
-            lock: Some(&small),
-            ..fill(FillMode::Piece, at, &mesh)
-        };
-        assert!(click.apply(&mut image).unwrap_err().contains("tamanhos"));
-    }
-
-    #[test]
-    fn a_smooth_material_fills_the_pixels_it_blends_into_the_edges() {
-        let mesh = cube();
-        let ids = faces(&mesh);
-        let sharp = faces_mask(&mesh, &ids[..1], SIZE, true).unwrap();
-        let smooth = faces_mask(&mesh, &ids[..1], SIZE, false).unwrap();
-        assert_eq!(sharp, face_mask(&mesh, &ids[..1], SIZE).unwrap());
-        assert_eq!(smooth, padded_face_mask(&mesh, &ids[..1], SIZE).unwrap());
-        assert!(sharp.pixels().all(|[x, y]| smooth.contains(x, y)));
     }
 
     fn piece() -> Entity {

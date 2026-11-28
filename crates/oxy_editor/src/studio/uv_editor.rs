@@ -3,7 +3,6 @@
 //! and of the keys and the step of the undo they make are here; the box and its handles, the
 //! texture panel, the rows, the card, the warning of overlaps, the status line and the keys are
 //! each in a module of their own.
-mod apply;
 mod card;
 mod gesture;
 mod overlap;
@@ -15,6 +14,7 @@ mod toolbar;
 
 use crate::app::{Editor, Snapshot};
 use egui::Color32;
+use oxy_core::studio::uv::{self as apply, SMALLER};
 use oxy_core::{
     document::Id,
     geometry::{
@@ -34,8 +34,6 @@ const MOVE: &str = "Mover UV";
 const SCALE: &str = "Escalar UV";
 const ROTATE: &str = "Girar UV";
 const MIRROR: &str = "Espelhar UV";
-/// What the Console says when Auto UV had to lay the faces out smaller than the rest.
-const SMALLER: &str = "As faces ficaram menores que as outras porque a textura está cheia.";
 
 /// What the status line says, as the texture panel last saw the selection.
 #[derive(Clone, Debug, PartialEq)]

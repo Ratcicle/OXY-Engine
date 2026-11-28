@@ -8,13 +8,16 @@ use super::{
 };
 use crate::{
     document::{Id, Project},
-    studio::shape,
+    geometry::selection::{Mode, Selection},
+    studio::{select::Earlier, shape},
     texture_cache::TextureCache,
 };
 use std::path::Path;
 
 mod curve;
 mod mesh;
+mod paint;
+mod uv;
 
 /// Where the commands of the Estúdio run.
 #[derive(Clone, Copy, Debug, Default)]
@@ -22,6 +25,65 @@ pub struct StudioCtx<'a> {
     /// The project's folder, where a new image gets a free file name; None for a project never
     /// saved.
     pub root: Option<&'a Path>,
+    /// In the editor, where a command runs where the editor draws: what may take seconds on a
+    /// large texture is refused there (see [`crate::studio::uv::LIVE_MAX_SIDE`]).
+    pub live: bool,
+}
+
+/// What each earlier command of the batch left selected, as `{"from": N}` reads it.
+fn earlier(applied: &[Applied]) -> Vec<Option<Earlier<'_>>> {
+    applied
+        .iter()
+        .map(|done| {
+            done.selection.as_ref().map(|left| Earlier {
+                piece: &left.piece,
+                owner: &left.owner,
+                selection: &left.selection,
+            })
+        })
+        .collect()
+}
+
+/// What a command leaves selected on `piece`: nothing for the whole mesh or no component.
+fn left(piece: &str, owner: &str, selection: Selection) -> Option<LeftSelection> {
+    (selection.mode != Mode::Object && !selection.ids.is_empty()).then(|| LeftSelection {
+        piece: piece.to_owned(),
+        owner: owner.to_owned(),
+        selection,
+    })
+}
+
+/// How messages name a texture the project no longer has: never by its internal ID.
+const UNNAMED: &str = "sem nome";
+
+/// The size of the texture `id`, its pixels read into `images`.
+fn texture_size(
+    project: &Project,
+    images: &mut TextureCache,
+    id: &str,
+) -> Result<[u32; 2], String> {
+    let image = crate::studio::texture::read(images, id, &texture_name(project, id))?;
+    Ok([image.width, image.height])
+}
+
+/// The name of the texture `id`, as messages give it.
+fn texture_name(project: &Project, id: &str) -> String {
+    project
+        .asset(id)
+        .map_or_else(|| UNNAMED.to_owned(), |asset| asset.name.clone())
+}
+
+/// What a command that changes the pixels of the texture `id` tells when other pieces show
+/// them too: the Estúdio asks first, an agent is told.
+fn shared_note(project: &Project, id: &str) -> Option<String> {
+    let uses = crate::studio::texture::texture_uses(project, id);
+    (uses > 1).then(|| {
+        format!(
+            "A textura {} é usada por {uses} peças ou imagens: todas mostram a mudança (texture \
+             com edit copy dá a uma peça uma cópia só dela)",
+            texture_name(project, id)
+        )
+    })
 }
 
 /// What a command of the Estúdio did.
@@ -45,12 +107,16 @@ pub(super) fn handles(command: &Command) -> bool {
             | Command::SeparatePiece { .. }
             | Command::JoinPieces { .. }
             | Command::CreateCurve { .. }
+            | Command::UvEdit { .. }
+            | Command::Texture { .. }
+            | Command::Paint { .. }
     )
 }
 
 /// Whether `command` reads or changes pixels. Converting a shape, changing one and drawing a
-/// curve touch meshes alone; a mesh edit reads the size of the texture its new faces get room on (and may
-/// grow it), and separating and joining pieces copy their paintings.
+/// curve touch meshes alone; a mesh edit reads the size of the texture its new faces get room
+/// on (and may grow it), separating and joining pieces copy their paintings, a UV edit measures
+/// in pixels (and moves them with the faces), and the texture and paint commands change them.
 pub(super) fn needs_images(command: &Command) -> bool {
     handles(command)
         && !matches!(
@@ -128,6 +194,48 @@ pub(super) fn apply(
                 mirror: *mirror,
                 shape,
             },
+        ),
+        Command::UvEdit {
+            scene,
+            entity,
+            select,
+            islands,
+            edit,
+            carry_paint,
+        } => uv::uv_edit(
+            project,
+            images,
+            ctx,
+            default,
+            scene,
+            entity,
+            select.as_ref(),
+            *islands,
+            edit,
+            *carry_paint,
+            applied,
+        ),
+        Command::Texture {
+            scene,
+            entity,
+            edit,
+        } => paint::texture(project, images, ctx, default, scene, entity, edit),
+        Command::Paint {
+            scene,
+            entity,
+            texture,
+            only_faces,
+            steps,
+        } => paint::paint(
+            project,
+            images,
+            default,
+            scene,
+            entity.as_ref(),
+            texture.as_deref(),
+            only_faces.as_ref(),
+            steps,
+            applied,
         ),
         Command::ConvertToMesh { scene, entity } => {
             let id = scene_id(project, scene, default)?;

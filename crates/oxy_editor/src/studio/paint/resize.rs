@@ -198,20 +198,7 @@ pub(crate) fn resized(
     }
 }
 
-/// What the Console tells of the shapes a change of area made into meshes.
-pub(crate) fn converted_note(names: &[String]) -> Option<String> {
-    let names: Vec<&str> = names.iter().map(String::as_str).collect();
-    match names.as_slice() {
-        [] => None,
-        [one] => Some(format!(
-            "{one} virou malha editável para manter a pintura no lugar."
-        )),
-        many => Some(format!(
-            "{} viraram malha editável para manter a pintura no lugar.",
-            listed(many)
-        )),
-    }
-}
+pub(crate) use oxy_core::studio::texture::converted_note;
 
 /// What the person did in the dialog this frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

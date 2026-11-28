@@ -1,76 +1,22 @@
 //! mesh_edit, separate_piece and join_pieces: the Estúdio's mesh tools on the objects of a
 //! batch. The edits themselves are [`crate::studio::mesh::edit`]; here they find their object,
 //! its selection (`{"from": N}` included), the atlas room of their new faces and their texture.
-use super::Done;
+use super::{Done, earlier, left, texture_name, texture_size};
 use crate::{
     command::{
-        Applied, Check, LeftSelection, StudioCtx, absent, box_fit, entity_mut, scene_id, scene_mut,
-        stale_geometry,
+        Applied, Check, StudioCtx, absent, box_fit, entity_mut, scene_id, scene_mut, stale_geometry,
     },
     document::{Id, Project, SceneKind},
-    geometry::selection::{Mode, Selection},
+    geometry::selection::Mode,
     pieces,
     studio::{
         mesh::{self as studio_mesh, FitError, MeshEdit, Piece, PiecePlace},
-        select::{Context, Earlier, Spec},
+        select::{Context, Spec},
         shape,
     },
     texture_cache::TextureCache,
 };
 use glam::Vec3;
-
-/// What each earlier command of the batch left selected, as `{"from": N}` reads it.
-fn earlier(applied: &[Applied]) -> Vec<Option<Earlier<'_>>> {
-    applied
-        .iter()
-        .map(|done| {
-            done.selection.as_ref().map(|left| Earlier {
-                piece: &left.piece,
-                owner: &left.owner,
-                selection: &left.selection,
-            })
-        })
-        .collect()
-}
-
-/// What a command leaves selected on `piece`: nothing for the whole mesh or no component.
-fn left(piece: &str, owner: &str, selection: Selection) -> Option<LeftSelection> {
-    (selection.mode != Mode::Object && !selection.ids.is_empty()).then(|| LeftSelection {
-        piece: piece.to_owned(),
-        owner: owner.to_owned(),
-        selection,
-    })
-}
-
-/// How messages name a texture the project no longer has: never by its internal ID.
-const UNNAMED: &str = "sem nome";
-
-/// The size of the texture `id`, its pixels read into `images`.
-fn texture_size(
-    project: &Project,
-    images: &mut TextureCache,
-    id: &str,
-) -> Result<[u32; 2], String> {
-    let name = texture_name(project, id);
-    let unavailable = || format!("Os pixels da textura {name} não estão disponíveis");
-    // A cache that never knew the image (a batch planned without the project's pixels) would
-    // answer with its internal ID; a known one that fails names the file and what went wrong.
-    if !images.is_registered(id) {
-        return Err(unavailable());
-    }
-    images
-        .ensure(id)
-        .map_err(|error| format!("{} ({error})", unavailable()))?;
-    let image = images.get(id).ok_or_else(unavailable)?;
-    Ok([image.width, image.height])
-}
-
-/// The name of the texture `id`, as messages give it.
-fn texture_name(project: &Project, id: &str) -> String {
-    project
-        .asset(id)
-        .map_or_else(|| UNNAMED.to_owned(), |asset| asset.name.clone())
-}
 
 /// Refuses separating and joining pieces in a 2D scene, as the Estúdio offers them only in the
 /// 3D ones.

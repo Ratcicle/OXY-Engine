@@ -2766,6 +2766,7 @@ pub fn run_with_scripts(
     let applied = if request.setup.is_empty() {
         Vec::new()
     } else {
+        command::refuse_painting(&request.setup).map_err(|e| format!("Preparação (setup): {e}"))?;
         command::apply_with_scripts(copy.to_mut(), &default_scene, &request.setup, &scripts)
             .map_err(|e| format!("Preparação (setup): {e}"))?
     };
