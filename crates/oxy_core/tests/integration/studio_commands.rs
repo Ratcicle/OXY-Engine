@@ -306,6 +306,77 @@ fn a_torus_keeps_its_tube_round_and_painted_shapes_are_told_of_their_paint() {
 }
 
 #[test]
+fn a_shape_without_parameters_keeps_its_latitude_following_its_sides() {
+    // As Entity::new and older projects leave a sphere: no parameters of its own, the latitude
+    // derived from the sides.
+    let (mut project, _) = blank();
+    let mut bola = Entity::new("Bola", Some(Primitive::Sphere));
+    bola.segments = 24;
+    bola.primitive_parameters = None;
+    project.scenes[0].entities.push(bola);
+    assert_eq!(Parameters::for_entity(named(&project, "Bola")).latitude, 12);
+    apply(
+        &mut project,
+        json!([{"op": "set_shape", "entity": "Bola", "segments": 32}]),
+    )
+    .unwrap();
+    let bola = named(&project, "Bola");
+    assert_eq!(bola.segments, 32);
+    assert_eq!(bola.primitive_parameters, None);
+    assert_eq!(Parameters::for_entity(bola).latitude, 16);
+    // A latitude of its own is kept as given.
+    apply(
+        &mut project,
+        json!([{"op": "set_shape", "entity": "Bola", "parameters": {"latitude": 10}}]),
+    )
+    .unwrap();
+    let bola = named(&project, "Bola");
+    assert_eq!(
+        bola.primitive_parameters
+            .map(|parameters| parameters.latitude),
+        Some(10)
+    );
+    assert_eq!(bola.segments, 32);
+}
+
+#[test]
+fn a_shape_that_becomes_a_torus_takes_its_width_as_its_depth() {
+    let (mut project, _) = blank();
+    apply(
+        &mut project,
+        json!([
+            shape("Cube", "Caixa"),
+            {"op": "update_entity", "entity": "Caixa", "patch": {"dimensions": [2, 1, 3]}},
+        ]),
+    )
+    .unwrap();
+    let report = apply(
+        &mut project,
+        json!([{"op": "set_shape", "entity": "Caixa", "shape": "Torus"}]),
+    )
+    .unwrap();
+    assert_eq!(named(&project, "Caixa").dimensions, [2., 0.5, 2.]);
+    let notes = report["notes"]["0"].to_string();
+    assert!(
+        notes.contains("A profundidade de Caixa (dimensions z) passou a 2, igual à largura")
+            && notes.contains("A altura de Caixa (dimensions y) passou a 0.5"),
+        "{report}"
+    );
+    // A torus of its own keeps the depth the person gave it when only its wall changes.
+    apply(
+        &mut project,
+        json!([{"op": "update_entity", "entity": "Caixa", "patch": {"dimensions": [2, 0.5, 3]}}]),
+    )
+    .unwrap();
+    apply(
+        &mut project,
+        json!([{"op": "set_shape", "entity": "Caixa", "parameters": {"wall_fraction": 0.4}}]),
+    )
+    .unwrap();
+    assert_eq!(named(&project, "Caixa").dimensions, [2., 0.4, 3.]);
+}
+
+#[test]
 fn create_entity_takes_the_sides_and_parameters_set_shape_takes() {
     let (mut project, _) = blank();
     apply(

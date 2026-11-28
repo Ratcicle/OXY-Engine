@@ -122,8 +122,11 @@ pub fn convert(entity: &mut Entity) -> Result<bool, String> {
 /// stays, but for a new kind, which starts from its own sides and parameters. A field the shape
 /// does not read is refused, naming those it reads. A Torus keeps its tube round: its height
 /// (dimensions y) follows wall_fraction × width / 2 when its kind or wall_fraction changes, as the
-/// Estúdio's card does. Answers what the agent should know: the torus' new height, and that a
-/// painted shape whose topology changed may show its paint elsewhere (the PNG keeps its pixels).
+/// Estúdio's card does, and a shape that becomes a torus takes its width as its depth. A shape
+/// with no parameters of its own (latitude following its sides) keeps none unless they now
+/// differ from what its sides give. Answers what the agent should know: the torus' new depth and
+/// height, and that a painted shape whose topology changed may show its paint elsewhere (the PNG
+/// keeps its pixels).
 pub fn set_shape(
     entity: &mut Entity,
     scene: SceneKind,
@@ -173,17 +176,25 @@ pub fn set_shape(
         });
     }
     let renewed = kind != current;
-    let base = if renewed {
-        Parameters::for_primitive(kind)
-    } else {
-        Parameters::for_entity(entity)
-    };
-    let values = parameters.map_or(base, |given| given.over(base));
     let sides = segments.unwrap_or(if renewed {
         primitives::default_segments(kind)
     } else {
         entity.segments
     });
+    // A shape that never had parameters of its own (made by `Entity::new`, or by an older
+    // project) derives its latitude from its sides, so its base follows the new sides.
+    let derived = !renewed && entity.primitive_parameters.is_none();
+    let base = if renewed {
+        Parameters::for_primitive(kind)
+    } else if derived {
+        Parameters {
+            latitude: (sides.clamp(3, 256) / 2).max(2),
+            ..Parameters::for_entity(entity)
+        }
+    } else {
+        Parameters::for_entity(entity)
+    };
+    let values = parameters.map_or(base, |given| given.over(base));
     primitives::generate(kind, sides, values).map_err(|error| format!("{name}: {error}"))?;
     let before = (
         current,
@@ -194,6 +205,16 @@ pub fn set_shape(
     if kind == Primitive::Torus
         && (renewed || parameters.is_some_and(|given| given.wall_fraction.is_some()))
     {
+        // The ring is round only as deep as it is wide. A torus already keeps the depth the
+        // person gave it; a shape that becomes one takes its width.
+        if renewed && entity.dimensions[2] != entity.dimensions[0] {
+            let depth = entity.dimensions[0];
+            entity.dimensions[2] = depth;
+            notes.push(format!(
+                "A profundidade de {name} (dimensions z) passou a {depth}, igual à largura, \
+                 para o anel do toro ficar redondo"
+            ));
+        }
         let height = values.wall_fraction * entity.dimensions[0] * 0.5;
         if height != entity.dimensions[1] {
             entity.dimensions[1] = height;
@@ -205,7 +226,10 @@ pub fn set_shape(
     }
     entity.primitive = Some(kind);
     entity.segments = sides;
-    entity.primitive_parameters = Some(values);
+    // Parameters that still follow the sides stay unset, as the Estúdio's card leaves them.
+    if !derived || values != base {
+        entity.primitive_parameters = Some(values);
+    }
     let after = (kind, sides, values.bits());
     if before != after && entity.material.texture.is_some() {
         notes.push(format!(

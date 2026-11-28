@@ -1398,8 +1398,9 @@ bevel_segments}}: changes a ready-made shape (not a mesh) as the Estúdio's Ajus
 kind (of the scene's kind; a new kind starts from its own sides and parameters), its sides \
 (3 to 256) and the parameters given, the others kept; a field the shape does not read is \
 refused naming those it reads (oxy_catalog shapes tells the ranges). A Torus' height follows \
-its tube (dimensions y = wall_fraction × x / 2). The answer's notes maps a command's index to \
-what it tells as it is (a torus' new height; that a painted shape whose topology changed may \
+its tube (dimensions y = wall_fraction × x / 2), and a shape that becomes a Torus takes its \
+width as its depth (z = x) so the ring is round. The answer's notes maps a command's index to \
+what it tells as it is (a torus' new depth and height; that a painted shape whose topology changed may \
 show its paint elsewhere, the PNG keeping its pixels).
 Project, scene, asset, input action, surface and variable commands take no `scene`; the others \
 accept it, and the tool's `scene` fills it when absent (for copy_entities, the scene copied from). \
