@@ -24,7 +24,45 @@ pub struct Display {
     pub edges: bool,
 }
 
+/// The display modes as agents name them, in the order of [`DisplayMode`].
+pub const DISPLAY_MODES: [&str; 3] = ["textured", "solid", "wireframe"];
+
+impl DisplayMode {
+    /// The mode an agent names, if any.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "textured" => Some(Self::Textured),
+            "solid" => Some(Self::Solid),
+            "wireframe" => Some(Self::Wireframe),
+            _ => None,
+        }
+    }
+
+    /// The name agents use for this mode.
+    pub fn name(self) -> &'static str {
+        DISPLAY_MODES[self as usize]
+    }
+}
+
 impl Display {
+    /// `base` with the mode named `mode` and `edges`, as an agent asks for them; what is left
+    /// out stays as `base` has it.
+    pub fn asked(base: Self, mode: Option<&str>, edges: Option<bool>) -> Result<Self, String> {
+        let mode = match mode {
+            None => base.mode,
+            Some(name) => DisplayMode::from_name(name).ok_or_else(|| {
+                format!(
+                    "display não conhece {name}; use {}",
+                    DISPLAY_MODES.join(", ")
+                )
+            })?,
+        };
+        Ok(Self {
+            mode,
+            edges: edges.unwrap_or(base.edges),
+        })
+    }
+
     /// Whether the faces of the pieces are drawn.
     pub fn fills(self) -> bool {
         self.mode != DisplayMode::Wireframe
@@ -282,6 +320,31 @@ mod tests {
         assert!(display.fills() && display.textured() && !display.shows_edges());
         let material = [0.2, 0.4, 0.8, 0.5];
         assert_eq!(display.piece_color(material), material);
+    }
+
+    #[test]
+    fn agents_name_the_modes_and_keep_what_they_leave_out() {
+        for mode in [
+            DisplayMode::Textured,
+            DisplayMode::Solid,
+            DisplayMode::Wireframe,
+        ] {
+            assert_eq!(DisplayMode::from_name(mode.name()), Some(mode));
+        }
+        let base = Display {
+            mode: DisplayMode::Solid,
+            edges: true,
+        };
+        assert_eq!(Display::asked(base, None, None), Ok(base));
+        assert_eq!(
+            Display::asked(base, Some("wireframe"), Some(false)),
+            Ok(Display {
+                mode: DisplayMode::Wireframe,
+                edges: false
+            })
+        );
+        let error = Display::asked(base, Some("Solid"), None).unwrap_err();
+        assert!(error.contains("textured, solid, wireframe"), "{error}");
     }
 
     #[test]

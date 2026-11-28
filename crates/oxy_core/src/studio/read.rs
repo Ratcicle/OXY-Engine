@@ -355,7 +355,7 @@ fn page<T>(items: Vec<T>, query: &Query, into: &mut Map<String, Json>) -> Vec<T>
     kept
 }
 
-fn who(entity: &Entity) -> Json {
+pub(crate) fn who(entity: &Entity) -> Json {
     json!({"id": entity.id, "name": entity.name})
 }
 
@@ -363,7 +363,7 @@ fn who(entity: &Entity) -> Json {
 /// is then the one converting it gives, with the component numbers a mesh_edit or a
 /// convert_to_mesh will use.
 /// It refuses what the edit commands refuse: an object with no shape of its own and a 2D shape.
-fn piece_mesh(entity: &Entity) -> Result<(EditableMesh, Option<Json>), String> {
+pub(crate) fn piece_mesh(entity: &Entity) -> Result<(EditableMesh, Option<Json>), String> {
     if !entity.has_geometry() {
         return Err(format!(
             "{} não tem forma própria para ler a malha (é um grupo, uma câmera ou um elemento \
@@ -391,7 +391,7 @@ fn about(entity: &Entity, shape: Option<Json>) -> Map<String, Json> {
 }
 
 /// The pixels of an image: those `images` holds, or a copy read for this answer.
-enum Pixels<'a> {
+pub(crate) enum Pixels<'a> {
     Held(&'a PaintImage),
     Read(Arc<PaintImage>),
 }
@@ -406,7 +406,11 @@ impl Deref for Pixels<'_> {
 }
 
 /// The pixels of the texture `id`, named `name`.
-fn pixels<'a>(images: &'a TextureCache, id: &str, name: &str) -> Result<Pixels<'a>, String> {
+pub(crate) fn pixels<'a>(
+    images: &'a TextureCache,
+    id: &str,
+    name: &str,
+) -> Result<Pixels<'a>, String> {
     if let Some(image) = images.get(id) {
         return Ok(Pixels::Held(image));
     }
@@ -417,7 +421,7 @@ fn pixels<'a>(images: &'a TextureCache, id: &str, name: &str) -> Result<Pixels<'
         .ok_or_else(|| format!("Os pixels da textura {name} não estão disponíveis"))
 }
 
-fn texture_name(project: &Project, id: &str) -> String {
+pub(crate) fn texture_name(project: &Project, id: &str) -> String {
     project
         .asset(id)
         .map_or_else(|| "sem nome".to_owned(), |asset| asset.name.clone())
@@ -657,7 +661,7 @@ fn json_list<T: serde::Serialize>(items: &[T]) -> Vec<Json> {
 
 /// The size of the image the UVs of `entity` measure against: its texture's, or the atlas a
 /// piece without one lays its faces out on.
-fn uv_size(
+pub(crate) fn uv_size(
     project: &Project,
     images: &TextureCache,
     entity: &Entity,

@@ -7,5 +7,6 @@ pub mod paint;
 pub mod read;
 pub mod select;
 pub mod shape;
+pub mod shot;
 pub mod texture;
 pub mod uv;

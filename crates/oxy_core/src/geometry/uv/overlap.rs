@@ -161,7 +161,6 @@ pub fn overlapping_faces(
     mesh: &EditableMesh,
     image_size: [u32; 2],
 ) -> Result<Vec<Overlap>, String> {
-    let size = pixels(image_size)?;
     let islands = island_indices(mesh);
     struct Shown {
         face: usize,
@@ -170,22 +169,9 @@ pub fn overlapping_faces(
         bounds: [u32; 4],
         rows: Vec<Row>,
     }
-    let mut shown: Vec<Shown> = mesh
-        .data()
-        .faces
-        .iter()
-        .zip(face_triangles(mesh))
-        .enumerate()
-        .filter_map(|(face, (shape, triangles))| {
-            let triangles: Vec<[DVec2; 3]> = triangles
-                .iter()
-                .map(|triangle| {
-                    triangle
-                        .corners
-                        .map(|corner| pixel(&shape.corners[corner], size))
-                })
-                .collect();
-            let rows = held(&triangles, image_size);
+    let mut shown: Vec<Shown> = face_rows(mesh, image_size, |_| true)?
+        .into_iter()
+        .filter_map(|(face, rows)| {
             let left = rows.iter().map(|row| row.first).min()?;
             let right = rows.iter().map(|row| row.last).max()?;
             Some(Shown {
@@ -225,6 +211,83 @@ pub fn overlapping_faces(
             pixels,
         })
         .collect())
+}
+
+/// The pixels each face of `mesh` holds on an image of `image_size` (see [`held`]), with the
+/// index of the face in the piece, for the faces `keep` takes.
+fn face_rows(
+    mesh: &EditableMesh,
+    image_size: [u32; 2],
+    keep: impl Fn(usize) -> bool,
+) -> Result<Vec<(usize, Vec<Row>)>, String> {
+    let size = pixels(image_size)?;
+    Ok(mesh
+        .data()
+        .faces
+        .iter()
+        .zip(face_triangles(mesh))
+        .enumerate()
+        .filter(|(face, _)| keep(*face))
+        .map(|(face, (shape, triangles))| {
+            let triangles: Vec<[DVec2; 3]> = triangles
+                .iter()
+                .map(|triangle| {
+                    triangle
+                        .corners
+                        .map(|corner| pixel(&shape.corners[corner], size))
+                })
+                .collect();
+            (face, held(&triangles, image_size))
+        })
+        .collect())
+}
+
+/// Which pixels of an image of `image_size` faces of two islands both hold, row after row from
+/// the top: the pixels [`overlapping_faces`] counts, where painting one face paints the other.
+pub fn overlap_pixels(mesh: &EditableMesh, image_size: [u32; 2]) -> Result<Vec<bool>, String> {
+    let islands = island_indices(mesh);
+    let width = image_size[0] as usize;
+    let count = width * image_size[1] as usize;
+    // The island holding each pixel first, plus one; 0 for none yet.
+    let mut owner = vec![0usize; count];
+    let mut shared = vec![false; count];
+    for (face, rows) in face_rows(mesh, image_size, |_| true)? {
+        let island = islands[face] + 1;
+        for row in rows {
+            let start = row.y as usize * width;
+            for x in row.first..=row.last {
+                let index = start + x as usize;
+                match owner[index] {
+                    0 => owner[index] = island,
+                    first if first != island => shared[index] = true,
+                    _ => {}
+                }
+            }
+        }
+    }
+    Ok(shared)
+}
+
+/// Which pixels of an image of `image_size` the faces `faces` hold, row after row from the top.
+/// An id that is not a face of the mesh holds none.
+pub fn face_pixels(
+    mesh: &EditableMesh,
+    faces: &[ComponentId],
+    image_size: [u32; 2],
+) -> Result<Vec<bool>, String> {
+    let wanted: std::collections::HashSet<ComponentId> = faces.iter().copied().collect();
+    let data = mesh.data();
+    let width = image_size[0] as usize;
+    let mut held = vec![false; width * image_size[1] as usize];
+    for (_, rows) in face_rows(mesh, image_size, |face| {
+        wanted.contains(&data.faces[face].id)
+    })? {
+        for row in rows {
+            let start = row.y as usize * width;
+            held[start + row.first as usize..=start + row.last as usize].fill(true);
+        }
+    }
+    Ok(held)
 }
 
 #[cfg(test)]

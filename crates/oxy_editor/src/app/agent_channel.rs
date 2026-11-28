@@ -401,9 +401,22 @@ impl Editor {
             "save" => self.agent_save(),
             "scripts" => self.agent_script_files(params),
             "console" => self.console_answer(params),
+            // With textures: "dirty", the pixels painted and not saved yet that the scene
+            // shows go along, for the MCP server's captures to draw them.
             "document" => {
                 self.agent_scene(params)?;
-                serde_json::to_value(&self.state.project).map_err(|e| e.to_string())
+                let project =
+                    serde_json::to_value(&self.state.project).map_err(|e| e.to_string())?;
+                if params["textures"] != "dirty" {
+                    return Ok(project);
+                }
+                let mut answer = oxy_core::studio::shot::textures_json(
+                    &self.state.project,
+                    &self.state.images,
+                    params["scene"].as_str(),
+                )?;
+                answer["project"] = project;
+                Ok(answer)
             }
             // The same answers, with the same arguments, as the MCP server gives on files; the
             // summary with what the project's folder holds.
@@ -425,6 +438,16 @@ impl Editor {
             }
             // oxy_studio: exact reads of meshes, UVs, textures and clips, with the pixels the
             // person painted and has not saved yet.
+            // With image: "uv", oxy_screenshot's picture of a piece's UVs instead.
+            "studio" if params["image"] == "uv" => {
+                let scene = self.agent_scene(params)?;
+                oxy_core::studio::shot::uv_answer(
+                    &self.state.project,
+                    &self.state.images,
+                    &scene,
+                    params,
+                )
+            }
             "studio" => {
                 let scene = self.agent_scene(params)?;
                 oxy_core::studio::read::answer(
@@ -479,8 +502,14 @@ impl Editor {
             "screenshot" => {
                 self.agent_scene(params)?;
                 let colliders = params["colliders"].as_bool() == Some(true);
-                let (pixels, size) = if colliders || self.showing_game() {
-                    self.agent_capture(ctx.pixels_per_point(), colliders)?
+                let own = if self.showing_game() {
+                    oxy_render::Display::default()
+                } else {
+                    self.studio_display()
+                };
+                let display = display_asked(params, own)?;
+                let (pixels, size) = if colliders || display.is_some() || self.showing_game() {
+                    self.agent_capture(ctx.pixels_per_point(), colliders, display)?
                 } else {
                     self.renderer.read_pixels(&self.render_state)?
                 };
@@ -491,6 +520,10 @@ impl Editor {
                     "height": size[1],
                     "view": if self.showing_game() { "game" } else { "editor_viewport" },
                     "colliders": colliders,
+                    "display": display.map(|asked| json!({
+                        "mode": asked.mode.name(),
+                        "edges": asked.edges,
+                    })),
                 }))
             }
             "frame" => {
@@ -505,11 +538,14 @@ impl Editor {
     /// as with the debug view on: while the game shows, the game camera with the game
     /// interface, as the person sees them; otherwise the editor camera (without the Studio's
     /// modeling marks). Interface images come from the project files, so an image painted
-    /// and not yet saved shows as saved. The frame shown to the person is not touched.
+    /// and not yet saved shows as saved. `display` draws the pieces in place of the view's own
+    /// way (the game's, or the Studio's display mode). The frame shown to the person is not
+    /// touched.
     fn agent_capture(
         &mut self,
         pixels_per_point: f32,
         colliders: bool,
+        display: Option<oxy_render::Display>,
     ) -> Result<(Vec<u8>, [u32; 2]), String> {
         use oxy_render::offscreen::{ColliderOverlay, Overlays};
         let size = self.renderer.target_size();
@@ -519,7 +555,8 @@ impl Editor {
             && let Some(runtime) = &self.play.runtime
         {
             self.renderer.show_grid = false;
-            return self.renderer.capture(
+            self.renderer.display = display.unwrap_or_default();
+            let capture = self.renderer.capture(
                 &self.render_state,
                 &self.state.project,
                 runtime.scene(),
@@ -534,9 +571,12 @@ impl Editor {
                         show_disabled,
                         runtime_world: runtime.physics_world(),
                     }),
+                    components: None,
                     pixels_per_point,
                 },
             );
+            self.renderer.display = Default::default();
+            return capture;
         }
         let scene = self.view_scene();
         self.renderer.show_grid = self.grid_shown();
@@ -545,7 +585,7 @@ impl Editor {
         // picture, only around this capture as in `viewport`.
         self.renderer
             .set_background_override(self.studio_backdrop());
-        self.renderer.display = self.studio_display();
+        self.renderer.display = display.unwrap_or_else(|| self.studio_display());
         self.renderer.reference = self.studio_reference();
         let capture = self.renderer.capture(
             &self.render_state,
@@ -562,6 +602,7 @@ impl Editor {
                     show_disabled,
                     runtime_world: None,
                 }),
+                components: None,
                 pixels_per_point,
             },
         );
@@ -571,4 +612,26 @@ impl Editor {
         self.renderer.reference = None;
         capture
     }
+}
+
+/// The display an agent asks a capture of the editor view for (`display` and `edges`), each
+/// over `own`, the view's own, when left out; none when it asks for neither.
+fn display_asked(
+    params: &Json,
+    own: oxy_render::Display,
+) -> Result<Option<oxy_render::Display>, String> {
+    let mode = match &params["display"] {
+        Json::Null => None,
+        Json::String(name) => Some(name.as_str()),
+        _ => return Err("display precisa ser textured, solid ou wireframe".into()),
+    };
+    let edges = match &params["edges"] {
+        Json::Null => None,
+        Json::Bool(edges) => Some(*edges),
+        _ => return Err("edges precisa ser true ou false".into()),
+    };
+    if mode.is_none() && edges.is_none() {
+        return Ok(None);
+    }
+    oxy_render::Display::asked(own, mode, edges).map(Some)
 }

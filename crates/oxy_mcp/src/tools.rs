@@ -3,6 +3,7 @@
 //! project open, the project files.
 use crate::editors::{self, LiveEditor};
 use glam::Vec3;
+use oxy_core::studio::shot::{Highlight, Highlighted};
 use oxy_core::{
     asset_import::{self, ImportBatch},
     command::{self, Applied},
@@ -21,7 +22,10 @@ use oxy_core::{
     script_files,
     texture_cache::TextureCache,
 };
-use oxy_render::{CameraState, offscreen::ShotView};
+use oxy_render::{
+    CameraState, CameraView,
+    offscreen::{ShotOptions, ShotView},
+};
 use serde_json::{Value as Json, json};
 use std::{
     collections::{HashMap, HashSet},
@@ -1115,15 +1119,17 @@ pub fn definitions() -> Json {
             "oxy_screenshot",
             SCREENSHOT_DESCRIPTION,
             json!({"project": project, "scene": start_scene,
-                   "view": {"type": "string", "enum": ["editor", "game", "free", "top", "side"],
-                       "description": "editor by default live, game on files."},
+                   "view": {"type": "string", "enum": SHOT_VIEWS,
+                       "description": "editor by default live, game on files. ortho, orbit and \
+                        uv show the document as it is, with no run."},
                    "seconds": {"type": "number", "description":
                        "Simulated seconds before the capture, max 600 (default 0: the first frame). \
-                        Every view but editor."},
+                        game, free, top and side."},
                    "inputs": inputs,
                    "setup": {"type": "array", "items": {"type": "object"}, "description":
                        "As in oxy_simulate: oxy_apply commands on the in-memory copy before the \
-                        run. Every view but editor."},
+                        run (or before the capture, in ortho and orbit). Not in editor or uv; \
+                        never painting commands."},
                    "spawn": {"type": "object", "description":
                        "As in oxy_simulate: {entity, position, yaw?} on the copy before the run."},
                    "until": {"type": "object", "description":
@@ -1141,16 +1147,77 @@ pub fn definitions() -> Json {
                        center of its shape, or its position without one).",
                        "anyOf": [point, {"type": "string"}]},
                    "fov": {"type": "number", "description":
-                       "view=free: vertical field of view in degrees, 10-150 (default 60)."},
+                       "view=free|orbit: vertical field of view in degrees, 10-150 (default 60 \
+                        in free, 40 in orbit)."},
                    "ids": {"type": "array", "items": {"type": "string"}, "description":
-                       "view=top|side: objects framed (by ID, name or \"$N\"), with their \
-                        children (default: every object with a shape, hidden ones too)."},
+                       "view=top|side|ortho|orbit: objects framed (by ID, name or \"$N\"), with \
+                        their children (default: every object with a shape, hidden ones too)."},
                    "ui": {"type": "boolean", "description":
                        "view=game: lists the game interface in the text as ui, like oxy_simulate \
                         (default true); false leaves the list out, e.g. for repeated captures. The \
                         image draws the interface either way."},
                    "width": {"type": "integer", "description": VIEW_WIDTH},
-                   "height": {"type": "integer", "description": VIEW_HEIGHT}}),
+                   "height": {"type": "integer", "description": VIEW_HEIGHT}})
+            .as_object()
+            .cloned()
+            .map(|mut properties| {
+                // A second object: one json! of every option passes the macro's recursion limit.
+                properties.extend(
+                    json!({
+                        "direction": {"type": "string", "enum": CameraView::ALL.map(CameraView::name),
+                            "description": "view=ortho: where the camera stands, as the Estúdio's \
+                             Frente, Trás, Direita, Esquerda, Topo and Baixo (default front). Right and \
+                             up in the image: front +X,+Y; back -X,+Y; right -Z,+Y; left +Z,+Y; top \
+                             +X,-Z; bottom +X,+Z. 2D scenes have front only."},
+                        "yaw": {"type": "number", "description":
+                            "view=orbit: degrees around +Y from the front (0 looks from +Z, 90 from \
+                             +X; default 35)."},
+                        "pitch": {"type": "number", "description":
+                            "view=orbit: degrees above the horizon, -89 to 89 (default 25)."},
+                        "display": {"type": "string", "enum": oxy_render::DISPLAY_MODES,
+                            "description": "How the pieces are drawn, as the Estúdio's display modes: \
+                             textured (as the game), solid (one grey, the form alone) or wireframe \
+                             (their edges, all in sight). Default textured; live in view=editor, the \
+                             view's own."},
+                        "edges": {"type": "boolean", "description":
+                            "The real edges of each mesh over its faces (wireframe shows them anyway). \
+                             Default false; live in view=editor, the view's own."},
+                        "highlight": {"type": "object", "description": HIGHLIGHT_DESCRIPTION},
+                        "entity": {"type": "string", "description":
+                            "view=uv: the piece whose UVs are drawn (ID or name). view=ortho|orbit with \
+                             clip: the animation's owner (default: the only object of the scene with \
+                             an animation of that name)."},
+                        "clip": {"type": "string", "description":
+                            "view=ortho|orbit: an animation (ID or name) posed on the document at time \
+                             or times instead of the rest pose."},
+                        "time": {"type": "number", "description":
+                            "view=ortho|orbit with clip: the instant posed, seconds from 0 to the \
+                             clip's duration."},
+                        "times": {"type": "array", "items": {"type": "number"}, "description":
+                            "view=ortho|orbit with clip: 1-9 instants, one tile each, tiled left to \
+                             right then top to bottom in a grid as square as it gets (2 → 2×1, 3-4 → \
+                             2×2, 5-6 → 3×2, 7-9 → 3×3), no labels; every tile has the same camera, \
+                             framing what each instant shows, and is width × height (default 512 × \
+                             512); the whole grid stays within 4096 a side."},
+                        "show": {"type": "string", "enum": oxy_core::painting::uv_sheet::SHOWS,
+                            "description": "view=uv: what lies under the faces: texture (the piece's, \
+                             unsaved paint included, over a checker that shows through transparency; \
+                             the checker without one, the default), checker or blank."},
+                        "wire": {"type": "boolean", "description":
+                            "view=uv: the edges of every face in black (default true); island outlines \
+                             are drawn either way."},
+                        "scale": {"type": "integer", "minimum": 1, "description":
+                            "view=uv: image pixels per texture pixel (default: grown to 512 a side at \
+                             least); the image stays within 2048 a side, a larger texture being \
+                             shrunk by a whole number instead."}
+                    })
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default(),
+                );
+                Json::Object(properties)
+            })
+            .unwrap_or_default(),
             json!([])
         ),
         tool(
@@ -1813,21 +1880,46 @@ seconds rounded to 0.1 ms. Set screenshot=true to also get the game camera view 
 with the game interface drawn. Options the tool does not know are ignored and named in \
 unknown_options, with the nearest known one.";
 
+/// The views of oxy_screenshot.
+const SHOT_VIEWS: [&str; 8] = [
+    "editor", "game", "free", "top", "side", "ortho", "orbit", "uv",
+];
+
+const HIGHLIGHT_DESCRIPTION: &str = "Every view but editor and uv draws components of one \
+piece as the Estúdio shows a selection: {entity (ID, name or \"$N\" from setup), select (the \
+selection spec of oxy_apply's mesh_edit: ids, all, where, loop, ring, face_loop, linked, \
+vertex_pairs or any; not from), through? (true also shows those hidden behind the piece)}. \
+view=uv takes {select} of faces of its own entity and fills them yellow. The text answers \
+highlight {entity, mode, count, through}.";
+
 const SCREENSHOT_DESCRIPTION: &str = "PNG image. view=editor (live only, the default there): \
 the editor viewport as the person sees it (during a test, the game with its interface), with the \
-collider view when colliders is set. Every other view first runs the game on an in-memory copy \
-for `seconds`, with inputs (and setup, spawn, until, bot, seed and save as in oxy_simulate), then \
-captures: game (the default on files) through the game camera, with the game interface drawn as \
-the player shows it, and lists it as ui like oxy_simulate, at the same rects, with cursor_free \
-(ui: false leaves both out); free through a perspective camera at eye looking at target (3D scenes); top and \
-side through orthographic views framing ids: top straight down with -Z up and +X right, side \
-level along -Z, or along -X when the framed part is deeper (Z) than wide (X), so the long side \
-spans the image. In 2D scenes top and side both show the scene plane. An image painted in the \
-editor and not saved yet shows as saved: in view=editor on the interface only, in the other \
-views on objects too. The image is width × height pixels, by default the game window's (see \
-width). The text gives the time, the scene, view_size (the image's size) and the camera used \
-(position, forward, and fov or the visible width and height in metres), replay when \
-check_replay is set and bot with a bot.";
+collider view when colliders is set, in display and edges when given. game, free, top and side \
+first run the game on an in-memory copy for `seconds`, with inputs (and setup, spawn, until, bot, \
+seed and save as in oxy_simulate), then capture: game (the default on files) through the game \
+camera, with the game interface drawn as the player shows it, and lists it as ui like \
+oxy_simulate, at the same rects, with cursor_free (ui: false leaves both out); free through a \
+perspective camera at eye looking at target (3D scenes); top and side through orthographic \
+views framing ids: top straight down with -Z up and +X right, side level along -Z, or along -X \
+when the framed part is deeper (Z) than wide (X), so the long side spans the image. In 2D \
+scenes top and side both show the scene plane. ortho, orbit and uv show the document as it is, \
+with no run (seconds, inputs, spawn, until, seed, check_replay, save, bot and ui are refused \
+there; setup applies, painting commands excepted): ortho frames ids orthographically from \
+direction, as the Estúdio's six views; orbit in perspective around ids at yaw and pitch, far \
+enough for them to fit; with clip and time (or times, tiled) they show the animation posed at \
+those instants. uv draws the UVs of entity on its texture (the texture grown by a whole \
+number, every face edge in black, each island outlined in a colour of its own, the pixels two \
+islands share in red, highlighted faces in yellow) and answers islands, overlaps (pairs of \
+faces of different islands on one another), overlapping_faces, scale and size; live the editor \
+draws it, in the scene open there unless scene is given. display (textured, solid, wireframe) \
+and edges draw the pieces as the Estúdio's display modes; highlight draws components of a \
+piece. Pixels painted in the editor and not saved yet show on objects in every view (up to 64 \
+MiB of them for the views but editor; the rest are named in textures_omitted with a warning \
+and show as saved); an interface image painted and not saved yet shows as saved. The image is \
+width × height pixels, by default the game window's (see width). The text gives the time (in \
+the views that run), the scene, view_size (the image's size, of each tile with times) and the \
+camera used (position, forward, and fov or the visible width and height in metres), replay \
+when check_replay is set and bot with a bot.";
 
 /// Values of oxy_console's origin.
 const CONSOLE_ORIGINS: [&str; 4] = ["editor", "agente", "jogo", "logica"];
@@ -1951,7 +2043,8 @@ fn short3(value: Vec3) -> [f64; 3] {
     value.to_array().map(short)
 }
 
-/// Where oxy_screenshot looks from, as asked; object IDs wait for the run.
+/// Where oxy_screenshot looks from, as asked; object IDs wait for the run (or, for the views
+/// of the document, for the setup).
 #[derive(Debug, PartialEq)]
 enum Shot {
     Game,
@@ -1962,12 +2055,42 @@ enum Shot {
     },
     Top(Vec<String>),
     Side(Vec<String>),
+    Ortho {
+        direction: CameraView,
+        ids: Vec<String>,
+    },
+    Orbit {
+        ids: Vec<String>,
+        yaw: f32,
+        pitch: f32,
+        fov: f32,
+    },
 }
 #[derive(Debug, PartialEq)]
 enum Aim {
     Point([f32; 3]),
     Object(String),
 }
+
+/// The orbit view's angles when left out, in degrees: from the front right and a little above,
+/// as the editor opens a scene.
+const ORBIT_YAW: f32 = 35.;
+const ORBIT_PITCH: f32 = 25.;
+const ORBIT_FOV: f32 = 40.;
+/// The size of each tile of a capture of several instants when width and height are left out.
+const TILE_SIZE: [u32; 2] = [512, 512];
+/// What only a run of the game takes: the views of the document refuse them.
+const RUN_OPTIONS: [&str; 9] = [
+    "seconds",
+    "inputs",
+    "spawn",
+    "until",
+    "seed",
+    "check_replay",
+    "save",
+    "bot",
+    "ui",
+];
 
 impl Shot {
     fn parse(view: &str, args: &Json) -> Result<Self, String> {
@@ -1986,6 +2109,15 @@ impl Shot {
                     .map_err(|_| "ids precisa ser uma lista de IDs".to_owned()),
             }
         };
+        let number = |key: &str, default: f32| -> Result<f32, String> {
+            match &args[key] {
+                Json::Null => Ok(default),
+                value => Ok(value
+                    .as_f64()
+                    .ok_or_else(|| format!("{key} precisa ser um número"))?
+                    as f32),
+            }
+        };
         match view {
             "game" => Ok(Self::Game),
             "free" => {
@@ -1999,27 +2131,57 @@ impl Shot {
                     }
                     _ => Aim::Point(point("target")?.unwrap_or_default()),
                 };
-                let fov = match &args["fov"] {
-                    Json::Null => 60.,
-                    value => value.as_f64().ok_or("fov precisa ser um número")? as f32,
-                };
-                Ok(Self::Free { eye, target, fov })
+                Ok(Self::Free {
+                    eye,
+                    target,
+                    fov: number("fov", 60.)?,
+                })
             }
             "top" => Ok(Self::Top(ids()?)),
             "side" => Ok(Self::Side(ids()?)),
+            "ortho" => {
+                let direction = match &args["direction"] {
+                    Json::Null => CameraView::Front,
+                    Json::String(name) => CameraView::from_name(name).ok_or_else(|| {
+                        format!(
+                            "direction não conhece {name}; use {}",
+                            CameraView::ALL.map(CameraView::name).join(", ")
+                        )
+                    })?,
+                    _ => {
+                        return Err(
+                            "direction precisa ser front, back, left, right, top ou bottom".into(),
+                        );
+                    }
+                };
+                Ok(Self::Ortho {
+                    direction,
+                    ids: ids()?,
+                })
+            }
+            "orbit" => Ok(Self::Orbit {
+                ids: ids()?,
+                yaw: number("yaw", ORBIT_YAW)?,
+                pitch: number("pitch", ORBIT_PITCH)?,
+                fov: number("fov", ORBIT_FOV)?,
+            }),
             other => Err(format!("Vista desconhecida: {other}")),
         }
     }
 
-    /// The camera of the capture, with objects (by ID, name or `"$N"` from setup) found in the
-    /// running scene.
-    fn resolve(self, runtime: &Runtime, setup: &[Applied]) -> Result<ShotView, String> {
-        let scene = runtime.scene();
+    /// Whether this view shows the document as it is, with no run.
+    fn is_modeling(&self) -> bool {
+        matches!(self, Self::Ortho { .. } | Self::Orbit { .. })
+    }
+
+    /// The camera of the capture, with objects (by ID, name or `"$N"` from setup) found in
+    /// `scene`: the running one, or the document's for the views of the document.
+    fn resolve(&self, scene: &Scene, setup: &[Applied]) -> Result<ShotView, String> {
         let object = |text: &str, what: &str| {
             let text = headless::resolve(text, setup)?;
             scene.find_entity(&text, what).map(|e| e.id.clone())
         };
-        let ids = |ids: Vec<String>| {
+        let ids = |ids: &[String]| {
             ids.iter()
                 .map(|id| object(id, "ids"))
                 .collect::<Result<Vec<_>, _>>()
@@ -2029,9 +2191,9 @@ impl Shot {
             Self::Game => ShotView::Game,
             Self::Free { eye, target, fov } => {
                 let target = match target {
-                    Aim::Point(point) => Vec3::from(point),
+                    Aim::Point(point) => Vec3::from(*point),
                     Aim::Object(text) => {
-                        let id = object(&text, "target")?;
+                        let id = object(text, "target")?;
                         match framed(vec![id.clone()]) {
                             Ok(bounds) => (bounds.min + bounds.max) * 0.5,
                             // Groups and cameras are aimed at by their position.
@@ -2040,14 +2202,196 @@ impl Shot {
                     }
                 };
                 ShotView::Free {
-                    eye: Vec3::from(eye),
+                    eye: Vec3::from(*eye),
                     target,
-                    fov,
+                    fov: *fov,
                 }
             }
             Self::Top(list) => ShotView::Top(framed(ids(list)?)?),
             Self::Side(list) => ShotView::Side(framed(ids(list)?)?),
+            Self::Ortho {
+                direction,
+                ids: list,
+            } => ShotView::Ortho {
+                direction: *direction,
+                bounds: framed(ids(list)?)?,
+            },
+            Self::Orbit {
+                ids: list,
+                yaw,
+                pitch,
+                fov,
+            } => ShotView::Orbit {
+                bounds: framed(ids(list)?)?,
+                yaw: *yaw,
+                pitch: *pitch,
+                fov: *fov,
+            },
         })
+    }
+}
+
+/// `view` framing what both it and `other` frame (views of the document only).
+fn widened(view: ShotView, other: &ShotView) -> ShotView {
+    let join =
+        |a: &oxy_core::collision::Aabb, b: &oxy_core::collision::Aabb| oxy_core::collision::Aabb {
+            min: a.min.min(b.min),
+            max: a.max.max(b.max),
+        };
+    match (view, other) {
+        (ShotView::Ortho { direction, bounds }, ShotView::Ortho { bounds: more, .. }) => {
+            ShotView::Ortho {
+                direction,
+                bounds: join(&bounds, more),
+            }
+        }
+        (
+            ShotView::Orbit {
+                bounds,
+                yaw,
+                pitch,
+                fov,
+            },
+            ShotView::Orbit { bounds: more, .. },
+        ) => ShotView::Orbit {
+            bounds: join(&bounds, more),
+            yaw,
+            pitch,
+            fov,
+        },
+        (view, _) => view,
+    }
+}
+
+/// How a capture asks the pieces to be drawn: `display` and `edges` over the game's way.
+fn display_arg(args: &Json) -> Result<oxy_render::Display, String> {
+    let mode = match &args["display"] {
+        Json::Null => None,
+        Json::String(name) => Some(name.as_str()),
+        _ => {
+            return Err(format!(
+                "display precisa ser um destes: {}",
+                oxy_render::DISPLAY_MODES.join(", ")
+            ));
+        }
+    };
+    let edges = match &args["edges"] {
+        Json::Null => None,
+        Json::Bool(edges) => Some(*edges),
+        _ => return Err("edges precisa ser true ou false".into()),
+    };
+    oxy_render::Display::asked(Default::default(), mode, edges)
+}
+
+fn display_text(display: oxy_render::Display) -> Json {
+    json!({"mode": display.mode.name(), "edges": display.edges})
+}
+
+/// The instants of an animation a capture of the document shows: `clip` (of `entity`, or the
+/// only object of the scene with an animation of that name) at `time`, or at each of `times`.
+#[derive(Debug, PartialEq)]
+struct Poses {
+    entity: Option<String>,
+    clip: String,
+    times: Vec<f32>,
+}
+
+impl Poses {
+    fn parse(args: &Json) -> Result<Option<Self>, String> {
+        let times = match (&args["time"], &args["times"]) {
+            (Json::Null, Json::Null) => None,
+            (time, Json::Null) => Some(vec![
+                time.as_f64()
+                    .ok_or("time precisa ser um número de segundos")? as f32,
+            ]),
+            (Json::Null, Json::Array(list)) => Some(
+                list.iter()
+                    .map(|t| t.as_f64().map(|t| t as f32))
+                    .collect::<Option<Vec<f32>>>()
+                    .ok_or("times precisa ser uma lista de segundos")?,
+            ),
+            (Json::Null, _) => return Err("times precisa ser uma lista de segundos".into()),
+            _ => return Err("Informe time ou times, não os dois".into()),
+        };
+        let clip = match &args["clip"] {
+            Json::Null => None,
+            Json::String(clip) => Some(clip.clone()),
+            _ => return Err("clip precisa ser o ID ou o nome de uma animação".into()),
+        };
+        let (clip, times) = match (clip, times) {
+            (None, None) => return Ok(None),
+            (None, Some(_)) => return Err("time e times pedem clip, a animação a posar".into()),
+            (Some(_), None) => return Err("clip pede time (segundos) ou times (até 9)".into()),
+            (Some(clip), Some(times)) => (clip, times),
+        };
+        if times.is_empty() || times.len() > oxy_render::offscreen::MAX_TILES {
+            return Err(format!(
+                "times: de 1 a {} instantes por captura",
+                oxy_render::offscreen::MAX_TILES
+            ));
+        }
+        if let Some(bad) = times.iter().find(|t| !t.is_finite() || **t < 0.) {
+            return Err(format!(
+                "times: {bad} não é um número de segundos de 0 em diante"
+            ));
+        }
+        let entity = match &args["entity"] {
+            Json::Null => None,
+            Json::String(entity) => Some(entity.clone()),
+            _ => return Err("entity precisa ser o ID ou o nome do dono da animação".into()),
+        };
+        Ok(Some(Self {
+            entity,
+            clip,
+            times,
+        }))
+    }
+
+    /// The owner and the animation in `scene`.
+    fn find<'a>(
+        &self,
+        scene: &'a Scene,
+        setup: &[Applied],
+    ) -> Result<(&'a Entity, &'a oxy_core::animation::Clip), String> {
+        let named = |clip: &oxy_core::animation::Clip| {
+            clip.id == self.clip
+                || clip.name.trim().to_lowercase() == self.clip.trim().to_lowercase()
+        };
+        if let Some(text) = &self.entity {
+            let owner = scene.find_entity(&headless::resolve(text, setup)?, "entity")?;
+            let clip = owner
+                .clips
+                .iter()
+                .find(|clip| named(clip))
+                .ok_or_else(|| format!("{} não tem a animação {}", owner.name, self.clip))?;
+            return Ok((owner, clip));
+        }
+        let found: Vec<_> = scene
+            .entities
+            .iter()
+            .flat_map(|owner| {
+                owner
+                    .clips
+                    .iter()
+                    .filter(|c| named(c))
+                    .map(move |c| (owner, c))
+            })
+            .collect();
+        match found.as_slice() {
+            [one] => Ok(*one),
+            [] => Err(format!(
+                "Nenhum objeto da cena {} tem a animação {}",
+                scene.name, self.clip
+            )),
+            many => Err(format!(
+                "A animação {} existe em {}; informe entity, o dono",
+                self.clip,
+                many.iter()
+                    .map(|(owner, _)| owner.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )),
+        }
     }
 }
 
@@ -2057,8 +2401,12 @@ fn camera_text(camera: &CameraState, size: [u32; 2]) -> Json {
         "position": short3(camera.eye()),
         "forward": short3(camera.forward()),
     });
-    if camera.kind == SceneKind::TwoD {
-        let height = camera.orthographic_size * 2.;
+    if camera.is_orthographic() {
+        let height = if camera.kind == SceneKind::TwoD {
+            camera.orthographic_size * 2.
+        } else {
+            camera.orthographic_half_height() * 2.
+        };
         text["projection"] = json!("orthographic");
         text["height"] = json!(short(height));
         text["width"] = json!(short(height * size[0] as f32 / size[1].max(1) as f32));
@@ -2902,24 +3250,40 @@ impl Tools {
         let seconds = args["seconds"].as_f64().ok_or("Informe seconds")?;
         let request = Self::simulation_request(args, seconds)?;
         let target = self.target(args)?;
-        let (project, root, opened) = self.document(&target)?;
+        let screenshot = args["screenshot"].as_bool() == Some(true);
+        let (project, root, opened, live) = if screenshot {
+            self.shot_document(&target, args["scene"].as_str())?
+        } else {
+            let (project, root, opened) = self.document(&target)?;
+            (project, root, opened, LiveTextures::default())
+        };
         let scripts = run_scripts(&project, root.as_deref(), &request.setup)?;
-        let images = setup_images(&project, root.as_deref(), &request.setup);
+        let mut images = setup_images(&project, root.as_deref(), &request.setup);
+        for (id, image) in live.textures.iter().cloned() {
+            images.insert(id, image);
+        }
         let (report, mut runtime) =
             headless::run_with_images(&project, scripts, &images, &request)?;
-        let image = if args["screenshot"].as_bool() == Some(true) {
+        let image = if screenshot {
+            let options = ShotOptions {
+                interface: true,
+                colliders: args["colliders"].as_bool() == Some(true),
+                ..Default::default()
+            };
             let (png, _) = self.render_view(
                 &mut runtime,
                 root.as_deref(),
-                args,
+                &images,
                 &ShotView::Game,
                 report.view_size,
+                &options,
             )?;
             Some(png)
         } else {
             None
         };
         let mut answer = serde_json::to_value(report).map_err(|e| e.to_string())?;
+        live.tell(&mut answer);
         add_open_lines(&mut answer, &opened);
         let mut output = Output::json(answer);
         output.image = image;
@@ -2943,10 +3307,29 @@ impl Tools {
                         .into(),
                 );
             };
-            let shot = self.live(port, "screenshot", json!({"colliders": colliders}))?;
+            display_arg(args)?;
+            let mut params = json!({"colliders": colliders});
+            for key in ["display", "edges"] {
+                if !args[key].is_null() {
+                    params[key] = args[key].clone();
+                }
+            }
+            let shot = self.live(port, "screenshot", params)?;
+            let display = match &shot["display"] {
+                Json::Object(display) => format!(
+                    ", em {}{}",
+                    display["mode"].as_str().unwrap_or_default(),
+                    if display["edges"] == true {
+                        " com arestas"
+                    } else {
+                        ""
+                    }
+                ),
+                _ => String::new(),
+            };
             return Ok(Output {
                 text: format!(
-                    "Vista do editor, {}×{} ({}){}.",
+                    "Vista do editor, {}×{} ({}){}{display}.",
                     shot["width"],
                     shot["height"],
                     shot["view"],
@@ -2959,25 +3342,73 @@ impl Tools {
                 image: shot["png_base64"].as_str().map(str::to_owned),
             });
         }
+        if view == "uv" {
+            return self.uv_screenshot(&target, args);
+        }
         let shot = Shot::parse(&view, args)?;
+        let display = display_arg(args)?;
+        let highlight = Highlight::parse(&args["highlight"])?;
+        let poses = Poses::parse(args)?;
+        if shot.is_modeling() {
+            return self.document_screenshot(
+                &target,
+                &view,
+                &shot,
+                args,
+                DocumentShot {
+                    display,
+                    colliders,
+                    highlight,
+                    poses,
+                },
+            );
+        }
+        if poses.is_some() {
+            return Err(
+                "clip, time e times só valem em view=ortho ou orbit, que mostram o documento sem \
+                 rodar o jogo"
+                    .into(),
+            );
+        }
         let seconds = args["seconds"].as_f64().unwrap_or(0.).max(1. / 60.);
         let mut request = Self::simulation_request(args, seconds)?;
         // Only the game camera shows the interface.
         request.ui &= shot == Shot::Game;
-        let (project, root, opened) = self.document(&target)?;
+        let (project, root, opened, mut live) =
+            self.shot_document(&target, args["scene"].as_str())?;
         let scripts = run_scripts(&project, root.as_deref(), &request.setup)?;
-        let images = setup_images(&project, root.as_deref(), &request.setup);
+        let mut images = setup_images(&project, root.as_deref(), &request.setup);
+        for (id, image) in std::mem::take(&mut live.textures) {
+            images.insert(id, image);
+        }
         let (report, mut runtime) =
             headless::run_with_images(&project, scripts, &images, &request)?;
-        let shot = shot.resolve(&runtime, &report.setup)?;
+        let view_shot = shot.resolve(runtime.scene(), &report.setup)?;
+        let highlighted = highlight
+            .as_ref()
+            .map(|h| resolve_highlight(h, runtime.scene(), &report.setup))
+            .transpose()?;
         let size = report.view_size;
-        let (image, camera) = self.render_view(&mut runtime, root.as_deref(), args, &shot, size)?;
+        let options = ShotOptions {
+            interface: view_shot == ShotView::Game,
+            colliders,
+            display,
+            highlight: highlighted.as_ref(),
+        };
+        let (image, camera) = self.render_view(
+            &mut runtime,
+            root.as_deref(),
+            &images,
+            &view_shot,
+            size,
+            &options,
+        )?;
         let mut text = json!({
             "view": view,
             "time": (runtime.time * 10_000.).round() / 10_000.,
             "scene": {"id": runtime.scene_id(), "name": runtime.scene().name},
             "camera": match &report.camera {
-                Some(game) if shot == ShotView::Game => {
+                Some(game) if view_shot == ShotView::Game => {
                     serde_json::to_value(game).map_err(|e| e.to_string())?
                 }
                 _ => camera_text(&camera, size),
@@ -2985,6 +3416,12 @@ impl Tools {
             "view_size": size,
             "colliders": colliders,
         });
+        if display != oxy_render::Display::default() {
+            text["display"] = display_text(display);
+        }
+        if let Some(highlighted) = &highlighted {
+            text["highlight"] = highlight_text(highlighted, runtime.scene());
+        }
         if let Some(stopped) = &report.stopped_at {
             text["stopped_at"] = serde_json::to_value(stopped).map_err(|e| e.to_string())?;
         }
@@ -3000,42 +3437,354 @@ impl Tools {
         if let Some(bot) = &report.bot {
             text["bot"] = serde_json::to_value(bot).map_err(|e| e.to_string())?;
         }
+        live.tell(&mut text);
         add_open_lines(&mut text, &opened);
         let mut output = Output::json(text);
         output.image = Some(image);
         Ok(output)
     }
 
-    /// PNG (base64) of the running game through `view`, `size` pixels, and the camera used.
-    fn render_view(
+    /// oxy_screenshot of the document as it is, with no run (view=ortho or orbit): setup on a
+    /// copy, the clip posed at each instant asked, the instants tiled.
+    fn document_screenshot(
         &mut self,
-        runtime: &mut Runtime,
-        root: Option<&Path>,
+        target: &Target,
+        view: &str,
+        shot: &Shot,
         args: &Json,
-        view: &ShotView,
-        size: [u32; 2],
-    ) -> Result<(String, CameraState), String> {
+        asked: DocumentShot,
+    ) -> Result<Output, String> {
+        if let Some(key) = RUN_OPTIONS.iter().find(|key| !args[**key].is_null()) {
+            return Err(format!(
+                "view={view} mostra o documento como está, sem rodar o jogo: {key} não vale \
+                 aqui (use view=game, free, top ou side)"
+            ));
+        }
+        let setup = match &args["setup"] {
+            Json::Null => Vec::new(),
+            commands => command::parse(commands).map_err(|e| format!("Preparação (setup): {e}"))?,
+        };
+        command::refuse_painting(&setup).map_err(|e| format!("Preparação (setup): {e}"))?;
+        let (mut project, root, opened, live) =
+            self.shot_document(target, args["scene"].as_str())?;
+        let scene_id = project
+            .find_scene(
+                args["scene"].as_str().unwrap_or(&project.start_scene),
+                "scene",
+            )?
+            .id
+            .clone();
+        // The saved pixels, read as the drawing needs them, under those not saved yet.
+        let mut images = TextureCache::default();
+        if let Some(root) = &root {
+            images.configure(root, &project);
+        }
+        for (id, image) in live.textures.iter().cloned() {
+            images.insert(id, image);
+        }
+        let applied = if setup.is_empty() {
+            Vec::new()
+        } else {
+            let scripts = run_scripts(&project, root.as_deref(), &setup)?;
+            command::apply_with_images(&mut project, &mut images, &scene_id, &setup, &scripts)
+                .map_err(|e| format!("Preparação (setup): {e}"))?
+        };
+        let scene = project
+            .scene(&scene_id)
+            .ok_or("A preparação (setup) removeu a cena da captura")?;
+        let highlighted = asked
+            .highlight
+            .as_ref()
+            .map(|h| resolve_highlight(h, scene, &applied))
+            .transpose()?;
+        let mut clip_text = None;
+        let posed: Vec<std::borrow::Cow<Scene>> = match &asked.poses {
+            None => vec![std::borrow::Cow::Borrowed(scene)],
+            Some(poses) => {
+                let (owner, clip) = poses.find(scene, &applied)?;
+                if let Some(time) = poses.times.iter().find(|t| **t > clip.duration) {
+                    return Err(format!(
+                        "times: {time} s fica fora da animação {} (de 0 a {} s)",
+                        clip.name, clip.duration
+                    ));
+                }
+                clip_text = Some(json!({
+                    "entity": {"id": owner.id, "name": owner.name},
+                    "clip": {"id": clip.id, "name": clip.name, "duration": clip.duration},
+                    "times": poses.times,
+                }));
+                poses
+                    .times
+                    .iter()
+                    .map(|time| {
+                        let mut posed = scene.clone();
+                        oxy_core::animation::sample_clip(&mut posed, clip, *time);
+                        std::borrow::Cow::Owned(posed)
+                    })
+                    .collect()
+            }
+        };
+        // One camera for every instant, framing what each of them shows.
+        let mut camera_view = shot.resolve(&posed[0], &applied)?;
+        for scene in &posed[1..] {
+            camera_view = widened(camera_view, &shot.resolve(scene, &applied)?);
+        }
+        let asked_size = view_size(args);
+        let default = if posed.len() > 1 {
+            TILE_SIZE
+        } else {
+            headless::game_view(&project)
+        };
+        let size = [
+            asked_size[0].unwrap_or(default[0]),
+            asked_size[1].unwrap_or(default[1]),
+        ];
+        let options = ShotOptions {
+            interface: false,
+            colliders: asked.colliders,
+            display: asked.display,
+            highlight: highlighted.as_ref(),
+        };
+        let root_path = root.clone().unwrap_or_else(std::env::temp_dir);
+        let (rs, renderer) = self.capture_gpu(&images)?;
+        let mut tiles = Vec::with_capacity(posed.len());
+        let mut camera = None;
+        for scene in &posed {
+            let (pixels, _, used) = oxy_render::offscreen::scene_pixels(
+                rs,
+                renderer,
+                &project,
+                scene,
+                &root_path,
+                size,
+                &camera_view,
+                &options,
+            )?;
+            tiles.push(pixels);
+            camera.get_or_insert(used);
+        }
+        let (pixels, image_size, grid) = if tiles.len() == 1 {
+            (tiles.pop().unwrap_or_default(), size, [1, 1])
+        } else {
+            let tiled = oxy_render::offscreen::tile(&tiles, size)?;
+            (tiled.pixels, tiled.size, tiled.grid)
+        };
+        let png = oxy_render::offscreen::encode_png(pixels, image_size)?;
+        let camera = camera.ok_or("Nada foi capturado")?;
+        let mut text = json!({
+            "view": view,
+            "scene": {"id": scene.id, "name": scene.name},
+            "camera": camera_text(&camera, size),
+            "view_size": size,
+            "display": display_text(asked.display),
+            "colliders": asked.colliders,
+        });
+        if let Some(mut clip) = clip_text {
+            clip["grid"] = json!(grid);
+            clip["image_size"] = json!(image_size);
+            text["clip"] = clip;
+        }
+        if let Some(highlighted) = &highlighted {
+            text["highlight"] = highlight_text(highlighted, scene);
+        }
+        live.tell(&mut text);
+        add_open_lines(&mut text, &opened);
+        let mut output = Output::json(text);
+        output.image = Some(encoding::base64(&png));
+        Ok(output)
+    }
+
+    /// oxy_screenshot view=uv: the picture of a piece's UVs, drawn by the editor (with its
+    /// unsaved paint) or from the files.
+    fn uv_screenshot(&mut self, target: &Target, args: &Json) -> Result<Output, String> {
+        if let Some(key) = args.as_object().and_then(|map| {
+            map.iter()
+                .find(|(key, value)| {
+                    !value.is_null()
+                        && !["project", "view", "scene"].contains(&key.as_str())
+                        && !oxy_core::studio::shot::UV_OPTIONS.contains(&key.as_str())
+                })
+                .map(|(key, _)| key.clone())
+        }) {
+            return Err(format!(
+                "view=uv desenha as UVs da peça sem câmera nem jogo: {key} não vale aqui; use \
+                 entity, highlight, show, wire e scale"
+            ));
+        }
+        let mut params = json!({"image": "uv"});
+        for key in oxy_core::studio::shot::UV_OPTIONS.iter().chain(&["scene"]) {
+            if !args[*key].is_null() {
+                params[*key] = args[*key].clone();
+            }
+        }
+        let mut answer = match target {
+            Target::Live(port) => self.live(*port, "studio", params)?,
+            Target::File(file) => {
+                let (project, report) = open_file(file)?;
+                let mut images = TextureCache::default();
+                if let Some(root) = file.parent() {
+                    images.configure(root, &project);
+                }
+                let mut answer = oxy_core::studio::shot::uv_answer(
+                    &project,
+                    &images,
+                    &project.start_scene,
+                    &params,
+                )?;
+                add_open_lines(&mut answer, report.lines());
+                answer
+            }
+        };
+        let image = answer
+            .as_object_mut()
+            .and_then(|map| map.remove("png_base64"))
+            .and_then(|png| png.as_str().map(str::to_owned))
+            .ok_or("O editor não devolveu a imagem das UVs")?;
+        answer["view"] = json!("uv");
+        let mut output = Output::json(answer);
+        output.image = Some(image);
+        Ok(output)
+    }
+
+    /// The project document for a capture, as `document` gives it, with the pixels the person
+    /// painted and has not saved yet that the scene `scene` (the start scene when none) shows.
+    fn shot_document(
+        &mut self,
+        target: &Target,
+        scene: Option<&str>,
+    ) -> Result<(Project, Option<PathBuf>, Vec<String>, LiveTextures), String> {
+        let Target::Live(port) = target else {
+            let (project, root, opened) = self.document(target)?;
+            return Ok((project, root, opened, LiveTextures::default()));
+        };
+        let status = self.live(*port, "status", json!({}))?;
+        let mut params = json!({"textures": "dirty"});
+        if let Some(scene) = scene {
+            params["scene"] = json!(scene);
+        }
+        let mut answer = self.live(*port, "document", params)?;
+        let root = status["project"]["path"]
+            .as_str()
+            .and_then(|p| Path::new(p).parent().map(Path::to_owned));
+        let (project, live) = match answer.get_mut("project").map(Json::take) {
+            Some(project) => (project, LiveTextures::read(&answer)?),
+            // An editor of an older OXY sends the document alone.
+            None => (answer, LiveTextures::default()),
+        };
+        let project = serde_json::from_value(project).map_err(|e| e.to_string())?;
+        Ok((project, root, Vec::new(), live))
+    }
+
+    /// The GPU of the captures, made by the first one. Each capture reads the images again
+    /// (the person may have saved new pixels since), then takes the pixels `images` holds and
+    /// has not saved in their place.
+    fn capture_gpu(
+        &mut self,
+        images: &TextureCache,
+    ) -> Result<(&oxy_render::RenderState, &mut oxy_render::Renderer), String> {
         if self.gpu.is_none() {
             let rs = oxy_render::offscreen::headless_state()?;
             let renderer = oxy_render::Renderer::new(&rs);
             self.gpu = Some((rs, renderer));
         }
-        let (rs, renderer) = self.gpu.as_mut().unwrap();
-        // Each capture reads the images again: the person may have saved new pixels since.
+        let (rs, renderer) = self.gpu.as_mut().expect("made above");
         renderer.clear_textures();
+        for (id, image) in images.dirty_images() {
+            renderer.set_texture_pixels(rs, id, image.width, image.height, &image.pixels, true)?;
+        }
+        Ok((rs, renderer))
+    }
+
+    /// PNG (base64) of the running game through `view`, `size` pixels, and the camera used,
+    /// with the pixels `images` holds and has not saved.
+    fn render_view(
+        &mut self,
+        runtime: &mut Runtime,
+        root: Option<&Path>,
+        images: &TextureCache,
+        view: &ShotView,
+        size: [u32; 2],
+        options: &ShotOptions,
+    ) -> Result<(String, CameraState), String> {
         let root = root.map_or_else(std::env::temp_dir, Path::to_owned);
-        let (png, camera) = oxy_render::offscreen::view_png(
-            rs,
-            renderer,
-            runtime,
-            &root,
-            size,
-            view,
-            *view == ShotView::Game,
-            args["colliders"].as_bool() == Some(true),
-        )?;
+        let (rs, renderer) = self.capture_gpu(images)?;
+        let (png, camera) =
+            oxy_render::offscreen::view_png(rs, renderer, runtime, &root, size, view, options)?;
         Ok((encoding::base64(&png), camera))
     }
+}
+
+/// What a capture of the document draws besides its view.
+struct DocumentShot {
+    display: oxy_render::Display,
+    colliders: bool,
+    highlight: Option<Highlight>,
+    poses: Option<Poses>,
+}
+
+/// The pixels painted in the editor and not saved yet that a live document brought along, and
+/// the names of those it left out.
+#[derive(Debug, Default)]
+struct LiveTextures {
+    textures: Vec<(Id, oxy_core::painting::PaintImage)>,
+    omitted: Vec<String>,
+}
+
+impl LiveTextures {
+    fn read(answer: &Json) -> Result<Self, String> {
+        Ok(Self {
+            textures: oxy_core::studio::shot::read_textures(answer)?,
+            omitted: serde_json::from_value(answer["textures_omitted"].clone()).unwrap_or_default(),
+        })
+    }
+
+    /// Tells, in `text`, which textures show as saved because they did not fit.
+    fn tell(&self, text: &mut Json) {
+        if self.omitted.is_empty() {
+            return;
+        }
+        text["textures_omitted"] = json!(self.omitted);
+        let warning = format!(
+            "As texturas {} têm pintura não salva que passa do limite de {} MiB das capturas e \
+             aparecem como salvas.",
+            self.omitted.join(", "),
+            oxy_core::studio::shot::MAX_TEXTURE_BYTES / (1024 * 1024)
+        );
+        match text["warnings"].as_array_mut() {
+            Some(warnings) => warnings.push(json!(warning)),
+            None => text["warnings"] = json!([warning]),
+        }
+    }
+}
+
+/// The components `highlight` names on its object of `scene`, found by ID, name or `"$N"` from
+/// setup.
+fn resolve_highlight(
+    highlight: &Highlight,
+    scene: &Scene,
+    setup: &[Applied],
+) -> Result<Highlighted, String> {
+    let text = highlight
+        .entity
+        .as_deref()
+        .ok_or("highlight precisa de entity, o objeto cujas componentes destacar")?;
+    let id = scene
+        .find_entity(&headless::resolve(text, setup)?, "highlight.entity")?
+        .id
+        .clone();
+    highlight.resolve(scene, &id)
+}
+
+fn highlight_text(highlighted: &Highlighted, scene: &Scene) -> Json {
+    json!({
+        "entity": {
+            "id": highlighted.entity,
+            "name": scene.entity(&highlighted.entity).map(|e| e.name.clone()),
+        },
+        "mode": oxy_core::studio::select::mode_name(highlighted.selection.mode),
+        "count": highlighted.selection.ids.len(),
+        "through": highlighted.selection.through,
+    })
 }
 
 #[cfg(test)]
@@ -3075,7 +3824,9 @@ mod tests {
         let shot = schema("oxy_screenshot");
         assert_eq!(
             shot["view"]["enum"],
-            json!(["editor", "game", "free", "top", "side"])
+            json!([
+                "editor", "game", "free", "top", "side", "ortho", "orbit", "uv"
+            ])
         );
         for option in [
             "seconds",
@@ -3088,6 +3839,19 @@ mod tests {
             "ui",
             "width",
             "height",
+            "direction",
+            "yaw",
+            "pitch",
+            "display",
+            "edges",
+            "highlight",
+            "entity",
+            "clip",
+            "time",
+            "times",
+            "show",
+            "wire",
+            "scale",
         ] {
             assert!(shot[option]["description"].is_string(), "{option}");
         }
@@ -3095,9 +3859,9 @@ mod tests {
         // The game images draw the interface; ui only adds the list.
         assert!(SCREENSHOT_DESCRIPTION.contains("with the game interface drawn as the player"));
         assert!(SCREENSHOT_DESCRIPTION.contains("during a test, the game with its interface"));
-        // Captures read images from the files, the MCP's own ones even with the editor open.
-        assert!(SCREENSHOT_DESCRIPTION.contains("not saved yet shows as saved"));
-        assert!(SCREENSHOT_DESCRIPTION.contains("in the other views on objects too"));
+        // Live, the unsaved pixels go along with the document; interface images stay as saved.
+        assert!(SCREENSHOT_DESCRIPTION.contains("not saved yet show on objects in every view"));
+        assert!(SCREENSHOT_DESCRIPTION.contains("interface image painted and not saved yet"));
         assert!(!SCREENSHOT_DESCRIPTION.contains("leaves out texts"));
         let listed = shot["ui"]["description"].as_str().unwrap();
         assert!(
@@ -5937,6 +6701,361 @@ mod tests {
     }
 
     #[test]
+    fn document_views_parse_their_framing_display_highlight_and_instants() {
+        let parse = |view: &str, args: Json| Shot::parse(view, &args);
+        assert_eq!(
+            parse("ortho", json!({"direction": "left", "ids": ["Caneca"]})),
+            Ok(Shot::Ortho {
+                direction: CameraView::Left,
+                ids: vec!["Caneca".into()],
+            })
+        );
+        assert_eq!(
+            parse("ortho", json!({})),
+            Ok(Shot::Ortho {
+                direction: CameraView::Front,
+                ids: Vec::new(),
+            })
+        );
+        assert_eq!(
+            parse("orbit", json!({"yaw": 90, "pitch": -10.5})),
+            Ok(Shot::Orbit {
+                ids: Vec::new(),
+                yaw: 90.,
+                pitch: -10.5,
+                fov: ORBIT_FOV,
+            })
+        );
+        assert!(parse("orbit", json!({})).unwrap().is_modeling());
+        assert!(!parse("top", json!({})).unwrap().is_modeling());
+        for (view, args, expected) in [
+            (
+                "ortho",
+                json!({"direction": "frente"}),
+                "direction não conhece frente",
+            ),
+            ("ortho", json!({"direction": 3}), "direction precisa"),
+            (
+                "orbit",
+                json!({"yaw": "muito"}),
+                "yaw precisa ser um número",
+            ),
+            ("orbit", json!({"ids": "a"}), "ids"),
+        ] {
+            let error = parse(view, args).unwrap_err();
+            assert!(error.contains(expected), "{error}");
+        }
+
+        assert_eq!(display_arg(&json!({})), Ok(oxy_render::Display::default()));
+        assert_eq!(
+            display_arg(&json!({"display": "wireframe", "edges": true})),
+            Ok(oxy_render::Display {
+                mode: oxy_render::DisplayMode::Wireframe,
+                edges: true,
+            })
+        );
+        assert!(
+            display_arg(&json!({"display": "liso"}))
+                .unwrap_err()
+                .contains("solid")
+        );
+        assert!(
+            display_arg(&json!({"edges": "sim"}))
+                .unwrap_err()
+                .contains("edges")
+        );
+
+        assert_eq!(Poses::parse(&json!({})), Ok(None));
+        assert_eq!(
+            Poses::parse(&json!({"clip": "Andar", "time": 0.5})),
+            Ok(Some(Poses {
+                entity: None,
+                clip: "Andar".into(),
+                times: vec![0.5],
+            }))
+        );
+        assert_eq!(
+            Poses::parse(&json!({"clip": "Andar", "entity": "Boneco", "times": [0, 1]}))
+                .unwrap()
+                .unwrap()
+                .times,
+            [0., 1.]
+        );
+        for (args, expected) in [
+            (json!({"time": 1}), "pedem clip"),
+            (json!({"clip": "Andar"}), "clip pede time"),
+            (
+                json!({"clip": "Andar", "time": 1, "times": [1]}),
+                "não os dois",
+            ),
+            (json!({"clip": "Andar", "times": []}), "de 1 a 9"),
+            (
+                json!({"clip": "Andar", "times": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]}),
+                "de 1 a 9",
+            ),
+            (json!({"clip": "Andar", "times": [-1]}), "-1"),
+            (json!({"clip": "Andar", "times": "0"}), "lista de segundos"),
+            (json!({"clip": 7, "time": 1}), "clip precisa"),
+        ] {
+            let error = Poses::parse(&args).unwrap_err();
+            assert!(error.contains(expected), "{args}: {error}");
+        }
+
+        // The owner is found by name, or as the only object with that animation.
+        let mut project = editing::blank_project("Poses", SceneKind::ThreeD).unwrap();
+        let mut boneco = Entity::new("Boneco", None);
+        boneco.clips.push(oxy_core::animation::Clip::new("Andar"));
+        let mut outro = Entity::new("Outro", None);
+        outro.clips.push(oxy_core::animation::Clip::new("Pular"));
+        outro.clips.push(oxy_core::animation::Clip::new("andar"));
+        project.scenes[0].entities.extend([boneco, outro]);
+        let scene = &project.scenes[0];
+        let poses = |entity: Option<&str>, clip: &str| Poses {
+            entity: entity.map(str::to_owned),
+            clip: clip.into(),
+            times: vec![0.],
+        };
+        let (owner, clip) = poses(None, "Pular").find(scene, &[]).unwrap();
+        assert_eq!(
+            (owner.name.as_str(), clip.name.as_str()),
+            ("Outro", "Pular")
+        );
+        let (owner, _) = poses(Some("boneco"), "ANDAR").find(scene, &[]).unwrap();
+        assert_eq!(owner.name, "Boneco");
+        let error = poses(None, "Andar").find(scene, &[]).unwrap_err();
+        assert!(
+            error.contains("Boneco, Outro") && error.contains("entity"),
+            "{error}"
+        );
+        let error = poses(None, "Voar").find(scene, &[]).unwrap_err();
+        assert!(error.contains("Nenhum objeto"), "{error}");
+        let error = poses(Some("Boneco"), "Pular").find(scene, &[]).unwrap_err();
+        assert!(error.contains("Boneco não tem a animação Pular"), "{error}");
+    }
+
+    #[test]
+    fn document_views_refuse_what_only_a_run_takes_before_any_capture() {
+        let dir = std::env::temp_dir().join(format!("oxy-mcp-documento-{}", new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut project = editing::blank_project("Documento", SceneKind::ThreeD).unwrap();
+        project.scenes[0]
+            .entities
+            .push(Entity::new("Caneca", Some(Primitive::Cube)));
+        persistence::save_project(&dir.join(persistence::PROJECT_FILE), &project).unwrap();
+        let project_arg = dir.display().to_string();
+        let mut tools = Tools::default();
+        let mut shot = |args: Json| on_files(&mut tools, &project_arg, "oxy_screenshot", args);
+        for (args, expected) in [
+            (
+                json!({"view": "ortho", "seconds": 1}),
+                "view=ortho mostra o documento",
+            ),
+            (
+                json!({"view": "orbit", "inputs": []}),
+                "inputs não vale aqui",
+            ),
+            (json!({"view": "ortho", "ui": false}), "ui não vale aqui"),
+            (
+                json!({"view": "top", "clip": "Andar", "time": 0}),
+                "só valem em view=ortho",
+            ),
+            (
+                json!({"view": "ortho", "clip": "Andar", "time": 0}),
+                "Nenhum objeto",
+            ),
+            (
+                json!({"view": "ortho", "highlight": {"select": {"mode": "face", "all": true}}}),
+                "highlight precisa de entity",
+            ),
+            (
+                json!({"view": "orbit", "highlight": {"entity": "Caneca",
+                    "select": {"mode": "face", "ids": [900]}}}),
+                "900",
+            ),
+            (
+                json!({"view": "ortho", "setup": [{"op": "paint", "entity": "Caneca", "steps": []}]}),
+                "Preparação (setup)",
+            ),
+            (
+                json!({"view": "uv", "entity": "Caneca", "ids": ["Caneca"]}),
+                "ids não vale aqui",
+            ),
+            (
+                json!({"view": "uv", "entity": "Caneca", "display": "solid"}),
+                "display não vale",
+            ),
+            (json!({"view": "uv"}), "precisa de entity"),
+            (
+                json!({"view": "game", "display": "transparente"}),
+                "display não conhece",
+            ),
+        ] {
+            let error = shot(args.clone()).unwrap_err();
+            assert!(error.contains(expected), "{args}: {error}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// view=uv on files needs no GPU: the picture comes from the core, the same pixels every
+    /// time, with the texture's saved pixels.
+    #[test]
+    fn uv_view_on_files_draws_the_sheet_of_the_core() {
+        use oxy_core::painting::{PaintImage, uv_sheet};
+        let dir = std::env::temp_dir().join(format!("oxy-mcp-folha-{}", new_id()));
+        std::fs::create_dir_all(dir.join("Imagens")).unwrap();
+        let mut skin = PaintImage::new(32, 32, [30, 90, 160, 255]).unwrap();
+        skin.set_pixel(5, 5, [255, 255, 255, 255]);
+        std::fs::write(dir.join("Imagens/Pele.png"), skin.to_png().unwrap()).unwrap();
+        let mut project = editing::blank_project("Folha", SceneKind::ThreeD).unwrap();
+        project.layout = Layout::Tree;
+        let texture = new_id();
+        project.assets.push(Asset {
+            id: texture.clone(),
+            name: "Pele".into(),
+            path: "Imagens/Pele.png".into(),
+            kind: AssetKind::Texture,
+            model: None,
+        });
+        let mut mug = Entity::new("Caneca", Some(Primitive::Cube));
+        mug.material.texture = Some(texture);
+        let mesh = oxy_core::studio::mesh::source(&mug).unwrap();
+        let face = mesh.data().faces[3].id;
+        project.scenes[0].entities.push(mug);
+        persistence::save_project(&dir.join(persistence::PROJECT_FILE), &project).unwrap();
+        let mut tools = Tools::default();
+        let args = json!({"project": dir.display().to_string(), "view": "uv", "entity": "Caneca",
+                          "highlight": {"select": {"mode": "face", "ids": [face]}}, "scale": 8});
+        let first = tools.call("oxy_screenshot", &args).unwrap();
+        let again = tools.call("oxy_screenshot", &args).unwrap();
+        assert_eq!(first.image, again.image, "the same pixels every time");
+        let text: Json = serde_json::from_str(&first.text).unwrap();
+        assert_eq!(text["view"], "uv");
+        assert_eq!(text["size"], json!([32, 32]));
+        assert_eq!(
+            (text["width"].clone(), text["height"].clone()),
+            (json!(256), json!(256))
+        );
+        assert_eq!(text["scale"], 8.0);
+        assert_eq!(text["texture"]["name"], "Pele");
+        assert_eq!(text["highlighted"], 1);
+        assert_eq!(
+            (text["overlaps"].clone(), text["overlapping_faces"].clone()),
+            (json!(0), json!(0))
+        );
+        assert!(
+            text.get("png_base64").is_none(),
+            "the image goes as the image"
+        );
+        let png = encoding::decode_base64(first.image.as_deref().unwrap()).unwrap();
+        let drawn = PaintImage::from_png(&png).unwrap();
+        let direct = uv_sheet::draw(
+            &mesh,
+            Some(&skin),
+            &uv_sheet::SheetOptions {
+                scale: Some(8),
+                highlight: vec![face],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(drawn, direct.image);
+        let hash = random::hash(&[&drawn.pixels]);
+        assert_eq!(hash, random::hash(&[&direct.image.pixels]));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// What a live document brings along for the captures: the unsaved pixels the scene shows,
+    /// within the cap, back as images the renderer takes; the rest named and warned about.
+    #[test]
+    fn live_documents_carry_the_unsaved_pixels_their_captures_draw() {
+        use oxy_core::{painting::PaintImage, studio::shot};
+        let mut project = editing::blank_project("Ao vivo", SceneKind::ThreeD).unwrap();
+        let texture = |name: &str| Asset {
+            id: format!("t-{name}"),
+            name: name.into(),
+            path: format!("{name}.png"),
+            kind: AssetKind::Texture,
+            model: None,
+        };
+        project.assets.extend([
+            texture("Pele"),
+            texture("Chao"),
+            texture("Outra"),
+            texture("Grande"),
+        ]);
+        for (name, id) in [
+            ("Caneca", "t-Pele"),
+            ("Piso", "t-Chao"),
+            ("Muro", "t-Grande"),
+        ] {
+            let mut piece = Entity::new(name, Some(Primitive::Cube));
+            piece.material.texture = Some(id.into());
+            project.scenes[0].entities.push(piece);
+        }
+        let mut images = TextureCache::default();
+        images.configure(Path::new("."), &project);
+        images.insert(
+            "t-Pele".into(),
+            PaintImage::new(4, 2, [200, 10, 10, 255]).unwrap(),
+        );
+        // Painted but saved: the files have it.
+        images.insert("t-Chao".into(), PaintImage::new(4, 4, [0; 4]).unwrap());
+        images.mark_saved();
+        images.insert(
+            "t-Pele".into(),
+            PaintImage::new(4, 2, [200, 10, 10, 255]).unwrap(),
+        );
+        // Not shown by the scene.
+        images.insert("t-Outra".into(), PaintImage::new(2, 2, [1; 4]).unwrap());
+        let answer = shot::textures_json(&project, &images, None).unwrap();
+        let live = LiveTextures::read(&answer).unwrap();
+        assert_eq!(live.textures.len(), 1, "{answer}");
+        assert_eq!(live.textures[0].0, "t-Pele");
+        assert_eq!(live.textures[0].1.pixel(3, 1), [200, 10, 10, 255]);
+        assert!(live.omitted.is_empty());
+        // The captures upload what the cache holds and has not saved: these pixels.
+        let mut drawn = TextureCache::default();
+        for (id, image) in live.textures {
+            drawn.insert(id, image);
+        }
+        let uploaded: Vec<&Id> = drawn.dirty_images().map(|(id, _)| id).collect();
+        assert_eq!(uploaded, ["t-Pele"]);
+        // Past the cap, the textures left out are named, not sent.
+        let side = 3000;
+        images.insert(
+            "t-Grande".into(),
+            PaintImage::new(side, side, [9; 4]).unwrap(),
+        );
+        images.insert(
+            "t-Pele".into(),
+            PaintImage::new(side, side, [8; 4]).unwrap(),
+        );
+        let (kept, omitted) = shot::dirty_textures(&project, &images, &project.scenes[0]);
+        assert_eq!(
+            kept.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
+            ["t-Grande"]
+        );
+        assert_eq!(omitted, ["Pele"]);
+        let mut text = json!({"warnings": ["outro aviso"]});
+        LiveTextures {
+            textures: Vec::new(),
+            omitted,
+        }
+        .tell(&mut text);
+        assert_eq!(text["textures_omitted"], json!(["Pele"]));
+        let warning = text["warnings"][1].as_str().unwrap();
+        assert!(
+            warning.contains("Pele") && warning.contains("64 MiB"),
+            "{warning}"
+        );
+        // An editor of an older OXY sends the document alone: no textures, no error.
+        assert!(LiveTextures::read(&json!({})).unwrap().textures.is_empty());
+        let bad = json!({"textures": {"t-Pele": {"width": 4, "height": 4, "png_base64":
+            encoding::base64(&PaintImage::new(2, 2, [0; 4]).unwrap().to_png().unwrap())}}});
+        assert!(LiveTextures::read(&bad).is_err());
+    }
+
+    #[test]
     fn screenshot_targets_and_framing_find_objects_created_by_setup() {
         let mut project = editing::blank_project("Vistas", SceneKind::ThreeD).unwrap();
         let start = project.start_scene.clone();
@@ -5955,7 +7074,7 @@ mod tests {
                 target,
                 fov: 60.,
             }
-            .resolve(&runtime, &applied)
+            .resolve(runtime.scene(), &applied)
         };
         let ShotView::Free { target, .. } = free(Aim::Object("$0".into())).unwrap() else {
             panic!("free view expected");
@@ -5980,14 +7099,14 @@ mod tests {
         };
         assert!(target.abs_diff_eq(Vec3::new(4., 1., -6.), 1e-4), "{target}");
         let ShotView::Top(named) = Shot::Top(vec!["Alvo".into()])
-            .resolve(&runtime, &applied)
+            .resolve(runtime.scene(), &applied)
             .unwrap()
         else {
             panic!("top view expected");
         };
         assert!(((named.min + named.max) * 0.5).abs_diff_eq(Vec3::new(4., 1., -6.), 1e-4));
         let ShotView::Top(bounds) = Shot::Top(vec!["$0".into()])
-            .resolve(&runtime, &applied)
+            .resolve(runtime.scene(), &applied)
             .unwrap()
         else {
             panic!("top view expected");
@@ -5998,7 +7117,7 @@ mod tests {
         );
         assert!(
             Shot::Side(vec!["$1".into()])
-                .resolve(&runtime, &applied)
+                .resolve(runtime.scene(), &applied)
                 .unwrap_err()
                 .contains("forma"),
             "a group alone has nothing to frame"
@@ -7293,12 +8412,32 @@ mod tests {
         let mut floor = Entity::new("Chão", Some(Primitive::Cube));
         floor.dimensions = [20., 1., 20.];
         floor.transform.position = [0., -0.5, 0.];
+        floor.material.color = [0.2, 0.3, 0.9, 1.];
         floor.physics3d = Some(Collider3d {
             shape: CollisionShape::Box {
                 size: floor.dimensions,
             },
             ..Default::default()
         });
+        // A piece that an animation lifts, for the views of the document.
+        let mut arm = Entity::new("Braço", Some(Primitive::Cube));
+        arm.transform.position = [0., 1., 0.];
+        arm.material.color = [0.9, 0.5, 0.1, 1.];
+        let mut lift = oxy_core::animation::Clip::new("Erguer");
+        for (time, height) in [(0., 1.), (1., 3.)] {
+            lift.insert_key(
+                &arm.id,
+                oxy_core::animation::Keyframe {
+                    time,
+                    transform: Transform {
+                        position: [0., height, 0.],
+                        ..Transform::default()
+                    },
+                    interpolation: oxy_core::animation::Interpolation::Linear,
+                },
+            );
+        }
+        arm.clips.push(lift);
         // Invisible: only the collider view shows it.
         let mut checkpoint = Entity::new("Ponto de controle", None);
         checkpoint.transform.position = [3., 1., 3.];
@@ -7315,7 +8454,7 @@ mod tests {
         let label_id = label.id.clone();
         project.scenes[0]
             .entities
-            .extend([floor, checkpoint, label]);
+            .extend([floor, arm, checkpoint, label]);
         persistence::save_project(&file, &project).unwrap();
         let mut tools = Tools::default();
         let project_arg = dir.display().to_string();
@@ -7395,6 +8534,53 @@ mod tests {
         assert_eq!(free["camera"]["position"], json!([10.0, 8.0, 10.0]));
         let (side, _) = shot(json!({"view": "side", "seconds": 0.5}));
         assert_eq!(side["time"], 0.5);
+
+        // The views of the document: no run, the Estúdio's display modes, a highlight and the
+        // instants of an animation side by side.
+        let (front, textured) = shot(json!({"view": "ortho", "direction": "front",
+                                            "ids": ["Braço"]}));
+        assert_eq!(front["camera"]["projection"], "orthographic");
+        assert_eq!(front["camera"]["forward"], json!([0.0, 0.0, -1.0]));
+        assert!(front.get("time").is_none(), "nothing ran");
+        let (_, solid) = shot(json!({"view": "ortho", "ids": ["Braço"], "display": "solid"}));
+        let (_, wire) = shot(json!({"view": "ortho", "ids": ["Braço"], "display": "wireframe"}));
+        let (_, edged) = shot(
+            json!({"view": "ortho", "ids": ["Braço"], "display": "solid",
+                                     "edges": true}),
+        );
+        assert_ne!(textured, solid, "solid trades the colours for grey");
+        assert_ne!(solid, wire);
+        assert_ne!(solid, edged, "edges over the faces");
+        let (lit, highlighted) = shot(json!({"view": "orbit", "ids": ["Braço"], "yaw": 30,
+            "pitch": 20, "highlight": {"entity": "Braço",
+            "select": {"mode": "face", "where": {"normal": [0, 0, 1]}}}}));
+        let (orbit, plain_orbit) = shot(json!({"view": "orbit", "ids": ["Braço"], "yaw": 30,
+                                                "pitch": 20}));
+        assert_eq!(orbit["camera"]["projection"], "perspective");
+        assert_eq!(lit["highlight"]["count"], 1, "{lit}");
+        assert_ne!(highlighted, plain_orbit, "the front face is drawn selected");
+        let (posed, tiles) = shot(json!({"view": "ortho", "ids": ["Braço"], "clip": "Erguer",
+                                          "times": [0, 1], "width": 160, "height": 160}));
+        assert_eq!(posed["clip"]["grid"], json!([2, 1]));
+        assert_eq!(posed["clip"]["image_size"], json!([320, 160]));
+        let tiles = decode(&tiles);
+        assert_eq!([tiles.width, tiles.height], [320, 160]);
+        let half = |x0: u32| -> Vec<[u8; 4]> {
+            (0..160)
+                .flat_map(|y| (x0..x0 + 160).map(move |x| (x, y)))
+                .map(|(x, y)| tiles.pixel(x, y))
+                .collect()
+        };
+        assert_ne!(half(0), half(160), "the arm is lifted in the second tile");
+        for (name, image) in [
+            ("files-ortho-textured.png", &textured),
+            ("files-ortho-solid.png", &solid),
+            ("files-ortho-wireframe.png", &wire),
+            ("files-orbit-highlight.png", &highlighted),
+        ] {
+            let png = encoding::decode_base64(image).unwrap();
+            std::fs::write(output.join(name), png).unwrap();
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 

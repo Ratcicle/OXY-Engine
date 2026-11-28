@@ -15,7 +15,7 @@ pub mod offscreen;
 pub mod sky;
 pub mod theme;
 pub use camera::{CameraState, CameraView};
-pub use display::{Display, DisplayMode, Ghost, ReferencePlane, seen_side};
+pub use display::{DISPLAY_MODES, Display, DisplayMode, Ghost, ReferencePlane, seen_side};
 pub use game_ui::GameUi;
 pub use game_ui::pick_ui;
 #[cfg(test)]
@@ -156,6 +156,9 @@ pub struct Renderer {
     /// Whether what stands in front of the selection box hides it, as the piece hides its own
     /// far edges. Off, the box shows through everything so that a selection is never lost.
     pub hide_selection_behind: bool,
+    /// Whether the selected piece gets its box. Captures that highlight components of the
+    /// piece turn it off around their render: the components are what they show.
+    pub selection_box: bool,
     /// Set only around the render that wants it: previews, tests and captures see the scene.
     background_override: Option<BackgroundOverride>,
     /// How this render draws the pieces. Set around the render of an editor view that asks for
@@ -289,6 +292,7 @@ impl Renderer {
             errors: Vec::new(),
             show_grid: true,
             hide_selection_behind: false,
+            selection_box: true,
             background_override: None,
             display: Display::default(),
             reference: None,
@@ -698,7 +702,7 @@ impl Renderer {
             grid_lines(&mut grid, camera, scene.kind, size, color);
         }
         let mut overlays = Vec::new();
-        if let Some(selected) = selected.as_deref() {
+        if let Some(selected) = selected.as_deref().filter(|_| self.selection_box) {
             for entity in &entities {
                 if entity.id == selected
                     && let Ok(world) = scene.world_matrix(&entity.id)
