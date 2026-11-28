@@ -14,6 +14,10 @@ use oxy_core::{
         pose::{self, Pose, PosePiece},
     },
     document::{Id, Scene},
+    studio::keys::{
+        long_turn_targets, mirror_note, mirror_pieces, pairs_and_unpaired, pose_pieces,
+        set_interpolation,
+    },
 };
 
 /// What the person asked of the keys or the poses.
@@ -255,24 +259,6 @@ pub(crate) fn lane_menu(
     op
 }
 
-/// Who `pieces` are for the poses: the selected pieces of `owner`, or else every piece of it
-/// that the clip animates.
-fn pose_pieces(scene: &Scene, clip: &Clip, owner: &str, selected: &[Id]) -> Vec<Id> {
-    let scope = scene.descendants(owner);
-    let chosen: Vec<Id> = selected
-        .iter()
-        .filter(|id| scope.contains(id))
-        .cloned()
-        .collect();
-    if !chosen.is_empty() {
-        return chosen;
-    }
-    scope
-        .into_iter()
-        .filter(|id| clip.tracks.iter().any(|t| &t.target == id))
-        .collect()
-}
-
 /// The pose of `pieces` as `preview` shows it: drafts and the pose-base view included.
 fn shown_pose(preview: &Scene, pieces: &[Id]) -> Pose {
     Pose {
@@ -288,63 +274,6 @@ fn shown_pose(preview: &Scene, pieces: &[Id]) -> Pose {
             })
             .collect(),
     }
-}
-
-/// The words that tell the two sides of `a` and `b` apart ("Esq" and "Dir" for "Braço Esq"
-/// and "Braço Dir").
-fn side_words(a: &str, b: &str) -> Option<(String, String)> {
-    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
-    let start = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
-    let end = a[start..]
-        .iter()
-        .rev()
-        .zip(b[start..].iter().rev())
-        .take_while(|(x, y)| x == y)
-        .count();
-    let left: String = a[start..a.len() - end].iter().collect();
-    let right: String = b[start..b.len() - end].iter().collect();
-    (!left.trim().is_empty() && !right.trim().is_empty())
-        .then(|| (left.trim().to_owned(), right.trim().to_owned()))
-}
-
-/// What a mirror tells: which sides changed places and which pieces have no partner.
-pub(crate) fn mirror_note(pairs: &[(String, String)], unpaired: &[String]) -> String {
-    let mut note = match pairs.first().and_then(|(a, b)| side_words(a, b)) {
-        Some((a, b)) => format!("{a} e {b} trocaram de lado."),
-        None => "Espelhada.".to_owned(),
-    };
-    if !unpaired.is_empty() {
-        note.push_str(&format!(" Sem par: {}.", unpaired.join(", ")));
-    }
-    note
-}
-
-/// The names of the pairs among `pieces` (each pair once) and of the pieces off the plane with
-/// no partner.
-fn pairs_and_unpaired(
-    scene: &Scene,
-    pairing: &mirror::Pairing,
-    pieces: &[Id],
-) -> (Vec<(String, String)>, Vec<String>) {
-    let name = |id: &str| scene.entity(id).map(|e| e.name.clone()).unwrap_or_default();
-    let mut pairs = Vec::new();
-    for id in pieces {
-        let partner = pairing.partner(id);
-        if partner != id
-            && !pairs
-                .iter()
-                .any(|(a, _): &(String, String)| *a == name(partner))
-        {
-            pairs.push((name(id), name(partner)));
-        }
-    }
-    let unpaired = pairing
-        .unpaired_off_centre()
-        .iter()
-        .filter(|id| pieces.contains(id))
-        .map(|id| name(id))
-        .collect();
-    (pairs, unpaired)
 }
 
 impl Editor {
@@ -450,16 +379,11 @@ impl Editor {
                 self.studio.animation.selection = chosen;
                 Ok(())
             }
-            KeyOp::Interpolation(interpolation) => self.edit_clip(step, |clip, _, _| {
-                let found = selection.resolve(clip);
-                if found.is_empty() {
-                    return Err("Selecione quadros-chave primeiro.".into());
-                }
-                for (track, key) in found {
-                    clip.tracks[track].keyframes[key].interpolation = interpolation;
-                }
-                Ok(())
-            }),
+            KeyOp::Interpolation(interpolation) => self
+                .edit_clip(step, |clip, _, _| {
+                    set_interpolation(clip, &selection, interpolation)
+                })
+                .map(|_| ()),
             KeyOp::Reverse => {
                 let turned =
                     self.edit_clip(step, |clip, scene, _| reverse_keys(clip, scene, &selection))?;
@@ -546,19 +470,8 @@ impl Editor {
                     .filter(|id| scene.descendants(&owner).contains(id))
                     .cloned()
                     .collect();
-                let mut pieces = pose_pieces(scene, clip, &owner, &selected);
-                if selected.is_empty() {
-                    // The two sides swap: every animated piece and its partner.
-                    let partners: Vec<Id> = pieces
-                        .iter()
-                        .map(|id| pairing.partner(id).to_owned())
-                        .collect();
-                    for partner in partners {
-                        if !pieces.contains(&partner) {
-                            pieces.push(partner);
-                        }
-                    }
-                }
+                // Without a selection the two sides swap: every animated piece and its partner.
+                let pieces = mirror_pieces(scene, clip, &owner, &selected, &pairing);
                 if pieces.is_empty() {
                     return Err("A animação não tem quadros para espelhar.".into());
                 }
@@ -732,17 +645,6 @@ fn speed_cursor(time: f32, speed: f32, duration: f32) -> f32 {
     Snap::Frames.apply(time / speed).clamp(0., duration)
 }
 
-/// The pieces of `owner` whose tracks have a turn of more than half a turn that plays the
-/// short way.
-pub(crate) fn long_turn_targets(clip: &Clip, scene: &Scene, owner: &str) -> Vec<Id> {
-    let scope = scene.descendants(owner);
-    clip.tracks
-        .iter()
-        .filter(|t| scope.contains(&t.target) && !pose::long_turns(t).is_empty())
-        .map(|t| t.target.clone())
-        .collect()
-}
-
 /// The warning of the status line for the long turns of `piece`, if it has one.
 pub(crate) fn long_turn_warning(clip: &Clip, scene: &Scene, piece: &str) -> Option<String> {
     let track = clip.tracks.iter().rev().find(|t| t.target == piece)?;
@@ -862,25 +764,6 @@ mod tests {
         );
         assert_eq!(interpolation_name(Interpolation::Smooth), "Suave");
         assert_eq!(interpolation_name(Interpolation::Hold), "Manter");
-    }
-
-    #[test]
-    fn a_mirror_tells_the_sides_and_the_pieces_without_a_partner() {
-        let pairs = vec![("Braço Esq".to_owned(), "Braço Dir".to_owned())];
-        assert_eq!(
-            mirror_note(&pairs, &["Cauda".to_owned()]),
-            "Esq e Dir trocaram de lado. Sem par: Cauda."
-        );
-        assert_eq!(mirror_note(&[], &[]), "Espelhada.");
-        assert_eq!(
-            side_words("ArmL", "ArmR"),
-            Some(("L".to_owned(), "R".to_owned()))
-        );
-        assert_eq!(side_words("Mão", "Mão"), None);
-        assert_eq!(
-            mirror_note(&[], &["Cauda".to_owned(), "Espada".to_owned()]),
-            "Espelhada. Sem par: Cauda, Espada."
-        );
     }
 
     #[test]

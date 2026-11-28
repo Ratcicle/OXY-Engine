@@ -35,6 +35,7 @@ mod studio;
 mod tree;
 pub use crate::studio::{
     curve::{CurvePlane, CurvePoint, CurveShape, LineName as CurveLine},
+    keys::{KeyEdit, Keys},
     mesh::{MeshEdit, PiecePlace},
     paint::PaintStep,
     select::Spec as SelectSpec,
@@ -212,6 +213,15 @@ pub enum KeyInterpolation {
     Hold,
     /// A curve through the keyframes with no corner at them ([`Interpolation::Smooth`]).
     Smooth,
+}
+impl From<KeyInterpolation> for Interpolation {
+    fn from(value: KeyInterpolation) -> Self {
+        match value {
+            KeyInterpolation::Linear => Self::Linear,
+            KeyInterpolation::Hold => Self::Hold,
+            KeyInterpolation::Smooth => Self::Smooth,
+        }
+    }
 }
 /// The keyframes of one object in [`Command::SetClip`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -938,6 +948,20 @@ pub enum Command {
         only_faces: Option<SelectSpec>,
         steps: Vec<PaintStep>,
     },
+    /// Edits the keys of `entity`'s animation `clip` (ID or name) as the Estúdio's timeline
+    /// does (see [`crate::studio::keys::edit`]), on the keys `keys` names; `snap` puts moved,
+    /// stretched and recorded times on the frame grid.
+    EditKeys {
+        #[serde(default)]
+        scene: Option<Id>,
+        entity: Id,
+        clip: Id,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        keys: Option<Keys>,
+        edit: KeyEdit,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        snap: bool,
+    },
 }
 fn yes() -> bool {
     true
@@ -1018,6 +1042,7 @@ impl Command {
             Self::UvEdit { .. } => "Editar UV",
             Self::Texture { .. } => "Textura",
             Self::Paint { .. } => "Pintar",
+            Self::EditKeys { .. } => "Editar quadros",
         }
     }
 }
@@ -4631,7 +4656,8 @@ fn apply_one(
         | C::CreateCurve { .. }
         | C::UvEdit { .. }
         | C::Texture { .. }
-        | C::Paint { .. } => Err(format!("{} é um comando do Estúdio", command.op())),
+        | C::Paint { .. }
+        | C::EditKeys { .. } => Err(format!("{} é um comando do Estúdio", command.op())),
     }
 }
 
@@ -5372,11 +5398,9 @@ fn set_clip(
                 time: key.time,
                 transform,
                 // Unknown names never get here: parsing refuses them, listing these.
-                interpolation: match key.interpolation {
-                    None | Some(KeyInterpolation::Linear) => Interpolation::Linear,
-                    Some(KeyInterpolation::Hold) => Interpolation::Hold,
-                    Some(KeyInterpolation::Smooth) => Interpolation::Smooth,
-                },
+                interpolation: key
+                    .interpolation
+                    .map_or(Interpolation::Linear, Interpolation::from),
             });
         }
         keyframes.sort_by(|a, b| a.time.total_cmp(&b.time));

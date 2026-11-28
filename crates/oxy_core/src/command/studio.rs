@@ -15,6 +15,7 @@ use crate::{
 use std::path::Path;
 
 mod curve;
+mod keys;
 mod mesh;
 mod paint;
 mod uv;
@@ -114,6 +115,7 @@ pub(super) fn handles(command: &Command) -> bool {
             | Command::UvEdit { .. }
             | Command::Texture { .. }
             | Command::Paint { .. }
+            | Command::EditKeys { .. }
     )
 }
 
@@ -121,11 +123,15 @@ pub(super) fn handles(command: &Command) -> bool {
 /// curve touch meshes alone; a mesh edit reads the size of the texture its new faces get room
 /// on (and may grow it), separating and joining pieces copy their paintings, a UV edit measures
 /// in pixels (and moves them with the faces), and the texture and paint commands change them.
+/// Keys are time and transforms alone.
 pub(super) fn needs_images(command: &Command) -> bool {
     handles(command)
         && !matches!(
             command,
-            Command::ConvertToMesh { .. } | Command::SetShape { .. } | Command::CreateCurve { .. }
+            Command::ConvertToMesh { .. }
+                | Command::SetShape { .. }
+                | Command::CreateCurve { .. }
+                | Command::EditKeys { .. }
         )
 }
 
@@ -241,6 +247,23 @@ pub(super) fn apply(
             only_faces.as_ref(),
             steps,
             applied,
+        ),
+        Command::EditKeys {
+            scene,
+            entity,
+            clip,
+            keys,
+            edit,
+            snap,
+        } => keys::edit_keys(
+            project,
+            default,
+            scene,
+            entity,
+            clip,
+            keys.as_ref(),
+            edit,
+            *snap,
         ),
         Command::ConvertToMesh { scene, entity } => {
             let id = scene_id(project, scene, default)?;

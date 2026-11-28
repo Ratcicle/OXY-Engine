@@ -83,6 +83,7 @@ mod simulation;
 mod step_budget;
 mod studio_commands;
 mod studio_curve_commands;
+mod studio_key_commands;
 mod studio_mesh_commands;
 mod studio_paint_commands;
 mod tree_commands;

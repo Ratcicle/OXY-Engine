@@ -1498,6 +1498,24 @@ changed and when other pieces show the same texture (texture copy gives one its 
 the old one as previous_textures). setup in oxy_simulate and oxy_screenshot does not paint: \
 texture, paint and uv_edit with carry_paint are refused there; mesh_edit and uv_edit without \
 carry_paint measure there by the texture's saved PNG.
+- edit_keys {entity (the model that owns the animation), clip (ID or name), keys?, edit, snap?: \
+false}: the Estúdio's timeline menus on that animation, times in seconds. keys: [{target, time}…] \
+(target: \"self\" for the model, or a piece under it by ID or name; each key must exist) | {all: \
+true} | {column: t} | {before: t} | {after: t} (at, up to or from t, t included; these four take \
+the markers too) | {targets: [pieces]} (every key of those pieces). edit, tagged by type, \
+with keys: move {by} (held within the clip, told in notes; landing on a key left out is \
+refused); scale {factor, pivot? (the first key's time)}; delete; duplicate (a frame after the \
+keys end); reverse (each piece's keys one run); interpolation {value: linear|hold|smooth}. \
+speed {speed: 0.1..10 (2 plays twice as fast)}: the whole clip (its duration changes, told in \
+notes), or only keys when given, stretched from their first. Without keys: reverse_clip; record \
+{target, time, transform?: {position?, rotation? (degrees), scale?}} (the key over the one at \
+that time; what is left out is the pose the clip shows there); paste_pose {from_time, at, \
+pieces?} (the pose of pieces, or of every animated piece, at from_time written at at); \
+mirror_pose {time, axis?: x|y|z (x), pieces?} (without pieces the two sides swap, by side names \
+such as Esq/Dir or by place); mirror_clip {axis?}; split_long_turns (keys? limits it to their \
+pieces). snap: true puts moved, stretched, sped and recorded times on the 60 fps grid; paste_pose \
+and mirror_pose always write on it, as the Estúdio does. Notes tell which sides swapped and the \
+pieces without a partner.
 Project, scene, asset, input action, surface and variable commands take no `scene`; the others \
 accept it, and the tool's `scene` fills it when absent (for copy_entities, the scene copied from). \
 Wherever a command or a node takes a scene (scene, to_scene, the scene parameter of \
@@ -3880,6 +3898,21 @@ mod tests {
             json!({"op": "paint", "texture": "Pele", "steps": [
                        {"type": "stroke", "space": "uv", "points": [[0.5, 0.5]],
                         "brush": {"radius": 3}, "color": "#FFFFFF"}]}),
+            json!({"op": "edit_keys", "entity": "e", "clip": "Andar",
+                   "keys": [{"target": "self", "time": 0.5}],
+                   "edit": {"type": "move", "by": 0.1}, "snap": true, "scene": "s"}),
+            json!({"op": "edit_keys", "entity": "e", "clip": "c", "keys": {"targets": ["Braço"]},
+                   "edit": {"type": "speed", "speed": 2}}),
+            json!({"op": "edit_keys", "entity": "e", "clip": "c", "keys": {"column": 0.25},
+                   "edit": {"type": "interpolation", "value": "hold"}}),
+            json!({"op": "edit_keys", "entity": "e", "clip": "c",
+                   "edit": {"type": "record", "target": "Braço", "time": 0.5,
+                   "transform": {"rotation": [0, 90, 0]}}}),
+            json!({"op": "edit_keys", "entity": "e", "clip": "c",
+                   "edit": {"type": "mirror_pose", "time": 0.5, "axis": "x",
+                   "pieces": ["Braço"]}}),
+            json!({"op": "edit_keys", "entity": "e", "clip": "c",
+                   "edit": {"type": "paste_pose", "from_time": 0, "at": 1}}),
         ] {
             command::parse(&command).unwrap();
         }
@@ -3915,6 +3948,8 @@ mod tests {
             "texture {entity, edit}",
             "paint {entity | texture (ID or name), only_faces?",
             "setup in oxy_simulate and oxy_screenshot does not paint",
+            "edit_keys {entity (the model that owns the animation), clip (ID or name), keys?",
+            "split_long_turns",
             "schema-N.….backup.json",
         ] {
             assert!(APPLY_DESCRIPTION.contains(text), "{text}");

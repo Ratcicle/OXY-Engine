@@ -240,7 +240,7 @@ pub(super) fn piece_name(scene: &Scene, id: &str) -> String {
 }
 
 /// Seconds as people read them: comma decimals, at most three of them.
-pub(super) fn seconds_text(seconds: f32) -> String {
+pub fn seconds_text(seconds: f32) -> String {
     let text = format!("{seconds:.3}");
     let text = text.trim_end_matches('0').trim_end_matches('.');
     text.replace('.', ",")

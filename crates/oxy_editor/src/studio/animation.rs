@@ -1103,7 +1103,8 @@ impl Editor {
             copied_keys: state.copied.as_ref().is_some_and(|c| !c.tracks.is_empty()),
             copied_events: state.copied.as_ref().is_some_and(|c| !c.events.is_empty()),
             copied_pose: state.copied_pose.is_some(),
-            long_turns: !keys_menu::long_turn_targets(clip, self.scene(), &owner).is_empty(),
+            long_turns: !oxy_core::studio::keys::long_turn_targets(clip, self.scene(), &owner)
+                .is_empty(),
         };
         let mut time = state.time;
         let actions = toolbar::toolbar(ui, &model, &mut time, |ui, width| {
