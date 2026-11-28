@@ -32,13 +32,25 @@ pub(super) fn create_curve(
                 studio_curve::destination(level, open, loose).ok_or_else(|| absent(open))?;
             let world =
                 studio_curve::destination_world(level, open, loose).ok_or_else(|| absent(open))?;
-            let flat = if loose {
-                format!(
+            // Which destinations can measure the piece: the refusal points only to one that
+            // works. An ancestor with no inverse flattens both, since `open`'s world matrix is
+            // its parent's times its own.
+            let works = |beside: bool| {
+                studio_curve::destination_world(level, open, beside)
+                    .is_some_and(studio_curve::measurable)
+            };
+            let flat = match (loose, works(false), works(true)) {
+                (true, true, _) => format!(
                     "O objeto em que {owner} está tem escala zero; desenhe dentro de {owner} (sem \
-                     loose) ou em outro lugar"
-                )
-            } else {
-                format!("{owner} tem escala zero; use loose: true ou outro parent")
+                     loose) ou com outro parent"
+                ),
+                (false, _, true) => {
+                    format!("{owner} tem escala zero; use loose: true ou outro parent")
+                }
+                _ => format!(
+                    "{owner} e o objeto em que ele está têm escala zero no mundo; desenhe com \
+                     outro parent ou sem parent"
+                ),
             };
             (target, Some((world, flat)))
         }

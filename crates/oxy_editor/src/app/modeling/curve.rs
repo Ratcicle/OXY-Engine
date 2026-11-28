@@ -111,11 +111,6 @@ pub(super) fn opening_destination(remembered_loose: bool, context: &Context) -> 
     }
 }
 
-/// Whether a world matrix can measure the new piece's position: finite, with an inverse.
-fn measurable(world: Mat4) -> bool {
-    world.is_finite() && world.determinant().abs() > 1e-8
-}
-
 /// The new piece's own name, by what it is.
 pub(super) fn piece_name(kind: Kind) -> &'static str {
     match kind {
@@ -249,7 +244,7 @@ impl Editor {
             focus: focus.is_some(),
             inside: focus
                 .and_then(|id| self.scene().world_matrix(id).ok())
-                .is_some_and(measurable),
+                .is_some_and(studio_curve::measurable),
             beside: focus
                 .and_then(|id| self.scene().entity(id))
                 .is_some_and(|open| match open.parent.as_deref() {
@@ -257,7 +252,7 @@ impl Editor {
                         .scene()
                         .world_matrix(parent)
                         .ok()
-                        .is_some_and(measurable),
+                        .is_some_and(studio_curve::measurable),
                     None => true,
                 }),
         }

@@ -440,6 +440,89 @@ fn every_value_out_of_range_is_refused_naming_the_field_and_nothing_changes() {
 }
 
 #[test]
+fn a_flat_destination_is_refused_pointing_only_to_a_destination_that_works() {
+    // Mesa flattens everything under it: Violão, at scale 1, is flat in the world too, so
+    // neither inside nor beside it can measure the new piece.
+    let mut project = blank();
+    let report = apply(
+        &mut project,
+        json!([
+            {"op": "create_entity", "kind": {"type": "group"}, "name": "Mesa"},
+            {"op": "create_entity", "kind": {"type": "group"}, "name": "Violão", "parent": "$0"},
+        ]),
+    )
+    .unwrap();
+    let group = report["created"]["0"][0]["id"].as_str().unwrap().to_owned();
+    let open = report["created"]["1"][0]["id"].as_str().unwrap().to_owned();
+    project.scenes[0]
+        .entity_mut(&group)
+        .unwrap()
+        .transform
+        .scale = [0.; 3];
+    let curve = |loose: bool| {
+        json!([{"op": "create_curve", "parent": "Violão", "loose": loose,
+                "plane": {"view": "front"}, "points": [[0, 0], [1, 0], [0, 1]],
+                "closed": true, "shape": {"type": "plate"}}])
+    };
+    let before = project.clone();
+    for loose in [false, true] {
+        let error = apply(&mut project, curve(loose)).unwrap_err();
+        assert!(
+            error.contains("Violão e o objeto em que ele está têm escala zero"),
+            "loose {loose}: {error}"
+        );
+        assert!(
+            error.contains("outro parent ou sem parent"),
+            "loose {loose}: {error}"
+        );
+        // Neither mode is offered: it fails the same way.
+        assert!(
+            !error.contains("loose: true") && !error.contains("sem loose"),
+            "loose {loose}: {error}"
+        );
+        assert_eq!(project, before, "loose {loose}");
+    }
+    // A tiny group holding a huge piece: Violão has an inverse, its parent has none. Asked
+    // loose, the refusal points inside it; asked inside, it would just work.
+    project.scenes[0]
+        .entity_mut(&group)
+        .unwrap()
+        .transform
+        .scale = [0.001; 3];
+    project.scenes[0].entity_mut(&open).unwrap().transform.scale = [1000.; 3];
+    let before = project.clone();
+    let error = apply(&mut project, curve(true)).unwrap_err();
+    assert!(
+        error.contains("O objeto em que Violão está tem escala zero")
+            && error.contains("sem loose")
+            && error.contains("outro parent"),
+        "{error}"
+    );
+    assert_eq!(project, before);
+    apply(&mut project, curve(false)).unwrap();
+    // A flat piece at the root of the scene: beside it works, and the refusal says so.
+    let mut project = blank();
+    let report = apply(
+        &mut project,
+        json!([{"op": "create_entity", "kind": {"type": "group"}, "name": "Plano"}]),
+    )
+    .unwrap();
+    let flat = report["created"]["0"][0]["id"].as_str().unwrap();
+    project.scenes[0].entity_mut(flat).unwrap().transform.scale = [0.; 3];
+    let error = apply(
+        &mut project,
+        json!([{"op": "create_curve", "parent": "Plano", "plane": {"view": "front"},
+                "points": [[0, 0], [1, 0], [0, 1]], "closed": true,
+                "shape": {"type": "plate"}}]),
+    )
+    .unwrap_err();
+    assert!(
+        error.contains("Plano tem escala zero; use loose: true ou outro parent"),
+        "{error}"
+    );
+}
+
+#[test]
 fn create_curve_needs_no_pixels_and_round_trips_as_json() {
     let command = json!({"op": "create_curve", "parent": "a", "loose": true, "name": "N",
                          "plane": {"view": "bottom", "origin": [1, 2, 3]},

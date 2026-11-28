@@ -186,6 +186,12 @@ pub fn anchor(outline: &[Vec2], curve: &Curve, shape: &Shape) -> Vec2 {
     }
 }
 
+/// Whether a world matrix can measure the new piece's position: finite, with an inverse. What
+/// [`placement`] asks of its destination.
+pub fn measurable(world: Mat4) -> bool {
+    world.is_finite() && world.determinant().abs() > 1e-8
+}
+
 /// Where the new piece goes under `parent` (its world matrix) and the frame the core builds
 /// with: curve coordinates to the new piece's space, `anchor` at its origin. The piece itself
 /// has no rotation or scale of its own.
@@ -195,7 +201,7 @@ pub fn placement(
     anchor: Vec2,
     parent: Mat4,
 ) -> Result<(Vec3, Mat4), String> {
-    if !parent.is_finite() || parent.determinant().abs() <= 1e-8 {
+    if !measurable(parent) {
         return Err(FLAT_DESTINATION.into());
     }
     let world = frame.matrix() * Mat4::from_translation(line_origin.extend(0.));
