@@ -428,10 +428,42 @@ fn clip_reads_keys_exactly_poses_at_times_and_long_turns() {
         floats(&posed["rotation"]),
         expected.pieces[0].transform.rotation
     );
+    // Boneco sits at the origin unturned, so here the world position is the local one.
     assert_eq!(
         floats(&posed["world_position"]),
         expected.pieces[0].transform.position
     );
+    // Moved, turned a quarter about Y and doubled, Boneco carries the posed Braço; a pivot of
+    // Braço's own does not move where its pivot lands. At 0.25 s Braço is at [1, 1.075, 0]
+    // (a quarter of the way from y 1 to 1.1 is three quarters of 0.1), so in the world it is
+    // [2, 0, -1] + turn([2, 2.15, 0]) = [2, 2.15, -3].
+    let mut carried = project.clone();
+    for e in &mut carried.scenes[0].entities {
+        match e.id.as_str() {
+            "boneco" => {
+                e.transform.position = [2., 0., -1.];
+                e.transform.rotation = [0., std::f32::consts::FRAC_PI_2, 0.];
+                e.transform.scale = [2.; 3];
+            }
+            "braco" => e.transform.pivot = [0.5, 0., 0.],
+            _ => {}
+        }
+    }
+    let answer = read(
+        &carried,
+        &images,
+        json!({"what": "clip", "entity": "Boneco", "clip": "andar", "times": [0.25],
+               "world": true}),
+    )
+    .unwrap();
+    let posed = &answer["poses"][0]["pieces"][0];
+    let local = floats(&posed["position"]);
+    assert_eq!(local, expected.pieces[0].transform.position);
+    let world = floats(&posed["world_position"]);
+    assert_ne!(world, local);
+    for (read, hand) in world.iter().zip([2., 2.15, -3.]) {
+        assert!((read - hand).abs() < 1e-5, "{world:?}");
+    }
     // The turn of a whole turn plays the short way.
     assert_eq!(answer["long_turns"][0]["target"], "braco");
     let turns = &answer["long_turns"][0]["turns"][0];
@@ -516,4 +548,85 @@ fn every_refusal_names_what_is_wrong() {
     )
     .unwrap_err();
     assert_eq!(error, "Os pixels da textura Pele não estão disponíveis");
+}
+
+#[test]
+fn null_options_count_as_left_out() {
+    let (project, images) = project();
+    // A client that sends every option it leaves unset as null, those of other reads too.
+    let answer = read(
+        &project,
+        &images,
+        json!({"what": "mesh", "entity": "Caixa", "scene": null, "select": null,
+               "times": null, "clip": null, "box": null, "data": null}),
+    )
+    .unwrap();
+    assert_eq!(answer["counts"]["faces"], 6);
+    let page = read(
+        &project,
+        &images,
+        json!({"what": "components", "entity": "Caixa", "select": null, "space": null,
+               "limit": null, "at": null, "world": null}),
+    )
+    .unwrap();
+    assert_eq!(page["total"], 6);
+    // A value given to another read's option is still refused.
+    assert_eq!(
+        read(
+            &project,
+            &images,
+            json!({"what": "mesh", "entity": "Caixa", "select": {"mode": "face", "all": true}}),
+        )
+        .unwrap_err(),
+        "select só vale com what components ou uv ou texture; what mesh não o usa"
+    );
+}
+
+#[test]
+fn a_flat_shape_and_a_group_have_no_mesh_to_read() {
+    let mut project = editing::blank_project("Plano", SceneKind::TwoD).unwrap();
+    let texture = new_id();
+    project.assets.push(Asset {
+        id: texture.clone(),
+        name: "Pele".into(),
+        path: "Pele.png".into(),
+        kind: AssetKind::Texture,
+        model: None,
+    });
+    let mut placa = Entity::new("Placa", Some(Primitive::Rectangle));
+    placa.material.texture = Some(texture.clone());
+    project.scenes[0]
+        .entities
+        .extend([placa, Entity::new("Grupo", None)]);
+    let mut images = TextureCache::default();
+    images.configure(std::path::Path::new("."), &project);
+    images.insert(texture, PaintImage::new(8, 8, [0, 0, 0, 255]).unwrap());
+    let flat = "Placa é uma forma 2D, Retângulo (Rectangle): só as formas 3D viram malha editável";
+    for args in [
+        json!({"what": "mesh", "entity": "Placa"}),
+        json!({"what": "components", "entity": "Placa"}),
+        json!({"what": "uv", "entity": "Placa"}),
+        json!({"what": "texture", "entity": "Placa", "faces": true}),
+    ] {
+        assert_eq!(
+            read(&project, &images, args.clone()).unwrap_err(),
+            flat,
+            "{args}"
+        );
+    }
+    // Its pixels still read: only the faces need a mesh.
+    let pixels = read(
+        &project,
+        &images,
+        json!({"what": "texture", "entity": "Placa", "at": [[0, 0]]}),
+    )
+    .unwrap();
+    assert_eq!(pixels["samples"][0]["color"], "#000000");
+    for what in ["mesh", "components", "uv"] {
+        assert_eq!(
+            read(&project, &images, json!({"what": what, "entity": "Grupo"})).unwrap_err(),
+            "Grupo não tem forma própria para ler a malha (é um grupo, uma câmera ou um \
+             elemento de interface)"
+        );
+    }
 }

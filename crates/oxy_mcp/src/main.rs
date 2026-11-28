@@ -271,6 +271,25 @@ mod tests {
         );
         let found = echo("oxy_find", json!({"text": "porta", "offset": 2}));
         assert_eq!(found["params"], json!({"text": "porta", "offset": 2}));
+        // oxy_studio reaches the editor's "studio" method without the project, and comes back
+        // unrounded: every float as the f32 it is.
+        let studio = echo(
+            "oxy_studio",
+            json!({"project": "C:/ao-vivo/project.oxy.json", "what": "mesh", "entity": "e",
+                   "scene": "cena-1"}),
+        );
+        assert_eq!(studio["method"], "studio");
+        assert_eq!(
+            studio["params"],
+            json!({"what": "mesh", "entity": "e", "scene": "cena-1"})
+        );
+        let third = 1_f32 / 3.;
+        let posed = echo(
+            "oxy_studio",
+            json!({"what": "clip", "entity": "e", "clip": "Andar", "times": [third]}),
+        );
+        assert_eq!(posed["method"], "studio");
+        assert_eq!(posed["params"]["times"][0].as_f64().unwrap() as f32, third);
         // The console and imports reach the editor, which reads the file itself; the project
         // argument does not.
         let console = echo(
@@ -383,6 +402,13 @@ mod tests {
             .call("oxy_entity", &json!({"id": "a", "geometry": "toda"}))
             .unwrap_err();
         assert!(error.contains("geometry inválido"), "{error}");
+        let error = tools
+            .call(
+                "oxy_studio",
+                &json!({"what": "mesh", "entity": "e", "select": {"mode": "face", "all": true}}),
+            )
+            .unwrap_err();
+        assert!(error.contains("select só vale com what"), "{error}");
         for args in [
             json!({"action": "apagar"}),
             json!({"action": "write", "path": "../fora.luau", "text": ""}),
@@ -425,6 +451,11 @@ mod tests {
             methods.iter().filter(|m| *m == "scripts").count(),
             2,
             "{methods:?}"
+        );
+        assert_eq!(
+            methods.iter().filter(|m| *m == "studio").count(),
+            2,
+            "the refused read never reaches the editor: {methods:?}"
         );
         let result: Json = serde_json::from_str(&output.text).unwrap();
         assert_eq!(result["commands"][0]["scene"], "cena-1");

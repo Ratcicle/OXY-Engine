@@ -533,7 +533,9 @@ faces ask (the whole image's colours in image when none is asked), colours as #R
 interpolation, position, rotation (radians), rotation_degrees, scale}], total, next_offset?} in \
 track order, events, long_turns [{target, name, turns [[start, end]]}] (Linear segments \
 turning more than half a turn, which play the short way: edit_keys split_long_turns) and, with \
-times, poses. Options of another what are refused.";
+times, poses. Like those commands, mesh reads (mesh, components, uv, texture faces) refuse a \
+2D shape and an object with no shape of its own. Options of another what, and unknown ones, are \
+refused (with the nearest known one); a null option counts as left out.";
 const CATALOG_DESCRIPTION: &str = "Catalog of the Luau scripts' API and of what commands build. \
 By default: api {areas: [{area, title, names}], total, types_file}, each area of the API with \
 the names of its callbacks, functions, properties and methods, then components, shapes, \

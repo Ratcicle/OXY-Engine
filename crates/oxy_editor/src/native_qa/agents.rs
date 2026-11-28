@@ -109,7 +109,13 @@ fn live_reads(editor: &Editor) -> Vec<(&'static str, Json)> {
         .iter()
         .find(|e| !e.graph.nodes.is_empty())
         .map_or_else(|| first.clone(), |e| e.id.clone());
-    vec![
+    // oxy_studio's reads need a shape that becomes a mesh: a 3D one.
+    let shaped = scene
+        .entities
+        .iter()
+        .find(|e| e.has_geometry() && oxy_core::studio::shape::refuse_flat(e).is_ok())
+        .map(|e| e.id.clone());
+    let mut reads = vec![
         ("find", json!({"text": "grupo do agente", "limit": 1})),
         (
             "scene_tree",
@@ -121,7 +127,11 @@ fn live_reads(editor: &Editor) -> Vec<(&'static str, Json)> {
                    "fields": ["world", "graph", "collider_bounds", "visual_bounds"]}),
         ),
         ("catalog", json!({"operations": ["event."]})),
-    ]
+    ];
+    if let Some(id) = shaped {
+        reads.push(("studio", json!({"what": "mesh", "entity": id})));
+    }
+    reads
 }
 
 /// Whether the client answered every request, or gave up.
@@ -860,7 +870,15 @@ impl NativeQa {
                 let scene = self.editor.scene().id.clone();
                 for (method, params) in live_reads(&self.editor) {
                     let live = get(method, 0)??;
-                    let local = query::answer(&self.editor.state.project, &scene, method, &params)?;
+                    let local = match method {
+                        "studio" => oxy_core::studio::read::answer(
+                            &self.editor.state.project,
+                            &self.editor.state.images,
+                            &scene,
+                            &params,
+                        )?,
+                        _ => query::answer(&self.editor.state.project, &scene, method, &params)?,
+                    };
                     // Through text, as the live answer came over the channel.
                     let local: Json =
                         serde_json::from_str(&local.to_string()).map_err(|e| e.to_string())?;

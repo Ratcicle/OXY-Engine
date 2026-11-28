@@ -124,7 +124,7 @@ fn arg<T: serde::de::DeserializeOwned>(args: &Json, key: &str) -> Result<Option<
 
 impl Query {
     /// Reads the tool's arguments, refusing an option no read knows and one that belongs to
-    /// another read.
+    /// another read; a null option counts as left out.
     pub fn parse(args: &Json) -> Result<Self, String> {
         let what = match args["what"].as_str() {
             Some("mesh") => What::Mesh,
@@ -143,8 +143,11 @@ impl Query {
         let name = WHATS[what as usize];
         let own = OPTIONS[what as usize].1;
         if let Some(map) = args.as_object() {
-            for key in map.keys().map(String::as_str) {
-                if COMMON.contains(&key) || own.contains(&key) {
+            // A null option is an absent one, as every parser below reads it: clients send the
+            // options they leave unset as null.
+            for (key, value) in map {
+                let key = key.as_str();
+                if value.is_null() || COMMON.contains(&key) || own.contains(&key) {
                     continue;
                 }
                 let takers: Vec<&str> = OPTIONS
@@ -359,8 +362,17 @@ fn who(entity: &Entity) -> Json {
 /// The mesh of `entity` and, while it is still a ready-made shape, that shape's name: the mesh
 /// is then the one converting it gives, with the component numbers a mesh_edit or a
 /// convert_to_mesh will use.
+/// It refuses what the edit commands refuse: an object with no shape of its own and a 2D shape.
 fn piece_mesh(entity: &Entity) -> Result<(EditableMesh, Option<Json>), String> {
-    let mesh = source(entity)?;
+    if !entity.has_geometry() {
+        return Err(format!(
+            "{} não tem forma própria para ler a malha (é um grupo, uma câmera ou um elemento \
+             de interface)",
+            entity.name
+        ));
+    }
+    crate::studio::shape::refuse_flat(entity)?;
+    let mesh = source(entity).map_err(|error| format!("{}: {error}", entity.name))?;
     let shape = match (&entity.mesh, entity.primitive) {
         (None, Some(primitive)) => Some(serde_json::to_value(primitive).unwrap_or(Json::Null)),
         _ => None,
