@@ -48,6 +48,7 @@ pub mod scene_view;
 pub mod script;
 pub mod script_files;
 pub mod spatial;
+pub mod studio;
 pub mod surface;
 pub mod texture_cache;
 pub mod variables;

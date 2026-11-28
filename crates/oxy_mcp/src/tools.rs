@@ -181,15 +181,28 @@ impl Output {
     /// takes the agent's context.
     fn json(value: Json) -> Self {
         let mut text = String::new();
-        compact(&rounded(value), &mut text);
+        compact(&rounded(value), &mut text, false);
+        Self { text, image: None }
+    }
+
+    /// Compact JSON with every float as it is: no rounding, and a value an f32 holds exactly
+    /// written as the shortest decimal that reads back as that f32 (0.1, not
+    /// 0.10000000149011612), so an agent can write a read position back unchanged.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the exact reads of a later stage call it")
+    )]
+    fn exact(value: Json) -> Self {
+        let mut text = String::new();
+        compact(&value, &mut text, true);
         Self { text, image: None }
     }
 }
 
 /// `value` as compact JSON text, as serde_json writes it, but for objects whose keys are all
 /// whole numbers, such as created: those go in numeric order ("2" before "10"), not in text
-/// order.
-fn compact(value: &Json, out: &mut String) {
+/// order. With `exact`, floats are written by [`shortest`].
+fn compact(value: &Json, out: &mut String, exact: bool) {
     match value {
         Json::Object(map) => {
             let mut entries: Vec<(&String, &Json)> = map.iter().collect();
@@ -206,7 +219,7 @@ fn compact(value: &Json, out: &mut String) {
                 }
                 out.push_str(&Json::String(key.clone()).to_string());
                 out.push(':');
-                compact(item, out);
+                compact(item, out, exact);
             }
             out.push('}');
         }
@@ -216,11 +229,38 @@ fn compact(value: &Json, out: &mut String) {
                 if i > 0 {
                     out.push(',');
                 }
-                compact(item, out);
+                compact(item, out, exact);
             }
             out.push(']');
         }
+        Json::Number(number) if exact && number.is_f64() => {
+            out.push_str(&shortest(number.as_f64().unwrap_or_default()));
+        }
         other => out.push_str(&other.to_string()),
+    }
+}
+
+/// `value` as the shortest decimal that reads back as it: as an f32 when an f32 holds it
+/// exactly (every float of the project is one), as an f64 otherwise. Far from 1 it takes an
+/// exponent, so 1e-30 does not take thirty zeros; a whole value keeps its ".0", as serde_json
+/// writes it, and -0 reads 0.0.
+fn shortest(value: f64) -> String {
+    let single = value as f32;
+    if f64::from(single) != value {
+        return Json::from(value).to_string();
+    }
+    if single == 0. {
+        return "0.0".into();
+    }
+    let text = if (1e-5..1e16).contains(&single.abs()) {
+        format!("{single}")
+    } else {
+        format!("{single:e}")
+    };
+    if text.contains(['.', 'e']) {
+        text
+    } else {
+        text + ".0"
     }
 }
 
@@ -3027,6 +3067,73 @@ mod tests {
             output.text,
             r#"{"a":[{"9":2,"11":1},{"9":1,"x":2}],"b":"x\"y","created":{"0":{"a":0.3,"b":1},"2":[],"10":[1]}}"#
         );
+    }
+
+    #[test]
+    fn exact_output_keeps_every_float_as_its_shortest_f32() {
+        let values = [
+            0.1f32,
+            -0.3,
+            1. / 3.,
+            0.99999994,
+            13.000001,
+            1e-7,
+            -4.371139e-8,
+            1e-30,
+            3.4e38,
+            2.,
+            1234.5679,
+            f32::MIN_POSITIVE,
+        ];
+        let output = Output::exact(json!({
+            "list": values.map(f64::from),
+            "created": {"10": [1], "2": [0.30000001192092896]},
+            "negative_zero": -0.0,
+            "f64": 0.1,
+            "integer": 7,
+            "text": "0.10000000149011612",
+        }));
+        assert!(!output.text.contains('\n') && !output.text.contains(": "));
+        assert!(
+            output.text.contains(r#""created":{"2":[0.3],"10":[1]}"#),
+            "{}",
+            output.text
+        );
+        assert!(
+            output.text.contains(r#""negative_zero":0.0"#),
+            "{}",
+            output.text
+        );
+        assert!(output.text.contains(r#""integer":7,"#), "{}", output.text);
+        assert!(
+            output.text.contains(r#""text":"0.10000000149011612""#),
+            "{}",
+            output.text
+        );
+        assert!(
+            output
+                .text
+                .contains("[0.1,-0.3,0.33333334,0.99999994,13.000001,1e-7,"),
+            "{}",
+            output.text
+        );
+        assert!(output.text.contains(",2.0,1234.5679,"), "{}", output.text);
+        // A float no f32 holds is written as the f64 it is.
+        assert!(output.text.contains(r#""f64":0.1,"#), "{}", output.text);
+        let value: Json = serde_json::from_str(&output.text).unwrap();
+        let read: Vec<f32> = value["list"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_f64().unwrap() as f32)
+            .collect();
+        assert_eq!(
+            read, values,
+            "every f32 reads back bit for bit: {}",
+            output.text
+        );
+        assert!(value["list"][9].is_f64(), "a whole float stays a float");
+        assert!(value["integer"].is_u64(), "integers stay integers");
     }
 
     #[test]

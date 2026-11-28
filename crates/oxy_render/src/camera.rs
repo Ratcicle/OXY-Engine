@@ -1,6 +1,7 @@
 use glam::{Mat4, Vec3};
 use oxy_core::document::{Scene, SceneKind};
-use std::f32::consts::{FRAC_PI_2, PI, TAU};
+pub use oxy_core::geometry::view::CameraView;
+use std::f32::consts::TAU;
 
 /// Past this pitch Y is nearly the view direction and no longer says which way is up. Above
 /// the limits of the editor's orbit and look, so those keep their matrix.
@@ -15,64 +16,6 @@ const VIEW_TOLERANCE: f32 = 1e-4;
 const ORTHOGRAPHIC_REACH: f32 = 500.;
 /// How far past its focus an orthographic view sees, the reach of the perspective far plane.
 const ORTHOGRAPHIC_FAR: f32 = 2000.;
-
-/// The six ready-made views of an editor camera, named for where the camera stands.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum CameraView {
-    Front,
-    Back,
-    Right,
-    Left,
-    Top,
-    Bottom,
-}
-
-impl CameraView {
-    pub const ALL: [Self; 6] = [
-        Self::Front,
-        Self::Back,
-        Self::Right,
-        Self::Left,
-        Self::Top,
-        Self::Bottom,
-    ];
-
-    /// Yaw and pitch that put the camera here.
-    pub fn angles(self) -> (f32, f32) {
-        match self {
-            Self::Front => (0., 0.),
-            Self::Back => (PI, 0.),
-            Self::Right => (FRAC_PI_2, 0.),
-            Self::Left => (-FRAC_PI_2, 0.),
-            Self::Top => (0., FRAC_PI_2),
-            Self::Bottom => (0., -FRAC_PI_2),
-        }
-    }
-
-    /// From the focus to the camera.
-    fn axis(self) -> Vec3 {
-        match self {
-            Self::Front => Vec3::Z,
-            Self::Back => Vec3::NEG_Z,
-            Self::Right => Vec3::X,
-            Self::Left => Vec3::NEG_X,
-            Self::Top => Vec3::Y,
-            Self::Bottom => Vec3::NEG_Y,
-        }
-    }
-
-    /// The directions that run to the right and up on the screen, seen from here.
-    pub fn screen_axes(self) -> [Vec3; 2] {
-        match self {
-            Self::Front => [Vec3::X, Vec3::Y],
-            Self::Back => [Vec3::NEG_X, Vec3::Y],
-            Self::Right => [Vec3::NEG_Z, Vec3::Y],
-            Self::Left => [Vec3::Z, Vec3::Y],
-            Self::Top => [Vec3::X, Vec3::NEG_Z],
-            Self::Bottom => [Vec3::X, Vec3::Z],
-        }
-    }
-}
 
 fn same_angle(a: f32, b: f32) -> bool {
     let difference = (a - b).rem_euclid(TAU);

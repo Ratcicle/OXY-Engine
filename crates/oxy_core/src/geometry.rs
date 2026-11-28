@@ -20,6 +20,7 @@ pub mod snap;
 pub mod solidify;
 mod triangulate;
 pub mod uv;
+pub mod view;
 
 use glam::{Vec2, Vec3};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
