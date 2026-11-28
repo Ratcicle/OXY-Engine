@@ -1667,3 +1667,31 @@ fn native_agents_studio_live() {
     std::fs::write(output.join("native-agents-studio.txt"), &text).unwrap();
     assert!(r.done && r.error.is_none(), "{text}");
 }
+
+/// The native suite runs each check by name as a filter, so an agents test missing from its
+/// list never runs and the suite still reports success.
+#[test]
+fn every_native_agents_test_is_in_the_native_suite() {
+    let source = include_str!("agents.rs");
+    let suite = include_str!("../../../../scripts/test-native.ps1");
+    let prefix = ["fn ", "native_agents_"].concat();
+    let names: Vec<&str> = source
+        .match_indices(&prefix)
+        .map(|(at, _)| {
+            let name = &source[at + 3..];
+            let end = name
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .unwrap_or(name.len());
+            &name[..end]
+        })
+        .collect();
+    assert!(names.len() >= 2, "{names:?}");
+    let missing: Vec<&&str> = names
+        .iter()
+        .filter(|name| !suite.contains(&format!("@('oxy_editor','{name}')")))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "fora de scripts/test-native.ps1: {missing:?}"
+    );
+}

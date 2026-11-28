@@ -43,6 +43,7 @@ if (!$GraphicsOnly) {
         @('oxy_editor','native_editor_workflow'),
         @('oxy_editor','native_portable_home_workflow'),
         @('oxy_editor','native_agents_live_channel'),
+        @('oxy_editor','native_agents_studio_live'),
         @('oxy_editor','native_scripts_card'),
         @('oxy_editor','native_scripts_viewer'),
         @('oxy_editor','native_guide_scripts'),

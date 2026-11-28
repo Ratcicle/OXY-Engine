@@ -44,7 +44,10 @@ pub fn section() -> Json {
         "about": "Names and ranges of the Estúdio commands of oxy_apply (convert_to_mesh, \
             set_shape, mesh_edit, separate_piece, join_pieces, create_curve, uv_edit, texture, \
             paint, edit_keys) and of the oxy_studio reads. A range is [min, max], both included; \
-            sizes and positions on a texture are its pixels, from its top-left corner, y down.",
+            sizes and positions on a texture are its pixels, from its top-left corner, y down. \
+            One batch takes up to batch_commands_max of these commands; a longer one is \
+            refused whole.",
+        "batch_commands_max": crate::command::MAX_STUDIO_COMMANDS,
         "select": {
             "modes": select::MODES,
             "forms": select::FORMS,
@@ -200,5 +203,6 @@ mod tests {
         assert_eq!(studio["create_curve"]["views"].as_array().unwrap().len(), 6);
         assert_eq!(studio["texture"]["resize_side"], json!([1, 8192]));
         assert_eq!(studio["paint"]["brush_radius"], json!([0.5, 2048.0]));
+        assert_eq!(studio["batch_commands_max"], json!(500));
     }
 }

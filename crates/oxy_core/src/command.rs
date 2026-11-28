@@ -1255,6 +1255,34 @@ pub fn needs_files(project: &Project, commands: &[Command]) -> bool {
             .any(|command| tree::needs_folder(command) || tree::handles(command, project))
 }
 
+/// How many commands of the Estúdio ([`studio::handles`]) one batch takes. Each is bounded on
+/// its own (a bevel by its time limit, a UV layout by the live texture side, the paints by their
+/// shared budget), but the editor runs a whole batch where it draws: this bounds the batch.
+/// Other commands are not counted, so the Library's batches, which the person makes as large as
+/// their selection, stay unlimited.
+pub const MAX_STUDIO_COMMANDS: usize = 500;
+
+/// Refuses `commands` up front, before anything runs, when they hold more commands of the
+/// Estúdio than [`MAX_STUDIO_COMMANDS`]: the error names the first one over the limit.
+fn refuse_long_studio_batch(commands: &[Command]) -> Result<(), CommandError> {
+    match commands
+        .iter()
+        .enumerate()
+        .filter(|(_, command)| studio::handles(command))
+        .nth(MAX_STUDIO_COMMANDS)
+    {
+        Some((index, command)) => Err(CommandError {
+            index,
+            op: command.op(),
+            message: format!(
+                "Um lote aceita até {MAX_STUDIO_COMMANDS} comandos do Estúdio; divida-o em \
+                 lotes menores"
+            ),
+        }),
+        None => Ok(()),
+    }
+}
+
 /// Plans `commands` on copies of `project` and its `images`, answered with what each command
 /// did when all of them apply. The commands of the Estúdio go their own way ([`studio`]), as
 /// the tree's do when the tree is read (`view`).
@@ -1267,6 +1295,7 @@ fn plan(
     scripts: &ScriptSources,
     mut view: Option<&mut TreeView>,
 ) -> Result<(Project, TextureCache, Vec<Applied>), CommandError> {
+    refuse_long_studio_batch(commands)?;
     let mut draft = project.clone();
     // Images share their pixels until a command paints one (copy on write).
     let mut drawn = images.clone();

@@ -95,6 +95,29 @@ fn convert_to_mesh_makes_the_mesh_the_estudio_makes() {
 }
 
 #[test]
+fn a_batch_takes_up_to_500_estudio_commands() {
+    assert_eq!(command::MAX_STUDIO_COMMANDS, 500);
+    let (mut project, _) = blank();
+    let convert = json!({"op": "convert_to_mesh", "entity": "Cubo"});
+    let mut batch = vec![shape("Cube", "Cubo")];
+    batch.extend(std::iter::repeat_n(convert.clone(), 501));
+    let before = project.clone();
+    let error = apply(&mut project, Json::Array(batch)).unwrap_err();
+    assert_eq!(
+        error,
+        "Comando 501 (convert_to_mesh, o 502º do lote): Um lote aceita até 500 comandos do \
+         Estúdio; divida-o em lotes menores. Nada foi alterado."
+    );
+    assert_eq!(project, before);
+    // Other commands do not count: 500 of the Estúdio's and one more pass.
+    let mut batch = vec![shape("Cube", "Cubo")];
+    batch.extend(std::iter::repeat_n(convert, 500));
+    let report = apply(&mut project, Json::Array(batch)).unwrap();
+    assert_eq!(report["notes"].as_object().unwrap().len(), 499, "{report}");
+    assert!(named(&project, "Cubo").primitive.is_none());
+}
+
+#[test]
 fn convert_to_mesh_refuses_what_has_no_3d_shape() {
     let (mut project, _) = blank();
     apply(

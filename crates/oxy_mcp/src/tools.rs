@@ -1592,7 +1592,8 @@ as the Estúdio's Converter em malha editável: its size goes into the mesh, dim
 [1, 1, 1] (scale it with set_transform) and its UVs and paint stay; a mesh already is left as it \
 is, with a note. The Estúdio commands below (convert_to_mesh to edit_keys) take the names and \
 ranges oxy_catalog studio lists; oxy_studio reads exactly what they leave, and oxy_screenshot \
-ortho, orbit and uv show it without running the game
+ortho, orbit and uv show it without running the game. A batch takes up to 500 of these Estúdio \
+commands (batch_commands_max): a longer one is refused whole, so split it into batches
 - set_shape {entity, shape?, segments?, parameters?: {latitude, height_divisions, \
 plane_divisions: [x, z], wall_fraction, tube_segments, subdivisions, bevel: [x, y, z], \
 bevel_segments}}: changes a ready-made shape (not a mesh) as the Estúdio's Ajustar forma: its \
@@ -9996,6 +9997,12 @@ mod tests {
         );
         assert!(CATALOG_DESCRIPTION.contains("studio: true gives only it"));
         assert!(APPLY_DESCRIPTION.contains("ranges oxy_catalog studio lists"));
+        // The batch limit, as the commands refuse it.
+        let max = oxy_core::command::MAX_STUDIO_COMMANDS;
+        assert_eq!(studio["batch_commands_max"], json!(max));
+        assert!(APPLY_DESCRIPTION.contains(&format!("A batch takes up to {max} of these Estúdio")));
+        let guide = include_str!("../../../docs/agentes-mcp.md");
+        assert!(guide.contains(&format!("Um lote leva até {max} comandos do Estúdio")));
     }
 
     /// Every op the commands parse, read from serde's "unknown variant" message, has its
@@ -10009,18 +10016,22 @@ mod tests {
             assert!(ops.iter().any(|o| o == op), "{op}: {ops:?}");
         }
         let guide = include_str!("../../../docs/agentes-mcp.md");
-        // A whole name: not part of a longer one (texture in set_texture, paint in paints).
-        let named = |text: &str, op: &str| {
-            text.match_indices(op).any(|(at, _)| {
-                let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
-                !text[..at].chars().next_back().is_some_and(word)
-                    && !text[at + op.len()..].chars().next().is_some_and(word)
+        // In the description, as a command: its name and then its fields, the name a whole one
+        // (connect is not described by disconnect {…}, texture not by set_texture {…}).
+        let described = |text: &str, op: &str| {
+            let form = format!("{op} {{");
+            text.match_indices(&form).any(|(at, _)| {
+                !text[..at]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
             })
         };
+        assert!(described("- connect {entity}", "connect"));
+        assert!(!described("connect, disconnect {entity}", "connect"));
         let mut missing = Vec::new();
         for op in &ops {
-            // In the description, as a command: its name and then its fields.
-            if !APPLY_DESCRIPTION.contains(&format!("{op} {{")) || !named(APPLY_DESCRIPTION, op) {
+            if !described(APPLY_DESCRIPTION, op) {
                 missing.push(format!("APPLY_DESCRIPTION: {op}"));
             }
             // In the guide, in code: `op {…}` or `op`.
