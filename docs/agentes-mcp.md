@@ -239,7 +239,8 @@ Sem opções, o catálogo traz também:
   - `set_shading {shading}`: `flat` ou `smooth`, na malha inteira.
 - As faces novas ganham espaço no atlas da textura da peça, como no Estúdio. Quando só uma cópia com o dobro do tamanho tem espaço, o comando é recusado, a menos que venha `grow_texture: true`: então a peça passa a usar a cópia "<nome> — atlas ampliado" (em `created`), e a textura original fica como estava.
 - `separate_piece {entity, select, place?}` é o Separar em nova peça: as faces do `select` viram outra peça, ao lado da original (`loose`, o padrão) ou dentro dela (`inside`). Em `created` vêm a peça nova e, quando só a original usava a textura, a cópia em que a peça nova pinta.
-- `join_pieces {ids}` é o Unir peças: as outras entram na malha da primeira, cada uma onde está. Em `created` vem a textura nova, quando as pinturas precisaram de uma.
+- `join_pieces {ids}` é o Unir peças: as outras entram na malha da primeira, cada uma onde está. Em `created` vem a textura nova, quando as pinturas precisaram de uma. Separar e unir, como no Estúdio, só valem nas cenas 3D e com formas 3D.
+- Quando `mesh_edit`, `separate_piece` ou `join_pieces` mudam o tamanho de uma malha cujo colisor de caixa a envolvia, a resposta avisa em `warnings`, como `set_shape` e `update_entity`.
 - A resposta traz em `notes`, pelo índice do comando, o que ele conta: a nova profundidade e a nova altura de um toro, que a pintura de uma forma pintada cuja topologia mudou pode aparecer em outro lugar (o PNG fica com os mesmos pixels), quantos vértices uma mescla soldou, o que um corte avisou, a textura ampliada e o que uma união mudou.
 
 **Ações de entrada.**

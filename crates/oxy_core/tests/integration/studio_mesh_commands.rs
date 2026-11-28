@@ -791,16 +791,184 @@ fn a_texture_grows_only_when_the_agent_allows_it() {
         named(&project, "Caixa").material.texture.as_deref(),
         Some(texture.as_str())
     );
-    // Without its pixels at hand the size cannot be read: the agent is told.
+    // Without its pixels at hand the size cannot be read: the agent is told, by the texture's
+    // name and never its ID.
     let (mut project, _, _) = painted(side);
     let error = apply(
         &mut project,
         json!([{"op": "mesh_edit", "entity": "Caixa", "select": top(), "edit": edit}]),
     )
     .unwrap_err();
+    assert_eq!(
+        error,
+        "Comando 0 (mesh_edit, o 1º do lote): Os pixels da textura Pele não estão \
+         disponíveis. Nada foi alterado."
+    );
+}
+
+#[test]
+fn pieces_without_their_pixels_name_the_texture_and_never_its_id() {
+    let (mut project, _, texture) = painted(64);
+    apply(
+        &mut project,
+        json!([{"op": "create_entity", "kind": {"type": "shape", "shape": "Cube"},
+                "name": "Outra"}]),
+    )
+    .unwrap();
+    let error = apply(
+        &mut project,
+        json!([{"op": "separate_piece", "entity": "Caixa", "select": top()}]),
+    )
+    .unwrap_err();
+    assert_eq!(
+        error,
+        "Comando 0 (separate_piece, o 1º do lote): Os pixels da textura Pele não estão \
+         disponíveis. Nada foi alterado."
+    );
+    let error = apply(
+        &mut project,
+        json!([{"op": "join_pieces", "ids": ["Caixa", "Outra"]}]),
+    )
+    .unwrap_err();
+    assert_eq!(
+        error,
+        "Comando 0 (join_pieces, o 1º do lote): Os pixels da textura Pele, de Caixa, não estão \
+         disponíveis. Nada foi alterado."
+    );
+    // A texture the project lost is not named by its ID either.
+    let (edit, side) = walls();
+    let (mut project, _, _) = painted(side);
+    project.assets.retain(|asset| asset.id != texture);
+    let error = apply(
+        &mut project,
+        json!([{"op": "mesh_edit", "entity": "Caixa", "select": top(), "edit": edit}]),
+    )
+    .unwrap_err();
+    assert!(!error.contains(&texture), "{error}");
+}
+
+#[test]
+fn separate_and_join_are_refused_on_2d_shapes() {
+    let mut flat = editing::blank_project("Plano", SceneKind::TwoD).unwrap();
+    apply(
+        &mut flat,
+        json!([
+            {"op": "create_entity", "kind": {"type": "shape", "shape": "Rectangle"}, "name": "A"},
+            {"op": "create_entity", "kind": {"type": "shape", "shape": "Rectangle"}, "name": "B"},
+        ]),
+    )
+    .unwrap();
+    let before = flat.clone();
+    let refused = "Separar e unir peças são ferramentas do Estúdio, só nas cenas 3D";
+    for command in [
+        json!({"op": "join_pieces", "ids": ["A", "B"]}),
+        json!({"op": "separate_piece", "entity": "A",
+               "select": {"mode": "face", "all": true}}),
+    ] {
+        let error = apply(&mut flat, json!([command])).unwrap_err();
+        assert!(error.contains(refused), "{error}");
+        assert_eq!(flat, before);
+    }
+    // A flat shape in a 3D scene is refused as convert_to_mesh refuses it.
+    let mut project = with_shape("Cube", "Caixa");
+    apply(
+        &mut project,
+        json!([{"op": "create_entity", "kind": {"type": "shape", "shape": "Cube"},
+                "name": "Placa"}]),
+    )
+    .unwrap();
+    named_mut(&mut project, "Placa").primitive = Some(Primitive::Rectangle);
+    let before = project.clone();
+    for command in [
+        json!({"op": "join_pieces", "ids": ["Caixa", "Placa"]}),
+        json!({"op": "separate_piece", "entity": "Placa",
+               "select": {"mode": "face", "all": true}}),
+    ] {
+        let error = apply(&mut project, json!([command])).unwrap_err();
+        assert!(
+            error.contains("Placa é uma forma 2D")
+                && error.contains("só as formas 3D viram malha editável"),
+            "{error}"
+        );
+        assert_eq!(project, before);
+    }
+}
+
+#[test]
+fn a_box_collider_left_behind_by_a_mesh_is_told() {
+    let boxed = || {
+        let mut project = with_shape("Cube", "Caixa");
+        apply(
+            &mut project,
+            json!([
+                {"op": "create_entity", "kind": {"type": "shape", "shape": "Cube"},
+                 "name": "Outra", "position": [0, 3, 0]},
+                {"op": "add_component", "entity": "Caixa", "component": "collider3d"},
+                {"op": "fit_collider", "entity": "Caixa"},
+            ]),
+        )
+        .unwrap();
+        project
+    };
+    let warned = |report: &Json| {
+        let warnings = report["warnings"].to_string();
+        warnings.contains("o colisor de caixa continua com [1, 1, 1]")
+    };
+    // Extruding the top a metre makes the cube 2 m tall.
+    let mut project = boxed();
+    let report = apply(
+        &mut project,
+        json!([{"op": "mesh_edit", "entity": "Caixa", "select": top(),
+                "edit": {"type": "extrude", "distance": 1}}]),
+    )
+    .unwrap();
+    let id = named(&project, "Caixa").id.clone();
     assert!(
-        error.contains("Os pixels da textura Pele não estão disponíveis"),
-        "{error}"
+        report["warnings"]
+            .to_string()
+            .contains(&format!("Caixa ({id}) agora mede [1, 2, 1]")),
+        "{report}"
+    );
+    assert!(warned(&report), "{report}");
+    // An edit that keeps the bounds says nothing.
+    let mut project = boxed();
+    let report = apply(
+        &mut project,
+        json!([{"op": "mesh_edit", "entity": "Caixa", "select": top(),
+                "edit": {"type": "flip"}}]),
+    )
+    .unwrap();
+    assert!(report.get("warnings").is_none(), "{report}");
+    // Joining takes the other cube's geometry into the first.
+    let mut project = boxed();
+    let report = apply(
+        &mut project,
+        json!([{"op": "join_pieces", "ids": ["Caixa", "Outra"]}]),
+    )
+    .unwrap();
+    assert!(warned(&report), "{report}");
+    // Separating the extruded part of a cube 2 m tall, its box fitted, leaves it 1 m tall.
+    let mut project = boxed();
+    apply(
+        &mut project,
+        json!([
+            {"op": "mesh_edit", "entity": "Caixa", "select": top(),
+             "edit": {"type": "extrude", "distance": 1}},
+            {"op": "fit_collider", "entity": "Caixa"},
+        ]),
+    )
+    .unwrap();
+    let report = apply(
+        &mut project,
+        json!([{"op": "separate_piece", "entity": "Caixa",
+                "select": {"mode": "face",
+                           "where": {"box": {"min": [-1, 0.6, -1], "max": [1, 2, 1]}}}}]),
+    )
+    .unwrap();
+    let warnings = report["warnings"].to_string();
+    assert!(
+        warnings.contains("agora mede [1, 1, 1], mas o colisor de caixa continua com [1, 2, 1]"),
+        "{report}"
     );
 }
 

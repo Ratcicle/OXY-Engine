@@ -92,6 +92,19 @@ fn named(kind: Primitive) -> String {
     format!("{} ({kind:?})", shape_label(kind))
 }
 
+/// Refuses `entity` when it is still a 2D ready-made shape, drawn flat: only the 3D shapes
+/// become editable meshes.
+pub fn refuse_flat(entity: &Entity) -> Result<(), String> {
+    match entity.primitive {
+        Some(kind) if entity.mesh.is_none() && flat(kind) => Err(format!(
+            "{} é uma forma 2D, {}: só as formas 3D viram malha editável",
+            entity.name,
+            named(kind)
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// Turns the ready-made shape of `entity` into an editable mesh of the same look (see
 /// [`primitives::convert`]): its size goes into the mesh and its dimensions back to 1. Answers
 /// false, changing nothing, when it is a mesh already. A 2D shape, drawn flat, has no mesh.
@@ -99,20 +112,14 @@ pub fn convert(entity: &mut Entity) -> Result<bool, String> {
     if entity.mesh.is_some() {
         return Ok(false);
     }
-    let Some(kind) = entity.primitive else {
+    if entity.primitive.is_none() {
         return Err(format!(
             "{} não tem forma própria para virar malha (é um grupo, uma câmera ou um elemento \
              de interface)",
             entity.name
         ));
-    };
-    if flat(kind) {
-        return Err(format!(
-            "{} é uma forma 2D, {}: só as formas 3D viram malha editável",
-            entity.name,
-            named(kind)
-        ));
     }
+    refuse_flat(entity)?;
     primitives::convert(entity).map_err(|error| format!("{}: {error}", entity.name))?;
     Ok(true)
 }

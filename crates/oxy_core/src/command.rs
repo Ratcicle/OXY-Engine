@@ -1563,12 +1563,18 @@ impl Check {
                 }
                 let e = level.entity(entity)?;
                 let shown = |v: [f32; 3]| format!("[{}, {}, {}]", v[0], v[1], v[2]);
+                // A mesh keeps its size in its vertices, its dimensions staying 1.
+                let measured = if e.mesh.is_some() {
+                    spatial::shape_size(e)
+                } else {
+                    e.dimensions
+                };
                 Some(format!(
                     "{} ({entity}) agora mede {}, mas o colisor de caixa continua com {}; no \
                      jogo, a colisão não acompanha a forma. Para ajustá-lo, use fit_collider \
                      {{\"entity\": \"{entity}\"}}",
                     e.name,
-                    shown(e.dimensions),
+                    shown(measured),
                     shown(*size)
                 ))
             }

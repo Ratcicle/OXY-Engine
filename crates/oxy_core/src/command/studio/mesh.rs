@@ -4,10 +4,10 @@
 use super::Done;
 use crate::{
     command::{
-        Applied, Check, LeftSelection, StudioCtx, absent, entity_mut, scene_id, scene_mut,
+        Applied, Check, LeftSelection, StudioCtx, absent, box_fit, entity_mut, scene_id, scene_mut,
         stale_geometry,
     },
-    document::{Id, Project},
+    document::{Id, Project, SceneKind},
     geometry::selection::{Mode, Selection},
     pieces,
     studio::{
@@ -42,19 +42,26 @@ fn left(piece: &str, owner: &str, selection: Selection) -> Option<LeftSelection>
     })
 }
 
+/// How messages name a texture the project no longer has: never by its internal ID.
+const UNNAMED: &str = "sem nome";
+
 /// The size of the texture `id`, its pixels read into `images`.
 fn texture_size(
     project: &Project,
     images: &mut TextureCache,
     id: &str,
 ) -> Result<[u32; 2], String> {
-    let name = project.asset(id).map_or(id, |asset| asset.name.as_str());
+    let name = texture_name(project, id);
+    let unavailable = || format!("Os pixels da textura {name} não estão disponíveis");
+    // A cache that never knew the image (a batch planned without the project's pixels) would
+    // answer with its internal ID; a known one that fails names the file and what went wrong.
+    if !images.is_registered(id) {
+        return Err(unavailable());
+    }
     images
         .ensure(id)
-        .map_err(|error| format!("Os pixels da textura {name} não estão disponíveis ({error})"))?;
-    let image = images
-        .get(id)
-        .ok_or_else(|| format!("Os pixels da textura {name} não estão disponíveis"))?;
+        .map_err(|error| format!("{} ({error})", unavailable()))?;
+    let image = images.get(id).ok_or_else(unavailable)?;
     Ok([image.width, image.height])
 }
 
@@ -62,7 +69,36 @@ fn texture_size(
 fn texture_name(project: &Project, id: &str) -> String {
     project
         .asset(id)
-        .map_or_else(|| id.to_owned(), |asset| asset.name.clone())
+        .map_or_else(|| UNNAMED.to_owned(), |asset| asset.name.clone())
+}
+
+/// Refuses separating and joining pieces in a 2D scene, as the Estúdio offers them only in the
+/// 3D ones.
+fn refuse_2d(project: &mut Project, scene: &str) -> Result<(), String> {
+    if scene_mut(project, scene).kind == SceneKind::TwoD {
+        return Err("Separar e unir peças são ferramentas do Estúdio, só nas cenas 3D".into());
+    }
+    Ok(())
+}
+
+/// Warns when the box collider of `entity`, which wrapped its shape as `fitted` read before a
+/// command, no longer does, as set_shape and update_entity tell.
+fn check_box(
+    project: &mut Project,
+    scene: &Id,
+    entity: &Id,
+    fitted: Option<([f32; 3], bool)>,
+    checks: &mut Vec<Check>,
+) {
+    if let Some((size, true)) = fitted
+        && box_fit(scene_mut(project, scene), entity) == Some((size, false))
+    {
+        checks.push(Check::StaleCollider {
+            scene: scene.clone(),
+            entity: entity.clone(),
+            size,
+        });
+    }
 }
 
 /// mesh_edit: see [`crate::command::Command::MeshEdit`].
@@ -84,6 +120,8 @@ pub(super) fn mesh_edit(
     let id = scene_id(project, scene, default)?;
     let level = scene_mut(project, &id);
     entity_mut(level, entity)?;
+    // A box collider that wrapped the shape may be left behind by the edited mesh.
+    let boxed = box_fit(level, entity);
     let world = level.world_matrix(entity)?;
     let e = entity_mut(level, entity)?;
     let matched = stale_geometry(e) == Some(false);
@@ -155,10 +193,11 @@ pub(super) fn mesh_edit(
     studio_mesh::set_piece_mesh(e, fitted, linked);
     if matched && stale_geometry(e) == Some(true) {
         checks.push(Check::StaleGeneratedCollider {
-            scene: id,
+            scene: id.clone(),
             entity: entity.clone(),
         });
     }
+    check_box(project, &id, entity, boxed, checks);
     Ok(Done {
         created,
         selection: left(entity, &owner, output.selection),
@@ -181,7 +220,9 @@ pub(super) fn separate_piece(
     checks: &mut Vec<Check>,
 ) -> Result<Done, String> {
     let id = scene_id(project, scene, default)?;
+    refuse_2d(project, &id)?;
     let level = scene_mut(project, &id);
+    let fitted = box_fit(level, entity);
     let e = entity_mut(level, entity)?;
     let owner = e.name.clone();
     if !e.has_geometry() {
@@ -189,6 +230,7 @@ pub(super) fn separate_piece(
             "{owner} é um grupo, sem malha própria para separar"
         ));
     }
+    shape::refuse_flat(e)?;
     let matched = stale_geometry(e) == Some(false);
     let mesh = studio_mesh::source(e).map_err(|error| format!("{owner}: {error}"))?;
     let world = level.world_matrix(entity)?;
@@ -232,10 +274,11 @@ pub(super) fn separate_piece(
             == Some(true)
     {
         checks.push(Check::StaleGeneratedCollider {
-            scene: id,
+            scene: id.clone(),
             entity: entity.clone(),
         });
     }
+    check_box(project, &id, entity, fitted, checks);
     Ok(Done {
         created,
         selection: None,
@@ -254,17 +297,17 @@ pub(super) fn join_pieces(
     checks: &mut Vec<Check>,
 ) -> Result<Done, String> {
     let id = scene_id(project, scene, default)?;
+    refuse_2d(project, &id)?;
     let level = scene_mut(project, &id);
     for piece in ids {
-        if level.entity(piece).is_none() {
+        let Some(e) = level.entity(piece) else {
             return Err(absent(piece));
-        }
+        };
+        shape::refuse_flat(e)?;
     }
-    let matched = ids
-        .first()
-        .and_then(|first| level.entity(first))
-        .and_then(stale_geometry)
-        == Some(false);
+    let first = ids.first().and_then(|first| level.entity(first));
+    let matched = first.and_then(stale_geometry) == Some(false);
+    let fitted = ids.first().and_then(|first| box_fit(level, first));
     let joined = pieces::join(project, images, ctx.root, &id, ids)?;
     let level = scene_mut(project, &id);
     let target = level.entity(&joined.piece);
@@ -283,10 +326,11 @@ pub(super) fn join_pieces(
     }
     if matched && stale {
         checks.push(Check::StaleGeneratedCollider {
-            scene: id,
-            entity: joined.piece,
+            scene: id.clone(),
+            entity: joined.piece.clone(),
         });
     }
+    check_box(project, &id, &joined.piece, fitted, checks);
     Ok(Done {
         created,
         selection: None,

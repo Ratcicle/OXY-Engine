@@ -153,6 +153,21 @@ fn shape_points(e: &Entity) -> Vec<Vec3> {
     corners
 }
 
+/// The size of the box that bounds `e`'s own shape in its local space (see `shape_points`);
+/// 0 on every side without a shape.
+pub fn shape_size(e: &Entity) -> [f32; 3] {
+    let (min, max) = shape_points(e).into_iter().fold(
+        (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
+        |(min, max), p| (min.min(p), max.max(p)),
+    );
+    let side = max - min;
+    if side.is_finite() {
+        side.into()
+    } else {
+        [0.; 3]
+    }
+}
+
 /// Smallest side of a fitted box, so a flat shape (a plane) still gets a valid collider.
 const FIT_MIN_SIZE: f32 = 0.001;
 

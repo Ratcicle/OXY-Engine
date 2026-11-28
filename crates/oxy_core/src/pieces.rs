@@ -125,6 +125,13 @@ pub fn separate(
         let source = project.asset(texture).ok_or(
             "A textura da peça não está mais no projeto; remova o vínculo e tente de novo.",
         )?;
+        if !images.is_registered(texture) {
+            // A cache that never knew the image: what it would answer names its internal ID.
+            return Err(format!(
+                "Os pixels da textura {} não estão disponíveis.",
+                source.name
+            ));
+        }
         images
             .ensure(texture)
             .map_err(|error| format!("Não foi possível abrir a textura da peça: {error}"))?;
@@ -431,6 +438,17 @@ pub fn join(
                 piece.name
             )
         };
+        if !images.is_registered(texture) {
+            // A cache that never knew the image (as a batch planned without the project's
+            // pixels): what the cache would answer names its internal ID.
+            let name = project
+                .asset(texture)
+                .map_or("sem nome", |asset| asset.name.as_str());
+            return Err(format!(
+                "Os pixels da textura {name}, de {}, não estão disponíveis.",
+                piece.name
+            ));
+        }
         images.ensure(texture).map_err(unopened)?;
         let image = images
             .shared(texture)
