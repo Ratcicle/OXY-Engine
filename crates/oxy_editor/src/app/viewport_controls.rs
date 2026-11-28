@@ -90,6 +90,13 @@ struct OrientationMark {
     name: &'static str,
 }
 
+/// The id of one end of the axes on the disc `disc`. Not `disc.with(view)`: egui names the
+/// disc's tooltip `disc.with(0usize)`, which hashes like `disc.with(CameraView::Front)`, and the
+/// same id in the tooltip layer and the viewport stopped a debug build when the tooltip was up.
+fn orientation_mark_id(disc: egui::Id, view: CameraView) -> egui::Id {
+    disc.with("orientation_mark").with(view)
+}
+
 /// Whether `p` is on the disc drawn in `area`. Its corners are the view under it.
 fn on_orientation_disc(area: Rect, p: Pos2) -> bool {
     area.center().distance(p) <= ORIENTATION_SIZE * 0.5
@@ -705,7 +712,7 @@ impl Editor {
             let hovered = interactive && {
                 let target = Rect::from_center_size(at, Vec2::splat(radius * 2. + 2.));
                 icons::register_qa(ui, mark.name, target);
-                let mark_id = id.with(mark.view);
+                let mark_id = orientation_mark_id(id, mark.view);
                 (on_disc || ui.ctx().is_being_dragged(mark_id)) && {
                     let response = ui
                         .interact(target, mark_id, Sense::click_and_drag())
@@ -841,6 +848,25 @@ fn view_state_text(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_end_of_the_axes_shares_an_id_with_the_tooltip_of_the_disc() {
+        let disc = egui::Id::new("viewport").with("orientation_disc");
+        // The old id of an end: Frente matched the disc's first tooltip.
+        assert_eq!(
+            disc.with(CameraView::Front),
+            egui::Tooltip::tooltip_id(disc, 0)
+        );
+        let mut ids = std::collections::HashSet::new();
+        for view in CameraView::ALL {
+            let mark = orientation_mark_id(disc, view);
+            assert!(ids.insert(mark), "{view:?} repeats an id");
+            for count in 0..8 {
+                assert_ne!(mark, egui::Tooltip::tooltip_id(disc, count), "{view:?}");
+                assert_ne!(mark, disc, "{view:?}");
+            }
+        }
+    }
 
     /// What a key press asks of the camera; `held` looks at the frame after it, while it repeats.
     fn view_key(key: egui::Key, modifiers: egui::Modifiers, held: bool) -> Option<ViewKey> {
