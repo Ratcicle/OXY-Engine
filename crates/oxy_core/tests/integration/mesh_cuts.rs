@@ -138,6 +138,50 @@ fn knife_can_cross_two_adjacent_painted_cube_faces_without_cutting_hidden_faces(
     .unwrap();
     closed(&one.output.mesh);
     assert_eq!(one.output.mesh.data().faces.len(), 7);
+    // The part without the face's first corner keeps its id; the part with it is the new face,
+    // as the agents' description of knife says.
+    let first = mesh.data().faces[0].corners[0].vertex;
+    let has_first = |id: u32| {
+        one.output
+            .mesh
+            .face(id)
+            .unwrap()
+            .corners
+            .iter()
+            .any(|c| c.vertex == first)
+    };
+    assert!(!has_first(face1));
+    let new_face = one
+        .output
+        .mesh
+        .data()
+        .faces
+        .iter()
+        .find(|f| mesh.face(f.id).is_none())
+        .unwrap()
+        .id;
+    assert!(has_first(new_face));
+    // One path crosses each face once: a second cut of a face is another command.
+    assert_eq!(
+        cuts::knife(
+            &mesh,
+            &[
+                Segment {
+                    face: face1,
+                    from: point(left),
+                    to: point(middle),
+                },
+                Segment {
+                    face: face1,
+                    from: point(middle),
+                    to: point(left),
+                },
+            ],
+        )
+        .err()
+        .unwrap(),
+        "Um percurso do bisturi atravessa cada face uma vez só: para cortar de novo a mesma face, faça outro corte depois deste."
+    );
     let two = cuts::knife(
         &mesh,
         &[

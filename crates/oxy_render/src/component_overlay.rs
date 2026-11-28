@@ -34,6 +34,8 @@ struct Uniform {
     ranges: [u32; 4],
     /// 2D, the selected piece's layer depth, the number of scene draws, the pull of the layer.
     layer: [f32; 4],
+    /// Whether the selection is emphasized (`Renderer::emphasized_components`), then unused.
+    style: [f32; 4],
 }
 
 /// How the last render drew the selected piece.
@@ -179,7 +181,8 @@ struct Geometry {
     triangles: u32,
     count: u32,
     bytes: u64,
-    selection: Option<(Mode, Vec<u32>)>,
+    /// The selection the flags hold, and whether they mark the outline of selected faces.
+    selection: Option<(Mode, Vec<u32>, bool)>,
 }
 /// The three draws of the overlay with one depth bias.
 struct Passes {
@@ -420,10 +423,13 @@ impl ComponentOverlay {
             stats.buffer_allocations += 2;
         }
         let geometry = self.geometry.as_mut().expect("Prepared component stream");
+        let outline = uniform.style[0] > 0.5 && selection.mode == Mode::Face;
         if geometry
             .selection
             .as_ref()
-            .is_none_or(|(mode, ids)| *mode != selection.mode || ids != &selection.ids)
+            .is_none_or(|(mode, ids, outlined)| {
+                *mode != selection.mode || ids != &selection.ids || *outlined != outline
+            })
         {
             let d = mesh.data();
             let mut flags = vec![0u32; (d.faces.len() + d.edges.len() + d.vertices.len()).max(1)];
@@ -442,9 +448,18 @@ impl ComponentOverlay {
                     flags[index] = 1;
                 }
             }
+            if outline {
+                // The edges of exactly one selected face: the outline the emphasis draws.
+                for (i, faces) in mesh.prepared().incident_faces.iter().enumerate() {
+                    let selected = faces.iter().filter(|(face, _)| flags[*face] == 1).count();
+                    if selected == 1 {
+                        flags[d.faces.len() + i] = 2;
+                    }
+                }
+            }
             rs.queue
                 .write_buffer(&geometry.flags, 0, bytemuck::cast_slice(&flags));
-            geometry.selection = Some((selection.mode, selection.ids.clone()));
+            geometry.selection = Some((selection.mode, selection.ids.clone(), outline));
             stats.component_selection_uploads += 1;
         }
         if self.previous != Some(uniform) {
@@ -503,6 +518,7 @@ impl Renderer {
                 self.last_entity_count as f32,
                 if is_2d { LAYER_PULL } else { 0. },
             ],
+            style: [f32::from(u8::from(self.emphasized_components)), 0., 0., 0.],
         };
         self.components
             .prepare(rs, mesh, placement, selection, uniform, &mut self.stats);

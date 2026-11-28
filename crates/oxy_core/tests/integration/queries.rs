@@ -1194,6 +1194,18 @@ fn reads_take_a_scene_by_name_and_fields_by_component_name() {
     let parsed =
         EntityQuery::parse(&json!({"id": "a", "fields": ["sensor3d", "character"]})).unwrap();
     assert_eq!(parsed.fields, ["physics3d", "character3d"]);
+    // oxy_scene names the primitive shape: fields takes that name too.
+    let disco = applied[4].created[0].clone();
+    let shaped = query::entities(
+        &project,
+        &scene,
+        &EntityQuery::parse(&json!({"id": disco, "fields": ["shape"]})).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        shaped,
+        json!({"id": disco, "name": "Disco", "primitive": "Cube"})
+    );
     let error = EntityQuery::parse(&json!({"id": "a", "fields": ["sensor"]})).unwrap_err();
     assert!(
         error.contains("Campo desconhecido: sensor") && error.contains("sensor3d → physics3d"),

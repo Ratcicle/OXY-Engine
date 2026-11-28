@@ -818,7 +818,7 @@ fn rings_refuse_an_outline_whose_centre_does_not_see_it_all() {
     };
     assert_eq!(
         refusal(&c, rings(2)),
-        "Os anéis se cruzariam neste contorno: do centro dele não se vê toda a borda. Use Uma face."
+        "Os anéis se cruzariam neste contorno: do centro dele não se vê toda a borda. Use uma face só, sem anéis."
     );
     build(&c, Shape::Plate(plate(0.2)));
     for count in [0, 9] {

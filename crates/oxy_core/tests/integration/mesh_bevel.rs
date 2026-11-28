@@ -6,6 +6,7 @@ use oxy_core::{
         selection::{Mode, Selection},
         *,
     },
+    studio,
 };
 fn cube() -> EditableMesh {
     primitives::generate(Primitive::Cube, 8, Parameters::default()).unwrap()
@@ -354,4 +355,190 @@ fn the_foot_of_a_risen_block_is_refused_as_concave() {
         .err()
         .unwrap();
     assert!(error.contains("côncava"), "{error}");
+}
+#[test]
+fn the_width_a_refusal_offers_is_below_the_limit() {
+    // f32 rounds 0.02 and 0.45 just under themselves: four decimals would round them back up.
+    assert_eq!(bevel::below(0.02), "0.0199");
+    assert_eq!(bevel::below(0.45), "0.4499");
+    assert_eq!(bevel::below(0.00005), "0.00004");
+    let mesh = cube();
+    let edge = mesh.data().edges[0].id;
+    let error = bevel::apply(&mesh, &selection(Mode::Edge, vec![edge]), 0.45, 2)
+        .err()
+        .unwrap();
+    assert_eq!(
+        error,
+        "Largura excessiva: use no máximo 0.4499 unidade(s) nesta seleção para evitar sobreposição; outras quinas ainda podem limitar."
+    );
+    let offered = bevel::apply(&mesh, &selection(Mode::Edge, vec![edge]), 0.4499, 2);
+    let offered = offered.err();
+    assert!(
+        offered
+            .as_ref()
+            .is_none_or(|e| !e.starts_with("Largura excessiva")),
+        "{offered:?}"
+    );
+}
+/// A plate of `points` (x, y, corner), 0.1 thick, centred on z = 0.
+fn plate(points: &[(f32, f32, bool)], segments: u32) -> EditableMesh {
+    use glam::{Mat4, Vec2};
+    use oxy_core::geometry::curve::{self, Curve, Fill, Plate, Point, Shape, Side};
+    let curve = Curve {
+        points: points
+            .iter()
+            .map(|&(x, y, corner)| Point {
+                at: Vec2::new(x, y),
+                corner,
+            })
+            .collect(),
+        closed: true,
+        segments,
+        mirror: None,
+    };
+    let shape = Shape::Plate(Plate {
+        thickness: 0.1,
+        side: Side::Center,
+        smooth_walls: true,
+        fill: Fill::Single,
+    });
+    curve::build(&curve, &shape, Mat4::IDENTITY).unwrap().mesh
+}
+/// The edge between the vertices at `a` and `b`.
+fn edge_at(mesh: &EditableMesh, a: Vec3, b: Vec3) -> u32 {
+    let near = |id: u32, p: Vec3| mesh.position(id).unwrap().distance(p) < 1e-4;
+    mesh.data()
+        .edges
+        .iter()
+        .find(|e| {
+            (near(e.vertices[0], a) && near(e.vertices[1], b))
+                || (near(e.vertices[0], b) && near(e.vertices[1], a))
+        })
+        .unwrap()
+        .id
+}
+#[test]
+fn a_refusal_names_for_agents_the_edge_that_blocks_and_what_it_reaches() {
+    // The handle of a mug, a C with smooth arcs, as an agent drew it.
+    let handle = plate(
+        &[
+            (0.37, 0.82, true),
+            (0.55, 0.8, false),
+            (0.65, 0.62, false),
+            (0.65, 0.4, false),
+            (0.55, 0.22, false),
+            (0.37, 0.2, true),
+            (0.37, 0.32, true),
+            (0.5, 0.34, false),
+            (0.54, 0.45, false),
+            (0.54, 0.57, false),
+            (0.5, 0.68, false),
+            (0.37, 0.7, true),
+        ],
+        2,
+    );
+    // A cap edge from the bottom tip along the outer arc reaches a vertex of the arc.
+    let tip = Vec3::new(0.37, 0.2, 0.05);
+    let edge = handle
+        .data()
+        .edges
+        .iter()
+        .find(|e| {
+            let [a, b] = e.vertices.map(|v| handle.position(v).unwrap());
+            (a.distance(tip) < 1e-4 && b.x > 0.45 && (b.z - 0.05).abs() < 1e-4)
+                || (b.distance(tip) < 1e-4 && a.x > 0.45 && (a.z - 0.05).abs() < 1e-4)
+        })
+        .unwrap()
+        .id;
+    let one = selection(Mode::Edge, vec![edge]);
+    let refusal = bevel::apply_detailed(&handle, &one, 0.02, 1, None)
+        .err()
+        .unwrap();
+    assert_eq!(
+        refusal.message,
+        "O arredondamento alcançaria outro vértice. Reduza a largura."
+    );
+    assert_eq!(refusal.component, Some(edge));
+    let reached = refusal.reached.unwrap();
+    assert!(handle.position(reached).is_some());
+    assert_eq!(refusal.clears.as_deref(), Some("0.0180"));
+    let agent = studio::mesh::located_bevel(refusal.clone(), Mode::Edge);
+    assert_eq!(
+        agent,
+        format!(
+            "O arredondamento alcançaria outro vértice. Reduza a largura. Quem bloqueia é a \
+             aresta {edge} da seleção, que alcançaria o vértice {reached}; para não alcançá-lo, \
+             a largura vai até cerca de 0.0180 (outras quinas ainda podem limitar)."
+        )
+    );
+    // The width offered clears it; the editor's card keeps the message without numbers.
+    bevel::apply(&handle, &one, 0.018, 1).unwrap();
+    assert_eq!(
+        bevel::apply(&handle, &one, 0.02, 1).err().unwrap(),
+        refusal.message
+    );
+    // A cap edge of the C ending where the outline turns in: no width rounds it, and the
+    // faces around are flat, so the refusal says the corner, not the faces.
+    let c = plate(
+        &[
+            (0.38, 0.2, true),
+            (0.7, 0.2, true),
+            (0.7, 0.8, true),
+            (0.38, 0.8, true),
+            (0.38, 0.7, true),
+            (0.6, 0.7, true),
+            (0.6, 0.3, true),
+            (0.38, 0.3, true),
+        ],
+        1,
+    );
+    let arm = edge_at(&c, Vec3::new(0.38, 0.7, 0.05), Vec3::new(0.6, 0.7, 0.05));
+    for width in [0.02, 0.001] {
+        let refusal = bevel::apply_detailed(&c, &selection(Mode::Edge, vec![arm]), width, 1, None)
+            .err()
+            .unwrap();
+        assert_eq!(
+            refusal.message,
+            "O arredondamento termina numa quina côncava do contorno, onde a junção não ficaria plana. Arredonde arestas cujas pontas sejam quinas convexas."
+        );
+        assert_eq!(
+            studio::mesh::located_bevel(refusal, Mode::Edge),
+            format!(
+                "O arredondamento termina numa quina côncava do contorno, onde a junção não \
+                 ficaria plana. Arredonde arestas cujas pontas sejam quinas convexas. Quem \
+                 bloqueia é a aresta {arm} da seleção."
+            )
+        );
+    }
+    // Between two inner corners the profile has no closed border: the agent learns which edge.
+    let inner = edge_at(&c, Vec3::new(0.6, 0.7, 0.05), Vec3::new(0.6, 0.3, 0.05));
+    let refusal =
+        bevel::apply_detailed(&c, &selection(Mode::Edge, vec![arm, inner]), 0.01, 1, None)
+            .err()
+            .unwrap();
+    assert!(refusal.component.is_some_and(|c| [arm, inner].contains(&c)));
+    let alone = bevel::apply_detailed(&c, &selection(Mode::Edge, vec![inner]), 0.01, 1, None)
+        .err()
+        .unwrap();
+    assert_eq!(
+        studio::mesh::located_bevel(alone.clone(), Mode::Edge),
+        format!(
+            "{} Quem bloqueia é a aresta {inner} da seleção.",
+            alone.message
+        )
+    );
+    assert!(
+        alone
+            .message
+            .starts_with("O perfil não formou uma borda fechada")
+    );
+    // A refusal before any plane names nothing.
+    let refusal = bevel::apply_detailed(&c, &selection(Mode::Face, vec![]), 0.01, 1, None)
+        .err()
+        .unwrap();
+    assert_eq!(refusal.component, None);
+    assert_eq!(
+        studio::mesh::located_bevel(refusal.clone(), Mode::Edge),
+        refusal.message
+    );
 }

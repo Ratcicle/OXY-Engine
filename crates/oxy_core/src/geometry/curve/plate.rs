@@ -12,8 +12,7 @@ pub(super) const CROSSED: &str = "O contorno cruza ou toca a si mesmo; mova ou t
 const NO_AREA: &str = "O contorno não tem área.";
 const THICKNESS: &str = "A espessura vai de 0 a 100 m.";
 const RINGS: &str = "Anéis vai de 1 a 8.";
-const RINGS_CROSS: &str =
-    "Os anéis se cruzariam neste contorno: do centro dele não se vê toda a borda. Use Uma face.";
+const RINGS_CROSS: &str = "Os anéis se cruzariam neste contorno: do centro dele não se vê toda a borda. Use uma face só, sem anéis.";
 /// Rows the wall strip may wrap into on the image.
 const MAX_ROWS: usize = 48;
 

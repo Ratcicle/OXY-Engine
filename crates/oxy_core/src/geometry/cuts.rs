@@ -167,7 +167,7 @@ pub fn knife(mesh: &EditableMesh, segments: &[Segment]) -> Result<Cut, String> {
     let mut faces = HashSet::new();
     for segment in segments {
         if !faces.insert(segment.face) {
-            return Err("Nesta operação, atravesse cada face uma única vez; confirme antes de fazer outro corte na mesma face.".into());
+            return Err("Um percurso do bisturi atravessa cada face uma vez só: para cortar de novo a mesma face, faça outro corte depois deste.".into());
         }
         let f = mesh
             .prepared()

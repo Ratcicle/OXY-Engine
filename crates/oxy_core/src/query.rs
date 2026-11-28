@@ -798,8 +798,9 @@ impl EntityQuery {
 }
 
 /// Component names, as `oxy_scene` and the catalog give them, that `fields` takes for the part
-/// of the document holding the component.
-pub const FIELD_ALIASES: [(&str, &str); 7] = [
+/// of the document holding the component, and `shape`, as `oxy_scene` calls the primitive.
+pub const FIELD_ALIASES: [(&str, &str); 8] = [
+    ("shape", "primitive"),
     ("collider3d", "physics3d"),
     ("sensor3d", "physics3d"),
     ("character", "character3d"),

@@ -545,8 +545,8 @@ mesh {entity, counts {vertices, edges, faces, corners, triangles, folded_faces, 
 next_id, shading, bounds and world_bounds {min, max}, texture {id, name, path, size} | null}; \
 components: the components select names (default every face), paged: faces [{id, vertices, \
 edges, normal, center (mean of its corners), area}], edges [{id, vertices, faces, length}] or \
-vertices [{id, position}], with mode, space, total and next_offset; data: true gives the mesh \
-as stored instead; uv: texture, size (the texture's pixels, 512×512 without one), texel_density \
+vertices [{id, position}], with mode, space, total and next_offset; limit: 0 reads the count \
+alone (total, no next_offset), in every paged read; data: true gives the mesh as stored instead; uv: texture, size (the texture's pixels, 512×512 without one), texel_density \
 (pixels per unit, median), overlaps [{faces, pixels}] (faces of different islands on one \
 another, up to 256, overlaps_total) and overlapping_faces, then islands [{faces, bounds_px {min, \
 max}, area (px²), texel_density}] paged, or with select the corners of those faces [{face, \
@@ -776,7 +776,7 @@ pub fn definitions() -> Json {
                         graph.edges (numbers index lists). Component names read the part that \
                         holds them: collider3d and sensor3d physics3d, character character3d, \
                         camera_control camera_rig, collider2d and sensor2d collider, \
-                        controller2d controller. A missing part is null; referenced_by comes as \
+                        controller2d controller; shape, as oxy_scene calls it, reads primitive. A missing part is null; referenced_by comes as \
                         [] when nothing names the object."},
                    "graph": {"type": "string", "enum": ["summary", "full"], "description":
                        "The logic graph: summary (default) or full, as stored (node positions, \
@@ -845,7 +845,8 @@ pub fn definitions() -> Json {
                    "offset": offset,
                    "limit": {"type": "integer", "minimum": 0, "description":
                        "Entries per page (default 100): components, data lists, uv islands or \
-                        selected faces, texture faces, clip keys."}}),
+                        selected faces, texture faces, clip keys. 0 counts them alone: total \
+                        comes and next_offset does not."}}),
             json!(["what"])
         ),
         tool(
@@ -1210,6 +1211,11 @@ pub fn definitions() -> Json {
                             "The real edges of each mesh over its faces (wireframe shows them anyway). \
                              Default false; live in view=editor, the view's own. Not in view=uv."},
                         "highlight": {"type": "object", "description": HIGHLIGHT_DESCRIPTION},
+                        "backdrop": {"type": "string", "enum": BACKDROPS, "description":
+                            "view=ortho|orbit: what is drawn behind the pieces in 3D scenes: \
+                             neutral (the Estúdio's dark stage, the default with display solid or \
+                             wireframe) or scene (the scene's background, the default with \
+                             textured). Refused in the other views."},
                         "entity": {"type": "string", "description":
                             "view=uv: the piece whose UVs are drawn (ID or name). view=ortho|orbit with \
                              clip: the animation's owner (default: the only object of the scene with \
@@ -1223,7 +1229,8 @@ pub fn definitions() -> Json {
                         "times": {"type": "array", "items": {"type": "number"}, "description":
                             "view=ortho|orbit with clip: 1-9 instants, one tile each, tiled left to \
                              right then top to bottom in a grid as square as it gets (2 → 2×1, 3-4 → \
-                             2×2, 5-6 → 3×2, 7-9 → 3×3), no labels; every tile has the same camera, \
+                             2×2, 5-6 → 3×2, 7-9 → 3×3), no labels (the text's clip.tiles gives each \
+                             tile's time, column and row); every tile has the same camera, \
                              framing what each instant shows, and is width × height (default 512 × \
                              512); the whole grid stays within 4096 a side."},
                         "show": {"type": "string", "enum": oxy_core::painting::uv_sheet::SHOWS,
@@ -1319,7 +1326,7 @@ const APPLY_DESCRIPTION: &str = "Edits the project with a batch of commands, all
 one fails, nothing changes and the error names it as \"Comando N (op, o Kº do lote)\", N being \
 its 0-based index, the one \"$N\" and created use (K = N + 1). Live, the batch is one undo step \
 labelled 'Agente: …' in the editor and the person saves (or oxy_save, if they allow it); on \
-files, the project file is saved (.oxy/agente/project.oxy.json.bak keeps it as it was before \
+files there is no undo: the project file is saved (.oxy/agente/project.oxy.json.bak keeps it as it was before \
 this server session first changed it: taken once per session, not on every call, and answered \
 as previous_version; each model's file the save changes gets the same in \
 .oxy/agente/<path>.bak, answered as previous_models, and so does each PNG the save writes \
@@ -1612,9 +1619,15 @@ edge}} | {mode, linked: [ids]} | {vertex_pairs: [[a, b]…]} | {from: N} (what c
 batch left selected on the same object, told in the answer's selections) | {any: [specs]}, each \
 with through?). edit, tagged by type: extrude {distance, direction?: normal|x|y|z|[x, y, z], \
 space?: local|world, per_face?}; inset {size (percent of the face kept inside), depth?, \
-individual?}; bevel {width, segments?: 1..16} (edges or vertices); loop_cut {edge, count?, \
-slide?: -1..1} and knife {segments: [{face, from: {edge, factor}, to: {edge, factor}}]} (no \
-select); merge {at?: center|first|last}; merge_by_distance {distance} (whole mesh without select); \
+individual?}; bevel {width, segments?: 1..16} (edges or vertices; a refusal names the selected \
+edge or vertex that stops it, the vertex it would reach and about the widest width that clears \
+that one, and a width over the room is answered with the most that fits, rounded down; other \
+corners may still limit); loop_cut {edge, count?, slide?: -1..1} and knife {segments: [{face, \
+from: {edge, factor}, to: {edge, factor}}]} (no select): one path, each segment across its \
+face from where the last one ended, on an adjacent face, and each face crossed once per \
+command; separate cuts are separate mesh_edit commands, in one batch if you like (read the new \
+ids with {from: N} or oxy_studio). Of a face cut in two, the part without its first corner (as \
+oxy_studio lists its vertices) keeps the face's id and the other part is a new face; merge {at?: center|first|last}; merge_by_distance {distance} (whole mesh without select); \
 dissolve; duplicate; delete {keep_edges?: true}; flip; create; triangulate; swap_diagonal; mirror \
 {axis: x|y|z, weld?: true, about?: pivot|origin|number} (whole mesh, no select); solidify \
 {thickness} (whole mesh without select); transform {move?, rotate? (degrees), scale?, about?: \
@@ -1623,7 +1636,9 @@ connected?}} (scale, then rotate, then move); set_shading {shading: flat|smooth}
 faces get room in the texture's atlas; when only a copy twice as large has it the edit is refused \
 unless grow_texture: true, which makes \"<name> — atlas ampliado\" (in created) for this piece. \
 The answer's selections maps the command's index to what it left selected {mode, ids}. \
-oxy_catalog studio lists the types and their ranges.
+oxy_catalog studio lists the types and their ranges. On files no undo exists: to try an edit, \
+or to see whether it is refused, pass it as setup to oxy_screenshot ortho or orbit (or \
+oxy_simulate), which changes only an in-memory copy and answers the same refusal.
 - separate_piece {entity, select (faces), place?: loose|inside}: those faces become a new piece \
 (created: the piece, then the copy of its texture when only it used one); 3D scenes only.
 - join_pieces {ids}: the others enter the mesh of the first, each where it is, and leave the \
@@ -1637,7 +1652,8 @@ ready view through origin (world, default [0, 0, 0]): x along the view's right, 
 (top: x and -z; right: -z and y); the line passes through every point, a corner breaks it there \
 (a span between two corners is straight), at most 256 points. shape {type: plate, thickness? \
 (0..100 m; a fifth of the outline's smaller side by default), side?: back|center|front, \
-smooth_walls?: true, rings? (1..8 rings inside the caps, else one face)} fills a closed outline \
+smooth_walls?: true, rings? (1..8 rings inside the caps, else one face; rings need an outline \
+whose whole border can be seen from its centre, so a C or an L takes one face)} fills a closed outline \
 (closed: true) or, with mirror, a half whose first and last points lie on the middle line x = 0 \
 (vertical) or y = 0 (horizontal) through origin. shape {type: lathe, axis?: vertical|horizontal, \
 axis_offset? (m along right or up from origin), sides?: 3..64 (8), cap_low?, cap_high? (close the \
@@ -1931,6 +1947,13 @@ fn catalog(args: &Json) -> Result<Json, String> {
                 "document_views": ["ortho", "orbit", "uv"],
                 "directions": CameraView::ALL.map(CameraView::name),
                 "displays": oxy_render::DISPLAY_MODES,
+                "backdrops": BACKDROPS,
+                "light": {
+                    "toward": oxy_render::LIGHT_TOWARD,
+                    "ambient": oxy_render::AMBIENT,
+                    "brightness": "ambient + (1 - ambient) × max(n·l, 0) of the colour; exact \
+                     colours in oxy_studio what: texture",
+                },
                 "orbit_pitch": [-oxy_render::offscreen::MAX_ORBIT_PITCH,
                     oxy_render::offscreen::MAX_ORBIT_PITCH],
                 "times_max": oxy_render::offscreen::MAX_TILES,
@@ -1947,11 +1970,14 @@ fn catalog(args: &Json) -> Result<Json, String> {
 }
 
 const HIGHLIGHT_DESCRIPTION: &str = "Every view but editor and uv draws components of one \
-piece as the Estúdio shows a selection: {entity (ID, name or \"$N\" from setup), select (the \
+piece as the Estúdio shows a selection, in colours that read on any material: faces filled \
+yellow inside a dark-and-light outline, edges and vertices dark with a light core. Selected \
+components behind the piece always show as a faint diagonal hatch (the far side of a loop, \
+say), not as faces of their own. {entity (ID, name or \"$N\" from setup), select (the \
 selection spec of oxy_apply's mesh_edit: ids, all, where, loop, ring, face_loop, linked, \
-vertex_pairs or any; not from), through? (true also shows those hidden behind the piece)}. \
-view=uv takes {select} of faces of its own entity and fills them yellow. The text answers \
-highlight {entity, mode, count, through}.";
+vertex_pairs or any; not from), through? (true also hatches the unselected components behind \
+the piece)}. view=uv takes {select} of faces of its own entity and fills them yellow. The text \
+answers highlight {entity, mode, count, through}.";
 
 const SCREENSHOT_DESCRIPTION: &str = "PNG image. view=editor (live only, the default there): \
 the editor viewport as the person sees it (during a test, the game with its interface), with the \
@@ -1970,19 +1996,28 @@ direction, as the Estúdio's six views; orbit in perspective around ids at yaw a
 enough for them to fit; with clip and time (or times, tiled) they show the animation posed at \
 those instants. uv draws the UVs of entity on its texture (the texture grown by a whole \
 number, every face edge in black, each island outlined in a colour of its own, the pixels two \
-islands share in red, highlighted faces in yellow) and answers islands, overlaps (pairs of \
+islands share hatched in magenta and black stripes, which no paint looks like, highlighted \
+faces in yellow) and answers islands, overlaps (pairs of \
 faces of different islands on one another), overlapping_faces, scale and size; live the editor \
 draws it, in the scene open there unless scene is given. uv takes only entity, highlight, show, \
 wire, scale and scene: setup, display, edges and every other option are refused there. display \
 (textured, solid, wireframe) and edges draw the pieces as the Estúdio's display modes, in every \
-view but uv; highlight draws components of a piece. Pixels painted in the editor and not \
+view but uv; highlight draws components of a piece. ortho and orbit draw behind the pieces the \
+Estúdio's dark neutral stage (backdrop: neutral, the default for solid and wireframe, whose \
+light edges are made for it) or the scene's own background (backdrop: scene, the default for \
+textured); 2D scenes keep theirs. Light: every view lights shapes from one fixed world \
+direction, toward (0.45, 0.8, 0.55), each face showing its colour times 0.35 + 0.65 × max(n·l, \
+0), so a face turned away shows at 35% of its colour: for exact colours read oxy_studio what: \
+texture. Pixels painted in the editor and not \
 saved yet show on objects in every view (up to 64 MiB of them for the views but editor; the \
 rest are named in textures_omitted with a warning and show as saved); an interface image \
 painted and not saved yet shows as saved. The image is \
 width × height pixels, by default the game window's (see width). The text gives the time (in \
 the views that run), the scene, view_size (the image's size, of each tile with times) and the \
 camera used (position, forward, and fov or the visible width and height in metres), replay \
-when check_replay is set and bot with a bot.";
+when check_replay is set and bot with a bot; ortho and orbit add backdrop, and with clip, clip \
+{entity, clip, times, tiles [{time, column, row}] (each instant's tile, left to right then top \
+to bottom from column 0, row 0 at the top left), grid, image_size}.";
 
 /// Values of oxy_console's origin.
 const CONSOLE_ORIGINS: [&str; 4] = ["editor", "agente", "jogo", "logica"];
@@ -2344,6 +2379,34 @@ fn display_arg(args: &Json) -> Result<oxy_render::Display, String> {
         _ => return Err("edges precisa ser true ou false".into()),
     };
     oxy_render::Display::asked(Default::default(), mode, edges)
+}
+
+/// What a capture of the document draws behind the pieces.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Backdrop {
+    /// The Estúdio's neutral stage, in 3D scenes.
+    Neutral,
+    /// The scene's own background.
+    Scene,
+}
+
+/// The values of `backdrop`, in the order of [`Backdrop`].
+const BACKDROPS: [&str; 2] = ["neutral", "scene"];
+
+/// `backdrop` of a capture of the document drawn in `display`: neutral by default for the
+/// solid and wireframe displays, whose grey faces and light edges are made for the Estúdio's
+/// dark stage, the scene's own for textured, as the game shows it.
+fn backdrop_arg(args: &Json, display: oxy_render::Display) -> Result<Backdrop, String> {
+    match &args["backdrop"] {
+        Json::Null if display.mode == oxy_render::DisplayMode::Textured => Ok(Backdrop::Scene),
+        Json::Null => Ok(Backdrop::Neutral),
+        Json::String(name) if name == "neutral" => Ok(Backdrop::Neutral),
+        Json::String(name) if name == "scene" => Ok(Backdrop::Scene),
+        _ => Err(format!(
+            "backdrop precisa ser um destes: {}",
+            BACKDROPS.join(", ")
+        )),
+    }
 }
 
 fn display_text(display: oxy_render::Display) -> Json {
@@ -3375,6 +3438,7 @@ impl Tools {
                 );
             };
             display_arg(args)?;
+            refuse_backdrop(args, &view)?;
             let mut params = json!({"colliders": colliders});
             for key in ["display", "edges"] {
                 if !args[key].is_null() {
@@ -3417,6 +3481,7 @@ impl Tools {
         let highlight = Highlight::parse(&args["highlight"])?;
         let poses = Poses::parse(args)?;
         if shot.is_modeling() {
+            let backdrop = backdrop_arg(args, display)?;
             return self.document_screenshot(
                 &target,
                 &view,
@@ -3427,9 +3492,11 @@ impl Tools {
                     colliders,
                     highlight,
                     poses,
+                    backdrop,
                 },
             );
         }
+        refuse_backdrop(args, &view)?;
         if poses.is_some() {
             return Err(
                 "clip, time e times só valem em view=ortho ou orbit, que mostram o documento sem \
@@ -3460,6 +3527,7 @@ impl Tools {
             colliders,
             display,
             highlight: highlighted.as_ref(),
+            background: None,
         };
         let (image, camera) = self.render_view(
             &mut runtime,
@@ -3596,11 +3664,14 @@ impl Tools {
             camera_view = widened(camera_view, &shot.resolve(scene, &applied)?);
         }
         let size = document_size(view_size(args), asked.poses.as_ref(), &project)?;
+        // The Estúdio offers its stage in 3D scenes only: a 2D scene keeps its background.
+        let neutral = asked.backdrop == Backdrop::Neutral && scene.kind == SceneKind::ThreeD;
         let options = ShotOptions {
             interface: false,
             colliders: asked.colliders,
             display: asked.display,
             highlight: highlighted.as_ref(),
+            background: neutral.then_some(oxy_render::STUDIO_NEUTRAL),
         };
         let root_path = root.clone().unwrap_or_else(std::env::temp_dir);
         let (rs, renderer) = self.capture_gpu(&images)?;
@@ -3634,9 +3705,11 @@ impl Tools {
             "camera": camera_text(&camera, size),
             "view_size": size,
             "display": display_text(asked.display),
+            "backdrop": if neutral { "neutral" } else { "scene" },
             "colliders": asked.colliders,
         });
         if let Some(mut clip) = clip_text {
+            clip["tiles"] = tiles_text(&clip["times"], grid);
             clip["grid"] = json!(grid);
             clip["image_size"] = json!(image_size);
             text["clip"] = clip;
@@ -3802,6 +3875,35 @@ struct DocumentShot {
     colliders: bool,
     highlight: Option<Highlight>,
     poses: Option<Poses>,
+    backdrop: Backdrop,
+}
+
+/// Refuses `backdrop` in a view that is not of the document: the game draws its scene, and the
+/// editor view is the person's.
+fn refuse_backdrop(args: &Json, view: &str) -> Result<(), String> {
+    if args["backdrop"].is_null() {
+        Ok(())
+    } else {
+        Err(format!(
+            "backdrop vale só em view=ortho ou orbit, que mostram o documento; view={view} \
+             desenha o fundo da cena (ou o do editor)"
+        ))
+    }
+}
+
+/// Where each instant of `times` lies in the tiles of `grid` (columns, rows): left to right,
+/// then top to bottom, from column 0 and row 0 at the top left.
+fn tiles_text(times: &Json, grid: [u32; 2]) -> Json {
+    let columns = grid[0].max(1) as usize;
+    times
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .map(|(index, time)| {
+            json!({"time": time, "column": index % columns, "row": index / columns})
+        })
+        .collect()
 }
 
 /// The pixels painted in the editor and not saved yet that a live document brought along, and
@@ -3934,9 +4036,38 @@ mod tests {
             "show",
             "wire",
             "scale",
+            "backdrop",
         ] {
             assert!(shot[option]["description"].is_string(), "{option}");
         }
+        assert_eq!(shot["backdrop"]["enum"], json!(["neutral", "scene"]));
+        // What agents misread in captures is said: the light, the stage, the overlaps, the
+        // tiles and the hatch of what a highlight hides.
+        for text in [
+            "toward (0.45, 0.8, 0.55)",
+            "0.35 + 0.65 × max(n·l",
+            "oxy_studio what: texture",
+            "backdrop: neutral",
+            "hatched in magenta and black",
+            "tiles [{time, column, row}]",
+        ] {
+            assert!(SCREENSHOT_DESCRIPTION.contains(text), "{text}");
+        }
+        for text in ["faint diagonal hatch", "dark-and-light outline"] {
+            assert!(HIGHLIGHT_DESCRIPTION.contains(text), "{text}");
+        }
+        // The Estúdio commands say how knife paths, bevel refusals, rings and dry runs work.
+        for text in [
+            "each face crossed once per command",
+            "keeps the face's id",
+            "the vertex it would reach",
+            "whole border can be seen from its centre",
+            "On files no undo exists",
+            "pass it as setup to oxy_screenshot ortho or orbit",
+        ] {
+            assert!(APPLY_DESCRIPTION.contains(text), "{text}");
+        }
+        assert!(STUDIO_DESCRIPTION.contains("limit: 0 reads the count"));
         assert!(SCREENSHOT_DESCRIPTION.contains("ui: false"));
         // The game images draw the interface; ui only adds the list.
         assert!(SCREENSHOT_DESCRIPTION.contains("with the game interface drawn as the player"));
@@ -6846,6 +6977,41 @@ mod tests {
                 .unwrap_err()
                 .contains("edges")
         );
+        // The Estúdio's stage behind solid and wireframe, made for their light edges; the
+        // scene's own behind textured, as the game shows it.
+        let backdrop = |args: Json| backdrop_arg(&args, display_arg(&args).unwrap());
+        assert_eq!(backdrop(json!({})), Ok(Backdrop::Scene));
+        assert_eq!(backdrop(json!({"display": "solid"})), Ok(Backdrop::Neutral));
+        assert_eq!(
+            backdrop(json!({"display": "wireframe"})),
+            Ok(Backdrop::Neutral)
+        );
+        assert_eq!(
+            backdrop(json!({"display": "solid", "backdrop": "scene"})),
+            Ok(Backdrop::Scene)
+        );
+        assert_eq!(
+            backdrop(json!({"backdrop": "neutral"})),
+            Ok(Backdrop::Neutral)
+        );
+        assert!(
+            backdrop(json!({"backdrop": "escuro"}))
+                .unwrap_err()
+                .contains("neutral, scene")
+        );
+        assert_eq!(refuse_backdrop(&json!({}), "game"), Ok(()));
+        assert!(
+            refuse_backdrop(&json!({"backdrop": "neutral"}), "game")
+                .unwrap_err()
+                .contains("view=game")
+        );
+        // Each instant's tile, left to right, then top to bottom.
+        assert_eq!(
+            tiles_text(&json!([0, 0.5, 1]), [2, 2]),
+            json!([{"time": 0, "column": 0, "row": 0},
+                   {"time": 0.5, "column": 1, "row": 0},
+                   {"time": 1, "column": 0, "row": 1}])
+        );
 
         assert_eq!(Poses::parse(&json!({})), Ok(None));
         assert_eq!(
@@ -7020,6 +7186,18 @@ mod tests {
             (
                 json!({"view": "game", "display": "transparente"}),
                 "display não conhece",
+            ),
+            (
+                json!({"view": "top", "backdrop": "neutral"}),
+                "backdrop vale só em view=ortho ou orbit",
+            ),
+            (
+                json!({"view": "uv", "entity": "Caneca", "backdrop": "scene"}),
+                "backdrop não vale",
+            ),
+            (
+                json!({"view": "ortho", "backdrop": "claro"}),
+                "backdrop precisa ser",
             ),
         ] {
             let error = shot(args.clone()).unwrap_err();
@@ -8952,8 +9130,29 @@ mod tests {
         assert_eq!(front["camera"]["projection"], "orthographic");
         assert_eq!(front["camera"]["forward"], json!([0.0, 0.0, -1.0]));
         assert!(front.get("time").is_none(), "nothing ran");
-        let (_, solid) = shot(json!({"view": "ortho", "ids": ["Braço"], "display": "solid"}));
+        let (solid_text, solid) =
+            shot(json!({"view": "ortho", "ids": ["Braço"], "display": "solid"}));
         let (_, wire) = shot(json!({"view": "ortho", "ids": ["Braço"], "display": "wireframe"}));
+        // Solid and wireframe stand on the Estúdio's stage unless the scene's backdrop is asked;
+        // textured keeps the scene's.
+        assert_eq!(front["backdrop"], "scene");
+        assert_eq!(solid_text["backdrop"], "neutral");
+        let (sky_text, solid_sky) = shot(json!({"view": "ortho", "ids": ["Braço"],
+            "display": "solid", "backdrop": "scene"}));
+        assert_eq!(sky_text["backdrop"], "scene");
+        let stage = oxy_render::theme::STUDIO_STAGE.to_array();
+        assert_eq!(decode(&solid).pixel(0, 0), stage, "the stage in the corner");
+        assert_eq!(decode(&wire).pixel(0, 0), stage);
+        assert_ne!(
+            decode(&solid_sky).pixel(0, 0),
+            stage,
+            "the scene's backdrop"
+        );
+        assert_eq!(
+            decode(&solid_sky).pixel(0, 0),
+            decode(&textured).pixel(0, 0),
+            "backdrop scene is what textured shows"
+        );
         let (_, edged) = shot(
             json!({"view": "ortho", "ids": ["Braço"], "display": "solid",
                                      "edges": true}),
@@ -8966,12 +9165,37 @@ mod tests {
             "select": {"mode": "face", "where": {"normal": [0, 0, 1]}}}}));
         let (orbit, plain_orbit) = shot(json!({"view": "orbit", "ids": ["Braço"], "yaw": 30,
                                                 "pitch": 20}));
+        // The highlight reads on the orange piece: its dark outline and its yellow fill show
+        // where the plain capture has neither.
+        let (lit_image, plain_image) = (decode(&highlighted), decode(&plain_orbit));
+        let dark = |p: [u8; 4]| p[0] < 40 && p[1] < 40 && p[2] < 40;
+        let changed = lit_image
+            .pixels
+            .chunks(4)
+            .zip(plain_image.pixels.chunks(4))
+            .filter(|(a, b)| a != b)
+            .count();
+        let outlined = lit_image
+            .pixels
+            .chunks(4)
+            .zip(plain_image.pixels.chunks(4))
+            .filter(|(a, b)| dark([a[0], a[1], a[2], a[3]]) && !dark([b[0], b[1], b[2], b[3]]))
+            .count();
+        assert!(changed > 2000, "{changed} pixels changed by the highlight");
+        assert!(outlined > 200, "{outlined} pixels of dark outline");
+        let (_, solid_highlight) = shot(json!({"view": "orbit", "ids": ["Braço"], "yaw": 30,
+            "pitch": 20, "display": "solid", "edges": true, "highlight": {"entity": "Braço",
+            "select": {"mode": "face", "where": {"normal": [0, 0, 1]}}}}));
         assert_eq!(orbit["camera"]["projection"], "perspective");
         assert_eq!(lit["highlight"]["count"], 1, "{lit}");
         assert_ne!(highlighted, plain_orbit, "the front face is drawn selected");
         let (posed, tiles) = shot(json!({"view": "ortho", "ids": ["Braço"], "clip": "Erguer",
                                           "times": [0, 1], "width": 160, "height": 160}));
         assert_eq!(posed["clip"]["grid"], json!([2, 1]));
+        assert_eq!(
+            posed["clip"]["tiles"],
+            json!([{"time": 0.0, "column": 0, "row": 0}, {"time": 1.0, "column": 1, "row": 0}])
+        );
         assert_eq!(posed["clip"]["image_size"], json!([320, 160]));
         let tiles = decode(&tiles);
         assert_eq!([tiles.width, tiles.height], [320, 160]);
@@ -8987,6 +9211,8 @@ mod tests {
             ("files-ortho-solid.png", &solid),
             ("files-ortho-wireframe.png", &wire),
             ("files-orbit-highlight.png", &highlighted),
+            ("files-orbit-highlight-solid.png", &solid_highlight),
+            ("files-ortho-solid-scene.png", &solid_sky),
         ] {
             let png = encoding::decode_base64(image).unwrap();
             std::fs::write(output.join(name), png).unwrap();
@@ -10135,6 +10361,10 @@ mod tests {
         let entity = schema("oxy_entity");
         let fields = entity["fields"]["description"].as_str().unwrap();
         assert!(fields.contains("camera_control camera_rig"), "{fields}");
+        assert!(
+            fields.contains("shape, as oxy_scene calls it, reads primitive"),
+            "{fields}"
+        );
         // Objects by name wherever a tool takes one.
         let text = |value: &Json| value.as_str().unwrap().to_owned();
         assert!(text(&entity["id"]["description"]).contains("by its ID or its name"));

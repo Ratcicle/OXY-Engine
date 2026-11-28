@@ -339,7 +339,7 @@ pub fn answer(
 }
 
 /// The page `offset..offset + limit` of `items`, with `total` and, when more follow,
-/// `next_offset` added to `into`.
+/// `next_offset` added to `into`. `limit: 0` reads the count alone: there is no next page.
 fn page<T>(items: Vec<T>, query: &Query, into: &mut Map<String, Json>) -> Vec<T> {
     let total = items.len();
     let kept: Vec<T> = items
@@ -349,7 +349,7 @@ fn page<T>(items: Vec<T>, query: &Query, into: &mut Map<String, Json>) -> Vec<T>
         .collect();
     into.insert("total".into(), json!(total));
     let next = query.offset.saturating_add(kept.len());
-    if next < total {
+    if next < total && query.limit > 0 {
         into.insert("next_offset".into(), json!(next));
     }
     kept

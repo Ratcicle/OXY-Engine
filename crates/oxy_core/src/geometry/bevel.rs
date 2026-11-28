@@ -21,6 +21,12 @@ struct Plane {
 }
 /// The corner a plane rounds.
 struct Owner {
+    /// The selected edge or vertex.
+    selected: Id,
+    /// The point the profile grows from with the width: a point of the edge, or the vertex.
+    /// Every plane of the corner keeps its normal at any width, and its distance from here
+    /// grows in proportion to it.
+    origin: Vec3,
     /// Vertices of the selection the plane may remove, with whatever earlier planes left of them.
     corners: Vec<Id>,
     /// For an edge: a point of it and the normals of its two faces. Faces outside the two
@@ -37,6 +43,10 @@ pub const PREVIEW_LIMIT: Duration = Duration::from_millis(200);
 /// How many segments a bevel takes.
 pub const SEGMENTS: std::ops::RangeInclusive<u32> = 1..=16;
 const REACH: &str = "O arredondamento alcançaria outro vértice. Reduza a largura.";
+/// A filler that would not be flat. The faces around the corner are flat by then (folded ones
+/// are refused first): the rounded edge ends on a corner of the concave side of an outline, as
+/// a cap edge of an L or a C ending where the outline turns in. No width helps.
+const UNEVEN: &str = "O arredondamento termina numa quina côncava do contorno, onde a junção não ficaria plana. Arredonde arestas cujas pontas sejam quinas convexas.";
 const JUNCTION: &str = "O arredondamento não fecha de forma limpa nesta junção. Reduza a largura ou triangule as faces em volta da quina.";
 /// Whether the two faces of an edge meet pointing out of the piece.
 fn convex(mesh: &EditableMesh, edge: usize) -> bool {
@@ -88,6 +98,70 @@ pub fn apply(
 ) -> Result<Output, String> {
     apply_within(mesh, selection, width, segments, None)
 }
+/// Why a bevel was refused and, when the rounding of one selected corner stopped it, where:
+/// agents read the components by number, the editor shows the message alone.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Refusal {
+    pub message: String,
+    /// The selected edge or vertex whose rounding was refused.
+    pub component: Option<Id>,
+    /// The vertex of the piece its rounding would reach.
+    pub reached: Option<Id>,
+    /// When the vertex it would reach is one the bevel itself makes: the selected edges or
+    /// vertices whose rounding makes it.
+    pub reached_from: Vec<Id>,
+    /// About the widest bevel that keeps clear of that vertex, written by [`below`].
+    pub clears: Option<String>,
+}
+impl From<String> for Refusal {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            component: None,
+            reached: None,
+            reached_from: Vec::new(),
+            clears: None,
+        }
+    }
+}
+impl From<&str> for Refusal {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
+}
+/// Why one plane could not cut: the message and, for [`REACH`], the vertex above it.
+struct Stop {
+    message: String,
+    reached: Option<(Id, Vec3)>,
+}
+impl From<String> for Stop {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            reached: None,
+        }
+    }
+}
+impl From<&str> for Stop {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
+}
+/// `limit` with as few decimals (4 to 8) as show it, rounded down, so that the number shown is
+/// accepted where `limit` itself is not.
+pub fn below(limit: f32) -> String {
+    for decimals in 4..=8 {
+        let scale = 10f64.powi(decimals);
+        let mut shown = (f64::from(limit) * scale).floor();
+        if (shown / scale) as f32 >= limit {
+            shown -= 1.;
+        }
+        if shown > 0. {
+            return format!("{:.*}", decimals as usize, shown / scale);
+        }
+    }
+    "0".into()
+}
 /// The refusal of a bevel that ran past its time limit.
 fn too_slow(limit: Duration) -> String {
     let seconds = format!("{:.1}", limit.as_secs_f32()).replace('.', ",");
@@ -104,6 +178,16 @@ pub fn apply_within(
     segments: u32,
     limit: Option<Duration>,
 ) -> Result<Output, String> {
+    apply_detailed(mesh, selection, width, segments, limit).map_err(|refusal| refusal.message)
+}
+/// [`apply_within`], telling where the bevel stopped when one selected corner stopped it.
+pub fn apply_detailed(
+    mesh: &EditableMesh,
+    selection: &Selection,
+    width: f32,
+    segments: u32,
+    limit: Option<Duration>,
+) -> Result<Output, Refusal> {
     let start = Instant::now();
     let over = || limit.is_some_and(|limit| start.elapsed() >= limit);
     if !matches!(selection.mode, Mode::Edge | Mode::Vertex) || selection.ids.is_empty() {
@@ -170,9 +254,9 @@ pub fn apply_within(
     for &id in &selection.ids {
         // each component scans the edges of the piece
         if over() {
-            return Err(too_slow(limit.unwrap_or_default()));
+            return Err(too_slow(limit.unwrap_or_default()).into());
         }
-        let (created, corner_ids, wedge) = if selection.mode == Mode::Edge {
+        let (created, corner_ids, wedge, origin) = if selection.mode == Mode::Edge {
             let ei = *mesh.prepared().edges.get(&id).ok_or("Aresta ausente.")?;
             let edge = &mesh.data().edges[ei];
             let a = mesh.position(edge.vertices[0]).unwrap();
@@ -212,7 +296,7 @@ pub fn apply_within(
                 })
                 .collect::<Vec<_>>();
             let _ = b;
-            (created, edge.vertices.to_vec(), Some((a, n0, n1)))
+            (created, edge.vertices.to_vec(), Some((a, n0, n1)), a)
         } else {
             let p = mesh.position(id).ok_or("Vértice ausente.")?;
             let neighbors = mesh
@@ -289,7 +373,7 @@ pub fn apply_within(
                     }
                 }
             }
-            (created, vec![id], None)
+            (created, vec![id], None, p)
         };
         // A strict neighborhood bound prevents opposite bevels consuming the intervening face.
         let nearest = mesh
@@ -306,12 +390,15 @@ pub fn apply_within(
             .fold(f32::INFINITY, f32::min);
         if width >= nearest * 0.45 {
             return Err(format!(
-                "Largura excessiva: use menos de {:.4} unidade(s) nesta seleção para evitar sobreposição.",
-                nearest * 0.45
-            ));
+                "Largura excessiva: use no máximo {} unidade(s) nesta seleção para evitar sobreposição; outras quinas ainda podem limitar.",
+                below(nearest * 0.45)
+            )
+            .into());
         }
         planes.extend(created.into_iter().map(|plane| (plane, owners.len())));
         owners.push(Owner {
+            selected: id,
+            origin,
             corners: corner_ids,
             wedge,
         });
@@ -328,10 +415,10 @@ pub fn apply_within(
         .iter()
         .map(|f| f.id)
         .collect::<HashSet<_>>();
-    for (plane, owner) in planes {
+    for &(plane, owner) in &planes {
         // each plane goes over the whole piece, which grows with every cut
         if over() {
-            return Err(too_slow(limit.unwrap_or_default()));
+            return Err(too_slow(limit.unwrap_or_default()).into());
         }
         clip(
             &mut data,
@@ -340,7 +427,8 @@ pub fn apply_within(
             tolerance,
             &protected_vertices,
             &mut lineage,
-        )?;
+        )
+        .map_err(|stop| located(stop, owner, &owners, &planes, &lineage, mesh, width))?;
     }
     let used = data
         .faces
@@ -365,9 +453,9 @@ pub fn apply_within(
     data.complete_edges()?;
     let mesh = EditableMesh::new(data)?;
     if mesh.prepared().incident_faces.iter().any(|f| f.len() == 1) {
-        return Err(
-            "A seleção não produziu uma junção fechada; a malha original foi preservada.".into(),
-        );
+        return Err(Refusal::from(
+            "A seleção não produziu uma junção fechada; a malha original foi preservada.",
+        ));
     }
     let new_faces = mesh
         .data()
@@ -385,6 +473,50 @@ pub fn apply_within(
         },
         new_faces,
     })
+}
+/// The refusal of `stop`, met by a plane of `owners[owner]`: that corner and, for a vertex it
+/// would reach, the vertex and the width that keeps clear of it.
+fn located(
+    stop: Stop,
+    owner: usize,
+    owners: &[Owner],
+    planes: &[(Plane, usize)],
+    lineage: &HashMap<Id, Vec<Id>>,
+    mesh: &EditableMesh,
+    width: f32,
+) -> Refusal {
+    let mut refusal = Refusal::from(stop.message);
+    refusal.component = Some(owners[owner].selected);
+    let Some((vertex, position)) = stop.reached else {
+        return refusal;
+    };
+    if mesh.position(vertex).is_some() {
+        refusal.reached = Some(vertex);
+    } else {
+        // Made by an earlier plane: the corners it descends from.
+        let from = lineage.get(&vertex).cloned().unwrap_or_default();
+        refusal.reached_from = owners
+            .iter()
+            .enumerate()
+            .filter(|(i, other)| *i != owner && other.corners.iter().any(|c| from.contains(c)))
+            .map(|(_, other)| other.selected)
+            .collect();
+    }
+    // Each plane of the corner moves away from its origin in proportion to the width: the
+    // vertex stays below all of them up to the narrowest width found here.
+    let origin = owners[owner].origin;
+    let clears = planes
+        .iter()
+        .filter(|(_, of)| *of == owner)
+        .filter_map(|(plane, _)| {
+            let depth = plane.normal.dot(origin) - plane.distance;
+            (depth > 0.).then(|| width * plane.normal.dot(origin - position) / depth)
+        })
+        .fold(f32::INFINITY, f32::min);
+    if clears.is_finite() && clears > 0. && clears < width {
+        refusal.clears = Some(below(clears));
+    }
+    refusal
 }
 fn outline_normal(face: &Face, positions: &HashMap<Id, Vec3>) -> Vec3 {
     let count = face.corners.len();
@@ -406,7 +538,7 @@ fn taken(
     plane: Plane,
     owner: &Owner,
     tolerance: f32,
-) -> Result<(Vec<bool>, bool), String> {
+) -> Result<(Vec<bool>, bool), Stop> {
     let count = face.corners.len();
     let reached: Vec<bool> = face
         .corners
@@ -450,11 +582,14 @@ fn taken(
                 }
                 i = (i + 1) % count;
             }
-        } else if [before, after]
+        } else if let Some(&i) = [before, after]
             .iter()
-            .any(|&i| plane.normal.dot(point(i)) - plane.distance > tolerance)
+            .find(|&&i| plane.normal.dot(point(i)) - plane.distance > tolerance)
         {
-            return Err(REACH.into());
+            return Err(Stop {
+                message: REACH.into(),
+                reached: Some((face.corners[i].vertex, point(i))),
+            });
         }
     }
     Ok((taken, kept))
@@ -550,10 +685,7 @@ fn fill_gaps(
             .iter()
             .any(|p| normal.dot(*p - points[0]).abs() > tolerance * 10.)
         {
-            return Err(
-                "O arredondamento termina numa superfície que não é plana nesta junção. Aplaine ou triangule as faces em volta da quina."
-                    .into(),
-            );
+            return Err(UNEVEN.into());
         }
         data.add_face(ids.iter().map(|id| templates[id].clone()).collect())?;
     }
@@ -593,7 +725,7 @@ fn clip(
     tolerance: f32,
     protected_vertices: &HashSet<Id>,
     lineage: &mut HashMap<Id, Vec<Id>>,
-) -> Result<(), String> {
+) -> Result<(), Stop> {
     let mut positions = data
         .vertices
         .iter()

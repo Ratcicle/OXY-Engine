@@ -800,6 +800,7 @@ fn the_overlay_and_the_scene_place_a_point_at_the_same_invariant_position() {
         ("viewport", std::mem::offset_of!(Uniform, viewport)),
         ("ranges", std::mem::offset_of!(Uniform, ranges)),
         ("layer", std::mem::offset_of!(Uniform, layer)),
+        ("style", std::mem::offset_of!(Uniform, style)),
     ]
     .map(|(name, offset)| (name.to_owned(), offset as u32));
     for module in [overlay, shader(include_str!("../component_depth_2d.wgsl"))] {

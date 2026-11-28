@@ -1,7 +1,8 @@
 //! A picture of the UVs of a piece on its image, drawn on the CPU for agents to look at: the
 //! texture (or a checker, or nothing) under the faces, the edges of every face, each island
-//! outlined in a colour of its own, the pixels two islands share filled red and the faces asked
-//! for filled yellow. The same mesh, image and options always give the same pixels.
+//! outlined in a colour of its own, the pixels two islands share hatched in magenta and black
+//! (stripes no painting is mistaken for) and the faces asked for filled yellow. The same mesh,
+//! image and options always give the same pixels.
 //!
 //! The picture is the image grown by a whole number (each texture pixel a square of pixels) up
 //! to [`MAX_SIDE`]; an image larger than that is shrunk by a whole number instead, so that the
@@ -90,7 +91,11 @@ const CHECKER_LIGHT: [u8; 4] = [204, 204, 204, 255];
 const CHECKER_DARK: [u8; 4] = [153, 153, 153, 255];
 const BLANK: [u8; 4] = [48, 48, 48, 255];
 const WIRE: [u8; 4] = [0, 0, 0, 255];
-const OVERLAP: [u8; 4] = [255, 0, 0, 255];
+/// The two colours of the stripes over the pixels two islands share, and their width in
+/// picture pixels, across the picture at 45 degrees.
+const OVERLAP: [u8; 4] = [255, 0, 255, 255];
+const OVERLAP_DARK: [u8; 4] = [0, 0, 0, 255];
+const OVERLAP_STRIPE: u32 = 4;
 const HIGHLIGHT: [u8; 4] = [255, 220, 0, 255];
 /// The colours of the island outlines, by island in the order of the piece, round and round.
 pub const ISLAND_COLORS: [[u8; 4]; 8] = [
@@ -107,6 +112,16 @@ pub const ISLAND_COLORS: [[u8; 4]; 8] = [
 /// A side of a face on a picture: its island and its two ends, in eighths of a pixel, the
 /// smaller first.
 type Side = (usize, (i64, i64), (i64, i64));
+
+/// The mark of picture pixel (x, y) where two islands share the image: a stripe of magenta or
+/// of black, whatever lies under it.
+fn overlap_mark(x: u32, y: u32) -> [u8; 4] {
+    if ((x + y) / OVERLAP_STRIPE).is_multiple_of(2) {
+        OVERLAP
+    } else {
+        OVERLAP_DARK
+    }
+}
 
 /// Half of `over` on `under`.
 fn half(under: [u8; 4], over: [u8; 4]) -> [u8; 4] {
@@ -284,7 +299,7 @@ pub fn draw(
                 shared[(ty * size[0] + tx) as usize]
             };
             if overlapping {
-                color = half(color, OVERLAP);
+                color = overlap_mark(x, y);
             }
             image.set_pixel(x, y, color);
         }

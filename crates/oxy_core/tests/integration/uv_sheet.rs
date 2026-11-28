@@ -1,7 +1,7 @@
 //! The picture of a piece's UVs (`painting::uv_sheet::draw` and `view: "uv"` of oxy_screenshot
 //! through `studio::shot::uv_answer`): the same pixels every time, the texture grown by whole
-//! numbers, the islands outlined, the pixels two islands share in red and the faces asked for in
-//! yellow.
+//! numbers, the islands outlined, the pixels two islands share hatched in magenta and black and
+//! the faces asked for in yellow.
 use oxy_core::{
     document::*,
     editing, encoding,
@@ -72,7 +72,7 @@ fn the_same_uvs_draw_the_same_pixels() {
 }
 
 #[test]
-fn islands_are_outlined_and_faces_on_one_another_are_red() {
+fn islands_are_outlined_and_faces_on_one_another_are_hatched() {
     let options = SheetOptions {
         size: [64, 64],
         show: Show::Blank,
@@ -80,8 +80,9 @@ fn islands_are_outlined_and_faces_on_one_another_are_red() {
         ..Default::default()
     };
     let plain = uv_sheet::draw(&cube(), None, &options).unwrap();
-    let red = |p: [u8; 4]| p[0] > 120 && p[1] < 40 && p[2] < 40;
-    assert_eq!(count(&plain.image, red), 0);
+    let magenta = |p: [u8; 4]| p == [255, 0, 255, 255];
+    let black = |p: [u8; 4]| p == [0, 0, 0, 255];
+    assert_eq!(count(&plain.image, magenta) + count(&plain.image, black), 0);
     // Every island has its outline, in its own colour.
     for (index, _) in uv::islands(&cube())
         .iter()
@@ -102,11 +103,31 @@ fn islands_are_outlined_and_faces_on_one_another_are_red() {
         .iter()
         .map(|o| o.pixels)
         .sum();
-    // Each shared texture pixel is a square of 8 × 8 picture pixels; the outlines cover some.
-    let reds = count(&sheet.image, red);
+    // Each shared texture pixel is a square of 8 × 8 picture pixels, striped half magenta and
+    // half black, so that no painted colour reads as an overlap; the outlines cover some.
+    let (stripes, dark) = (count(&sheet.image, magenta), count(&sheet.image, black));
     assert!(
-        reds > shared * 64 / 2 && reds <= shared * 64,
-        "{reds} red for {shared} shared"
+        stripes > shared * 64 / 4 && dark > shared * 64 / 4 && stripes + dark <= shared * 64,
+        "{stripes} magenta and {dark} black for {shared} shared"
+    );
+    // A red texture under them changes nothing of the stripes.
+    let red = PaintImage::new(64, 64, [230, 20, 20, 255]).unwrap();
+    let painted = uv_sheet::draw(
+        &mesh,
+        Some(&red),
+        &SheetOptions {
+            show: Show::Texture,
+            ..options.clone()
+        },
+    )
+    .unwrap();
+    assert_eq!(count(&painted.image, magenta), stripes);
+    // Pinned: a change to the drawing shows here and must be looked at.
+    assert_eq!(
+        hash(&sheet.image),
+        0x6ef1252cbbf9864c,
+        "{:#x}",
+        hash(&sheet.image)
     );
     // The faces asked for are filled yellow, the others are not.
     let face = cube().data().faces[2].id;

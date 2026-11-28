@@ -197,6 +197,7 @@ impl Renderer {
         );
         self.selection_box = selection_box;
         if let Some(components) = &overlays.components {
+            let emphasized = std::mem::replace(&mut self.emphasized_components, true);
             self.draw_mesh_components(
                 rs,
                 components.mesh,
@@ -206,6 +207,7 @@ impl Renderer {
                 components.selection,
                 false,
             );
+            self.emphasized_components = emphasized;
         }
         if overlays.interface || overlays.colliders.is_some() {
             self.draw_overlays(rs, project, scene, root, camera, &overlays);
@@ -572,6 +574,9 @@ pub struct ShotOptions<'a> {
     pub display: Display,
     /// Components of one piece drawn as the Estúdio shows a selection.
     pub highlight: Option<&'a oxy_core::studio::shot::Highlighted>,
+    /// What is drawn in place of the scene's background, as an editor view does (the
+    /// Estúdio's neutral stage); the scene's own without it.
+    pub background: Option<BackgroundOverride>,
 }
 
 fn check_size(size: [u32; 2]) -> Result<(), String> {
@@ -610,6 +615,7 @@ fn capture_scene(
     renderer.show_grid = false;
     let display = renderer.display;
     renderer.display = options.display;
+    let background = std::mem::replace(&mut renderer.background_override, options.background);
     let overlays = Overlays {
         interface: options.interface,
         colliders: options.colliders.then_some(ColliderOverlay {
@@ -631,6 +637,7 @@ fn capture_scene(
         overlays,
     );
     renderer.display = display;
+    renderer.background_override = background;
     captured
 }
 

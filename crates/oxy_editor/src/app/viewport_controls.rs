@@ -626,10 +626,7 @@ impl Editor {
     pub(super) fn studio_backdrop(&self) -> Option<oxy_render::BackgroundOverride> {
         (self.tab == Tab::Studio && self.scene().kind == SceneKind::ThreeD).then_some(
             match self.view.studio_backdrop {
-                StudioBackdrop::Neutral => oxy_render::BackgroundOverride {
-                    color: Some(crate::theme::STUDIO_STAGE),
-                    grid: crate::theme::STUDIO_GRID,
-                },
+                StudioBackdrop::Neutral => oxy_render::STUDIO_NEUTRAL,
                 StudioBackdrop::Scene => oxy_render::BackgroundOverride {
                     color: None,
                     grid: crate::theme::STUDIO_SKY_GRID,

@@ -228,6 +228,56 @@ pub fn merge_summary(total: usize, removed: usize) -> String {
     }
 }
 
+/// A bevel's refusal as an agent reads it: the editor's message, then the selected edge or
+/// vertex that stopped it, by number, with the vertex it would reach and the width that keeps
+/// clear of that one. The Estúdio's card shows the message alone.
+pub fn located_bevel(refusal: bevel::Refusal, mode: Mode) -> String {
+    let Some(component) = refusal.component else {
+        return refusal.message;
+    };
+    let mut text = format!(
+        "{} Quem bloqueia é {} {component} da seleção",
+        refusal.message,
+        if mode == Mode::Vertex {
+            "o vértice"
+        } else {
+            "a aresta"
+        }
+    );
+    let named = |ids: &[ComponentId]| {
+        ids.iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let kind = if mode == Mode::Vertex {
+        ("do vértice", "dos vértices")
+    } else {
+        ("da aresta", "das arestas")
+    };
+    match (refusal.reached, refusal.reached_from.as_slice()) {
+        (Some(vertex), _) => text.push_str(&format!(", que alcançaria o vértice {vertex}")),
+        (None, []) => {}
+        (None, [one]) => text.push_str(&format!(
+            ", que alcançaria um vértice que o arredondamento {} {one} cria",
+            kind.0
+        )),
+        (None, many) => text.push_str(&format!(
+            ", que alcançaria um vértice que o arredondamento {} {} cria",
+            kind.1,
+            named(many)
+        )),
+    }
+    match &refusal.clears {
+        Some(width) => text.push_str(&format!(
+            "; para não alcançá-lo, a largura vai até cerca de {width} (outras quinas ainda podem \
+             limitar)."
+        )),
+        None => text.push('.'),
+    }
+    text
+}
+
 // ---------------------------------------------------------------------------------------------
 // The edits as an agent names them.
 
@@ -867,7 +917,8 @@ pub fn edit(
             }
         }
         MeshEdit::Bevel { width, segments } => {
-            bevel::apply_within(mesh, &selection, *width, *segments, Some(BEVEL_LIMIT))?
+            bevel::apply_detailed(mesh, &selection, *width, *segments, Some(BEVEL_LIMIT))
+                .map_err(|refusal| located_bevel(refusal, selection.mode))?
         }
         MeshEdit::LoopCut { edge, count, slide } => {
             let cut = cuts::loop_cut(mesh, *edge, *count, *slide)?;

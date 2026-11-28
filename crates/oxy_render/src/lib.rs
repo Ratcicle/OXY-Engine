@@ -122,6 +122,19 @@ pub struct BackgroundOverride {
     pub grid: egui::Color32,
 }
 
+/// The one light of a lit surface, as `fs_main` (shader.wgsl) draws it: toward this world
+/// direction (normalized there), a face shows its colour times
+/// `AMBIENT + (1 - AMBIENT) × max(n · l, 0)`, so a face turned away keeps `AMBIENT` of it.
+pub const LIGHT_TOWARD: [f32; 3] = [0.45, 0.8, 0.55];
+pub const AMBIENT: f32 = 0.35;
+
+/// The Studio's neutral backdrop, as its stage shows it: the editor and the captures of the
+/// document draw it in place of the scene's sky in 3D scenes.
+pub const STUDIO_NEUTRAL: BackgroundOverride = BackgroundOverride {
+    color: Some(theme::STUDIO_STAGE),
+    grid: theme::STUDIO_GRID,
+};
+
 pub struct Renderer {
     components: component_overlay::ComponentOverlay,
     last_draws: Vec<Draw>,
@@ -159,6 +172,10 @@ pub struct Renderer {
     /// Whether the selected piece gets its box. Captures that highlight components of the
     /// piece turn it off around their render: the components are what they show.
     pub selection_box: bool,
+    /// Whether the component overlay draws the selection to be told apart on any material, a
+    /// dark-and-light outline over a stronger fill, as the captures agents read do; the
+    /// Estúdio's own view keeps its pale tint. Set around the overlay that wants it.
+    pub emphasized_components: bool,
     /// Set only around the render that wants it: previews, tests and captures see the scene.
     background_override: Option<BackgroundOverride>,
     /// How this render draws the pieces. Set around the render of an editor view that asks for
@@ -293,6 +310,7 @@ impl Renderer {
             show_grid: true,
             hide_selection_behind: false,
             selection_box: true,
+            emphasized_components: false,
             background_override: None,
             display: Display::default(),
             reference: None,
@@ -1790,6 +1808,18 @@ mod tests {
                 assert!((channel * 255. - byte).abs() < 0.01, "{color:?}");
             }
         }
+    }
+
+    #[test]
+    fn the_light_agents_are_told_of_is_the_one_the_shader_draws() {
+        let shader = include_str!("shader.wgsl");
+        let [x, y, z] = LIGHT_TOWARD;
+        let toward = format!("normalize(vec3<f32>({x}, {y}, {z}))");
+        assert!(shader.contains(&toward), "{toward}");
+        let light = format!("{AMBIENT} + 0.65 * diffuse");
+        assert!(shader.contains(&light), "{light}");
+        assert!((1. - AMBIENT - 0.65).abs() < 1e-6);
+        assert_eq!(STUDIO_NEUTRAL, NEUTRAL);
     }
 
     #[test]

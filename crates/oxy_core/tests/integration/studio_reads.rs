@@ -162,6 +162,21 @@ fn components_give_each_face_edge_and_vertex_page_by_page() {
     )
     .unwrap();
     assert!(rest.get("next_offset").is_none());
+    // limit 0 counts: no page follows it, as data pages too.
+    for args in [
+        json!({"what": "components", "entity": "Caixa", "limit": 0}),
+        json!({"what": "components", "entity": "Caixa", "limit": 0, "data": true}),
+    ] {
+        let count = read(&project, &images, args.clone()).unwrap();
+        assert!(count.get("next_offset").is_none(), "{args}: {count}");
+    }
+    let count = read(
+        &project,
+        &images,
+        json!({"what": "components", "entity": "Caixa", "limit": 0}),
+    )
+    .unwrap();
+    assert_eq!((&count["total"], &count["faces"]), (&json!(6), &json!([])));
     let faces: Vec<&Json> = first["faces"]
         .as_array()
         .unwrap()
