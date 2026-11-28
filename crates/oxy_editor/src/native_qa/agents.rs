@@ -189,6 +189,12 @@ fn wav(samples: usize, rate: u32) -> Vec<u8> {
 /// The message the agent's batch logs when the game starts.
 const GREETING: &str = "Olá do agente";
 
+/// The piece the agent models and paints live, and the colour it paints it.
+const STUDIO_PIECE: &str = "Caneca do agente";
+const STUDIO_RED: [u8; 4] = [198, 82, 63, 255];
+/// The colour of its texture before the agent paints.
+const STUDIO_BASE: [u8; 4] = [235, 231, 218, 255];
+
 /// The input action the agent's batch creates, and its logic listens to.
 const DOOR_ACTION: &str = "Abrir porta";
 
@@ -730,7 +736,164 @@ impl NativeQa {
         }
         Ok(())
     }
+    /// The Estúdio commands live (package 6): one batch that moves faces and paints the piece
+    /// is one undo step, the document the MCP server captures from carries the unsaved pixels,
+    /// undo brings the mesh and the pixels back together, and the agent's save writes the PNG.
+    fn check_agent_studio(&mut self, label: &str) -> Result<(), String> {
+        let piece = |qa: &Self| {
+            qa.editor
+                .scene()
+                .entities
+                .iter()
+                .find(|e| e.name == STUDIO_PIECE)
+                .cloned()
+                .ok_or_else(|| format!("{STUDIO_PIECE} não está na cena"))
+        };
+        let red = |image: &PaintImage| {
+            image
+                .pixels
+                .chunks_exact(4)
+                .filter(|p| **p == STUDIO_RED[..])
+                .count()
+        };
+        match label {
+            "agent_studio_edit" => {
+                // The document before the batch, which undo must give back.
+                self.before_paint = Some(self.editor.state.clone());
+                let dir = self.agent_dir();
+                let scene = self.editor.scene().id.clone();
+                std::thread::spawn(move || {
+                    client(
+                        dir,
+                        vec![
+                            (
+                                "apply",
+                                json!({"commands": [
+                                    {"op": "mesh_edit", "entity": STUDIO_PIECE,
+                                     "select": {"mode": "face", "where": {"normal": [0, 1, 0]}},
+                                     "edit": {"type": "transform", "move": [0, 0.25, 0]}},
+                                    {"op": "paint", "entity": STUDIO_PIECE, "steps": [
+                                        {"type": "fill_faces", "piece": true,
+                                         "color": "#C6523F"}]},
+                                ]}),
+                            ),
+                            ("document", json!({"textures": "dirty", "scene": scene})),
+                        ],
+                    )
+                });
+            }
+            "agent_studio_edited" => {
+                let answers = take_results()?;
+                let applied = answer(&answers, "apply", 0)??;
+                if self.editor.qa_undo_label() != Some("Agente: 2 comandos") {
+                    return Err(format!(
+                        "Mudar a malha e pintar não ficaram num passo só: {:?} ({applied})",
+                        self.editor.qa_undo_label()
+                    ));
+                }
+                let piece = piece(self)?;
+                let mesh = piece.mesh.as_ref().ok_or("A forma não virou malha")?;
+                let top = mesh
+                    .data()
+                    .vertices
+                    .iter()
+                    .map(|v| v.position[1])
+                    .fold(f32::MIN, f32::max);
+                if (top - 0.75).abs() > 1e-4 {
+                    return Err(format!("O topo da peça ficou em {top}, e não em 0.75"));
+                }
+                let texture = piece.material.texture.clone().ok_or("Peça sem textura")?;
+                let image = self
+                    .editor
+                    .state
+                    .images
+                    .get(&texture)
+                    .ok_or("Os pixels da textura não estão no cache")?;
+                if red(image) == 0 || !self.editor.state.images.is_dirty(&texture) {
+                    return Err("A pintura não chegou à textura do editor".into());
+                }
+                // The document the MCP server renders its captures of: the unsaved pixels go
+                // along, so an ortho shot shows the red.
+                let document = answer(&answers, "document", 0)??;
+                let png = document["textures"][&texture]["png_base64"]
+                    .as_str()
+                    .ok_or_else(|| format!("Documento sem a textura pintada: {document}"))?;
+                let sent = PaintImage::from_png(&encoding::decode_base64(png)?)?;
+                if red(&sent) != red(image) || document["project"].is_null() {
+                    return Err("O documento ao vivo não leva os pixels pintados".into());
+                }
+            }
+            "agent_studio_undo" => {
+                let dir = self.agent_dir();
+                std::thread::spawn(move || client(dir, vec![("undo", json!({}))]));
+            }
+            "agent_studio_undone" => {
+                let answers = take_results()?;
+                let undone = answer(&answers, "undo", 0)??;
+                if undone["label"] != "Agente: 2 comandos" {
+                    return Err(format!("Desfez outro passo: {undone}"));
+                }
+                let before = self.before_paint.as_ref().ok_or("Sem referência")?;
+                if self.editor.state.project != before.project {
+                    return Err("Desfazer não devolveu a malha de antes".into());
+                }
+                let texture = piece(self)?.material.texture.ok_or("Peça sem textura")?;
+                let image = self
+                    .editor
+                    .state
+                    .images
+                    .get(&texture)
+                    .ok_or("Os pixels da textura sumiram do cache")?;
+                if red(image) != 0 {
+                    return Err("Desfazer não devolveu os pixels de antes".into());
+                }
+            }
+            "agent_studio_save" => {
+                // The person lets agents save; the agent redoes its batch and saves.
+                self.editor.qa_allow_agent_save(true);
+                let dir = self.agent_dir();
+                std::thread::spawn(move || {
+                    client(dir, vec![("redo", json!({})), ("save", json!({}))])
+                });
+            }
+            "agent_studio_saved" => {
+                let answers = take_results()?;
+                answer(&answers, "redo", 0)??;
+                let saved = answer(&answers, "save", 0)??;
+                let path = self.editor.path.clone().ok_or("Projeto sem arquivo")?;
+                let root = path.parent().ok_or("Projeto sem pasta")?;
+                let piece = piece(self)?;
+                let texture = piece.material.texture.ok_or("Peça sem textura")?;
+                let asset = self
+                    .editor
+                    .state
+                    .project
+                    .asset(&texture)
+                    .ok_or("Textura sem recurso")?;
+                let written = PaintImage::load(&root.join(&asset.path))?;
+                if red(&written) == 0 || self.editor.state.images.is_dirty(&texture) {
+                    return Err(format!("O salvamento não gravou o PNG pintado: {saved}"));
+                }
+                let reopened =
+                    oxy_core::persistence::load_project(&path).map_err(|e| e.to_string())?;
+                let stored = reopened.scenes[0]
+                    .entities
+                    .iter()
+                    .find(|e| e.name == STUDIO_PIECE)
+                    .and_then(|e| e.mesh.as_ref().map(|m| m.data().clone()));
+                if stored.as_ref() != piece.mesh.as_ref().map(|m| m.data()) {
+                    return Err("O arquivo salvo não tem a malha editada".into());
+                }
+            }
+            _ => return Err(format!("Verificação desconhecida: {label}")),
+        }
+        Ok(())
+    }
+
     pub(super) fn check_agents(&mut self, label: &str) -> Result<(), String> {
+        if label.starts_with("agent_studio") {
+            return self.check_agent_studio(label);
+        }
         if [
             "agent_play",
             "agent_playing",
@@ -1420,5 +1583,87 @@ fn native_agents_live_channel() {
         r.screenshots
     );
     std::fs::write(output.join("native-agents.txt"), &text).unwrap();
+    assert!(r.done && r.error.is_none(), "{text}");
+}
+
+/// Package 6 live: an agent edits a mesh and paints it through the channel, in one undo step,
+/// and the person's undo, the live document and the agent's save see mesh and pixels together.
+#[test]
+#[ignore = "Opens real native WGPU editor and a local TCP client"]
+#[cfg(target_os = "windows")]
+fn native_agents_studio_live() {
+    use oxy_core::document::{Asset, AssetKind, Entity, Layout, Primitive};
+    use winit::platform::windows::EventLoopBuilderExtWindows;
+    let output = oxy_core::qa::output_dir("estudio/pacote-6");
+    std::fs::create_dir_all(&output).unwrap();
+    let root = std::env::temp_dir().join(format!("oxy-estudio-6-{}", new_id()));
+    std::fs::create_dir_all(root.join("Imagens")).unwrap();
+    let path = root.join("project.oxy.json");
+    let mut project =
+        oxy_core::editing::blank_project("Estúdio: agente", SceneKind::ThreeD).unwrap();
+    project.layout = Layout::Tree;
+    let texture = new_id();
+    project.assets.push(Asset {
+        id: texture.clone(),
+        name: "Caneca".into(),
+        kind: AssetKind::Texture,
+        path: "Imagens/Caneca.png".into(),
+        model: None,
+    });
+    PaintImage::new(64, 64, STUDIO_BASE)
+        .unwrap()
+        .save(&root.join("Imagens/Caneca.png"))
+        .unwrap();
+    let mut piece = Entity::new(STUDIO_PIECE, Some(Primitive::Cube));
+    piece.material.texture = Some(texture);
+    project.scenes[0].entities.push(piece);
+    oxy_core::persistence::save_project(&path, &project).unwrap();
+    let report = Arc::new(Mutex::new(Report::default()));
+    let shared = report.clone();
+    let artifacts = output.clone();
+    eframe::run_native(
+        "OXY Engine — QA Estúdio: agente",
+        eframe::NativeOptions {
+            persist_window: false,
+            renderer: eframe::Renderer::Wgpu,
+            viewport: egui::ViewportBuilder::default()
+                .with_inner_size([1440., 900.])
+                .with_active(false),
+            event_loop_builder: Some(Box::new(|b| {
+                b.with_any_thread(true);
+            })),
+            ..Default::default()
+        },
+        Box::new(move |cc| {
+            let mut qa = NativeQa::new(cc, path, artifacts, shared);
+            qa.actions = VecDeque::from([
+                Action::Check("agent_enable"),
+                Action::Wait(10),
+                Action::Check("agent_studio_edit"),
+                Action::Wait(90),
+                Action::Check("agent_studio_edited"),
+                Action::Screenshot("agente-pintou.png"),
+                Action::Check("agent_studio_undo"),
+                Action::Wait(60),
+                Action::Check("agent_studio_undone"),
+                Action::Screenshot("agente-desfeito.png"),
+                Action::Check("agent_studio_save"),
+                Action::Wait(90),
+                Action::Check("agent_studio_saved"),
+                Action::Screenshot("agente-salvou.png"),
+            ]);
+            Ok(Box::new(qa))
+        }),
+    )
+    .unwrap();
+    let r = report.lock().unwrap();
+    let text = format!(
+        "Concluído: {}\nErro: {:?}\nPassos:\n{}\nCapturas: {:?}",
+        r.done,
+        r.error,
+        r.steps.join("\n"),
+        r.screenshots
+    );
+    std::fs::write(output.join("native-agents-studio.txt"), &text).unwrap();
     assert!(r.done && r.error.is_none(), "{text}");
 }

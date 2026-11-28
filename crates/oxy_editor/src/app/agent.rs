@@ -623,6 +623,11 @@ impl Editor {
     pub(crate) fn qa_allow_agents(&mut self, on: bool) {
         self.preferences.allow_agents = on;
     }
+    /// Permitir que agentes salvem, as if applied in Preferências do editor (which needs
+    /// Permitir agentes on).
+    pub(crate) fn qa_allow_agent_save(&mut self, on: bool) {
+        self.preferences.allow_agent_save = on && self.preferences.allow_agents;
+    }
     /// Permitir agentes and Permitir que agentes salvem, as applied.
     pub(crate) fn qa_agent_preferences(&self) -> (bool, bool) {
         (

@@ -81,6 +81,8 @@ impl Default for Parameters {
 /// The finest icosphere: 5120 triangles.
 pub const MAX_SUBDIVISIONS: u32 = 5;
 pub const MAX_BEVEL_SEGMENTS: u32 = 16;
+/// The sides a ready-made shape takes around it.
+pub const SEGMENTS: std::ops::RangeInclusive<u32> = 3..=256;
 impl Parameters {
     pub fn validate(&self) -> Result<(), String> {
         if !(2..=256).contains(&self.latitude)
@@ -182,7 +184,7 @@ pub fn generate(
     segments: u32,
     parameters: Parameters,
 ) -> Result<EditableMesh, String> {
-    if !(3..=256).contains(&segments) {
+    if !SEGMENTS.contains(&segments) {
         return Err("Use de 3 a 256 lados.".into());
     }
     parameters.validate()?;

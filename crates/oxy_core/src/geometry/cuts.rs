@@ -288,8 +288,11 @@ fn chord_left_a_fold(mesh: &EditableMesh, cut: &EditableMesh, folded: &[(Id, Id)
             (along(cut, face, n) + along(cut, part, n) - whole).abs() > 1e-5 * (1. + whole)
         })
 }
+/// How many cuts one loop cut makes.
+pub const LOOP_CUTS: std::ops::RangeInclusive<u32> = 1..=64;
+
 pub fn loop_cut(mesh: &EditableMesh, start: Id, count: u32, slide: f32) -> Result<Cut, String> {
-    if !(1..=64).contains(&count) || !slide.is_finite() || !(-1. ..=1.).contains(&slide) {
+    if !LOOP_CUTS.contains(&count) || !slide.is_finite() || !(-1. ..=1.).contains(&slide) {
         return Err("Use de 1 a 64 cortes e deslizamento entre -1 e 1.".into());
     }
     let edge = mesh

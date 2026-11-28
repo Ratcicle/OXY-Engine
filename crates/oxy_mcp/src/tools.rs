@@ -565,7 +565,11 @@ the names of its callbacks, functions, properties and methods, then components, 
 interface elements (ui_elements: the kinds and the fields of an object's ui, text_align and \
 text_size among them), presets [{id, description, creates, params}] (creates lists the pieces in \
 the order create_entity answers them; params are the preset's options), movement_profiles [{id, \
-label, values}] (what apply_movement_profile writes), surface presets, the keys input actions \
+label, values}] (what apply_movement_profile writes), studio (the names and ranges the Estúdio \
+commands take: mesh_edit types, bevel segments, loop cuts, falloffs, curve views and limits, UV \
+edits, texture sizes and anchors, paint steps, brush radius, stroke and step limits, key edits \
+and speeds, the selection forms, the oxy_studio limits and the document screenshots' views, \
+displays and limits; studio: true gives only it), surface presets, the keys input actions \
 can use (input_keys), the value format and legacy_nodes. Read the API you will use before \
 writing a script: api (names as scripts write them, as audio.play, obj.position, obj:after, \
 obj.character:jump or on_area_enter, or prefixes ending in '.' or ':', as audio. or obj:) or \
@@ -873,6 +877,10 @@ pub fn definitions() -> Json {
                    "brief": {"type": "boolean", "description":
                        "Nodes as operation, label, category and description only. Default: true \
                         unless category or operations is given."},
+                   "studio": {"type": "boolean", "description":
+                       "Only the studio section: the names and ranges of the Estúdio commands \
+                        (mesh_edit, create_curve, uv_edit, texture, paint, edit_keys…), of the \
+                        selection specs, of oxy_studio and of the document screenshots."},
                    "offset": offset,
                    "limit": {"type": "integer", "minimum": 0, "description":
                        "Nodes, or rows of the API asked for, at most (default: all)."}}),
@@ -1493,8 +1501,8 @@ clear_logic {entity}: takes the object's whole logic graph off (every node and \
 link), keeping its scripts, attributes and components; not one of the legacy node commands. To \
 turn an object's nodes into a script: write it (oxy_scripts write), attach_script and \
 clear_logic in one batch, then oxy_simulate to compare
-- add_component / remove_component {entity, component: character|collider3d|sensor3d|platform|\
-camera_control|collider2d|sensor2d|controller2d}. A box collider takes the shape's dimensions \
+- add_component {entity, component: character|collider3d|sensor3d|platform|\
+camera_control|collider2d|sensor2d|controller2d}; remove_component {entity, component}. A box collider takes the shape's dimensions \
 when added and follows the object's scale, not later dimension changes
 - fit_collider {entity, children?: bool (default false), margin?: metres (default 0), shape?: \
 box|sphere|capsule|convex|mesh|auto (default: the shape it has)}: fits the object's collider to \
@@ -1524,7 +1532,7 @@ the object already has (\"$N\" too), as in links: [[\"$3\", \"exec\", \"exec\"],
 \"context\", \"target\"]]; remove_node {entity, node}; set_node_params {entity, node, params}; \
 connect {entity, from_node, from_port, to_node, to_port} or {entity, links: [[from_node, \
 from_port, to_node, to_port], …]}, many links in one command; disconnect takes the same two \
-forms, a link that is not there refused with its nodes by name. Links go in order and all or \
+forms (disconnect {entity, from_node, from_port, to_node, to_port} or {entity, links}), a link that is not there refused with its nodes by name. Links go in order and all or \
 none: a refused one fails the batch, named \"Ligação N de links (a Kª)\" (N from 0) with the \
 nodes by label and operation and the ports the node has. Building a graph in creation order, \
 add each node with links to the nodes before it, and connect links for the rest. Nodes added \
@@ -1582,7 +1590,10 @@ another project opens; oxy_simulate takes and reports it (save, saves).
 - convert_to_mesh {entity}: turns a ready-made 3D shape into an editable mesh of the same look, \
 as the Estúdio's Converter em malha editável: its size goes into the mesh, dimensions become \
 [1, 1, 1] (scale it with set_transform) and its UVs and paint stay; a mesh already is left as it \
-is, with a note. set_shape {entity, shape?, segments?, parameters?: {latitude, height_divisions, \
+is, with a note. The Estúdio commands below (convert_to_mesh to edit_keys) take the names and \
+ranges oxy_catalog studio lists; oxy_studio reads exactly what they leave, and oxy_screenshot \
+ortho, orbit and uv show it without running the game
+- set_shape {entity, shape?, segments?, parameters?: {latitude, height_divisions, \
 plane_divisions: [x, z], wall_fraction, tube_segments, subdivisions, bevel: [x, y, z], \
 bevel_segments}}: changes a ready-made shape (not a mesh) as the Estúdio's Ajustar forma: its \
 kind (of the scene's kind; a new kind starts from its own sides and parameters), its sides \
@@ -1594,7 +1605,7 @@ what it tells as it is (a torus' new depth and height; that a painted shape whos
 show its paint elsewhere, the PNG keeping its pixels).
 - mesh_edit {entity, select?, edit, grow_texture?: false}: edits the mesh as the Estúdio's tools \
 do (a ready-made shape is converted first). select names components by id as the mesh numbers \
-them (oxy_entity geometry: \"full\"), in one form: {mode: face|edge|vertex, ids} | {mode, all: true} | {mode: face, where: \
+them (oxy_studio what: components lists them, with normals, centres and lengths), in one form: {mode: face|edge|vertex, ids} | {mode, all: true} | {mode: face, where: \
 {normal, within, box: {min, max}, space}} | {loop: edge} | {ring: edge} | {face_loop: {face, \
 edge}} | {mode, linked: [ids]} | {vertex_pairs: [[a, b]…]} | {from: N} (what command N of the \
 batch left selected on the same object, told in the answer's selections) | {any: [specs]}, each \
@@ -1610,10 +1621,13 @@ selection|pivot|origin|[x, y, z], space?, proportional?: {radius, falloff?: smoo
 connected?}} (scale, then rotate, then move); set_shading {shading: flat|smooth} (no select). New \
 faces get room in the texture's atlas; when only a copy twice as large has it the edit is refused \
 unless grow_texture: true, which makes \"<name> — atlas ampliado\" (in created) for this piece. \
-separate_piece {entity, select (faces), place?: loose|inside}: those faces become a new piece \
-(created: the piece, then the copy of its texture when only it used one). join_pieces {ids}: the \
-others enter the mesh of the first, each where it is (created: the shared texture when one was \
-made). Notes tell welds, cuts, grown textures and joins.
+The answer's selections maps the command's index to what it left selected {mode, ids}. \
+oxy_catalog studio lists the types and their ranges.
+- separate_piece {entity, select (faces), place?: loose|inside}: those faces become a new piece \
+(created: the piece, then the copy of its texture when only it used one); 3D scenes only.
+- join_pieces {ids}: the others enter the mesh of the first, each where it is, and leave the \
+scene (created: the shared texture when one was made); 3D scenes only. Notes tell welds, cuts, \
+grown textures and joins.
 - create_curve {parent?, loose?, name?, plane: {view: front|back|left|right|top|bottom, origin?: \
 [x, y, z]}, points: [[x, y] | {at: [x, y], corner: true}], closed?, segments?: 1..16 (3), \
 mirror?: vertical|horizontal, shape}: the Estúdio's Desenhar curva, the points given instead of \
@@ -1903,6 +1917,33 @@ unknown_options, with the nearest known one.";
 const SHOT_VIEWS: [&str; 8] = [
     "editor", "game", "free", "top", "side", "ortho", "orbit", "uv",
 ];
+
+/// oxy_catalog: the core's catalog, with what the screenshots of the document take in its
+/// studio section (the renderer's limits, which the core does not know).
+fn catalog(args: &Json) -> Result<Json, String> {
+    let mut catalog = query::catalog_query(args)?;
+    if let Some(studio) = catalog.get_mut("studio").and_then(Json::as_object_mut) {
+        studio.insert(
+            "screenshot".into(),
+            json!({
+                "views": SHOT_VIEWS,
+                "document_views": ["ortho", "orbit", "uv"],
+                "directions": CameraView::ALL.map(CameraView::name),
+                "displays": oxy_render::DISPLAY_MODES,
+                "orbit_pitch": [-oxy_render::offscreen::MAX_ORBIT_PITCH,
+                    oxy_render::offscreen::MAX_ORBIT_PITCH],
+                "times_max": oxy_render::offscreen::MAX_TILES,
+                "side": [oxy_render::offscreen::SHOT_SIDES.start(),
+                    oxy_render::offscreen::SHOT_SIDES.end()],
+                "uv_shows": oxy_core::painting::uv_sheet::SHOWS,
+                "uv_side_max": oxy_core::painting::uv_sheet::MAX_SIDE,
+                "uv_side_default": oxy_core::painting::uv_sheet::DEFAULT_SIDE,
+                "live_texture_bytes_max": oxy_core::studio::shot::MAX_TEXTURE_BYTES,
+            }),
+        );
+    }
+    Ok(catalog)
+}
 
 const HIGHLIGHT_DESCRIPTION: &str = "Every view but editor and uv draws components of one \
 piece as the Estúdio shows a selection: {entity (ID, name or \"$N\" from setup), select (the \
@@ -2448,7 +2489,7 @@ impl Tools {
         match name {
             "oxy_status" => self.status(),
             "oxy_new_project" => self.new_project(args),
-            "oxy_catalog" => query::catalog_query(args).map(Output::json),
+            "oxy_catalog" => catalog(args).map(Output::json),
             // Bad options fail before any editor or file is reached; live, the editor answers
             // through the same query::answer.
             "oxy_project" | "oxy_scene" | "oxy_entity" | "oxy_find" => {
@@ -7831,6 +7872,200 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// The acceptance of package 6, on files and through tools.call only, as an agent would: a
+    /// mug drawn on the lathe, a handle drawn as a plate and bevelled, the two joined, its UVs
+    /// laid out with no overlap, a texture with a red stripe and a blue handle (checked by the
+    /// colour each face shows) and a clip of two keys.
+    #[test]
+    fn acceptance_mug_on_files() {
+        let dir = std::env::temp_dir().join(format!("oxy-mcp-caneca-{}", new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut project = editing::blank_project("Caneca", SceneKind::ThreeD).unwrap();
+        project.layout = Layout::Tree;
+        let file = dir.join(persistence::PROJECT_FILE);
+        persistence::save_project(&file, &project).unwrap();
+        let project_arg = dir.display().to_string();
+        let mut tools = Tools::default();
+        let mut call = |tool: &str, extra: Json| on_files(&mut tools, &project_arg, tool, extra);
+        // The body turned around the vertical axis from a profile that starts on it (so the
+        // bottom closes), and the handle: a C outline filled with thickness.
+        let corners = |points: &[[f32; 2]]| -> Json {
+            points
+                .iter()
+                .map(|at| json!({"at": at, "corner": true}))
+                .collect()
+        };
+        let drawn = call(
+            "oxy_apply",
+            json!({"commands": [
+                {"op": "create_curve", "name": "Caneca", "plane": {"view": "front"},
+                 "points": [[0, 0], [0.4, 0], [0.4, 0.45], [0.4, 0.55], [0.4, 1.0]],
+                 "segments": 1, "shape": {"type": "lathe", "sides": 16}},
+                {"op": "create_curve", "name": "Alça", "plane": {"view": "front"},
+                 "closed": true, "segments": 1,
+                 "points": corners(&[[0.38, 0.2], [0.7, 0.2], [0.7, 0.8], [0.38, 0.8],
+                     [0.38, 0.7], [0.6, 0.7], [0.6, 0.3], [0.38, 0.3]]),
+                 "shape": {"type": "plate", "thickness": 0.08}},
+            ]}),
+        )
+        .unwrap();
+        assert_eq!(drawn["created"]["0"][0]["name"], "Caneca", "{drawn}");
+        assert_eq!(drawn["created"]["1"][0]["name"], "Alça", "{drawn}");
+        let faces = |call: &mut dyn FnMut(&str, Json) -> Result<Json, String>, entity: &str| {
+            call("oxy_studio", json!({"what": "mesh", "entity": entity})).unwrap()["counts"]
+                ["faces"]
+                .as_u64()
+                .unwrap()
+        };
+        let body_faces = faces(&mut call, "Caneca");
+        // 16 sides × 4 spans, the bottom span closing on the axis.
+        assert_eq!(body_faces, 64);
+        // The handle's outer corners: the edges across its thickness at x = 0.7.
+        let vertices = call(
+            "oxy_studio",
+            json!({"what": "components", "entity": "Alça", "space": "world", "limit": 1000,
+                   "select": {"mode": "vertex", "all": true}}),
+        )
+        .unwrap();
+        let at: HashMap<u64, [f64; 3]> = vertices["vertices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| {
+                let p = &v["position"];
+                (
+                    v["id"].as_u64().unwrap(),
+                    [0, 1, 2].map(|i| p[i].as_f64().unwrap()),
+                )
+            })
+            .collect();
+        let edges = call(
+            "oxy_studio",
+            json!({"what": "components", "entity": "Alça", "space": "world", "limit": 1000,
+                   "select": {"mode": "edge", "all": true}}),
+        )
+        .unwrap();
+        let outer: Vec<u64> = edges["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|edge| {
+                let [a, b] = [0, 1].map(|i| at[&edge["vertices"][i].as_u64().unwrap()]);
+                (a[0] - 0.7).abs() < 1e-4 && (b[0] - 0.7).abs() < 1e-4 && (a[2] - b[2]).abs() > 0.05
+            })
+            .map(|edge| edge["id"].as_u64().unwrap())
+            .collect();
+        assert_eq!(outer.len(), 2, "{edges}");
+        let plate_faces = faces(&mut call, "Alça");
+        let bevel = call(
+            "oxy_apply",
+            json!({"commands": [{"op": "mesh_edit", "entity": "Alça",
+                "select": {"mode": "edge", "ids": outer},
+                "edit": {"type": "bevel", "width": 0.03, "segments": 3}}]}),
+        )
+        .unwrap();
+        // The bevel leaves its new faces selected, for {"from": 0}.
+        assert_eq!(bevel["selections"]["0"]["mode"], "face", "{bevel}");
+        let handle_faces = faces(&mut call, "Alça");
+        assert!(handle_faces > plate_faces, "{plate_faces} {handle_faces}");
+        let stripe = json!({"mode": "face", "where": {"space": "world",
+            "box": {"min": [-0.5, 0.45, -0.5], "max": [0.42, 0.55, 0.5]}}});
+        let handle = json!({"mode": "face", "where": {"space": "world",
+            "box": {"min": [0.45, 0, -1], "max": [1, 1, 1]}}});
+        let rest = json!({"mode": "face", "where": {"space": "world",
+            "box": {"min": [-0.5, 0.6, -0.5], "max": [0.42, 1, 0.5]}}});
+        let made = call(
+            "oxy_apply",
+            json!({"commands": [
+                {"op": "join_pieces", "ids": ["Caneca", "Alça"]},
+                {"op": "uv_edit", "entity": "Caneca", "edit": {"type": "auto"}},
+                {"op": "texture", "entity": "Caneca",
+                 "edit": {"type": "create", "size": [256, 256], "color": "#EBE7DA"}},
+                {"op": "paint", "entity": "Caneca", "steps": [
+                    {"type": "fill_faces", "select": stripe, "color": "#C6523F"},
+                    {"type": "fill_faces", "select": handle, "color": "#3F6FC6"}]},
+                {"op": "set_clip", "entity": "Caneca", "name": "Balanço", "duration": 1,
+                 "tracks": [{"keyframes": [{"time": 0, "rotation": [0, 0, 0]}]}]},
+                {"op": "edit_keys", "entity": "Caneca", "clip": "Balanço",
+                 "edit": {"type": "record", "target": "self", "time": 1,
+                          "transform": {"rotation": [0, 0, 15]}}},
+            ]}),
+        )
+        .unwrap();
+        // The handle is now part of the body, and out of the scene.
+        assert!(made["created"]["2"][0]["name"].is_string(), "{made}");
+        let joined = faces(&mut call, "Caneca");
+        assert_eq!(joined, body_faces + handle_faces);
+        let tree = call("oxy_scene", json!({})).unwrap();
+        let names: Vec<&str> = tree["objects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|o| o["name"].as_str())
+            .collect();
+        assert!(!names.contains(&"Alça"), "{tree}");
+        // Every face has its own room on the texture.
+        let uv = call("oxy_studio", json!({"what": "uv", "entity": "Caneca"})).unwrap();
+        assert_eq!(uv["size"], json!([256, 256]), "{uv}");
+        assert_eq!(uv["overlapping_faces"], json!([]), "{uv}");
+        assert_eq!(uv["overlaps"], json!([]), "{uv}");
+        // The colour each face shows most, read from the PNG the batch wrote.
+        let shown = |call: &mut dyn FnMut(&str, Json) -> Result<Json, String>, select: &Json| {
+            let read = call(
+                "oxy_studio",
+                json!({"what": "texture", "entity": "Caneca", "faces": true,
+                       "select": select, "limit": 1000}),
+            )
+            .unwrap();
+            let items = read["faces"]["items"].as_array().unwrap().clone();
+            assert!(!items.is_empty(), "{read}");
+            items
+                .iter()
+                .map(|face| face["color"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let stripe_colors = shown(&mut call, &stripe);
+        assert_eq!(stripe_colors.len(), 16);
+        assert!(
+            stripe_colors.iter().all(|c| c == "#C6523F"),
+            "{stripe_colors:?}"
+        );
+        let handle_colors = shown(&mut call, &handle);
+        assert!(
+            handle_colors.iter().all(|c| c == "#3F6FC6"),
+            "{handle_colors:?}"
+        );
+        let rest_colors = shown(&mut call, &rest);
+        assert!(
+            rest_colors.iter().all(|c| c == "#EBE7DA"),
+            "{rest_colors:?}"
+        );
+        // Two keys, the pose between them halfway.
+        let clip = call(
+            "oxy_studio",
+            json!({"what": "clip", "entity": "Caneca", "clip": "Balanço", "times": [0.5]}),
+        )
+        .unwrap();
+        assert_eq!(clip["keys"]["total"], 2, "{clip}");
+        let turned = clip["poses"][0]["pieces"][0]["rotation_degrees"][2]
+            .as_f64()
+            .unwrap();
+        assert!((turned - 7.5).abs() < 1e-3, "{clip}");
+        // The files hold it all: the mesh in the project, the paint in its PNG.
+        let (saved, _) = open_file(&file).unwrap();
+        let mug = saved.scenes[0]
+            .entities
+            .iter()
+            .find(|e| e.name == "Caneca")
+            .unwrap();
+        assert_eq!(mug.mesh.as_ref().unwrap().data().faces.len() as u64, joined);
+        let texture = saved.asset(mug.material.texture.as_ref().unwrap()).unwrap();
+        let png = oxy_core::painting::PaintImage::load(&dir.join(&texture.path)).unwrap();
+        assert_eq!([png.width, png.height], [256, 256]);
+        assert_eq!(mug.clips.len(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// Live, the editor writes oxy_studio's answer as JSON text and the server reads it back
     /// before writing it exactly: every f32 survives the trip as the shortest decimal it is.
     #[test]
@@ -9730,6 +9965,70 @@ mod tests {
             "{error}"
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// oxy_catalog's studio section: in the catalog without options and alone with studio,
+    /// with the screenshots' limits the renderer sets.
+    #[test]
+    fn the_catalog_tells_the_studio_ranges() {
+        let catalog = |args: Json| -> Result<Json, String> {
+            Tools::default()
+                .call("oxy_catalog", &args)
+                .map(|output| serde_json::from_str(&output.text).unwrap())
+        };
+        let alone = catalog(json!({"studio": true})).unwrap();
+        assert_eq!(alone.as_object().unwrap().len(), 1, "{alone}");
+        let studio = &alone["studio"];
+        assert_eq!(studio["mesh_edit"]["bevel_segments"], json!([1, 16]));
+        assert_eq!(studio["paint"]["steps_max"], 64);
+        assert_eq!(studio["screenshot"]["times_max"], 9);
+        assert_eq!(studio["screenshot"]["side"], json!([16, 4096]));
+        assert_eq!(
+            studio["screenshot"]["displays"],
+            json!(["textured", "solid", "wireframe"])
+        );
+        let whole = catalog(json!({})).unwrap();
+        assert_eq!(whole["studio"], *studio);
+        let error = catalog(json!({"studio": true, "nodes": true})).unwrap_err();
+        assert!(
+            error.contains("studio traz só a seção do Estúdio"),
+            "{error}"
+        );
+        assert!(CATALOG_DESCRIPTION.contains("studio: true gives only it"));
+        assert!(APPLY_DESCRIPTION.contains("ranges oxy_catalog studio lists"));
+    }
+
+    /// Every op the commands parse, read from serde's "unknown variant" message, has its
+    /// paragraph in oxy_apply's description and in docs/agentes-mcp.md, so a new command comes
+    /// documented.
+    #[test]
+    fn every_command_is_described_for_agents_and_in_the_guide() {
+        let ops = oxy_core::studio::catalog::variants::<oxy_core::command::Command>();
+        assert!(ops.len() > 60, "{ops:?}");
+        for op in ["mesh_edit", "create_curve", "uv_edit", "paint", "edit_keys"] {
+            assert!(ops.iter().any(|o| o == op), "{op}: {ops:?}");
+        }
+        let guide = include_str!("../../../docs/agentes-mcp.md");
+        // A whole name: not part of a longer one (texture in set_texture, paint in paints).
+        let named = |text: &str, op: &str| {
+            text.match_indices(op).any(|(at, _)| {
+                let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+                !text[..at].chars().next_back().is_some_and(word)
+                    && !text[at + op.len()..].chars().next().is_some_and(word)
+            })
+        };
+        let mut missing = Vec::new();
+        for op in &ops {
+            // In the description, as a command: its name and then its fields.
+            if !APPLY_DESCRIPTION.contains(&format!("{op} {{")) || !named(APPLY_DESCRIPTION, op) {
+                missing.push(format!("APPLY_DESCRIPTION: {op}"));
+            }
+            // In the guide, in code: `op {…}` or `op`.
+            if !(guide.contains(&format!("`{op} ")) || guide.contains(&format!("`{op}`"))) {
+                missing.push(format!("docs/agentes-mcp.md: {op}"));
+            }
+        }
+        assert!(missing.is_empty(), "{missing:#?}");
     }
 
     /// docs/agentes-mcp.md lists every tool in its table, so a new tool comes with its row and

@@ -144,6 +144,7 @@ Sem opções, o catálogo traz também:
 - `shapes`: as formas do `create_entity`, as de cenas 2D (`2d`) e as de cenas 3D (`3d`: `Cube`, `Sphere`, `Cylinder`, `Plane`, `Pyramid`, `Cone`, `Tube`, `Torus`, `Disc`, `Icosphere` e `BeveledCube`), e, em `parameters`, o que cada forma tem além das `dimensions` e dos `segments`: os campos de `primitive_parameters`, que o `update_entity` edita, como o tubo de um `Torus` (`wall_fraction` e `tube_segments`), as `subdivisions` de uma `Icosphere` e o chanfro de um `BeveledCube` (`bevel` e `bevel_segments`). As quatro últimas formas vieram depois da 0.7.0 sem mudar o formato do projeto: a 0.7.0 não abre um projeto que usa uma delas;
 - `presets`: cada preset do `create_entity` com `id`, `description` (para que serve: `platform` é uma plataforma móvel, e não um personagem de jogo de plataforma), `creates` (as peças que ele cria, na ordem em que o lote as devolve, com a forma, os componentes, o pai e as animações) e `params` (as opções, com o valor padrão);
 - `ui_elements`: os tipos de elemento da interface do jogo (`kinds`: `Text`, `Image`, `Button` e `Bar`) e, em `fields`, os campos do `ui` de um objeto, que o `update_entity` edita, entre eles o alinhamento e o tamanho do texto (veja **Interface do jogo**, nos comandos);
+- `studio`: os nomes e as faixas dos comandos do Estúdio (`mesh_edit`, `create_curve`, `uv_edit`, `texture`, `paint`, `edit_keys`…), das formas do `select`, das leituras do `oxy_studio` e das capturas do documento (`screenshot`), tirados das constantes e dos tipos que os comandos conferem: um nome da lista é sempre aceito. `studio: true` traz só essa seção, e junto com a API ou os nós é recusado;
 - `movement_profiles`: os perfis Direto, Ágil com embalo e Saltos encadeados, com `id` (`direct`, `parkour` ou `chained`), `label` e `values`, os 14 valores que o perfil escreve no personagem. Ágil com embalo se chamava Parkour; só o nome mudou, e o `id` continua `parkour`, nos comandos, no nó `character.profile` e nos projetos já salvos.
 
 **Projeto** (`oxy_project`):
@@ -175,6 +176,13 @@ Sem opções, o catálogo traz também:
 - O lote também avisa quando deixa duas ações de entrada atendendo pelo mesmo nome ou na mesma tecla (veja abaixo). O jogo distingue os nomes, e há projetos que repetem um nome ou uma tecla de propósito (um rótulo para as teclas 1, 2 e 3; pular e confirmar no Espaço), então o `oxy_validate` não lista esses avisos. O aviso vem só do lote que junta uma ação ao nome ou à tecla: excluir uma de três ações na mesma tecla, ou levá-la para uma tecla livre, não avisa sobre as duas que ficam.
 - E avisa o que os comandos deixaram e o jogo leva de outro jeito, com o comando que o deixou (`Comando 2 (update_entity, o 3º do lote): …`): um colisor de caixa que ficou com a forma antiga do objeto, um colisor convexo ou de malha feito com a forma antiga (veja **Colisores**) e nós copiados para outra cena que ainda abrem ou nomeiam a cena de onde vieram. Avisa também dos fios longos que o `arrange_logic` deixou, que não mudam o jogo mas dificultam ler a lógica (veja **Lógica organizada**). Esses avisos olham o lote já terminado: se um comando seguinte resolve, o aviso não vem.
 - Nos arquivos, a resposta traz também `saved` e `previous_version`.
+- Os comandos do Estúdio contam também `selections` (o que cada comando deixou selecionado, `{mode, ids}`, para o `{"from": N}`) e `notes` (o que ele avisa sem recusar), pelo índice do comando (veja [Modelagem pelo agente](#modelagem-pelo-agente)).
+
+**Comandos básicos.** A descrição do `oxy_apply` lista os campos de cada comando. Os mais simples, que este guia não detalha adiante:
+- `rename_project {name}` renomeia o projeto (e o jogo, quando ele não tem título próprio); `create_scene {name, kind}`, `rename_scene {scene, name}`, `duplicate_scene {scene}`, `delete_scene {scene}` e `set_start_scene {scene}` cuidam das cenas.
+- `create_entity {kind, name?, parent?, position?}` cria um objeto; `rename_entity {entity, name}` o renomeia; `set_parent {ids, parent?}` o põe dentro de outro, mantendo onde ele está no mundo; `delete_entities {ids}` o exclui, com o que há dentro dele.
+- `set_visible {entity, visible}` mostra ou esconde o objeto; `set_material {entity, color?, texture?, clear_texture?}` muda a cor (de 0 a 1, `[r, g, b, a]`) e a imagem que ele mostra.
+- `add_component {entity, component}` e `remove_component {entity, component}` põem e tiram os componentes do catálogo (`character`, `collider3d`, `sensor3d`, `platform`, `camera_control`, `collider2d`, `sensor2d` e `controller2d`).
 
 **IDs criados no mesmo lote.** Num comando, um texto que é inteiro `"$N"` vale o primeiro ID criado pelo comando N, e `"$N.M"`, o M-ésimo (os dois contam do 0):
 - Um preset devolve todas as peças, a raiz primeiro: com o comando 0 criando um jogador em primeira pessoa, `"$0"` é o jogador e `"$0.2"`, a câmera.
@@ -428,6 +436,86 @@ Os comandos de ações de entrada, de superfícies, de variáveis, de recursos (
 
 **Nomes que os scripts citam.** Renomear ou excluir um som, um modelo, uma cena, uma ação de entrada, uma superfície ou uma variável do jogo que um script cita com um texto literal (`audio.play("Bipe")`, `scene.change("Fase 2")`, `vars.get("Moedas")`, `input.pressed("Pular")`) é feito, e o lote avisa com o arquivo, a linha e o nome novo, porque no jogo a chamada pararia com erro: `Comando 0 (rename_asset, o 1º do lote): scripts/porta.luau:3: audio.play: o som "Bipe" agora se chama Apito; atualize o script, que no jogo para com erro nessa linha`. O aviso vem no comando que renomeou, moveu ou excluiu o que o nome achava, mesmo num lote com outros comandos do mesmo tipo. Ele também vem do `delete_folder`, que pode numerar o nome de um arquivo que sobe para a raiz, e do `move` e do `rename_folder` de um modelo que um script põe pelo arquivo: o `scene.spawn_model` acha o modelo pelo nome e, quando o texto não é o nome de um modelo, pelo caminho do arquivo (`scene.spawn_model("Pista/Torre.modelo.json")`, sem diferenciar maiúsculas), e o aviso diz o arquivo novo (`o modelo "Pista/Torre.modelo.json" agora está em Modelos/Torre.modelo.json`). No editor, renomear ou excluir uma variável do jogo, renomear ou excluir uma cena, excluir uma ação de entrada ou uma superfície e renomear ou excluir na Biblioteca um som ou um modelo (ou mover um modelo) que um script cita dá o mesmo aviso no Console, também em **Avisos**. Só conta o texto escrito por inteiro onde é usado, como na conferência de nomes; um nome montado na hora não é visto. Renomear de volta no mesmo lote, ou mudar só as maiúsculas de um nome que o jogo acha em qualquer caixa, não avisa.
 
+## Modelagem pelo agente
+
+O agente modela, pinta e anima com as ferramentas do Estúdio, pelos comandos do `oxy_apply` descritos em **Formas prontas e malhas** e em **Plataformas móveis e animações**: o que a pessoa faz com o mouse, o agente faz com dados, sob as mesmas regras e as mesmas recusas. O trabalho segue um ciclo:
+1. **Criar ou desenhar a peça:** `create_entity` com uma forma pronta (ajustada pelo `set_shape`) ou `create_curve`, que desenha uma Placa ou um Torno a partir de pontos.
+2. **Ler os números da malha:** o `oxy_studio` com `what: "components"` lista as faces (com a normal, o centro e a área), as arestas e os vértices pelos números que a malha dá a eles. Os números mudam a cada edição que cria ou apaga componentes: leia de novo antes do próximo lote, ou encadeie no mesmo lote com `{"from": N}` (veja [Seleção de componentes](#seleção-de-componentes)).
+3. **Editar:** `mesh_edit` (extrudir, borda interna, arredondar, cortes, mesclar, espelhar, dar espessura, mover componentes…), `separate_piece` e `join_pieces`. Uma forma pronta vira malha na primeira edição, como o Converter em malha editável (`convert_to_mesh`).
+4. **Conferir:** o `oxy_studio` lê os números exatos, e o `oxy_screenshot` mostra a peça sem rodar o jogo (veja [Conferir com capturas](#conferir-com-capturas)).
+
+- As faixas e os nomes que cada comando aceita (os tipos de edição, os segmentos de um arredondamento, os cortes de um loop, as quedas da edição proporcional, as vistas, os limites dos pontos e dos passos) estão no catálogo: `oxy_catalog` com `studio: true` traz só essa seção, tirada das mesmas constantes que os comandos conferem.
+- Cada lote é um passo do desfazer, ao vivo, com a malha, as UVs e os pixels juntos: o Ctrl+Z da pessoa volta o lote inteiro. Durante uma operação de modelagem em prévia, uma curva sendo desenhada, uma pose provisória ou um teste do jogo, o editor recusa o lote e diz o motivo.
+- O arredondamento (`bevel`) para em 2 segundos e é recusado com o motivo, como no Estúdio; uma largura que sobreporia as faces vizinhas é recusada com a largura que cabe.
+- Exemplo, uma caneca: o corpo no Torno, a partir de um perfil que começa no eixo (o fundo fecha sozinho), e a alça numa Placa em C, que depois ganha as quinas de fora arredondadas e entra no corpo:
+
+  ```json
+  [
+    {"op": "create_curve", "name": "Caneca", "plane": {"view": "front"},
+     "points": [[0, 0], [0.4, 0], [0.4, 0.45], [0.4, 0.55], [0.4, 1.0]],
+     "segments": 1, "shape": {"type": "lathe", "sides": 16}},
+    {"op": "create_curve", "name": "Alça", "plane": {"view": "front"}, "closed": true,
+     "segments": 1, "shape": {"type": "plate", "thickness": 0.08},
+     "points": [{"at": [0.38, 0.2], "corner": true}, {"at": [0.7, 0.2], "corner": true},
+                {"at": [0.7, 0.8], "corner": true}, {"at": [0.38, 0.8], "corner": true},
+                {"at": [0.38, 0.7], "corner": true}, {"at": [0.6, 0.7], "corner": true},
+                {"at": [0.6, 0.3], "corner": true}, {"at": [0.38, 0.3], "corner": true}]}
+  ]
+  ```
+
+  Depois, com as arestas da espessura nas quinas de fora lidas no `oxy_studio` (os dois vértices em x = 0,7): `{"op": "mesh_edit", "entity": "Alça", "select": {"mode": "edge", "ids": [...]}, "edit": {"type": "bevel", "width": 0.03, "segments": 3}}` e `{"op": "join_pieces", "ids": ["Caneca", "Alça"]}`. A pintura e a animação dela estão em [UV e pintura](#uv-e-pintura) e em [Quadros da animação](#quadros-da-animação).
+
+## Seleção de componentes
+
+Os comandos do Estúdio, as leituras do `oxy_studio`, o `only_faces` e o `fill_faces` do `paint` e o destaque das capturas dizem os componentes de uma malha com o mesmo `select`, um objeto com uma forma só:
+- `{"mode": "face", "ids": [3, 7]}`: esses componentes, nessa ordem; `{"mode": "edge", "all": true}`: todos os do modo.
+- `{"mode": "face", "where": {"normal": [0, 1, 0], "within": 15, "box": {"min": [x, y, z], "max": [x, y, z]}, "space": "world"}}`: as faces cuja normal fica a até `within` graus de `normal` (1° sem ele; a normal só vale para faces) e cujo meio fica na caixa (o meio de uma face é a média dos cantos; o de uma aresta, o ponto do meio), medidos na malha (`local`, o padrão) ou na cena (`world`). Um dos dois, `normal` ou `box`, precisa vir.
+- `{"loop": 12}` e `{"ring": 12}`: o loop e o anel de arestas que passam pela aresta 12; `{"face_loop": {"face": 4, "edge": 9}}`: a faixa de quadriláteros que atravessa o lado 9 da face 4; `{"vertex_pairs": [[1, 2], [2, 3]]}`: as arestas que ligam esses vértices. Essas formas já dizem o modo.
+- `{"mode": "face", "linked": [4]}`: tudo o que está ligado a esses componentes, a parte inteira da malha.
+- `{"from": 3}`: o que o comando 3 do mesmo lote deixou selecionado no mesmo objeto (a resposta mostra em `selections`), como as faces que um `extrude` ou um `bevel` criou. A seleção de outro objeto é recusada. As leituras e as capturas não aceitam `from`, porque não estão num lote.
+- `{"any": [...]}`: a união das seleções, todas do mesmo modo, até 64 somando os níveis.
+- `through: true`, em qualquer forma, alcança também o que a peça esconde, como o Selecionar através do Estúdio.
+- Um número que a malha não tem é recusado com o nome da peça: `A face 12 não existe na malha de Caneca`. Uma forma pronta responde pelos números da malha que ela vira, os mesmos que o primeiro `mesh_edit` usa.
+
+## UV e pintura
+
+- **UV:** `uv_edit` mede tudo em pixels da textura da peça (512 × 512 quando ela não tem uma), com a origem no canto de cima à esquerda e y para baixo, como a aba UV mostra. O `auto` dá a cada face um espaço livre; o `oxy_studio` com `what: "uv"` diz as ilhas, a densidade de pixels e as faces de ilhas diferentes umas sobre as outras (`overlaps` e `overlapping_faces`, vazios quando nada se sobrepõe), e o `separate_overlaps` as separa. Com `carry_paint` (o padrão), a pintura vai junto com as faces que mudam.
+- **Textura:** `texture` cria a imagem da peça (`create`), dá a ela uma cópia só dela (`copy`) ou muda o tamanho (`resize`, esticando ou mudando a área).
+- **Pintura:** `paint` faz até 64 passos num passo só do desfazer: traços e linhas de pincel, preencher pela cor, preencher faces e pixels exatos. Para pintar uma parte da peça, o jeito mais seguro é dizer as faces: `{"type": "fill_faces", "select": {...}, "color": "#C6523F"}`, ou um traço com `only_faces`, que não passa das faces escolhidas. Para a caneca do exemplo, uma faixa e a alça de outra cor:
+
+  ```json
+  [
+    {"op": "uv_edit", "entity": "Caneca", "edit": {"type": "auto"}},
+    {"op": "texture", "entity": "Caneca", "edit": {"type": "create", "size": [256, 256], "color": "#EBE7DA"}},
+    {"op": "paint", "entity": "Caneca", "steps": [
+      {"type": "fill_faces", "color": "#C6523F", "select": {"mode": "face",
+        "where": {"space": "world", "box": {"min": [-0.5, 0.45, -0.5], "max": [0.42, 0.55, 0.5]}}}},
+      {"type": "fill_faces", "color": "#3F6FC6", "select": {"mode": "face",
+        "where": {"space": "world", "box": {"min": [0.45, 0, -1], "max": [1, 1, 1]}}}}]}
+  ]
+  ```
+
+- **Conferir a pintura:** o `oxy_studio` com `what: "texture"` e `faces: true` diz a cor que cada face mais mostra, com a cobertura; `at` e `box` leem pixels e áreas. A captura `view: "uv"` desenha as UVs sobre a textura.
+- **Onde fica:** ao vivo, a pintura aparece no editor na hora e só vai para o PNG quando a pessoa salva (ou o `oxy_save`, se ela permitir); as capturas e as leituras do agente já a veem. Nos arquivos, o PNG é gravado no fim do lote, com a cópia do de antes em `.oxy/agente/<caminho>.bak`.
+- **O `setup` não pinta:** no `oxy_simulate` e no `oxy_screenshot`, `texture`, `paint` e `uv_edit` com `carry_paint` são recusados (`setup não pinta; use oxy_apply`).
+
+## Quadros da animação
+
+- `set_clip` cria a animação com os primeiros quadros-chave; `edit_keys` faz o que os menus da linha do tempo do Estúdio fazem: mover, esticar, excluir, duplicar, inverter, mudar a velocidade e o Até o próximo, gravar um quadro (`record`), copiar e colar poses, espelhar e dividir voltas longas.
+- Os tempos são segundos e acham o quadro a até 0,0001 s, então um tempo lido no `oxy_entity`, arredondado, pega o quadro certo. Os tempos de um `move`, `scale`, `speed` e `record` ficam como vieram, a menos que venha `snap: true`, que os põe no quadro de 1/60 s.
+- Exemplo, a caneca balançando, com dois quadros: `{"op": "set_clip", "entity": "Caneca", "name": "Balanço", "duration": 1, "tracks": [{"keyframes": [{"time": 0, "rotation": [0, 0, 0]}]}]}` e `{"op": "edit_keys", "entity": "Caneca", "clip": "Balanço", "edit": {"type": "record", "target": "self", "time": 1, "transform": {"rotation": [0, 0, 15]}}}`.
+- O `oxy_studio` com `what: "clip"` lê os quadros como estão gravados e, com `times`, a pose de cada peça em cada instante (a 0,5 s, a caneca está a 7,5°); `long_turns` aponta os trechos que giram mais de meia volta e tocam pelo caminho curto.
+
+## Conferir com capturas
+
+Depois de modelar, pintar ou animar, o agente confere pela imagem, sem rodar o jogo (veja [Imagens com `oxy_screenshot`](#imagens-com-oxy_screenshot)):
+- `view: "ortho"` com `direction` (`front`, `back`, `left`, `right`, `top`, `bottom`) e `ids` mostra a peça como as seis vistas do Estúdio; `view: "orbit"` com `yaw` e `pitch`, em perspectiva.
+- `display: "solid"` mostra só a forma, num cinza só, e `display: "wireframe"` (ou `edges: true` sobre as faces) mostra as arestas, para conferir a topologia.
+- `highlight: {entity, select}` desenha os componentes de um `select` como uma seleção do Estúdio: antes de uma edição, confirma que a seleção pega o que se quer.
+- `clip` com `time`, ou com `times` (até 9 instantes lado a lado), mostra a animação posada.
+- `view: "uv"` mostra as UVs sobre a textura, com as sobreposições em vermelho e as faces do `highlight` em amarelo, e o texto conta as ilhas e as sobreposições.
+- Ao vivo, as capturas mostram a pintura ainda não salva. Os nomes, as vistas, os modos e os limites estão em `oxy_catalog` com `studio: true`, na parte `screenshot`.
+
 ## Scripts com o agente
 
 Na 0.7, a lógica pode ser escrita em Luau, em arquivos `.luau` de qualquer pasta do projeto, com nomes livres (`Pista/Checkpoint.luau`, `Comum/sons.luau`, `scripts/porta.luau`). Um script é conhecido pelo caminho a partir da pasta do projeto, com `/`, na caixa que o disco tem. Pastas e arquivos que começam com ponto (`.oxy`, `.vscode`, `.git`, `.solucoes`) ficam fora do projeto, como as subpastas que são outro projeto ou um jogo exportado, e os atalhos (links e junções) não são seguidos. O grafo de nós continua funcionando, mas não ganha nós novos. Um objeto roda os scripts que anexa, na ordem da lista, depois da lógica de nós dele.
@@ -521,6 +609,7 @@ O teste roda numa cópia do projeto, na memória. Nada é salvo, e nada muda no 
 - **Tamanho da vista** (`width` e `height`): a vista do jogo em que o `ui` é medido, os cliques por `point` acertam os botões e o `screenshot` é desenhado, de 16 a 4096 pixels de lado. Sem eles, é a janela com que o jogo exportado abre (o `game.window` do `oxy_project`, que o `set_game_settings` muda, também no `setup`; 1280×720 sem ele), para que os retângulos e os pontos sejam os do jogo; uma janela maior que 4096 de lado é reduzida na mesma proporção. Um lado só fica com o outro da janela. O relatório diz o tamanho usado em `view_size`. Antes, o padrão era 960×540, e um ponto tirado de uma captura de 1280×720 errava o botão.
 - **Preparar o teste** (`setup` e `spawn`):
   - `setup` aplica comandos do `oxy_apply` só na cópia, por exemplo um objeto de teste ou outro valor de atributo. Os comandos sem cena usam a cena em que o teste começa: a de `scene` ou, sem ela, a cena inicial do projeto. Ao vivo também é assim; o `oxy_apply`, ao contrário, usa a cena aberta no editor.
+  - Os comandos do Estúdio que mudam a malha, as UVs sem levar a pintura, as curvas e os quadros valem no `setup`, para testar uma forma antes de aplicá-la. Os que mudam pixels não: `texture`, `paint` e `uv_edit` com `carry_paint` (o padrão) são recusados (`setup não pinta; use oxy_apply`), porque a cópia não grava imagens; use `carry_paint: false` ou pinte com o `oxy_apply`.
   - Para começar uma variável do jogo em outro valor (testar com 1 vida em vez de 3, por exemplo), use `update_variable` no `setup`: o teste sempre começa com os valores iniciais da cópia (as salvas entre partidas começam no `save`, quando ele vem).
   - `save` é o progresso que um jogador que volta ao jogo tem: `{variável: valor}`, com cada variável salva entre partidas pelo ID ou pelo nome (vale `"$N"` do `setup`), `Nome · chave` para o valor de uma chave e o valor simples ou com o tipo, como em `{"Recorde · Cena 2": 41.2, "Moedas": {"Number": 3}}`. Sem `save`, o jogo roda como recém-instalado. Uma variável que o projeto não tem, ou que não é salva entre partidas, é recusada; para testar uma variável comum com outro valor, use `update_variable` no `setup`.
   - `spawn` coloca um objeto, como o jogador, numa posição do mundo (e virado para um lado) antes de começar.
@@ -711,6 +800,7 @@ Por padrão, o agente não salva: quem salva é você. Ligando **Permitir que ag
 - **Modo de exibição** (`display` e `edges`): em todas as vistas menos a de UV, `display` desenha as peças como os modos do Estúdio: `textured` (como no jogo, o padrão), `solid` (num cinza só, a forma) ou `wireframe` (só as arestas, todas à vista); `edges: true` põe as arestas da malha sobre as faces. Na vista do editor, o que fica de fora segue o da vista.
 - **Destaque** (`highlight: {entity, select, through?}`): em todas as vistas menos a do editor e a de UV, desenha componentes de uma peça como o Estúdio mostra uma seleção, sem a caixa da peça. O `select` é o mesmo do `mesh_edit` (menos `from`), e `through: true` mostra também os que a peça esconde. O texto traz `highlight` com a peça, o modo, quantos e `through`.
 - **UVs** (`view: "uv"`): desenha as UVs de `entity` sobre a textura dela, sem câmera nem jogo: a textura aumentada por um número inteiro (até 512 de lado, pelo menos, ou `scale` pixels por pixel da textura), a imagem até 2048 de lado (uma textura maior é reduzida por um número inteiro), as arestas de cada face em preto (`wire: false` as tira), o contorno de cada ilha numa cor própria, os pixels que duas ilhas dividem em vermelho e as faces de `highlight: {select}` em amarelo. `show` escolhe o fundo: `texture` (o padrão, sobre um xadrez que aparece onde ela é transparente; sem textura, o xadrez), `checker` ou `blank`. A mesma malha e a mesma textura dão sempre os mesmos pixels. O texto traz `islands`, `overlaps` (os pares de faces de ilhas diferentes uma sobre a outra), `overlapping_faces`, `scale` e `size`, o tamanho da textura (512 × 512 sem textura). Ao vivo, o editor desenha a imagem, com a pintura ainda não salva, na cena aberta nele, a menos que `scene` diga outra; nos arquivos, na cena inicial. Só `entity`, `highlight`, `show`, `wire`, `scale` e `scene` valem nela.
+- **Limites e nomes:** as vistas, as direções, os modos de exibição, o número de instantes e o tamanho das imagens estão em `oxy_catalog` com `studio: true`, na parte `screenshot`. Como usar essas vistas para conferir uma peça está em [Conferir com capturas](#conferir-com-capturas).
 - **Colisores** (`colliders: true`): desenha os colisores sólidos em verde e as áreas em amarelo, inclusive de objetos invisíveis, como pontos de controle.
 - **Tamanho:** a imagem tem `width` × `height` pixels, de 16 a 4096; sem eles, o tamanho da janela do jogo, como no `oxy_simulate` (veja **Tamanho da vista**).
 - **Pintura não salva:** com o projeto aberto no editor, os pixels pintados e ainda não salvos aparecem nos objetos em todas as vistas: o documento que o servidor lê do editor traz os das texturas que a cena mostra (nas suas peças ou nas dos modelos), até 64 MiB; as que passam disso aparecem como salvas, com os nomes em `textures_omitted` e um aviso. As imagens da interface do jogo aparecem como salvas.
@@ -724,6 +814,7 @@ O que a 0.7 ainda não faz, e o que o agente faz no lugar. A rede, as entradas p
 - **Uma entrada só:** o jogo tem uma entrada para o jogo inteiro. Uma ação de entrada chama o `on_input` de todo script que o define, em todo objeto que o anexa, e dispara o `event.input` em todo objeto que tem o nó, e o movimento chega a todo personagem com entrada automática, inclusive o do bot. Para um jogo com vários personagens, a lógica escolhe quem reage, por exemplo por um atributo como `Jogador local`.
 - **Sem rede:** não há salas, servidor nem partidas online. O estado de cada jogador pode ficar no próprio personagem, em atributos, e o da partida num objeto dela e nas variáveis do jogo, como no parkour de exemplo (o corredor guarda `Etapa`, `Tempo`, `Quedas` e `Checkpoint atual`; o `Controle da corrida`, a contagem), para o online da 0.8 reaproveitar a lógica.
 - **Som:** o `oxy_simulate` e o `oxy_screenshot` não tocam nada; o relatório do `oxy_simulate` diz o que tocaria (`sounds` e `audio`). O agente não ouve o teste ao vivo; o Console diz quando o editor está sem dispositivo de som.
+- **Modelagem:** o arredondamento para em 2 segundos; o bisturi faz até 256 trechos por comando, o loop corta de 1 a 64 vezes, a curva tem até 256 pontos, e uma seleção junta até 64 com `any`. Ao vivo, os comandos rodam onde o editor desenha: `auto` e `separate_overlaps` do `uv_edit` são recusados numa textura com mais de 2048 pixels de lado. As faixas de cada comando estão em `oxy_catalog` com `studio: true`.
 - **Pintura:** `paint` pinta até 64 passos por comando, com até 4096 pontos por traço e um pincel de 0,5 a 2048 pixels; no editor aberto, os pincéis de um lote passam por até 500 milhões de pixels; `texture` cria texturas de até 4096 pixels de lado e muda o tamanho até 8192. O histórico de desfazer do editor guarda até 64 MB de imagens. As animações têm `set_clip` e `delete_clip`.
 - **Importação:** só PNG e WAV, como no editor; um `.modelo.json` de outro projeto ainda não se importa (copie o arquivo para a pasta do projeto e confira o `oxy_validate`). Num projeto antigo, ao desfazer uma importação, a cópia continua na pasta `assets`.
 - **Exportação:** só para Windows x64, como a engine. O executável tem o ícone genérico do Windows e não tem assinatura digital, e o `oxy_player.exe` precisa estar ao lado do editor (ao vivo) ou do `oxy-mcp.exe` (nos arquivos).

@@ -34,6 +34,8 @@ struct Owner {
 /// (0.27 s) or a 256 x 128 cylinder rim (0.8 s for 16 edges). Measured by the ignored test
 /// `mesh_bevel_cost::bevel_cost_table`.
 pub const PREVIEW_LIMIT: Duration = Duration::from_millis(200);
+/// How many segments a bevel takes.
+pub const SEGMENTS: std::ops::RangeInclusive<u32> = 1..=16;
 const REACH: &str = "O arredondamento alcançaria outro vértice. Reduza a largura.";
 const JUNCTION: &str = "O arredondamento não fecha de forma limpa nesta junção. Reduza a largura ou triangule as faces em volta da quina.";
 /// Whether the two faces of an edge meet pointing out of the piece.
@@ -107,7 +109,7 @@ pub fn apply_within(
     if !matches!(selection.mode, Mode::Edge | Mode::Vertex) || selection.ids.is_empty() {
         return Err("Arredondar aceita arestas ou vértices convexos selecionados.".into());
     }
-    if !(1..=16).contains(&segments) || !width.is_finite() || width <= 0. {
+    if !SEGMENTS.contains(&segments) || !width.is_finite() || width <= 0. {
         return Err("Use largura positiva e de 1 a 16 segmentos.".into());
     }
     if mesh
