@@ -110,7 +110,8 @@ pub struct Refusal {
     /// When the vertex it would reach is one the bevel itself makes: the selected edges or
     /// vertices whose rounding makes it.
     pub reached_from: Vec<Id>,
-    /// About the widest bevel that keeps clear of that vertex, written by [`below`].
+    /// About the widest bevel that keeps clear of that vertex, written by [`below`]: only for a
+    /// vertex of the piece (`reached`), since one the bevel makes moves with the width.
     pub clears: Option<String>,
 }
 impl From<String> for Refusal {
@@ -501,9 +502,13 @@ fn located(
             .filter(|(i, other)| *i != owner && other.corners.iter().any(|c| from.contains(c)))
             .map(|(_, other)| other.selected)
             .collect();
+        // That vertex slides along its side as the width changes, so the width that keeps clear
+        // of it is not the one found below for a vertex that stays put: none is offered.
+        return refusal;
     }
     // Each plane of the corner moves away from its origin in proportion to the width: the
-    // vertex stays below all of them up to the narrowest width found here.
+    // vertex of the piece, which stays put, stays below all of them up to the narrowest width
+    // found here.
     let origin = owners[owner].origin;
     let clears = planes
         .iter()

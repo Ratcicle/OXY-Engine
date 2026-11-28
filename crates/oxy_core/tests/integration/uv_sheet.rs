@@ -1,7 +1,7 @@
 //! The picture of a piece's UVs (`painting::uv_sheet::draw` and `view: "uv"` of oxy_screenshot
 //! through `studio::shot::uv_answer`): the same pixels every time, the texture grown by whole
 //! numbers, the islands outlined, the pixels two islands share hatched in magenta and black and
-//! the faces asked for in yellow.
+//! the faces asked for in yellow, striped yellow and black where they overlap.
 use oxy_core::{
     document::*,
     editing, encoding,
@@ -150,6 +150,27 @@ fn islands_are_outlined_and_faces_on_one_another_are_hatched() {
         .filter(|held| **held)
         .count();
     assert!(filled > area / 2 && filled <= area, "{filled} of {area}");
+    // A highlighted face that lies on another island keeps its yellow there: its stripes turn
+    // yellow and black, so the faces an agent highlights to see what collides do not vanish.
+    let stacked_face = mesh.data().faces[0].id;
+    let colliding = uv_sheet::draw(
+        &mesh,
+        None,
+        &SheetOptions {
+            highlight: vec![stacked_face],
+            ..options.clone()
+        },
+    )
+    .unwrap();
+    let pure_yellow = |p: [u8; 4]| p == [255, 220, 0, 255];
+    let in_overlap = count(&colliding.image, pure_yellow);
+    assert!(
+        in_overlap > shared * 64 / 4,
+        "{in_overlap} yellow stripes for {shared} shared"
+    );
+    assert_eq!(count(&sheet.image, pure_yellow), 0);
+    assert!(count(&colliding.image, magenta) < stripes / 4);
+    assert!(count(&colliding.image, black) > shared * 64 / 4);
 }
 
 #[test]

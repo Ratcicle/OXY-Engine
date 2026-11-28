@@ -542,3 +542,52 @@ fn a_refusal_names_for_agents_the_edge_that_blocks_and_what_it_reaches() {
         refusal.message
     );
 }
+/// A vertex another selected corner makes slides along its side as the width changes, so no
+/// width is offered to keep clear of it: one computed as if it stayed put was still refused.
+#[test]
+fn no_width_is_offered_to_clear_a_vertex_the_bevel_makes() {
+    let sliver = plate(
+        &[
+            (0., 0., true),
+            (1., 0., true),
+            (0.55, 0.02, true),
+            (0.45, 0.02, true),
+        ],
+        2,
+    );
+    let edges: Vec<u32> = sliver.data().edges.iter().map(|e| e.id).collect();
+    let mut made = 0;
+    for &a in &edges {
+        for &b in &edges {
+            if a == b {
+                continue;
+            }
+            for width in [0.018, 0.032] {
+                let Err(refusal) = bevel::apply_detailed(
+                    &sliver,
+                    &selection(Mode::Edge, vec![a, b]),
+                    width,
+                    2,
+                    None,
+                ) else {
+                    continue;
+                };
+                if refusal.reached_from.is_empty() {
+                    continue;
+                }
+                made += 1;
+                assert_eq!(refusal.reached, None);
+                assert_eq!(refusal.clears, None, "[{a}, {b}] at {width}");
+                let agent = studio::mesh::located_bevel(refusal, Mode::Edge);
+                assert!(
+                    agent.contains("cria") && !agent.contains("largura vai até"),
+                    "{agent}"
+                );
+            }
+        }
+    }
+    assert!(
+        made > 0,
+        "two selected corners meet somewhere on the sliver"
+    );
+}

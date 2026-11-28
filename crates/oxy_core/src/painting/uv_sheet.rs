@@ -1,8 +1,9 @@
 //! A picture of the UVs of a piece on its image, drawn on the CPU for agents to look at: the
 //! texture (or a checker, or nothing) under the faces, the edges of every face, each island
 //! outlined in a colour of its own, the pixels two islands share hatched in magenta and black
-//! (stripes no painting is mistaken for) and the faces asked for filled yellow. The same mesh,
-//! image and options always give the same pixels.
+//! (stripes no painting is mistaken for) and the faces asked for filled yellow, striped yellow
+//! and black where they share the image with another island. The same mesh, image and options
+//! always give the same pixels.
 //!
 //! The picture is the image grown by a whole number (each texture pixel a square of pixels) up
 //! to [`MAX_SIDE`]; an image larger than that is shrunk by a whole number instead, so that the
@@ -53,7 +54,8 @@ pub struct SheetOptions {
     /// Picture pixels per texture pixel; left out, the image is grown to [`DEFAULT_SIDE`] at
     /// least.
     pub scale: Option<u32>,
-    /// Faces filled yellow.
+    /// Faces filled yellow; where they share the image with another island, their stripes are
+    /// yellow and black instead of magenta and black.
     pub highlight: Vec<ComponentId>,
 }
 
@@ -113,13 +115,16 @@ pub const ISLAND_COLORS: [[u8; 4]; 8] = [
 /// smaller first.
 type Side = (usize, (i64, i64), (i64, i64));
 
-/// The mark of picture pixel (x, y) where two islands share the image: a stripe of magenta or
-/// of black, whatever lies under it.
-fn overlap_mark(x: u32, y: u32) -> [u8; 4] {
-    if ((x + y) / OVERLAP_STRIPE).is_multiple_of(2) {
-        OVERLAP
-    } else {
+/// The mark of picture pixel (x, y) where two islands share the image: a stripe of magenta (of
+/// yellow on a highlighted face, which so stays visible there) or of black, whatever lies under
+/// it.
+fn overlap_mark(x: u32, y: u32, highlighted: bool) -> [u8; 4] {
+    if !((x + y) / OVERLAP_STRIPE).is_multiple_of(2) {
         OVERLAP_DARK
+    } else if highlighted {
+        HIGHLIGHT
+    } else {
+        OVERLAP
     }
 }
 
@@ -299,7 +304,7 @@ pub fn draw(
                 shared[(ty * size[0] + tx) as usize]
             };
             if overlapping {
-                color = overlap_mark(x, y);
+                color = overlap_mark(x, y, highlighted[index]);
             }
             image.set_pixel(x, y, color);
         }

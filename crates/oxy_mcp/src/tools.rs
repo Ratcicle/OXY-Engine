@@ -1620,14 +1620,19 @@ batch left selected on the same object, told in the answer's selections) | {any:
 with through?). edit, tagged by type: extrude {distance, direction?: normal|x|y|z|[x, y, z], \
 space?: local|world, per_face?}; inset {size (percent of the face kept inside), depth?, \
 individual?}; bevel {width, segments?: 1..16} (edges or vertices; a refusal names the selected \
-edge or vertex that stops it, the vertex it would reach and about the widest width that clears \
-that one, and a width over the room is answered with the most that fits, rounded down; other \
+edge or vertex that stops it, the vertex it would reach and, when that vertex is one of the \
+piece's own (not one the bevel makes), about the widest width that clears it, and a width over \
+the room is answered with the most that fits, rounded down; other \
 corners may still limit); loop_cut {edge, count?, slide?: -1..1} and knife {segments: [{face, \
 from: {edge, factor}, to: {edge, factor}}]} (no select): one path, each segment across its \
 face from where the last one ended, on an adjacent face, and each face crossed once per \
 command; separate cuts are separate mesh_edit commands, in one batch if you like (read the new \
-ids with {from: N} or oxy_studio). Of a face cut in two, the part without its first corner (as \
-oxy_studio lists its vertices) keeps the face's id and the other part is a new face; merge {at?: center|first|last}; merge_by_distance {distance} (whole mesh without select); \
+ids with {from: N} or oxy_studio). Of a face cut in two, the part from the cut point that \
+comes first along its corners (as oxy_studio lists its vertices) to the other one keeps the \
+face's id, and the other part, which wraps past the first corner, is a new face: so the part \
+without the first corner keeps the id, unless the cut passes through that corner, when the face \
+keeps the part that goes on from it in list order; merge {at?: center|first|last}; \
+merge_by_distance {distance} (whole mesh without select); \
 dissolve; duplicate; delete {keep_edges?: true}; flip; create; triangulate; swap_diagonal; mirror \
 {axis: x|y|z, weld?: true, about?: pivot|origin|number} (whole mesh, no select); solidify \
 {thickness} (whole mesh without select); transform {move?, rotate? (degrees), scale?, about?: \
@@ -1949,6 +1954,7 @@ fn catalog(args: &Json) -> Result<Json, String> {
                 "displays": oxy_render::DISPLAY_MODES,
                 "backdrops": BACKDROPS,
                 "light": {
+                    "scenes": "3D only, every view but uv; 2D scenes and uv show colours unlit",
                     "toward": oxy_render::LIGHT_TOWARD,
                     "ambient": oxy_render::AMBIENT,
                     "brightness": "ambient + (1 - ambient) × max(n·l, 0) of the colour; exact \
@@ -1976,7 +1982,8 @@ components behind the piece always show as a faint diagonal hatch (the far side 
 say), not as faces of their own. {entity (ID, name or \"$N\" from setup), select (the \
 selection spec of oxy_apply's mesh_edit: ids, all, where, loop, ring, face_loop, linked, \
 vertex_pairs or any; not from), through? (true also hatches the unselected components behind \
-the piece)}. view=uv takes {select} of faces of its own entity and fills them yellow. The text \
+the piece)}. view=uv takes {select} of faces of its own entity and fills them yellow (striped \
+yellow and black where they overlap another island). The text \
 answers highlight {entity, mode, count, through}.";
 
 const SCREENSHOT_DESCRIPTION: &str = "PNG image. view=editor (live only, the default there): \
@@ -1997,7 +2004,8 @@ enough for them to fit; with clip and time (or times, tiled) they show the anima
 those instants. uv draws the UVs of entity on its texture (the texture grown by a whole \
 number, every face edge in black, each island outlined in a colour of its own, the pixels two \
 islands share hatched in magenta and black stripes, which no paint looks like, highlighted \
-faces in yellow) and answers islands, overlaps (pairs of \
+faces in yellow, striped yellow and black where they overlap) and answers islands, overlaps \
+(pairs of \
 faces of different islands on one another), overlapping_faces, scale and size; live the editor \
 draws it, in the scene open there unless scene is given. uv takes only entity, highlight, show, \
 wire, scale and scene: setup, display, edges and every other option are refused there. display \
@@ -2005,10 +2013,10 @@ wire, scale and scene: setup, display, edges and every other option are refused 
 view but uv; highlight draws components of a piece. ortho and orbit draw behind the pieces the \
 Estúdio's dark neutral stage (backdrop: neutral, the default for solid and wireframe, whose \
 light edges are made for it) or the scene's own background (backdrop: scene, the default for \
-textured); 2D scenes keep theirs. Light: every view lights shapes from one fixed world \
-direction, toward (0.45, 0.8, 0.55), each face showing its colour times 0.35 + 0.65 × max(n·l, \
-0), so a face turned away shows at 35% of its colour: for exact colours read oxy_studio what: \
-texture. Pixels painted in the editor and not \
+textured); 2D scenes keep theirs. Light: in 3D scenes every view but uv lights shapes from \
+one fixed world direction, toward (0.45, 0.8, 0.55), each face showing its colour times 0.35 + \
+0.65 × max(n·l, 0), so a face turned away shows at 35% of its colour; 2D scenes and view=uv \
+show colours unlit. For exact colours read oxy_studio what: texture. Pixels painted in the editor and not \
 saved yet show on objects in every view (up to 64 MiB of them for the views but editor; the \
 rest are named in textures_omitted with a warning and show as saved); an interface image \
 painted and not saved yet shows as saved. The image is \
@@ -4046,6 +4054,8 @@ mod tests {
         for text in [
             "toward (0.45, 0.8, 0.55)",
             "0.35 + 0.65 × max(n·l",
+            "in 3D scenes every view but uv lights",
+            "2D scenes and view=uv show colours unlit",
             "oxy_studio what: texture",
             "backdrop: neutral",
             "hatched in magenta and black",
