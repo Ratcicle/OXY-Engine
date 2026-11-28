@@ -112,8 +112,8 @@ pub struct Highlighted {
 /// [`dirty_textures`]).
 pub const MAX_TEXTURE_BYTES: usize = 64 * 1024 * 1024;
 
-/// The textures of `images` painted and not saved yet that `scene` shows, on its objects or on
-/// those of a model it may spawn, in the order of their IDs: those that fit
+/// The textures of `images` painted and not saved yet that `scene` shows, on its pieces or on
+/// those of a model it may spawn (not on interface images, which show as saved), in the order of their IDs: those that fit
 /// [`MAX_TEXTURE_BYTES`] of raw pixels together, then the names of those left out.
 pub fn dirty_textures<'a>(
     project: &'a Project,
@@ -130,7 +130,8 @@ pub fn dirty_textures<'a>(
                 .filter_map(|asset| asset.model.as_ref())
                 .flatten(),
         )
-        .filter_map(texture_of)
+        // A piece's material only: interface images are drawn from their saved files.
+        .filter_map(|entity| entity.material.texture.as_ref())
         .collect();
     let mut dirty: Vec<_> = images
         .dirty_images()

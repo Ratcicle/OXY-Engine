@@ -50,6 +50,25 @@ fn setup_images(
     images
 }
 
+/// The run of `project`, kept in the folder `root`, that a capture draws, with the images to
+/// draw it with: the setup's images (see [`setup_images`]) under the unsaved pixels `live`
+/// brings, as the setup left them, so the textures it made (an atlas grown for new faces, a
+/// separated piece's copy) show in the capture with the pixels they were given.
+fn run_for_capture(
+    project: &Project,
+    root: Option<&Path>,
+    live: impl IntoIterator<Item = (Id, oxy_core::painting::PaintImage)>,
+    request: &headless::SimulationRequest,
+) -> Result<(headless::SimulationReport, Runtime, TextureCache), String> {
+    let scripts = run_scripts(project, root, &request.setup)?;
+    let mut images = setup_images(project, root, &request.setup);
+    for (id, image) in live {
+        images.insert(id, image);
+    }
+    let (report, runtime) = headless::run_with_images(project, scripts, &mut images, request)?;
+    Ok((report, runtime, images))
+}
+
 /// The scripts a run of `project`, kept in the folder `root`, needs: those of its tree when its
 /// objects attach one, as the editor's test reads them (a file an object attaches that the tree
 /// lacks or cannot read refuses the run), or when the setup's attach_script attaches one; none
@@ -1178,10 +1197,10 @@ pub fn definitions() -> Json {
                             "description": "How the pieces are drawn, as the Estúdio's display modes: \
                              textured (as the game), solid (one grey, the form alone) or wireframe \
                              (their edges, all in sight). Default textured; live in view=editor, the \
-                             view's own."},
+                             view's own. Not in view=uv."},
                         "edges": {"type": "boolean", "description":
                             "The real edges of each mesh over its faces (wireframe shows them anyway). \
-                             Default false; live in view=editor, the view's own."},
+                             Default false; live in view=editor, the view's own. Not in view=uv."},
                         "highlight": {"type": "object", "description": HIGHLIGHT_DESCRIPTION},
                         "entity": {"type": "string", "description":
                             "view=uv: the piece whose UVs are drawn (ID or name). view=ortho|orbit with \
@@ -1902,7 +1921,7 @@ oxy_simulate, at the same rects, with cursor_free (ui: false leaves both out); f
 perspective camera at eye looking at target (3D scenes); top and side through orthographic \
 views framing ids: top straight down with -Z up and +X right, side level along -Z, or along -X \
 when the framed part is deeper (Z) than wide (X), so the long side spans the image. In 2D \
-scenes top and side both show the scene plane. ortho, orbit and uv show the document as it is, \
+scenes top and side both show the scene plane. ortho and orbit show the document as it is, \
 with no run (seconds, inputs, spawn, until, seed, check_replay, save, bot and ui are refused \
 there; setup applies, painting commands excepted): ortho frames ids orthographically from \
 direction, as the Estúdio's six views; orbit in perspective around ids at yaw and pitch, far \
@@ -1911,11 +1930,13 @@ those instants. uv draws the UVs of entity on its texture (the texture grown by 
 number, every face edge in black, each island outlined in a colour of its own, the pixels two \
 islands share in red, highlighted faces in yellow) and answers islands, overlaps (pairs of \
 faces of different islands on one another), overlapping_faces, scale and size; live the editor \
-draws it, in the scene open there unless scene is given. display (textured, solid, wireframe) \
-and edges draw the pieces as the Estúdio's display modes; highlight draws components of a \
-piece. Pixels painted in the editor and not saved yet show on objects in every view (up to 64 \
-MiB of them for the views but editor; the rest are named in textures_omitted with a warning \
-and show as saved); an interface image painted and not saved yet shows as saved. The image is \
+draws it, in the scene open there unless scene is given. uv takes only entity, highlight, show, \
+wire, scale and scene: setup, display, edges and every other option are refused there. display \
+(textured, solid, wireframe) and edges draw the pieces as the Estúdio's display modes, in every \
+view but uv; highlight draws components of a piece. Pixels painted in the editor and not \
+saved yet show on objects in every view (up to 64 MiB of them for the views but editor; the \
+rest are named in textures_omitted with a warning and show as saved); an interface image \
+painted and not saved yet shows as saved. The image is \
 width × height pixels, by default the game window's (see width). The text gives the time (in \
 the views that run), the scene, view_size (the image's size, of each tile with times) and the \
 camera used (position, forward, and fov or the visible width and height in metres), replay \
@@ -2294,10 +2315,14 @@ struct Poses {
     entity: Option<String>,
     clip: String,
     times: Vec<f32>,
+    /// Asked by `times` (a list, even of one instant), whose tiles are [`TILE_SIZE`] by
+    /// default, rather than by `time`.
+    tiled: bool,
 }
 
 impl Poses {
     fn parse(args: &Json) -> Result<Option<Self>, String> {
+        let tiled = !args["times"].is_null();
         let times = match (&args["time"], &args["times"]) {
             (Json::Null, Json::Null) => None,
             (time, Json::Null) => Some(vec![
@@ -2344,6 +2369,7 @@ impl Poses {
             entity,
             clip,
             times,
+            tiled,
         }))
     }
 
@@ -3257,13 +3283,12 @@ impl Tools {
             let (project, root, opened) = self.document(&target)?;
             (project, root, opened, LiveTextures::default())
         };
-        let scripts = run_scripts(&project, root.as_deref(), &request.setup)?;
-        let mut images = setup_images(&project, root.as_deref(), &request.setup);
-        for (id, image) in live.textures.iter().cloned() {
-            images.insert(id, image);
-        }
-        let (report, mut runtime) =
-            headless::run_with_images(&project, scripts, &images, &request)?;
+        let (report, mut runtime, images) = run_for_capture(
+            &project,
+            root.as_deref(),
+            live.textures.iter().cloned(),
+            &request,
+        )?;
         let image = if screenshot {
             let options = ShotOptions {
                 interface: true,
@@ -3376,13 +3401,12 @@ impl Tools {
         request.ui &= shot == Shot::Game;
         let (project, root, opened, mut live) =
             self.shot_document(&target, args["scene"].as_str())?;
-        let scripts = run_scripts(&project, root.as_deref(), &request.setup)?;
-        let mut images = setup_images(&project, root.as_deref(), &request.setup);
-        for (id, image) in std::mem::take(&mut live.textures) {
-            images.insert(id, image);
-        }
-        let (report, mut runtime) =
-            headless::run_with_images(&project, scripts, &images, &request)?;
+        let (report, mut runtime, images) = run_for_capture(
+            &project,
+            root.as_deref(),
+            std::mem::take(&mut live.textures),
+            &request,
+        )?;
         let view_shot = shot.resolve(runtime.scene(), &report.setup)?;
         let highlighted = highlight
             .as_ref()
@@ -3529,16 +3553,7 @@ impl Tools {
         for scene in &posed[1..] {
             camera_view = widened(camera_view, &shot.resolve(scene, &applied)?);
         }
-        let asked_size = view_size(args);
-        let default = if posed.len() > 1 {
-            TILE_SIZE
-        } else {
-            headless::game_view(&project)
-        };
-        let size = [
-            asked_size[0].unwrap_or(default[0]),
-            asked_size[1].unwrap_or(default[1]),
-        ];
+        let size = document_size(view_size(args), asked.poses.as_ref(), &project)?;
         let options = ShotOptions {
             interface: false,
             colliders: asked.colliders,
@@ -3712,6 +3727,31 @@ impl Tools {
             oxy_render::offscreen::view_png(rs, renderer, runtime, &root, size, view, options)?;
         Ok((encoding::base64(&png), camera))
     }
+}
+
+/// The size of each image of a capture of the document: the `asked` width and height, else
+/// [`TILE_SIZE`] for the tiles of `times` and the game's window otherwise. Several instants are
+/// checked to fit in one grid before any of them is captured.
+fn document_size(
+    asked: [Option<u32>; 2],
+    poses: Option<&Poses>,
+    project: &Project,
+) -> Result<[u32; 2], String> {
+    let default = if poses.is_some_and(|poses| poses.tiled) {
+        TILE_SIZE
+    } else {
+        headless::game_view(project)
+    };
+    let size = [
+        asked[0].unwrap_or(default[0]),
+        asked[1].unwrap_or(default[1]),
+    ];
+    if let Some(poses) = poses
+        && poses.times.len() > 1
+    {
+        oxy_render::offscreen::check_grid(poses.times.len(), size)?;
+    }
+    Ok(size)
 }
 
 /// What a capture of the document draws besides its view.
@@ -6772,14 +6812,21 @@ mod tests {
                 entity: None,
                 clip: "Andar".into(),
                 times: vec![0.5],
+                tiled: false,
             }))
         );
+        let listed = Poses::parse(&json!({"clip": "Andar", "entity": "Boneco", "times": [0, 1]}))
+            .unwrap()
+            .unwrap();
         assert_eq!(
-            Poses::parse(&json!({"clip": "Andar", "entity": "Boneco", "times": [0, 1]}))
+            (listed.times.as_slice(), listed.tiled),
+            (&[0., 1.][..], true)
+        );
+        assert!(
+            Poses::parse(&json!({"clip": "Andar", "times": [0.5]}))
                 .unwrap()
                 .unwrap()
-                .times,
-            [0., 1.]
+                .tiled
         );
         for (args, expected) in [
             (json!({"time": 1}), "pedem clip"),
@@ -6814,6 +6861,7 @@ mod tests {
             entity: entity.map(str::to_owned),
             clip: clip.into(),
             times: vec![0.],
+            tiled: false,
         };
         let (owner, clip) = poses(None, "Pular").find(scene, &[]).unwrap();
         assert_eq!(
@@ -6831,6 +6879,48 @@ mod tests {
         assert!(error.contains("Nenhum objeto"), "{error}");
         let error = poses(Some("Boneco"), "Pular").find(scene, &[]).unwrap_err();
         assert!(error.contains("Boneco não tem a animação Pular"), "{error}");
+    }
+
+    /// times tiles 512 × 512 by default even for one instant; time, and no clip, take the
+    /// game's window. A grid past the largest capture is refused from the sizes alone.
+    #[test]
+    fn document_captures_size_their_tiles_and_refuse_a_grid_too_large_up_front() {
+        let project = editing::blank_project("Tamanho", SceneKind::ThreeD).unwrap();
+        let window = headless::game_view(&project);
+        assert_ne!(window, TILE_SIZE);
+        let poses = |args: Json| {
+            let mut args = args;
+            args["clip"] = json!("Andar");
+            Poses::parse(&args).unwrap().unwrap()
+        };
+        let one_listed = poses(json!({"times": [0.5]}));
+        let one_time = poses(json!({"time": 0.5}));
+        let nine = poses(json!({"times": [0, 0, 0, 0, 0, 0, 0, 0, 0]}));
+        assert_eq!(document_size([None; 2], None, &project), Ok(window));
+        assert_eq!(
+            document_size([None; 2], Some(&one_time), &project),
+            Ok(window)
+        );
+        assert_eq!(
+            document_size([None; 2], Some(&one_listed), &project),
+            Ok(TILE_SIZE)
+        );
+        assert_eq!(
+            document_size([Some(300), None], Some(&nine), &project),
+            Ok([300, TILE_SIZE[1]])
+        );
+        // Nine instants of 4096 × 4096 would be 12288 on each side: no capture is made.
+        let error = document_size([Some(4096), Some(4096)], Some(&nine), &project).unwrap_err();
+        assert!(error.contains("12288") && error.contains("4096"), "{error}");
+        assert_eq!(
+            oxy_render::offscreen::check_grid(9, [1365, 1365]),
+            Ok([3, 3])
+        );
+        // One image is no grid: its size is checked by the capture itself.
+        assert_eq!(
+            document_size([Some(4096), Some(4096)], Some(&one_listed), &project),
+            Ok([4096, 4096])
+        );
     }
 
     #[test]
@@ -6964,6 +7054,75 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// A run view draws with the images its setup left: an atlas grown for the new faces of a
+    /// painted piece has no file yet, and only its pixels show the piece painted.
+    #[test]
+    fn run_views_draw_the_textures_their_setup_made() {
+        use oxy_core::painting::PaintImage;
+        let setup = json!([{"op": "mesh_edit", "entity": "Caneca",
+            "select": {"mode": "face", "where": {"normal": [0, 1, 0]}},
+            "edit": {"type": "inset", "size": 70, "depth": 0.2}, "grow_texture": true}]);
+        let request = Tools::simulation_request(&json!({"setup": setup}), 0.1).unwrap();
+        // The side on which the walls fit only twice as large: the setup grows the atlas.
+        let mut grown = None;
+        for side in [16, 32, 64, 128, 256, 512] {
+            let dir = std::env::temp_dir().join(format!("oxy-mcp-atlas-{}", new_id()));
+            std::fs::create_dir_all(dir.join("Imagens")).unwrap();
+            let skin = PaintImage::new(side, side, [30, 90, 160, 255]).unwrap();
+            std::fs::write(dir.join("Imagens/Pele.png"), skin.to_png().unwrap()).unwrap();
+            let mut project = editing::blank_project("Atlas", SceneKind::ThreeD).unwrap();
+            project.layout = Layout::Tree;
+            let texture = new_id();
+            project.assets.push(Asset {
+                id: texture.clone(),
+                name: "Pele".into(),
+                path: "Imagens/Pele.png".into(),
+                kind: AssetKind::Texture,
+                model: None,
+            });
+            let mut mug = Entity::new("Caneca", Some(Primitive::Cube));
+            mug.material.texture = Some(texture.clone());
+            project.scenes[0].entities.push(mug);
+            let run = run_for_capture(&project, Some(&dir), Vec::new(), &request);
+            std::fs::remove_dir_all(&dir).unwrap();
+            let Ok((_, runtime, images)) = run else {
+                continue;
+            };
+            let mug = runtime
+                .scene()
+                .entities
+                .iter()
+                .find(|e| e.name == "Caneca")
+                .unwrap();
+            let used = mug.material.texture.clone().unwrap();
+            if used != texture {
+                grown = Some((runtime.project().clone(), images, used, side));
+                break;
+            }
+        }
+        let (project, images, used, side) = grown.expect("a side on which the atlas grows");
+        assert_eq!(project.asset(&used).unwrap().name, "Pele — atlas ampliado");
+        // What capture_gpu uploads: the grown atlas, twice the side, painted as the original.
+        let uploaded: Vec<(&Id, &PaintImage)> = images.dirty_images().collect();
+        assert_eq!(uploaded.len(), 1);
+        assert_eq!(uploaded[0].0, &used);
+        assert_eq!(
+            (uploaded[0].1.width, uploaded[0].1.height),
+            (side * 2, side * 2)
+        );
+        assert_eq!(uploaded[0].1.pixel(0, 0), [30, 90, 160, 255]);
+        // The pixels a live document brings are drawn too.
+        let live = vec![(
+            "t-ao-vivo".to_owned(),
+            PaintImage::new(2, 2, [1, 2, 3, 255]).unwrap(),
+        )];
+        let blank = editing::blank_project("Vazio", SceneKind::ThreeD).unwrap();
+        let plain = Tools::simulation_request(&json!({}), 0.1).unwrap();
+        let (_, _, images) = run_for_capture(&blank, None, live, &plain).unwrap();
+        let uploaded: Vec<&Id> = images.dirty_images().map(|(id, _)| id).collect();
+        assert_eq!(uploaded, ["t-ao-vivo"]);
+    }
+
     /// What a live document brings along for the captures: the unsaved pixels the scene shows,
     /// within the cap, back as images the renderer takes; the rest named and warned about.
     #[test]
@@ -6982,7 +7141,16 @@ mod tests {
             texture("Chao"),
             texture("Outra"),
             texture("Grande"),
+            texture("Placa"),
         ]);
+        // An interface image draws its saved file: its unsaved pixels are not carried.
+        let mut sign = Entity::new("Placa", None);
+        sign.ui = Some(oxy_core::document::UiElement {
+            kind: oxy_core::document::UiKind::Image,
+            texture: Some("t-Placa".into()),
+            ..Default::default()
+        });
+        project.scenes[0].entities.push(sign);
         for (name, id) in [
             ("Caneca", "t-Pele"),
             ("Piso", "t-Chao"),
@@ -7007,6 +7175,7 @@ mod tests {
         );
         // Not shown by the scene.
         images.insert("t-Outra".into(), PaintImage::new(2, 2, [1; 4]).unwrap());
+        images.insert("t-Placa".into(), PaintImage::new(2, 2, [2; 4]).unwrap());
         let answer = shot::textures_json(&project, &images, None).unwrap();
         let live = LiveTextures::read(&answer).unwrap();
         assert_eq!(live.textures.len(), 1, "{answer}");
@@ -7029,6 +7198,11 @@ mod tests {
         images.insert(
             "t-Pele".into(),
             PaintImage::new(side, side, [8; 4]).unwrap(),
+        );
+        // Nor counted toward the cap, whatever its size.
+        images.insert(
+            "t-Placa".into(),
+            PaintImage::new(side, side, [7; 4]).unwrap(),
         );
         let (kept, omitted) = shot::dirty_textures(&project, &images, &project.scenes[0]);
         assert_eq!(

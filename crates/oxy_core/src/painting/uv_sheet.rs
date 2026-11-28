@@ -163,15 +163,56 @@ fn picture_size(size: [u32; 2], scale: Option<u32>) -> Result<([u32; 2], f32), S
     Ok((size.map(|side| side * scale), scale as f32))
 }
 
-/// Draws a line of `color` from `a` to `b`, in picture pixels, one pixel wide.
+/// The part of the segment from `a` to `b` inside the rectangle from the origin to `size`,
+/// edges included (Liang-Barsky), or `None` when none of it is.
+fn clip(a: [f32; 2], b: [f32; 2], size: [f32; 2]) -> Option<([f32; 2], [f32; 2])> {
+    if !a.iter().chain(&b).all(|v| v.is_finite()) {
+        return None;
+    }
+    let delta = [b[0] - a[0], b[1] - a[1]];
+    let (mut enter, mut leave) = (0f32, 1f32);
+    for (p, q) in [
+        (-delta[0], a[0]),
+        (delta[0], size[0] - a[0]),
+        (-delta[1], a[1]),
+        (delta[1], size[1] - a[1]),
+    ] {
+        if p == 0. {
+            // Parallel to this edge: inside it all along, or never.
+            if q < 0. {
+                return None;
+            }
+            continue;
+        }
+        let r = q / p;
+        if p < 0. {
+            enter = enter.max(r);
+        } else {
+            leave = leave.min(r);
+        }
+        if enter > leave {
+            return None;
+        }
+    }
+    let at = |t: f32| [a[0] + t * delta[0], a[1] + t * delta[1]];
+    Some((at(enter), at(leave)))
+}
+
+/// Draws a line of `color` from `a` to `b`, in picture pixels, one pixel wide: only the part
+/// on the picture, which keeps its slope (a UV off the texture leaves its edge where it
+/// crosses the border, as the fills of the faces do).
 fn line(image: &mut PaintImage, a: [f32; 2], b: [f32; 2], color: [u8; 4]) {
-    let clamp = |point: [f32; 2]| {
+    let Some((a, b)) = clip(a, b, [image.width as f32, image.height as f32]) else {
+        return;
+    };
+    // A point on the far border (a UV of exactly 1) is in the last pixel.
+    let pixel = |point: [f32; 2]| {
         [
             (point[0].floor() as i64).clamp(0, i64::from(image.width) - 1),
             (point[1].floor() as i64).clamp(0, i64::from(image.height) - 1),
         ]
     };
-    let ([mut x, mut y], [x1, y1]) = (clamp(a), clamp(b));
+    let ([mut x, mut y], [x1, y1]) = (pixel(a), pixel(b));
     let (dx, dy) = ((x1 - x).abs(), -(y1 - y).abs());
     let (sx, sy) = (if x < x1 { 1 } else { -1 }, if y < y1 { 1 } else { -1 });
     let mut error = dx + dy;
@@ -346,5 +387,44 @@ mod tests {
         assert!((0..8).all(|x| image.pixel(x, 2) == [255; 4]));
         line(&mut image, [8., 8.], [8., 8.], [9; 4]);
         assert_eq!(image.pixel(7, 7), [9; 4]);
+    }
+
+    /// An edge that leaves the picture is cut where it crosses the border, keeping its slope;
+    /// an edge off the picture draws nothing, not a line along the border.
+    #[test]
+    fn lines_off_the_picture_are_cut_where_they_leave_it() {
+        let side = 512;
+        let mut image = PaintImage::new(side, side, [0; 4]).unwrap();
+        let set = |image: &PaintImage| {
+            (0..side)
+                .flat_map(|y| (0..side).map(move |x| (x, y)))
+                .filter(|&(x, y)| image.pixel(x, y) != [0; 4])
+                .collect::<Vec<_>>()
+        };
+        // UVs (1.5, 0) to (0.5, 1): on the picture only from (512, 256) to (256, 512).
+        line(&mut image, [768., 0.], [256., 512.], [255; 4]);
+        let drawn = set(&image);
+        assert!(!drawn.is_empty());
+        for &(x, y) in &drawn {
+            assert!(y >= 255, "({x}, {y}) is above where the edge enters");
+            let on_line = 768. - y as f32 - 0.5;
+            assert!(
+                (x as f32 - on_line).abs() <= 1.5,
+                "({x}, {y}) is off the edge"
+            );
+        }
+        for y in (256..side).step_by(32) {
+            assert!(drawn.iter().any(|&(_, at)| at == y), "row {y} is missing");
+        }
+        // Clamped, the edge would start at the corner and cross the upper half.
+        assert_eq!(image.pixel(511, 0), [0; 4]);
+        assert!((440..456).all(|x| image.pixel(x, 128) == [0; 4]));
+        // Off the picture altogether: nothing, not even along the border.
+        let mut image = PaintImage::new(side, side, [0; 4]).unwrap();
+        line(&mut image, [600., 0.], [700., 100.], [255; 4]);
+        line(&mut image, [-10., -10.], [-10., 600.], [255; 4]);
+        line(&mut image, [-20., 0.], [0., -20.], [255; 4]);
+        line(&mut image, [f32::NAN, 0.], [5., 5.], [255; 4]);
+        assert!(set(&image).is_empty());
     }
 }

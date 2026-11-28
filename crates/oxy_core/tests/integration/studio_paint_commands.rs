@@ -810,9 +810,10 @@ fn a_test_setup_lays_uvs_out_by_the_texture_it_is_given() {
             && refused.contains("Os pixels da textura Pele não estão disponíveis"),
         "{refused}"
     );
-    // With them it lays the faces out in the texture's pixels, on its copy alone.
+    // With them it lays the faces out in the texture's pixels, on the cache it is given.
+    let mut run_images = images.clone();
     let (report, runtime) =
-        headless::run_with_images(&project, Default::default(), &images, &request).unwrap();
+        headless::run_with_images(&project, Default::default(), &mut run_images, &request).unwrap();
     assert_eq!(report.setup.len(), 1);
     let (mesh, faces) = source(&project, "Caixa", &top());
     let expected =

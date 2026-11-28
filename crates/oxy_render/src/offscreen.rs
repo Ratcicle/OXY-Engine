@@ -692,24 +692,18 @@ pub fn tile_grid(count: usize) -> [u32; 2] {
     [columns, count.div_ceil(columns)]
 }
 
-/// Images side by side in a grid (see [`tile`]).
-#[derive(Clone, Debug, PartialEq)]
-pub struct Tiled {
-    /// RGBA, row by row.
-    pub pixels: Vec<u8>,
-    pub size: [u32; 2],
-    /// Columns and rows.
-    pub grid: [u32; 2],
-}
-
-/// Images of `size` pixels each (RGBA), side by side in the grid of [`tile_grid`]: left to
-/// right, then top to bottom, in the order given; the tiles no image fills are dark grey.
-pub fn tile(images: &[Vec<u8>], size: [u32; 2]) -> Result<Tiled, String> {
-    if images.is_empty() || images.len() > MAX_TILES {
+/// The grid of [`tile_grid`] for `count` images of `size` pixels each, or why [`tile`] would
+/// refuse it: 1 to [`MAX_TILES`] images, the whole grid at most [`SHOT_SIDES`] on each side.
+/// Known before any image is captured, so a capture asks it first.
+pub fn check_grid(count: usize, size: [u32; 2]) -> Result<[u32; 2], String> {
+    if count == 0 || count > MAX_TILES {
         return Err(format!("Uma grade tem de 1 a {MAX_TILES} imagens"));
     }
-    let grid = tile_grid(images.len());
-    let total = [size[0] * grid[0], size[1] * grid[1]];
+    let grid = tile_grid(count);
+    let total = [
+        size[0].saturating_mul(grid[0]),
+        size[1].saturating_mul(grid[1]),
+    ];
     if total[0] > *SHOT_SIDES.end() || total[1] > *SHOT_SIDES.end() {
         return Err(format!(
             "A grade de {} × {} imagens de {} × {} pixels teria {} × {}; o máximo é {} de lado: \
@@ -723,6 +717,24 @@ pub fn tile(images: &[Vec<u8>], size: [u32; 2]) -> Result<Tiled, String> {
             SHOT_SIDES.end()
         ));
     }
+    Ok(grid)
+}
+
+/// Images side by side in a grid (see [`tile`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tiled {
+    /// RGBA, row by row.
+    pub pixels: Vec<u8>,
+    pub size: [u32; 2],
+    /// Columns and rows.
+    pub grid: [u32; 2],
+}
+
+/// Images of `size` pixels each (RGBA), side by side in the grid of [`tile_grid`]: left to
+/// right, then top to bottom, in the order given; the tiles no image fills are dark grey.
+pub fn tile(images: &[Vec<u8>], size: [u32; 2]) -> Result<Tiled, String> {
+    let grid = check_grid(images.len(), size)?;
+    let total = [size[0] * grid[0], size[1] * grid[1]];
     let row = (size[0] * 4) as usize;
     let mut pixels = EMPTY_TILE.repeat((total[0] * total[1]) as usize);
     for (index, image) in images.iter().enumerate() {

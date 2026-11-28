@@ -2711,20 +2711,22 @@ pub fn run_with_scripts(
     run_with_images(
         project,
         scripts,
-        &crate::texture_cache::TextureCache::default(),
+        &mut crate::texture_cache::TextureCache::default(),
         request,
     )
 }
 
 /// `run_with_scripts` with the project's `images`, which the setup's Estúdio commands measure
 /// by: a mesh edit gives its new faces room on the piece's texture, and a UV edit that leaves
-/// the paint lays the faces out in its pixels. The setup changes only a copy of them, as it
-/// changes only a copy of the project; without them those commands on a painted piece say
-/// which texture they cannot read (see [`command::needs_images`]).
+/// the paint lays the faces out in its pixels. The setup changes `images` in place, as the copy
+/// of the project it runs on, so a capture of the run draws the textures it made (an atlas grown
+/// for new faces, a separated piece's copy): pass a cache of your own, never one whose pixels must
+/// stay as they are. Without the images those commands on a painted piece say which texture they
+/// cannot read (see [`command::needs_images`]). A refused setup leaves `images` as it was.
 pub fn run_with_images(
     project: &Project,
     scripts: Arc<ScriptSources>,
-    images: &crate::texture_cache::TextureCache,
+    images: &mut crate::texture_cache::TextureCache,
     request: &SimulationRequest,
 ) -> Result<(SimulationReport, Runtime), String> {
     if !request.seconds.is_finite() || request.seconds <= 0. || request.seconds > MAX_SECONDS {
@@ -2788,7 +2790,7 @@ pub fn run_with_images(
         command::refuse_painting(&request.setup).map_err(|e| format!("Preparação (setup): {e}"))?;
         command::apply_with_images(
             copy.to_mut(),
-            &mut images.clone(),
+            images,
             &default_scene,
             &request.setup,
             &scripts,
