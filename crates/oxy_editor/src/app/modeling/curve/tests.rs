@@ -614,3 +614,179 @@ fn the_status_line_names_the_view_to_go_back_to() {
     assert_eq!(piece_name(Kind::Plate), "Placa");
     assert_eq!(piece_name(Kind::Lathe), "Torneado");
 }
+
+/// What an agent's create_curve makes and what Aplicar makes of the same points.
+mod agents {
+    use super::*;
+    use oxy_core::document::{Asset, AssetKind};
+    use serde_json::json;
+
+    /// The desk's scene in 3D, where the Estúdio draws, and the models its pieces belong to,
+    /// for the project to pass validation.
+    fn with_models(project: &mut Project) {
+        for scene in &mut project.scenes {
+            scene.kind = SceneKind::ThreeD;
+        }
+        for model in ["modelo-violao", "modelo-mesa"] {
+            project.assets.push(Asset {
+                id: model.into(),
+                name: model.into(),
+                path: format!("{model}.oxymodel"),
+                kind: AssetKind::Model,
+                model: Some(Vec::new()),
+            });
+        }
+    }
+
+    /// Draws with `draw` in a new tool on `frame` over `parent` (beside it with `loose`) and
+    /// applies it; then sends `command` (create_curve without parent and loose) on the project
+    /// as it was before, and checks both made the same piece.
+    fn same_piece(
+        project: &Project,
+        scene: &str,
+        parent: &Id,
+        loose: bool,
+        frame: Frame,
+        draw: impl FnOnce(&mut CurveTool),
+        mut command: serde_json::Value,
+    ) {
+        let mut drawn = project.clone();
+        let images = TextureCache::default();
+        let mut history = CommandHistory::default();
+        let mut modeling = ModelState::default();
+        let mut opened = session(parent);
+        opened.tool = CurveTool::new(Some(frame));
+        opened.loose = loose;
+        open(&mut modeling, &mut history, &drawn, &images, opened);
+        draw(&mut modeling.curve.as_mut().unwrap().tool);
+        let id = apply(&mut modeling, &mut drawn, scene).unwrap();
+        let tool = drawn.scene(scene).unwrap().entity(&id).unwrap().clone();
+
+        let mut sent = project.clone();
+        command["op"] = json!("create_curve");
+        command["parent"] = json!(parent);
+        command["loose"] = json!(loose);
+        let commands = oxy_core::command::parse(&json!([command])).unwrap();
+        let applied = oxy_core::command::apply(&mut sent, scene, &commands).unwrap();
+        let agent = sent
+            .scene(scene)
+            .unwrap()
+            .entity(&applied[0].created[0])
+            .unwrap();
+        assert_eq!(agent.name, tool.name);
+        assert_eq!(agent.parent, tool.parent);
+        assert_eq!(agent.model_source, tool.model_source);
+        assert_eq!(agent.transform, tool.transform);
+        assert_eq!(
+            agent.mesh.as_ref().unwrap().data(),
+            tool.mesh.as_ref().unwrap().data()
+        );
+    }
+
+    #[test]
+    fn a_mirrored_plate_inside_or_beside_a_turned_parent() {
+        let (mut project, scene, _, parent) = nested_desk(true);
+        with_models(&mut project);
+        for loose in [false, true] {
+            same_piece(
+                &project,
+                &scene,
+                &parent,
+                loose,
+                Frame::new(CameraView::Front, Vec3::ZERO, Origin::Camera),
+                |tool| {
+                    let mut settings = *tool.settings();
+                    settings.mirror = true;
+                    tool.set_settings(settings, None);
+                    for [x, y] in [
+                        [0., 0.25],
+                        [0.08, 0.22],
+                        [0.15, 0.12],
+                        [0.10, 0.0],
+                        [0.19, -0.12],
+                        [0.14, -0.22],
+                        [0., -0.26],
+                    ] {
+                        tool.add_point(Vec2::new(x, y)).unwrap();
+                    }
+                },
+                json!({"plane": {"view": "front"},
+                       "points": [[0, 0.25], [0.08, 0.22], [0.15, 0.12], [0.1, 0], [0.19, -0.12],
+                                  [0.14, -0.22], [0, -0.26]],
+                       "mirror": "vertical", "shape": {"type": "plate"}}),
+            );
+        }
+    }
+
+    #[test]
+    fn a_lathe_on_the_top_view_around_a_moved_horizontal_axis_with_a_corner_and_a_cap() {
+        let (mut project, scene, parent) = desk(true);
+        with_models(&mut project);
+        same_piece(
+            &project,
+            &scene,
+            &parent,
+            false,
+            Frame::new(CameraView::Top, Vec3::new(1., 2., 3.), Origin::Piece),
+            |tool| {
+                let mut settings = *tool.settings();
+                settings.kind = Kind::Lathe;
+                settings.line = oxy_core::geometry::curve::Line::Horizontal;
+                settings.axis_offset = 0.5;
+                settings.sides = 12;
+                settings.segments = 4;
+                settings.cap_low = true;
+                settings.smooth = false;
+                tool.set_settings(settings, None);
+                for [x, y] in [[0.9, 0.8], [0.4, 0.9], [0.1, 0.7]] {
+                    tool.add_point(Vec2::new(x, y)).unwrap();
+                }
+                tool.toggle_corner(1);
+                assert!(tool.end());
+            },
+            json!({"plane": {"view": "top", "origin": [1, 2, 3]},
+                   "points": [[0.9, 0.8], {"at": [0.4, 0.9], "corner": true}, [0.1, 0.7]],
+                   "segments": 4,
+                   "shape": {"type": "lathe", "axis": "horizontal", "axis_offset": 0.5,
+                             "sides": 12, "cap_low": true, "smooth": false}}),
+        );
+    }
+
+    #[test]
+    fn a_closed_plate_with_corners_and_rings_on_the_right_view_at_the_root() {
+        let (mut project, scene, parent) = desk(false);
+        with_models(&mut project);
+        same_piece(
+            &project,
+            &scene,
+            &parent,
+            true,
+            Frame::new(
+                CameraView::Right,
+                Vec3::new(0.3, 0., -0.2),
+                Origin::Reference,
+            ),
+            |tool| {
+                let mut settings = *tool.settings();
+                settings.thickness = Some(0.2);
+                settings.side = oxy_core::geometry::curve::Side::Back;
+                settings.smooth_walls = false;
+                settings.fill_rings = true;
+                settings.rings = 3;
+                tool.set_settings(settings, None);
+                for [x, y] in [[0., 0.], [1., 0.], [1.2, 0.6], [0.5, 1.], [-0.2, 0.6]] {
+                    tool.add_point(Vec2::new(x, y)).unwrap();
+                }
+                tool.toggle_corner(0);
+                tool.toggle_corner(1);
+                assert!(tool.close());
+            },
+            json!({"plane": {"view": "right", "origin": [0.3, 0, -0.2]},
+                   "points": [{"at": [0, 0], "corner": true}, {"at": [1, 0], "corner": true},
+                              [1.2, 0.6], [0.5, 1], [-0.2, 0.6]],
+                   "closed": true,
+                   "shape": {"type": "plate", "thickness": 0.2, "side": "back",
+                             "smooth_walls": false, "rings": 3}}),
+        );
+    }
+}

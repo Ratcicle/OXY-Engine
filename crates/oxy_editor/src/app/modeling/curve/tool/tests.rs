@@ -1,4 +1,5 @@
 use super::*;
+use oxy_core::studio::curve::{FLAT_DESTINATION, significant};
 
 fn front() -> Frame {
     Frame::new(CameraView::Front, Vec3::ZERO, Origin::Camera)

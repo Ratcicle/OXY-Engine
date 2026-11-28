@@ -82,6 +82,7 @@ mod scripts_world;
 mod simulation;
 mod step_budget;
 mod studio_commands;
+mod studio_curve_commands;
 mod studio_mesh_commands;
 mod tree_commands;
 mod tree_relink;

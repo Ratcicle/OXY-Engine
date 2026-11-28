@@ -1424,6 +1424,25 @@ separate_piece {entity, select (faces), place?: loose|inside}: those faces becom
 (created: the piece, then the copy of its texture when only it used one). join_pieces {ids}: the \
 others enter the mesh of the first, each where it is (created: the shared texture when one was \
 made). Notes tell welds, cuts, grown textures and joins.
+- create_curve {parent?, loose?, name?, plane: {view: front|back|left|right|top|bottom, origin?: \
+[x, y, z]}, points: [[x, y] | {at: [x, y], corner: true}], closed?, segments?: 1..16 (3), \
+mirror?: vertical|horizontal, shape}: the Estúdio's Desenhar curva, the points given instead of \
+clicked, making the very piece its Aplicar makes. points are metres on the plane facing that \
+ready view through origin (world, default [0, 0, 0]): x along the view's right, y along its up \
+(top: x and -z; right: -z and y); the line passes through every point, a corner breaks it there \
+(a span between two corners is straight), at most 256 points. shape {type: plate, thickness? \
+(0..100 m; a fifth of the outline's smaller side by default), side?: back|center|front, \
+smooth_walls?: true, rings? (1..8 rings inside the caps, else one face)} fills a closed outline \
+(closed: true) or, with mirror, a half whose first and last points lie on the middle line x = 0 \
+(vertical) or y = 0 (horizontal) through origin. shape {type: lathe, axis?: vertical|horizontal, \
+axis_offset? (m along right or up from origin), sides?: 3..64 (8), cap_low?, cap_high? (close the \
+lower or left end and the upper or right end, by where they are, when off the axis), smooth?: \
+true} turns an open profile drawn on one side of the axis (an end on it closes by itself) or a \
+closed outline beside it; no mirror. The new mesh piece goes inside parent, with loose: true \
+beside it (under parent's parent), else at the root of the scene, lying where it was drawn in the \
+world, pivot at the plate's middle (on the middle line) or on the lathe's axis at its lower end; \
+a piece inside a piece of a model joins that model. created: the piece, named Placa or Torneado \
+unless name; notes: its faces and size. Only in 3D scenes.
 Project, scene, asset, input action, surface and variable commands take no `scene`; the others \
 accept it, and the tool's `scene` fills it when absent (for copy_entities, the scene copied from). \
 Wherever a command or a node takes a scene (scene, to_scene, the scene parameter of \
@@ -3764,6 +3783,16 @@ mod tests {
             json!({"op": "separate_piece", "entity": "e", "select": {"from": 0},
                    "place": "inside", "scene": "s"}),
             json!({"op": "join_pieces", "ids": ["a", "b"], "scene": "s"}),
+            json!({"op": "create_curve", "parent": "e", "loose": true, "name": "Vaso",
+                   "plane": {"view": "front", "origin": [0, 1, 0]},
+                   "points": [[0.1, 0], {"at": [0.3, 0.5], "corner": true}, [0, 1]],
+                   "segments": 4, "shape": {"type": "lathe", "axis": "vertical",
+                   "axis_offset": 0, "sides": 12, "cap_low": true, "smooth": false},
+                   "scene": "s"}),
+            json!({"op": "create_curve", "plane": {"view": "top"},
+                   "points": [[0, 0.2], [0.2, 0], [0, -0.2]], "mirror": "vertical",
+                   "shape": {"type": "plate", "thickness": 0.05, "side": "back",
+                   "smooth_walls": false, "rings": 2}}),
         ] {
             command::parse(&command).unwrap();
         }
@@ -3791,6 +3820,9 @@ mod tests {
             "mesh_edit {entity, select?, edit, grow_texture?: false}",
             "separate_piece {entity, select (faces), place?: loose|inside}",
             "join_pieces {ids}",
+            "create_curve {parent?, loose?, name?, plane: {view: front|back|left|right|top|bottom",
+            "shape {type: plate, thickness?",
+            "shape {type: lathe, axis?: vertical|horizontal",
             "— atlas ampliado",
             "schema-N.….backup.json",
         ] {

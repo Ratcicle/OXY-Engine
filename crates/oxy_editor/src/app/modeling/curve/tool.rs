@@ -4,36 +4,32 @@
 //! Points are kept in plane coordinates: metres along the frame's right and up from its origin,
 //! which never moves once the first point is down. The middle line (Metade espelhada) and the
 //! axis (Torno) are one line at `axis_offset` along right (vertical) or up (horizontal); the core
-//! gets the points relative to that line, so for it the line is always x = 0 or y = 0.
+//! gets the points relative to that line, so for it the line is always x = 0 or y = 0. The
+//! plane, the line and where the result goes are `oxy_core::studio::curve`'s, which the agents'
+//! create_curve uses too.
 use glam::{Mat4, Vec2, Vec3};
+use oxy_core::geometry::MAX_FACE_CORNERS;
 use oxy_core::geometry::curve::{
-    self as core, Built, Curve, Fill, Half, Lathe, Line, MAX_POINTS, MAX_RINGS, MAX_SEGMENTS,
-    MAX_SIDES, MAX_THICKNESS, MIN_SIDES, Plate, Point, Shape, Side,
+    self as core, Curve, Fill, Half, Lathe, Line, MAX_POINTS, MAX_RINGS, MAX_SEGMENTS, MAX_SIDES,
+    MAX_THICKNESS, MIN_SIDES, Plate, Point, Shape, Side,
 };
-use oxy_core::geometry::{MAX_FACE_CORNERS, MAX_FACES, MAX_VERTICES};
+use oxy_core::studio::curve as studio_curve;
+pub(crate) use oxy_core::studio::curve::{
+    DEFAULT_RINGS, DEFAULT_SEGMENTS, DEFAULT_SIDES, LINE_REACH, Placed,
+};
 use oxy_render::CameraView;
 
-pub(crate) const DEFAULT_SEGMENTS: u32 = 3;
-pub(crate) const DEFAULT_SIDES: u32 = 8;
-pub(crate) const DEFAULT_RINGS: u32 = 2;
 /// Snapshots the in-tool undo keeps; the oldest go first.
 pub(crate) const UNDO_LIMIT: usize = 256;
-/// Where the middle line or the axis can be put, in metres from the plane's origin.
-pub(crate) const LINE_REACH: f32 = 1000.;
 /// What `build` says of a parent with no inverse; the core uses the same words.
 pub(crate) const FLAT_PARENT: &str =
     "A peça aberta e a de cima dela têm escala zero; desenhe fora delas.";
-/// The destination chosen on the card has no inverse: the other one may.
-pub(crate) const FLAT_DESTINATION: &str =
-    "O destino da peça nova tem escala zero; troque o Destino ou desenhe fora dela.";
 /// Relative to the curve's size, how close to the line a point is on it, as the core measures.
 const ON_LINE: f32 = 1e-6;
 /// Relative to the curve's size, how close two points are the same, as the core measures.
 pub(crate) const SAME_POINT: f32 = 1e-5;
 /// A Torno drawn as a whole silhouette across the axis, with the halves it can keep.
 pub(crate) const SILHOUETTE: &str = "O perfil fechado passa dos dois lados do eixo.";
-/// The thickness a plate opens with, as a part of the smaller side of its outline.
-const THICKNESS_SHARE: f32 = 0.2;
 
 /// What the drawn curve becomes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -57,46 +53,25 @@ pub(crate) enum Origin {
 }
 
 /// The drawing plane, in the world: taken once from a ready view, so panning, zooming or the
-/// curve growing never move what is drawn.
+/// curve growing never move what is drawn. The plane is the core's ([`studio_curve::Frame`]);
+/// the card also says where its origin came from.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Frame {
-    pub view: CameraView,
-    pub origin: Vec3,
-    pub right: Vec3,
-    pub up: Vec3,
-    /// Toward the camera.
-    pub normal: Vec3,
+    pub plane: studio_curve::Frame,
     pub from: Origin,
 }
 impl Frame {
     pub(crate) fn new(view: CameraView, origin: Vec3, from: Origin) -> Self {
-        let [right, up] = view.screen_axes();
         Self {
-            view,
-            origin,
-            right,
-            up,
-            normal: right.cross(up),
+            plane: studio_curve::Frame::new(view, origin),
             from,
         }
     }
-    /// Where a world point falls on the plane, in plane coordinates.
-    pub(crate) fn plane_point(&self, world: Vec3) -> Vec2 {
-        let offset = world - self.origin;
-        Vec2::new(offset.dot(self.right), offset.dot(self.up))
-    }
-    /// The world point of plane coordinates `at`.
-    pub(crate) fn world_point(&self, at: Vec2) -> Vec3 {
-        self.origin + self.right * at.x + self.up * at.y
-    }
-    /// Plane coordinates (and the depth toward the camera) to the world.
-    pub(crate) fn matrix(&self) -> Mat4 {
-        Mat4::from_cols(
-            self.right.extend(0.),
-            self.up.extend(0.),
-            self.normal.extend(0.),
-            self.origin.extend(1.),
-        )
+}
+impl std::ops::Deref for Frame {
+    type Target = studio_curve::Frame;
+    fn deref(&self) -> &Self::Target {
+        &self.plane
     }
 }
 
@@ -201,14 +176,6 @@ pub(crate) enum Undone {
 pub(crate) struct End {
     /// The lower end (or the left one, on a horizontal axis).
     pub low: bool,
-}
-
-/// The built result as it goes into the scene: the mesh in the space of the new piece, and
-/// where that piece sits under its parent.
-#[derive(Clone, Debug)]
-pub(crate) struct Placed {
-    pub built: Built,
-    pub position: Vec3,
 }
 
 /// What one state of the curve gives: the line to draw and the result, or why there is none.
@@ -874,21 +841,17 @@ impl CurveTool {
                 },
             }),
             Kind::Lathe => {
-                let [first, last] = self.ends();
-                let capped = |end: Option<End>| {
-                    end.is_some_and(|end| {
-                        if end.low {
-                            settings.cap_low
-                        } else {
-                            settings.cap_high
-                        }
-                    })
-                };
+                let [cap_first, cap_last] = studio_curve::lathe_caps(
+                    &self.core_curve(),
+                    settings.line,
+                    settings.cap_low,
+                    settings.cap_high,
+                );
                 Shape::Lathe(Lathe {
                     axis: settings.line,
                     sides: settings.sides,
-                    cap_first: capped(first),
-                    cap_last: capped(last),
+                    cap_first,
+                    cap_last,
                     smooth: settings.smooth,
                 })
             }
@@ -951,12 +914,7 @@ impl CurveTool {
         match core::full_points(&curve) {
             Ok((points, closed)) => {
                 outcome.outline_closed = closed;
-                let sampled = if lathe {
-                    core::lathe_samples(&curve, settings.line)
-                } else {
-                    core::sample(&points, closed, curve.segments)
-                };
-                outcome.outline = sampled.unwrap_or_else(|_| points.iter().map(|p| p.at).collect());
+                outcome.outline = studio_curve::outline(&curve, lathe.then_some(settings.line)).0;
                 outcome.spans = self.sample_spans(&points, closed);
             }
             Err(_) if curve.mirror.is_some() && curve.points.len() >= 2 => {
@@ -992,19 +950,16 @@ impl CurveTool {
         let curve = self.core_curve();
         let settings = self.settings();
         let lathe = settings.kind == Kind::Lathe;
-        let shape = self.core_shape();
-        // What the mesh could never hold is refused before it is built.
-        if let Some(refusal) = too_big(&shape, outcome.outline.len(), outcome.outline_closed) {
-            outcome.error = Some(refusal.into());
-            return outcome;
-        }
-        let anchor = anchor(&outcome.outline, &curve, settings);
-        let result = parent
-            .ok_or_else(|| FLAT_DESTINATION.to_string())
-            .and_then(|parent| placement(&frame, self.line_origin(), anchor, parent))
-            .and_then(|(position, local)| {
-                core::build(&curve, &shape, local).map(|built| Placed { built, position })
-            });
+        // What the mesh could never hold is refused before it is built, as the agents' curves.
+        let result = studio_curve::place(
+            &curve,
+            &self.core_shape(),
+            &frame,
+            self.line_origin(),
+            &outcome.outline,
+            outcome.outline_closed,
+            parent,
+        );
         match result {
             Ok(placed) => {
                 outcome.outline.clone_from(&placed.built.outline);
@@ -1121,50 +1076,16 @@ impl CurveTool {
     }
 }
 
-/// A Torno whose mesh would pass what a mesh holds, refused before the lathe is turned: the
-/// counts are the least the lathe could make of `samples`, so nothing it would accept is
-/// refused. The words are the mesh's own.
-fn too_big(shape: &Shape, samples: usize, closed: bool) -> Option<&'static str> {
-    let Shape::Lathe(lathe) = shape else {
-        return None;
-    };
-    let sides = lathe.sides as usize;
-    let (faces, vertices) = if closed {
-        (sides * samples, sides * samples)
-    } else {
-        (
-            sides * samples.saturating_sub(1),
-            sides * samples.saturating_sub(2) + 2,
-        )
-    };
-    if faces > MAX_FACES {
-        Some("Limite de 200.000 faces por malha.")
-    } else if vertices > MAX_VERTICES {
-        Some("Limite de 250.000 vértices por malha.")
-    } else {
-        None
-    }
-}
-
 fn line_origin(settings: &Settings) -> Vec2 {
-    match settings.line {
-        Line::Vertical => Vec2::new(settings.axis_offset, 0.),
-        Line::Horizontal => Vec2::new(0., settings.axis_offset),
-    }
+    studio_curve::line_origin(settings.line, settings.axis_offset)
 }
 /// `at`, in plane coordinates, moved onto the line of `settings`.
 fn onto(settings: &Settings, at: Vec2) -> Vec2 {
-    match settings.line {
-        Line::Vertical => Vec2::new(settings.axis_offset, at.y),
-        Line::Horizontal => Vec2::new(at.x, settings.axis_offset),
-    }
+    studio_curve::onto(settings.line, settings.axis_offset, at)
 }
 /// How far `at` is from the line of `settings`, signed.
 fn across(settings: &Settings, at: Vec2) -> f32 {
-    match settings.line {
-        Line::Vertical => at.x - settings.axis_offset,
-        Line::Horizontal => at.y - settings.axis_offset,
-    }
+    studio_curve::across(settings.line, settings.axis_offset, at)
 }
 /// `at` lies on the line of `settings`, as the core measures it: relative to the size of
 /// `points` with `at` among them.
@@ -1207,95 +1128,13 @@ fn freeze_thickness(drawing: &mut Drawing) {
 
 /// A fifth of the smaller side of the outline's bounds, to two significant digits.
 fn default_thickness(drawing: &Drawing) -> f32 {
-    let mut points: Vec<Vec2> = drawing.points.iter().map(|p| p.at).collect();
-    if drawing.settings.mirror {
-        // The half stands for twice its width across the line.
-        let settings = &drawing.settings;
-        let mirrored: Vec<Vec2> = points
-            .iter()
-            .map(|p| match settings.line {
-                Line::Vertical => Vec2::new(2. * settings.axis_offset - p.x, p.y),
-                Line::Horizontal => Vec2::new(p.x, 2. * settings.axis_offset - p.y),
-            })
-            .collect();
-        points.extend(mirrored);
-    }
-    let Some(first) = points.first().copied() else {
-        return 0.;
-    };
-    let (min, max) = points
-        .iter()
-        .fold((first, first), |(min, max), p| (min.min(*p), max.max(*p)));
-    let side = (max - min).min_element();
-    let side = if side > 0. {
-        side
-    } else {
-        (max - min).max_element()
-    };
-    significant(side * THICKNESS_SHARE).min(MAX_THICKNESS)
-}
-
-/// `value` rounded to two significant digits.
-pub(crate) fn significant(value: f32) -> f32 {
-    if !value.is_finite() || value <= 0. {
-        return 0.;
-    }
-    // In f64, so 0,076 comes out as the f32 nearest to it.
-    let value = f64::from(value);
-    let step = 10f64.powf(value.log10().floor() - 1.);
-    ((value / step).round() * step) as f32
-}
-
-/// Where the new piece's pivot goes, in curve coordinates: the middle of a plate's outline, on
-/// the middle line when it is mirrored, and for a Torno the point of the axis at the lowest end
-/// of the profile, so a vase stands on its pivot.
-fn anchor(outline: &[Vec2], curve: &Curve, settings: &Settings) -> Vec2 {
-    let points: Vec<Vec2> = if outline.is_empty() {
-        curve.points.iter().map(|p| p.at).collect()
-    } else {
-        outline.to_vec()
-    };
-    let Some(first) = points.first().copied() else {
-        return Vec2::ZERO;
-    };
-    let (min, max) = points
-        .iter()
-        .fold((first, first), |(min, max), p| (min.min(*p), max.max(*p)));
-    match settings.kind {
-        Kind::Plate => {
-            let middle = (min + max) * 0.5;
-            match curve.mirror {
-                Some(Line::Vertical) => Vec2::new(0., middle.y),
-                Some(Line::Horizontal) => Vec2::new(middle.x, 0.),
-                None => middle,
-            }
-        }
-        Kind::Lathe => match settings.line {
-            Line::Vertical => Vec2::new(0., min.y),
-            Line::Horizontal => Vec2::new(min.x, 0.),
-        },
-    }
-}
-
-/// Where the new piece goes under `parent` (its world matrix) and the frame the core builds
-/// with: curve coordinates to the new piece's space, `anchor` at its origin. The piece itself
-/// has no rotation or scale of its own.
-pub(crate) fn placement(
-    frame: &Frame,
-    line_origin: Vec2,
-    anchor: Vec2,
-    parent: Mat4,
-) -> Result<(Vec3, Mat4), String> {
-    if !parent.is_finite() || parent.determinant().abs() <= 1e-8 {
-        return Err(FLAT_DESTINATION.into());
-    }
-    let world = frame.matrix() * Mat4::from_translation(line_origin.extend(0.));
-    let inverse = parent.inverse();
-    let position = inverse.transform_point3(world.transform_point3(anchor.extend(0.)));
-    Ok((
-        position,
-        Mat4::from_translation(-position) * inverse * world,
-    ))
+    let points: Vec<Vec2> = drawing.points.iter().map(|p| p.at).collect();
+    let settings = &drawing.settings;
+    // The half stands for twice its width across the line.
+    let mirror = settings
+        .mirror
+        .then_some((settings.line, settings.axis_offset));
+    studio_curve::default_thickness(&points, mirror)
 }
 
 /// The words of an end of a Torno profile, as the card and its caps name it.

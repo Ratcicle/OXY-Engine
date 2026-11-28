@@ -17,6 +17,8 @@ mod card;
 mod gesture;
 mod overlay;
 pub(super) mod tool;
+use oxy_core::studio::curve as studio_curve;
+pub(super) use oxy_core::studio::curve::adopt_parent_source;
 use oxy_render::CameraView;
 pub(super) use tool::{CurveTool, Memory};
 use tool::{Frame, Kind, Origin, Undone};
@@ -117,42 +119,21 @@ fn measurable(world: Mat4) -> bool {
 /// The new piece's own name, by what it is.
 pub(super) fn piece_name(kind: Kind) -> &'static str {
     match kind {
-        Kind::Plate => "Placa",
-        Kind::Lathe => "Torneado",
+        Kind::Plate => studio_curve::PLATE_NAME,
+        Kind::Lathe => studio_curve::LATHE_NAME,
     }
 }
 
 /// The object the new piece goes into: the piece open in the Studio, or with Solta its parent
 /// (none at the root of the scene). `None` when the open piece is gone.
 pub(super) fn destination(scene: &Scene, session: &Session) -> Option<Option<Id>> {
-    let open = scene.entity(&session.parent)?;
-    Some(if session.loose {
-        open.parent.clone()
-    } else {
-        Some(open.id.clone())
-    })
+    studio_curve::destination(scene, &session.parent, session.loose)
 }
 
 /// Where the new piece's position is measured from: the world matrix of its destination, the
 /// identity at the root of the scene.
 pub(super) fn destination_world(scene: &Scene, session: &Session) -> Option<Mat4> {
-    match destination(scene, session)? {
-        Some(parent) => scene.world_matrix(&parent).ok(),
-        None => Some(Mat4::IDENTITY),
-    }
-}
-
-/// A piece made inside another belongs to the same model, as Separar em nova peça does: it
-/// takes its parent's `model_source`, so it is saved with the model's pieces.
-pub(super) fn adopt_parent_source(scene: &mut Scene, id: &str) {
-    let source = scene
-        .entity(id)
-        .and_then(|entity| entity.parent.as_deref())
-        .and_then(|parent| scene.entity(parent))
-        .and_then(|parent| parent.model_source.clone());
-    if let Some(entity) = scene.entity_mut(id) {
-        entity.model_source = source;
-    }
+    studio_curve::destination_world(scene, &session.parent, session.loose)
 }
 
 /// Opens the step of the drawing and the tool: what the start does once the pending step is
@@ -225,11 +206,9 @@ pub(super) fn apply(
         return Err("A peça aberta no Estúdio não existe mais.".to_owned());
     };
     let scene = project.scene_mut(scene).ok_or("Cena não encontrada.")?;
-    let mut entity = Entity::new(piece_name(session.tool.settings().kind), None);
+    let name = piece_name(session.tool.settings().kind);
+    let mut entity = studio_curve::piece(name, target, &placed);
     entity.id = session.candidate.clone();
-    entity.parent = target;
-    entity.transform.position = placed.position.to_array();
-    entity.mesh = Some(placed.built.mesh);
     let id = entity.id.clone();
     scene.entities.push(entity);
     adopt_parent_source(scene, &id);
@@ -834,11 +813,10 @@ impl Editor {
     pub(crate) fn curve_candidate(&self) -> Option<Entity> {
         let session = self.modeling.curve.as_ref()?;
         let placed = session.tool.outcome()?.placed.as_ref()?;
-        let mut entity = Entity::new(piece_name(session.tool.settings().kind), None);
+        let parent = destination(self.scene(), session)?;
+        let name = piece_name(session.tool.settings().kind);
+        let mut entity = studio_curve::piece(name, parent, placed);
         entity.id = session.candidate.clone();
-        entity.parent = destination(self.scene(), session)?;
-        entity.transform.position = placed.position.to_array();
-        entity.mesh = Some(placed.built.mesh.clone());
         Some(entity)
     }
     /// The two entries of the Malha menu, in its section Peça.

@@ -13,6 +13,7 @@ use crate::{
 };
 use std::path::Path;
 
+mod curve;
 mod mesh;
 
 /// Where the commands of the Estúdio run.
@@ -43,17 +44,18 @@ pub(super) fn handles(command: &Command) -> bool {
             | Command::MeshEdit { .. }
             | Command::SeparatePiece { .. }
             | Command::JoinPieces { .. }
+            | Command::CreateCurve { .. }
     )
 }
 
-/// Whether `command` reads or changes pixels. Converting a shape and changing one touch the
-/// mesh alone; a mesh edit reads the size of the texture its new faces get room on (and may
+/// Whether `command` reads or changes pixels. Converting a shape, changing one and drawing a
+/// curve touch meshes alone; a mesh edit reads the size of the texture its new faces get room on (and may
 /// grow it), and separating and joining pieces copy their paintings.
 pub(super) fn needs_images(command: &Command) -> bool {
     handles(command)
         && !matches!(
             command,
-            Command::ConvertToMesh { .. } | Command::SetShape { .. }
+            Command::ConvertToMesh { .. } | Command::SetShape { .. } | Command::CreateCurve { .. }
         )
 }
 
@@ -100,6 +102,33 @@ pub(super) fn apply(
         Command::JoinPieces { scene, ids } => {
             mesh::join_pieces(project, images, ctx, default, scene, ids, checks)
         }
+        Command::CreateCurve {
+            scene,
+            parent,
+            loose,
+            name,
+            plane,
+            points,
+            closed,
+            segments,
+            mirror,
+            shape,
+        } => curve::create_curve(
+            project,
+            default,
+            scene,
+            parent.as_ref(),
+            *loose,
+            name.as_deref(),
+            crate::studio::curve::Request {
+                plane,
+                points,
+                closed: *closed,
+                segments: *segments,
+                mirror: *mirror,
+                shape,
+            },
+        ),
         Command::ConvertToMesh { scene, entity } => {
             let id = scene_id(project, scene, default)?;
             let e = entity_mut(scene_mut(project, &id), entity)?;

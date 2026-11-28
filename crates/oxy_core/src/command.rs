@@ -34,6 +34,7 @@ use std::sync::Arc;
 mod studio;
 mod tree;
 pub use crate::studio::{
+    curve::{CurvePlane, CurvePoint, CurveShape, LineName as CurveLine},
     mesh::{MeshEdit, PiecePlace},
     select::Spec as SelectSpec,
     shape::ShapeParameters,
@@ -874,6 +875,28 @@ pub enum Command {
         scene: Option<Id>,
         ids: Vec<Id>,
     },
+    /// Desenhar curva: `points` on the plane facing a ready view become a new mesh piece, a
+    /// Placa or a Torno (see [`crate::studio::curve::drawn`]), inside `parent` (with `loose`,
+    /// beside it) or at the root of the scene, as the Estúdio's Aplicar makes it.
+    CreateCurve {
+        #[serde(default)]
+        scene: Option<Id>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent: Option<Id>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        loose: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        plane: CurvePlane,
+        points: Vec<CurvePoint>,
+        #[serde(default)]
+        closed: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        segments: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mirror: Option<CurveLine>,
+        shape: CurveShape,
+    },
 }
 impl Command {
     /// The command's name as written in JSON.
@@ -947,6 +970,7 @@ impl Command {
             Self::MeshEdit { .. } => "Editar malha",
             Self::SeparatePiece { .. } => "Separar em nova peça",
             Self::JoinPieces { .. } => "Unir peças",
+            Self::CreateCurve { .. } => "Desenhar curva",
         }
     }
 }
@@ -4440,7 +4464,8 @@ fn apply_one(
         | C::SetShape { .. }
         | C::MeshEdit { .. }
         | C::SeparatePiece { .. }
-        | C::JoinPieces { .. } => Err(format!("{} é um comando do Estúdio", command.op())),
+        | C::JoinPieces { .. }
+        | C::CreateCurve { .. } => Err(format!("{} é um comando do Estúdio", command.op())),
     }
 }
 
