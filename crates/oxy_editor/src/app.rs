@@ -1316,6 +1316,11 @@ impl Editor {
         // What the step moves, which the Library and the code tab follow once it is done.
         let moved = self.history.next_files(redo).to_vec();
         let root = self.project_root();
+        let loose = if redo {
+            self.loose_missing()
+        } else {
+            Vec::new()
+        };
         let disk = root.as_deref().map(|root| (root, &mut self.known_files));
         let result = if redo {
             self.history
@@ -1358,6 +1363,7 @@ impl Editor {
             }
             let scene = self.scene().clone();
             self.selection.retain_scene(&scene);
+            self.follow_loose_redo(&loose);
             self.state
                 .images
                 .configure(&self.root(), &self.state.project);

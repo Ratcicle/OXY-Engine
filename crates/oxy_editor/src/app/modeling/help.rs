@@ -286,8 +286,9 @@ const TOPICS: &[Topic] = &[
                Na vista, o resultado aparece transparente, para a foto continuar visível por \
                dentro; os trechos em vermelho mostram onde a linha se cruza ou passa do eixo. \
                Uma face só tem a borda para mover; Anéis põe pontos por dentro, para arquear o \
-               tampo com a edição proporcional. Encaixar na grade começa desligado. Até 256 \
-               pontos; Reabrir a última curva, no menu Malha, traz de volta a última aplicada \
+               tampo com a edição proporcional. Destino Dentro põe a peça nova na peça aberta; \
+               Solta a deixa separada, no mesmo nível dela, e o Estúdio passa a mostrá-la. \
+               Encaixar na grade começa desligado. Até 256 pontos; Reabrir a última curva, no menu Malha, traz de volta a última aplicada \
                ou cancelada.",
     },
     Topic {

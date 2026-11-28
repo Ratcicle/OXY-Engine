@@ -57,6 +57,8 @@ pub(super) struct ModelState {
     /// "Reabrir a última curva" brings back. Neither enters the project.
     curve: Option<curve::Session>,
     curve_memory: Option<curve::Memory>,
+    /// The last "Destino" chosen on the card: Solta, or Dentro (false). Kept for this session.
+    curve_loose: bool,
 }
 
 /// Commits the pending step of the undo, unless a mesh operation still owns it: what the end of

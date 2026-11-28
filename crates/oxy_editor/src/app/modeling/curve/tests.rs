@@ -23,6 +23,7 @@ fn session(parent: &Id) -> Session {
             Origin::Camera,
         ))),
         parent: parent.clone(),
+        loose: false,
         candidate: oxy_core::document::new_id(),
         selection: Selection::default(),
         selected: Some(parent.clone()),
@@ -145,6 +146,104 @@ fn aplicar_makes_one_piece_in_one_step_inside_the_open_piece() {
     );
 }
 
+/// A "Violão" inside a group "Mesa", both moved, turned and scaled, with a model of its own
+/// on the group when `model` says so.
+fn nested_desk(model: bool) -> (Project, String, Id, Id) {
+    let mut project = Project::new("Curvas");
+    let scene = project.start_scene.clone();
+    let mut group = Entity::new("Mesa", None);
+    group.transform.position = [1., 2., 3.];
+    group.transform.scale = [2., 2., 2.];
+    if model {
+        group.model_source = Some("modelo-mesa".into());
+    }
+    let mut piece = Entity::new("Violão", None);
+    piece.parent = Some(group.id.clone());
+    piece.transform.position = [0.5, 0., 0.];
+    piece.transform.rotation = [0., 0.3, 0.];
+    piece.model_source = Some("modelo-violao".into());
+    let (group_id, id) = (group.id.clone(), piece.id.clone());
+    project
+        .scene_mut(&scene)
+        .unwrap()
+        .entities
+        .extend([group, piece]);
+    (project, scene, group_id, id)
+}
+
+/// The world positions of the vertices of `id`, in their order.
+fn world_vertices(project: &Project, scene: &str, id: &str) -> Vec<Vec3> {
+    let scene = project.scene(scene).unwrap();
+    let world = scene.world_matrix(id).unwrap();
+    let entity = scene.entity(id).unwrap();
+    entity
+        .mesh
+        .as_ref()
+        .unwrap()
+        .data()
+        .vertices
+        .iter()
+        .map(|v| world.transform_point3(Vec3::from(v.position)))
+        .collect()
+}
+
+/// Draws the guitar in a new tool on `parent`, inside it or loose, and applies it.
+fn apply_guitar(project: &mut Project, scene: &str, parent: &Id, loose: bool) -> Id {
+    let images = TextureCache::default();
+    let mut history = CommandHistory::default();
+    let mut modeling = ModelState::default();
+    let mut drawing = session(parent);
+    drawing.loose = loose;
+    open(&mut modeling, &mut history, project, &images, drawing);
+    draw_guitar(&mut modeling);
+    apply(&mut modeling, project, scene).unwrap()
+}
+
+#[test]
+fn a_loose_piece_goes_beside_the_open_piece_where_it_was_drawn() {
+    // Inside a group: beside the open piece, in the group and of the group's model.
+    let (mut inside, scene, _, parent) = nested_desk(true);
+    let kept = apply_guitar(&mut inside, &scene, &parent, false);
+    let (mut beside, scene_b, group, parent_b) = nested_desk(true);
+    let loose = apply_guitar(&mut beside, &scene_b, &parent_b, true);
+    let piece = beside.scene(&scene_b).unwrap().entity(&loose).unwrap();
+    assert_eq!(piece.parent.as_deref(), Some(group.as_str()));
+    assert_eq!(piece.model_source.as_deref(), Some("modelo-mesa"));
+    // The same piece in the world, wherever it went.
+    let a = world_vertices(&inside, &scene, &kept);
+    let b = world_vertices(&beside, &scene_b, &loose);
+    assert_eq!(a.len(), b.len());
+    for (a, b) in a.iter().zip(&b) {
+        assert!(a.distance(*b) < 1e-4, "{a} drawn, {b} applied loose");
+    }
+    // At the root of the scene: an object of its own, of no model.
+    let (mut project, scene, parent) = desk(true);
+    let id = apply_guitar(&mut project, &scene, &parent, true);
+    let piece = project.scene(&scene).unwrap().entity(&id).unwrap();
+    assert_eq!(piece.parent, None);
+    assert_eq!(piece.model_source, None);
+}
+
+#[test]
+fn aplicar_with_the_open_piece_gone_keeps_the_tool() {
+    let (mut project, scene, parent) = desk(false);
+    let images = TextureCache::default();
+    let mut history = CommandHistory::default();
+    let mut modeling = ModelState::default();
+    open(
+        &mut modeling,
+        &mut history,
+        &project,
+        &images,
+        session(&parent),
+    );
+    draw_guitar(&mut modeling);
+    project.scene_mut(&scene).unwrap().entities.clear();
+    assert!(apply(&mut modeling, &mut project, &scene).is_err());
+    assert!(modeling.curve.is_some(), "the drawing stays open");
+    assert!(project.scene(&scene).unwrap().entities.is_empty());
+}
+
 #[test]
 fn aplicar_before_the_curve_has_a_result_keeps_the_tool_and_says_why() {
     let (mut project, scene, parent) = desk(false);
@@ -259,7 +358,8 @@ fn the_tool_says_why_it_cannot_start() {
         posing: false,
         modeling_3d: true,
         focus: true,
-        invertible: true,
+        inside: true,
+        beside: true,
     };
     assert_eq!(refusal(&ready), None);
     assert_eq!(
@@ -283,13 +383,39 @@ fn the_tool_says_why_it_cannot_start() {
         }),
         Some("Pause e grave ou descarte a pose provisória antes de desenhar uma curva.")
     );
+    // A flat open piece still opens when the piece can go beside it, and the other way round.
+    for (inside, beside) in [(false, true), (true, false)] {
+        assert_eq!(
+            refusal(&Context {
+                inside,
+                beside,
+                ..ready
+            }),
+            None
+        );
+    }
     assert_eq!(
         refusal(&Context {
-            invertible: false,
+            inside: false,
+            beside: false,
             ..ready
         }),
-        Some("A peça de cima tem escala zero; desenhe fora dela.")
+        Some("A peça aberta e a de cima dela têm escala zero; desenhe fora delas.")
     );
+    // It opens on the Destino that works, keeping the one last chosen when both do.
+    for loose in [false, true] {
+        assert_eq!(opening_destination(loose, &ready), loose);
+        let flat = Context {
+            inside: false,
+            ..ready
+        };
+        assert!(opening_destination(loose, &flat));
+        let cornered = Context {
+            beside: false,
+            ..ready
+        };
+        assert!(!opening_destination(loose, &cornered));
+    }
     assert_eq!(
         refusal(&Context {
             busy: true,

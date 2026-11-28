@@ -44,6 +44,9 @@ pub(super) struct Session {
     pub tool: CurveTool,
     /// Always the piece open in the Studio, never a selected child.
     pub parent: Id,
+    /// "Destino": the new piece goes beside `parent`, under `parent`'s own parent (the root of
+    /// the scene when it has none), as an object of its own; otherwise inside `parent`.
+    pub loose: bool,
     /// The id the new piece gets.
     candidate: Id,
     selection: Selection,
@@ -72,8 +75,12 @@ pub(super) struct Context {
     pub modeling_3d: bool,
     /// A piece is open in the Studio.
     pub focus: bool,
-    /// The piece open in the Studio can be drawn inside: its world matrix has an inverse.
-    pub invertible: bool,
+    /// The piece open in the Studio can be drawn inside (Dentro): its world matrix has an
+    /// inverse.
+    pub inside: bool,
+    /// The piece can go beside it (Solta): the world matrix of the open piece's parent has an
+    /// inverse, or it is at the root of the scene.
+    pub beside: bool,
 }
 
 /// Why the tool cannot start; nothing when it can.
@@ -86,11 +93,25 @@ pub(super) fn refusal(context: &Context) -> Option<&'static str> {
         Some(PLACE)
     } else if !context.focus {
         Some(NO_PIECE)
-    } else if !context.invertible {
+    } else if !context.inside && !context.beside {
         Some(tool::FLAT_PARENT)
     } else {
         None
     }
+}
+
+/// The Destino a drawing opens with: the one last chosen, unless only the other one works.
+pub(super) fn opening_destination(remembered_loose: bool, context: &Context) -> bool {
+    match (remembered_loose, context.inside, context.beside) {
+        (true, true, false) => false,
+        (false, false, true) => true,
+        (loose, ..) => loose,
+    }
+}
+
+/// Whether a world matrix can measure the new piece's position: finite, with an inverse.
+fn measurable(world: Mat4) -> bool {
+    world.is_finite() && world.determinant().abs() > 1e-8
 }
 
 /// The new piece's own name, by what it is.
@@ -98,6 +119,26 @@ pub(super) fn piece_name(kind: Kind) -> &'static str {
     match kind {
         Kind::Plate => "Placa",
         Kind::Lathe => "Torneado",
+    }
+}
+
+/// The object the new piece goes into: the piece open in the Studio, or with Solta its parent
+/// (none at the root of the scene). `None` when the open piece is gone.
+pub(super) fn destination(scene: &Scene, session: &Session) -> Option<Option<Id>> {
+    let open = scene.entity(&session.parent)?;
+    Some(if session.loose {
+        open.parent.clone()
+    } else {
+        Some(open.id.clone())
+    })
+}
+
+/// Where the new piece's position is measured from: the world matrix of its destination, the
+/// identity at the root of the scene.
+pub(super) fn destination_world(scene: &Scene, session: &Session) -> Option<Mat4> {
+    match destination(scene, session)? {
+        Some(parent) => scene.world_matrix(&parent).ok(),
+        None => Some(Mat4::IDENTITY),
     }
 }
 
@@ -145,7 +186,7 @@ pub(super) fn cancel(
     Some(session)
 }
 
-/// Aplicar: the result becomes a piece inside the session's parent, in `scene`. The tool is
+/// Aplicar: the result becomes a piece of the session's destination, in `scene`. The tool is
 /// taken out first, so the pending step can then be committed; when there is no result yet it
 /// stays open and the reason comes back. Answers the new piece.
 pub(super) fn apply(
@@ -157,8 +198,11 @@ pub(super) fn apply(
     // The result applied is of the curve as it is now, never one waiting for a release.
     session.tool.hold_line(false);
     session.tool.hold_field(false);
+    let target = project
+        .scene(scene)
+        .and_then(|scene| destination(scene, &session));
     let built = project.scene(scene).map(|scene| {
-        let world = scene.world_matrix(&session.parent).ok();
+        let world = destination_world(scene, &session);
         session.tool.refresh(world).clone()
     });
     let piece = match built {
@@ -176,10 +220,14 @@ pub(super) fn apply(
             return Err(reason);
         }
     };
+    let Some(target) = target else {
+        modeling.curve = Some(session);
+        return Err("A peça aberta no Estúdio não existe mais.".to_owned());
+    };
     let scene = project.scene_mut(scene).ok_or("Cena não encontrada.")?;
     let mut entity = Entity::new(piece_name(session.tool.settings().kind), None);
     entity.id = session.candidate.clone();
-    entity.parent = Some(session.parent.clone());
+    entity.parent = target;
     entity.transform.position = placed.position.to_array();
     entity.mesh = Some(placed.built.mesh);
     let id = entity.id.clone();
@@ -220,9 +268,19 @@ impl Editor {
             posing: !self.studio.animation.drafts.is_empty() || self.studio.playing,
             modeling_3d: self.modeling_active() && self.scene().kind == SceneKind::ThreeD,
             focus: focus.is_some(),
-            invertible: focus
+            inside: focus
                 .and_then(|id| self.scene().world_matrix(id).ok())
-                .is_some_and(|m| m.is_finite() && m.determinant().abs() > 1e-8),
+                .is_some_and(measurable),
+            beside: focus
+                .and_then(|id| self.scene().entity(id))
+                .is_some_and(|open| match open.parent.as_deref() {
+                    Some(parent) => self
+                        .scene()
+                        .world_matrix(parent)
+                        .ok()
+                        .is_some_and(measurable),
+                    None => true,
+                }),
         }
     }
     /// Why Desenhar curva cannot start now, for the menus; nothing when it can.
@@ -252,6 +310,7 @@ impl Editor {
         let Some(parent) = self.studio.focus.clone() else {
             return;
         };
+        let loose = opening_destination(self.modeling.curve_loose, &self.curve_context());
         self.cancel_box_selection();
         let components = self.modeling.selection.clone();
         // Before the tool exists: the mode switch refuses while an operation is active.
@@ -275,6 +334,7 @@ impl Editor {
         let session = Session {
             tool,
             parent,
+            loose,
             candidate: oxy_core::document::new_id(),
             selection,
             selected,
@@ -333,9 +393,19 @@ impl Editor {
             }
         });
         let scene = self.scene_id.clone();
+        let open = self
+            .modeling
+            .curve
+            .as_ref()
+            .map(|session| (session.parent.clone(), session.loose));
         match apply(&mut self.modeling, &mut self.state.project, &scene) {
             Ok(id) => {
                 self.modeling.source = None;
+                // A loose piece is outside the piece open in the Studio: it opens in its place,
+                // and an undo of the step goes back to that one.
+                if let Some((before, true)) = open {
+                    self.open_loose_piece(id.clone(), before);
+                }
                 self.select(Some(id));
                 self.finish_history(true);
             }
@@ -491,12 +561,12 @@ impl Editor {
         self.refresh_curve();
     }
     /// Builds the result of the curve as it is now, if it changed since the last time, under
-    /// the parent where it is now. Answers whether there is a result to apply.
+    /// its destination where it is now. Answers whether there is a result to apply.
     pub(in crate::app) fn refresh_curve(&mut self) -> bool {
-        let Some(parent) = self.modeling.curve.as_ref().map(|s| s.parent.clone()) else {
+        let Some(session) = self.modeling.curve.as_ref() else {
             return false;
         };
-        let world = self.scene().world_matrix(&parent).ok();
+        let world = destination_world(self.scene(), session);
         self.modeling
             .curve
             .as_mut()
@@ -766,7 +836,7 @@ impl Editor {
         let placed = session.tool.outcome()?.placed.as_ref()?;
         let mut entity = Entity::new(piece_name(session.tool.settings().kind), None);
         entity.id = session.candidate.clone();
-        entity.parent = Some(session.parent.clone());
+        entity.parent = destination(self.scene(), session)?;
         entity.transform.position = placed.position.to_array();
         entity.mesh = Some(placed.built.mesh.clone());
         Some(entity)
@@ -906,6 +976,7 @@ pub(crate) struct QaCurve {
     /// The tab of the line in `rect`.
     pub tab: Option<Rect>,
     pub parent: Id,
+    pub loose: bool,
 }
 #[cfg(test)]
 impl Editor {
@@ -958,6 +1029,7 @@ impl Editor {
             halves: outcome.map_or([false; 2], |o| o.halves),
             tab,
             parent: session.parent.clone(),
+            loose: session.loose,
         })
     }
     /// The undo's length, whether a step is pending and the label of the last one.

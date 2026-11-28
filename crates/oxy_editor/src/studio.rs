@@ -42,6 +42,10 @@ pub struct Studio {
     pub(crate) parked_camera: Option<CameraState>,
     /// Focus the Studio camera was last framed on.
     framed: Option<Id>,
+    /// Each loose piece Desenhar curva opened, and the piece open before it, oldest first: an
+    /// undo that takes the open loose piece away goes back to that one, and a redo that brings
+    /// it back while that one is open opens it again.
+    pub(crate) loose_opens: Vec<(Id, Id)>,
     pub playing: bool,
     pub animation: AnimationState,
     animation_warning: Option<String>,
@@ -91,6 +95,7 @@ impl Default for Studio {
             focus: None,
             parked_camera: None,
             framed: None,
+            loose_opens: Vec::new(),
             playing: false,
             animation: AnimationState::default(),
             animation_warning: None,
@@ -186,7 +191,8 @@ impl Editor {
             .as_deref()
             .is_some_and(|id| self.scene().entity(id).is_none())
         {
-            self.studio.focus = None;
+            let back = self.loose_return(self.studio.focus.clone());
+            self.studio.focus = back;
         }
         if self.studio.focus.is_none() {
             self.studio.focus = self.selected.clone();
@@ -198,6 +204,53 @@ impl Editor {
                 let scene = self.view_scene();
                 crate::app::frame_camera(&mut self.camera, &scene, &ids, self.editor_size);
             }
+        }
+    }
+    /// Where the Studio goes when the loose piece `gone` it showed is undone: the piece open
+    /// before it, or, when that one was a loose piece undone too, the one before that.
+    fn loose_return(&self, mut gone: Option<Id>) -> Option<Id> {
+        for _ in 0..self.studio.loose_opens.len() {
+            let id = gone?;
+            let (_, before) = self
+                .studio
+                .loose_opens
+                .iter()
+                .rev()
+                .find(|(new, _)| *new == id)?;
+            if self.scene().entity(before).is_some() {
+                return Some(before.clone());
+            }
+            gone = Some(before.clone());
+        }
+        None
+    }
+    /// Desenhar curva opened the loose piece `new` in place of `before`.
+    pub(crate) fn open_loose_piece(&mut self, new: Id, before: Id) {
+        const KEPT: usize = 64;
+        self.studio.focus = Some(new.clone());
+        self.studio.loose_opens.push((new, before));
+        let extra = self.studio.loose_opens.len().saturating_sub(KEPT);
+        self.studio.loose_opens.drain(..extra);
+    }
+    /// The loose pieces missing from the scene before a redo, newest first.
+    pub(crate) fn loose_missing(&self) -> Vec<(Id, Id)> {
+        self.studio
+            .loose_opens
+            .iter()
+            .rev()
+            .filter(|(new, _)| self.scene().entity(new).is_none())
+            .cloned()
+            .collect()
+    }
+    /// After a redo: a loose piece of `missing` it brought back, while the Studio shows the
+    /// piece open before it, opens again and is selected, as Aplicar left it.
+    pub(crate) fn follow_loose_redo(&mut self, missing: &[(Id, Id)]) {
+        let back = missing.iter().find(|(new, before)| {
+            self.studio.focus.as_ref() == Some(before) && self.scene().entity(new).is_some()
+        });
+        if let Some((new, _)) = back.cloned() {
+            self.studio.focus = Some(new.clone());
+            self.select(Some(new));
         }
     }
     /// Entering the Studio isolates the selection unless it already belongs to the

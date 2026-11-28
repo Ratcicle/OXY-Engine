@@ -3,7 +3,9 @@
 //! and solid out of the view, V, Shift+click, a point dragged and Ctrl+Z inside the tool, the
 //! tab of the middle line, a crossing shown red with Aplicar held back, Aplicar making a
 //! "Placa" inside the open piece in one step, the Anéis fill, a Torno vase, a closed silhouette
-//! cut at the axis, "Reabrir a última curva", and Esc leaving the undo as it was.
+//! cut at the axis, "Reabrir a última curva", Esc leaving the undo as it was, and a profile
+//! applied Solta: beside the Violão, opened in the Studio, the Violão back after Ctrl+Z and
+//! the piece again after Ctrl+Y, and two loose pieces in a row undone back to the Violão.
 use super::*;
 use oxy_core::geometry::EditableMesh;
 
@@ -201,6 +203,35 @@ impl NativeQa {
     }
     fn curve_piece(&self, name: &str) -> Result<&Entity, String> {
         self.piece(name)
+    }
+    /// `count` loose pieces since the mark, the newest open in the Studio and selected.
+    fn curve_loose_shown(&self, count: usize) -> Result<(), String> {
+        ensure(
+            self.editor.scene().entities.len() == self.initial_entities + count,
+            &format!("{count} peça(s) solta(s) desde a marca"),
+        )?;
+        let focus = self
+            .editor
+            .studio
+            .focus
+            .clone()
+            .ok_or("O Estúdio deveria mostrar a peça solta")?;
+        let piece = self
+            .editor
+            .scene()
+            .entity(&focus)
+            .ok_or("A peça aberta deveria existir")?;
+        ensure(
+            piece.name == "Torneado" && piece.parent.is_none(),
+            &format!(
+                "O Estúdio deveria mostrar o Torneado solto, não {} sob {:?}",
+                piece.name, piece.parent
+            ),
+        )?;
+        ensure(
+            self.editor.selected.as_deref() == Some(focus.as_str()),
+            "A peça solta fica selecionada",
+        )
     }
     pub(super) fn check_studio_curves(&mut self, label: &str) -> Result<(), String> {
         match label {
@@ -650,6 +681,113 @@ impl NativeQa {
                     "O perfil fica do lado direito, com as pontas no eixo",
                 )
             }
+            "est_curve_loose_card" => {
+                let curve = self.curve()?;
+                ensure(
+                    curve.loose && curve.result.is_some(),
+                    "Destino Solta, com resultado",
+                )?;
+                // The Violão is at the root of the scene: the piece goes there, on its own.
+                ensure(
+                    self.studio_shows("Fica solta na cena"),
+                    "O cartão deveria dizer: Fica solta na cena",
+                )
+            }
+            "est_curve_loose_applied" => {
+                ensure(!self.editor.curve_active(), "Aplicar fecha a ferramenta")?;
+                let (undo, pending, label) = self.editor.qa_history();
+                ensure(
+                    undo == self.undo_mark + 1
+                        && !pending
+                        && label.as_deref() == Some("Desenhar curva"),
+                    &format!("Um passo Desenhar curva no desfazer: {undo} {label:?}"),
+                )?;
+                let id = self
+                    .editor
+                    .selected
+                    .clone()
+                    .ok_or("A peça solta deveria ficar selecionada")?;
+                let piece = self
+                    .editor
+                    .scene()
+                    .entity(&id)
+                    .ok_or("A peça solta deveria existir")?;
+                ensure(
+                    piece.name == "Torneado" && piece.parent.is_none() && piece.mesh.is_some(),
+                    &format!(
+                        "Um Torneado solto na raiz da cena: {} sob {:?}",
+                        piece.name, piece.parent
+                    ),
+                )?;
+                ensure(
+                    self.editor.studio.focus.as_deref() == Some(id.as_str()),
+                    "O Estúdio passa a mostrar a peça solta",
+                )?;
+                ensure(
+                    self.editor.scene().entities.len() == self.initial_entities + 1,
+                    "Uma peça nova, nenhuma outra mexida",
+                )
+            }
+            "est_curve_loose_undone" => {
+                let guitar = self.curve_piece(GUITAR)?.id.clone();
+                let (undo, ..) = self.editor.qa_history();
+                ensure(
+                    undo == self.undo_mark
+                        && self.editor.scene().entities.len() == self.initial_entities,
+                    "Um Ctrl+Z tira a peça solta",
+                )?;
+                ensure(
+                    self.editor.studio.focus.as_deref() == Some(guitar.as_str()),
+                    &format!(
+                        "Depois do Ctrl+Z, o Estúdio volta ao Violão: {:?}",
+                        self.editor.studio.focus
+                    ),
+                )
+            }
+            "est_curve_loose_redone" => {
+                let (undo, ..) = self.editor.qa_history();
+                ensure(
+                    undo == self.undo_mark + 1
+                        && self.editor.scene().entities.len() == self.initial_entities + 1,
+                    "Ctrl+Y traz a peça solta de volta",
+                )?;
+                self.curve_loose_shown(1)
+            }
+            "est_curve_loose_chain" => {
+                let (undo, ..) = self.editor.qa_history();
+                ensure(
+                    undo == self.undo_mark + 2,
+                    &format!("Dois passos Desenhar curva: {undo}"),
+                )?;
+                self.curve_loose_shown(2)
+            }
+            "est_curve_loose_chain_undone" => {
+                let (undo, ..) = self.editor.qa_history();
+                ensure(
+                    undo == self.undo_mark + 1,
+                    &format!("Um Ctrl+Z tira a segunda peça solta: {undo}"),
+                )?;
+                let focus = self
+                    .editor
+                    .studio
+                    .focus
+                    .clone()
+                    .ok_or("O Estúdio deveria mostrar a primeira peça solta")?;
+                let piece = self
+                    .editor
+                    .scene()
+                    .entity(&focus)
+                    .ok_or("A primeira peça solta deveria existir")?;
+                ensure(
+                    piece.name == "Torneado"
+                        && piece.parent.is_none()
+                        && self.editor.scene().entities.len() == self.initial_entities + 1,
+                    &format!(
+                        "Depois do Ctrl+Z, o Estúdio volta à primeira peça solta, não a {}",
+                        piece.name
+                    ),
+                )
+            }
             "est_curve_reopened_profile" => {
                 let curve = self.curve()?;
                 let kept = self.editor.qa_curve_memory();
@@ -927,7 +1065,45 @@ fn native_estudio_curves_workflow() {
                 Action::Key(Key::Escape, false),
                 Action::Wait(4),
                 Action::Check("est_curve_cancelled"),
+                // The profile again, applied Solta: beside the Violão, at the root of the scene.
+                Action::Check("est_curve_mark"),
+                Action::Click("Malha"),
+                Action::Wait(4),
+                Action::Click("Reabrir a última curva"),
+                Action::Wait(5),
+                Action::ClickControl("Solta"),
+                Action::Wait(4),
+                Action::Check("est_curve_loose_card"),
+                Action::Screenshot("solta.png"),
+                Action::Key(Key::Enter, false),
+                Action::Wait(6),
+                Action::Check("est_curve_loose_applied"),
+                Action::Screenshot("solta-aplicada.png"),
             ]);
+            actions.extend(undo.clone());
+            actions.extend([
+                Action::Wait(4),
+                Action::Check("est_curve_loose_undone"),
+                Action::Chord(Key::Y, ctrl),
+                Action::Wait(5),
+                Action::Check("est_curve_loose_redone"),
+                // A second loose piece drawn from the first, then both undone.
+                Action::Click("Malha"),
+                Action::Wait(4),
+                Action::Click("Reabrir a última curva"),
+                Action::Wait(5),
+                Action::Check("est_curve_loose_card"),
+                Action::Key(Key::Enter, false),
+                Action::Wait(6),
+                Action::Check("est_curve_loose_chain"),
+            ]);
+            actions.extend(undo.clone());
+            actions.extend([
+                Action::Wait(4),
+                Action::Check("est_curve_loose_chain_undone"),
+            ]);
+            actions.extend(undo.clone());
+            actions.extend([Action::Wait(4), Action::Check("est_curve_loose_undone")]);
             qa.actions = VecDeque::from(actions);
             Ok(Box::new(qa))
         }),

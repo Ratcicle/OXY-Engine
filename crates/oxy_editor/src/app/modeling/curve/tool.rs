@@ -21,7 +21,11 @@ pub(crate) const UNDO_LIMIT: usize = 256;
 /// Where the middle line or the axis can be put, in metres from the plane's origin.
 pub(crate) const LINE_REACH: f32 = 1000.;
 /// What `build` says of a parent with no inverse; the core uses the same words.
-pub(crate) const FLAT_PARENT: &str = "A peça de cima tem escala zero; desenhe fora dela.";
+pub(crate) const FLAT_PARENT: &str =
+    "A peça aberta e a de cima dela têm escala zero; desenhe fora delas.";
+/// The destination chosen on the card has no inverse: the other one may.
+pub(crate) const FLAT_DESTINATION: &str =
+    "O destino da peça nova tem escala zero; troque o Destino ou desenhe fora dela.";
 /// Relative to the curve's size, how close to the line a point is on it, as the core measures.
 const ON_LINE: f32 = 1e-6;
 /// Relative to the curve's size, how close two points are the same, as the core measures.
@@ -996,7 +1000,7 @@ impl CurveTool {
         }
         let anchor = anchor(&outcome.outline, &curve, settings);
         let result = parent
-            .ok_or_else(|| FLAT_PARENT.to_string())
+            .ok_or_else(|| FLAT_DESTINATION.to_string())
             .and_then(|parent| placement(&frame, self.line_origin(), anchor, parent))
             .and_then(|(position, local)| {
                 core::build(&curve, &shape, local).map(|built| Placed { built, position })
@@ -1283,7 +1287,7 @@ pub(crate) fn placement(
     parent: Mat4,
 ) -> Result<(Vec3, Mat4), String> {
     if !parent.is_finite() || parent.determinant().abs() <= 1e-8 {
-        return Err(FLAT_PARENT.into());
+        return Err(FLAT_DESTINATION.into());
     }
     let world = frame.matrix() * Mat4::from_translation(line_origin.extend(0.));
     let inverse = parent.inverse();

@@ -570,7 +570,7 @@ fn while_drawing_the_card_says_what_to_do_next_not_an_error() {
     // A parent with no inverse refuses in the core's words.
     assert_eq!(
         guitar(3).refresh(Some(Mat4::ZERO)).error.as_deref(),
-        Some(FLAT_PARENT)
+        Some(FLAT_DESTINATION)
     );
 }
 

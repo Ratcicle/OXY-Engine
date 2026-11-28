@@ -67,6 +67,8 @@ pub(super) fn error_color(halves: [bool; 2]) -> egui::Color32 {
 #[derive(Default)]
 struct Asked {
     settings: Option<(Settings, Option<Field>)>,
+    /// "Destino": Solta (true) or Dentro.
+    loose: Option<bool>,
     mirror: Option<bool>,
     /// The answer to "Os pontos do outro lado da linha serão tirados": take them, or keep the
     /// switch off.
@@ -103,6 +105,14 @@ fn plane_line(from: Origin) -> &'static str {
     }
 }
 
+/// The tip of "Destino", with the name of the piece open in the Studio.
+fn destination_tip(parent: &str) -> String {
+    format!(
+        "Dentro: a peça nova entra em {parent} e se move junto com ela. Solta: vira um objeto \
+         separado, no mesmo nível de {parent}, e o Estúdio passa a mostrá-la quando você aplicar."
+    )
+}
+
 impl Editor {
     pub(in crate::app) fn curve_panel(&mut self, ui: &mut egui::Ui) {
         // A value typed and finished with Enter applies too: the keys were the field's.
@@ -119,6 +129,19 @@ impl Editor {
             .entity(&session.parent)
             .map(|e| e.name.clone())
             .unwrap_or_default();
+        let loose = session.loose;
+        let goes = match super::destination(self.scene(), session).flatten() {
+            _ if !loose => format!("Entra em: {parent}"),
+            Some(id) => format!(
+                "Fica solta em: {}",
+                self.scene()
+                    .entity(&id)
+                    .map(|e| e.name.clone())
+                    .unwrap_or_default()
+            ),
+            None => "Fica solta na cena".to_owned(),
+        };
+        let destination_tip = destination_tip(&parent);
         let tool = &session.tool;
         let mut settings = *tool.settings();
         let frame = tool.frame();
@@ -183,10 +206,10 @@ impl Editor {
             |ui| {
                 let place = match frame {
                     Some(frame) => format!(
-                        "Vista {} · Entra em: {parent}",
+                        "Vista {} · {goes}",
                         crate::app::viewport_controls::view_name(frame.view)
                     ),
-                    None => format!("Entra em: {parent}"),
+                    None => goes.clone(),
                 };
                 hint(ui, &place);
                 match frame {
@@ -209,6 +232,7 @@ impl Editor {
                 let column = label_column(
                     ui,
                     &[
+                        "Destino",
                         "Resultado",
                         "Metade espelhada",
                         "Linha do meio",
@@ -225,6 +249,17 @@ impl Editor {
                 let fill = |ui: &mut egui::Ui| {
                     ui.spacing_mut().interact_size.x = ui.available_width().max(24.);
                 };
+                property_row_wrap(ui, column, "Destino", &destination_tip, |ui| {
+                    let mut chosen = loose;
+                    if segmented_fitted(
+                        ui,
+                        &mut chosen,
+                        &[(false, "Dentro"), (true, "Solta")],
+                        ui.available_width(),
+                    ) {
+                        asked.loose = Some(chosen);
+                    }
+                });
                 property_row_wrap(
                     ui,
                     column,
@@ -444,6 +479,12 @@ impl Editor {
         }
         if let Some(view) = asked.view {
             self.camera.apply_view(view);
+        }
+        if let Some(loose) = asked.loose {
+            self.modeling.curve_loose = loose;
+            if let Some(session) = self.modeling.curve.as_mut() {
+                session.loose = loose;
+            }
         }
         let mut removed = 0;
         let mut refused = None;
