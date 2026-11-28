@@ -14,6 +14,7 @@ use oxy_core::geometry::proportional::{
 };
 use oxy_core::scene_view::SceneView;
 use oxy_render::{CameraState, ScenePicker, collider_debug::project};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// The tooltip of the switch, in the toolbar and in the Malha menu.
@@ -38,7 +39,8 @@ pub(super) fn view_note(view: &str) -> String {
 }
 /// The Raio field of the options before any radius can be worked out.
 const AUTOMATIC_TIP: &str = "Automático: um quarto do maior lado da peça, calculado quando houver \
-     componentes selecionados. Digite um valor para escolher o raio.";
+     componentes selecionados e fixo para essa peça até a OXY fechar. Digite um valor para \
+     escolher o raio.";
 /// One notch of the wheel, or one press of [ or ], multiplies or divides the radius by this.
 pub(super) const STEP: f32 = 1.2;
 /// The automatic radius, as a share of the largest world side of the piece being edited.
@@ -345,6 +347,8 @@ pub(super) struct Session {
     seen: Option<Seen>,
     /// A radius, shape or "Só a parte ligada" changed and is not in the preferences file yet.
     unsaved: bool,
+    /// The automatic radius of each piece, fixed the first time it was worked out.
+    automatic: HashMap<Id, f32>,
 }
 
 impl Preview {
@@ -629,26 +633,41 @@ fn explicit_radius(preferences: &super::super::preferences::Preferences) -> Opti
         .proportional_radius_set
         .then_some(preferences.proportional_radius)
 }
-/// The setting for `mesh` placed by `world`: the chosen radius, or else the automatic one of
-/// that piece, with the chosen shape and "Só a parte ligada".
+/// The setting of the session: the chosen radius, or else `automatic` (asked only then), with
+/// the chosen shape and "Só a parte ligada".
 fn reach_for(
     preferences: &super::super::preferences::Preferences,
-    mesh: &EditableMesh,
-    world: Mat4,
+    automatic: impl FnOnce() -> f32,
 ) -> Reach {
     Reach {
-        radius: explicit_radius(preferences).unwrap_or_else(|| automatic_radius(mesh, world)),
+        radius: explicit_radius(preferences).unwrap_or_else(automatic),
         falloff: preferences.proportional_falloff,
         connected: preferences.proportional_connected,
     }
+}
+/// The automatic radius of the piece `entity`, worked out from `mesh` placed by `world` the
+/// first time and then kept for the session: a move that grows the piece leaves the radius of
+/// the next one, and what the toast of O said, as they were.
+fn fixed_automatic(
+    fixed: &mut HashMap<Id, f32>,
+    entity: &Id,
+    mesh: &EditableMesh,
+    world: Mat4,
+) -> f32 {
+    *fixed
+        .entry(entity.clone())
+        .or_insert_with(|| automatic_radius(mesh, world))
 }
 
 impl Editor {
     fn explicit_radius(&self) -> Option<f32> {
         explicit_radius(&self.preferences)
     }
-    fn session_reach(&self, mesh: &EditableMesh, world: Mat4) -> Reach {
-        reach_for(&self.preferences, mesh, world)
+    fn session_reach(&mut self, entity: &Id, mesh: &EditableMesh, world: Mat4) -> Reach {
+        let fixed = &mut self.modeling.proportional.automatic;
+        reach_for(&self.preferences, || {
+            fixed_automatic(fixed, entity, mesh, world)
+        })
     }
     /// The radius the session shows. An automatic one needs a piece in a component mode with
     /// something selected: it is never made up in Object mode or from nothing.
@@ -660,8 +679,14 @@ impl Editor {
             return None;
         }
         let mesh = self.model_source().ok()?;
-        let world = self.scene().world_matrix(self.selected.as_ref()?).ok()?;
-        Some(automatic_radius(&mesh, world))
+        let id = self.selected.clone()?;
+        let world = self.scene().world_matrix(&id).ok()?;
+        Some(fixed_automatic(
+            &mut self.modeling.proportional.automatic,
+            &id,
+            &mesh,
+            world,
+        ))
     }
     /// The direction of the ready orthographic view the camera is in, if any.
     fn measuring_view(&self) -> Option<Vec3> {
@@ -683,7 +708,10 @@ impl Editor {
         let Some(p) = self.modeling.preview.as_ref().filter(|p| p.transforms()) else {
             return;
         };
-        let reach = self.session_reach(&p.source, p.world);
+        let fixed = &mut self.modeling.proportional.automatic;
+        let reach = reach_for(&self.preferences, || {
+            fixed_automatic(fixed, &p.entity, &p.source, p.world)
+        });
         let session = &self.modeling.proportional;
         let key = Key {
             entity: p.entity.clone(),
@@ -943,12 +971,13 @@ impl Editor {
         let Ok(world) = self.scene().world_matrix(&id) else {
             return;
         };
+        let reach = self.session_reach(&id, &mesh, world);
         let key = Key {
             entity: id,
             revision: mesh.revision(),
             world,
             selection: self.modeling.selection.clone(),
-            reach: self.session_reach(&mesh, world),
+            reach,
             view: self.measuring_view(),
         };
         let session = &mut self.modeling.proportional;
@@ -2274,11 +2303,15 @@ mod tests {
         );
         // Automatic until the person chooses one; then the same on every piece.
         let mut preferences = super::super::super::preferences::Preferences::default();
-        assert_eq!(reach_for(&preferences, &plate, Mat4::IDENTITY).radius, 0.25);
-        assert_eq!(reach_for(&preferences, &plate, scaled).radius, 1.);
+        let automatic = |world| move || automatic_radius(&grid(), world);
+        assert_eq!(
+            reach_for(&preferences, automatic(Mat4::IDENTITY)).radius,
+            0.25
+        );
+        assert_eq!(reach_for(&preferences, automatic(scaled)).radius, 1.);
         preferences.proportional_radius = 0.37;
         assert_eq!(
-            reach_for(&preferences, &plate, scaled).radius,
+            reach_for(&preferences, automatic(scaled)).radius,
             1.,
             "not chosen yet"
         );
@@ -2287,7 +2320,7 @@ mod tests {
         preferences.proportional_connected = false;
         for world in [Mat4::IDENTITY, scaled] {
             assert_eq!(
-                reach_for(&preferences, &plate, world),
+                reach_for(&preferences, || automatic_radius(&plate, world)),
                 Reach {
                     radius: 0.37,
                     falloff: Falloff::Round,
@@ -2295,6 +2328,26 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn the_automatic_radius_of_a_piece_stays_as_it_was_first_worked_out() {
+        let plate = grid();
+        let mut fixed = HashMap::new();
+        let (piece, other) = (new_id(), new_id());
+        assert_eq!(
+            fixed_automatic(&mut fixed, &piece, &plate, Mat4::IDENTITY),
+            0.25
+        );
+        // A move that grew the piece to four times its size leaves its radius as it was.
+        let grown = Mat4::from_scale(Vec3::splat(4.));
+        assert_eq!(fixed_automatic(&mut fixed, &piece, &plate, grown), 0.25);
+        // Another piece gets its own, kept the same way.
+        assert_eq!(fixed_automatic(&mut fixed, &other, &plate, grown), 1.);
+        assert_eq!(
+            fixed_automatic(&mut fixed, &other, &plate, Mat4::IDENTITY),
+            1.
+        );
     }
 
     #[test]

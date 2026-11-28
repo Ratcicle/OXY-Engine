@@ -339,6 +339,8 @@ struct NativeQa {
     anim_ghosts: usize,
     /// A mesh kept by the proportional and curve flows to compare with later.
     mesh_before: Option<oxy_core::geometry::EditableMesh>,
+    /// The automatic radius of the edição proporcional when the layout matrix turned it on.
+    radius_before: Option<f32>,
     mesh_after: Option<oxy_core::geometry::EditableMesh>,
     /// The curve flow's sampled line or points, kept to compare with later.
     curve_before: Vec<glam::Vec2>,
@@ -672,6 +674,7 @@ impl NativeQa {
             anim_zoom: None,
             anim_ghosts: 0,
             mesh_before: None,
+            radius_before: None,
             mesh_after: None,
             curve_before: Vec::new(),
         }

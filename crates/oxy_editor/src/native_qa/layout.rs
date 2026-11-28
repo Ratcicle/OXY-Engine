@@ -99,7 +99,25 @@ impl NativeQa {
                     ));
                 }
             }
+            "l7_prop_on" => {
+                let probe = self.editor.qa_proportional();
+                if !probe.on || probe.explicit || probe.radius.is_none() {
+                    return Err(format!(
+                        "O deveria ligar a edição proporcional com um raio automático: {:?}",
+                        probe.radius
+                    ));
+                }
+                self.radius_before = probe.radius;
+            }
             "l7_move_card" | "l7_curve_card" => {
+                // The move grew the piece, and the automatic radius stays as O worked it out.
+                let probe = self.editor.qa_proportional();
+                if label == "l7_move_card" && probe.radius != self.radius_before {
+                    return Err(format!(
+                        "O raio automático da peça deveria continuar {:?} depois de mover, não {:?}",
+                        self.radius_before, probe.radius
+                    ));
+                }
                 let shown = |text: &str| self.surface.texts.iter().any(|t| t.text == text);
                 // The first rows: a short window scrolls the rest of the panel out of sight.
                 let (title, rows): (&str, &[&str]) = if label == "l7_move_card" {
@@ -286,6 +304,7 @@ fn native_layout_matrix_workflow() {
                         Action::Wait(3),
                         Action::Key(Key::O, false),
                         Action::Wait(3),
+                        Action::Check("l7_prop_on"),
                         // Past half the 0,25 m grid step, so the snapped move is never zero.
                         Action::GizmoBy {
                             local: [0.1767767, 0.25, 0.4267767],
