@@ -88,28 +88,31 @@ pub(super) fn uv_edit(
     let edited = studio_uv::edit(&mesh, &faces, islands, edit, size, world)?;
     let mut notes = edited.notes;
     let moved = !crate::geometry::uv::changed_faces(&mesh, &edited.mesh).is_empty();
-    let carried = texture.filter(|_| carry && moved);
-    if let Some(texture) = &carried
-        && let Some(note) = shared_note(project, texture)
-    {
-        notes.push(note);
+    // An edit that moved no UV leaves the piece as it was, as the editor does: applying it
+    // would still turn a ready-made shape into a mesh, for nothing.
+    if moved {
+        let carried = texture.filter(|_| carry);
+        if let Some(texture) = &carried
+            && let Some(note) = shared_note(project, texture)
+        {
+            notes.push(note);
+        }
+        let level = scene_mut(project, &id);
+        studio_uv::apply(
+            level,
+            images,
+            entity,
+            &mesh,
+            edited.mesh,
+            carried.as_deref(),
+        )?;
     }
-    let level = scene_mut(project, &id);
-    studio_uv::apply(
-        level,
-        images,
-        entity,
-        &mesh,
-        edited.mesh,
-        carried.as_deref(),
-    )?;
-    // What the edit took, for `{"from": N}` of a later command.
+    // What the edit took, for `{"from": N}` of a later command: every face without a select.
     let faces = match &selection {
         Some(_) if islands => {
             crate::geometry::uv::UvSelection::from_islands(&mesh, &faces).faces(&mesh)
         }
-        Some(_) => faces,
-        None => Vec::new(),
+        _ => faces,
     };
     Ok(Done {
         created: Vec::new(),

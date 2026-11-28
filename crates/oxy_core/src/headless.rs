@@ -2708,6 +2708,25 @@ pub fn run_with_scripts(
     scripts: Arc<ScriptSources>,
     request: &SimulationRequest,
 ) -> Result<(SimulationReport, Runtime), String> {
+    run_with_images(
+        project,
+        scripts,
+        &crate::texture_cache::TextureCache::default(),
+        request,
+    )
+}
+
+/// `run_with_scripts` with the project's `images`, which the setup's Estúdio commands measure
+/// by: a mesh edit gives its new faces room on the piece's texture, and a UV edit that leaves
+/// the paint lays the faces out in its pixels. The setup changes only a copy of them, as it
+/// changes only a copy of the project; without them those commands on a painted piece say
+/// which texture they cannot read (see [`command::needs_images`]).
+pub fn run_with_images(
+    project: &Project,
+    scripts: Arc<ScriptSources>,
+    images: &crate::texture_cache::TextureCache,
+    request: &SimulationRequest,
+) -> Result<(SimulationReport, Runtime), String> {
     if !request.seconds.is_finite() || request.seconds <= 0. || request.seconds > MAX_SECONDS {
         return Err(format!(
             "Informe uma duração entre 0 e {MAX_SECONDS} segundos"
@@ -2767,8 +2786,14 @@ pub fn run_with_scripts(
         Vec::new()
     } else {
         command::refuse_painting(&request.setup).map_err(|e| format!("Preparação (setup): {e}"))?;
-        command::apply_with_scripts(copy.to_mut(), &default_scene, &request.setup, &scripts)
-            .map_err(|e| format!("Preparação (setup): {e}"))?
+        command::apply_with_images(
+            copy.to_mut(),
+            &mut images.clone(),
+            &default_scene,
+            &request.setup,
+            &scripts,
+        )
+        .map_err(|e| format!("Preparação (setup): {e}"))?
     };
     let start = asked.unwrap_or_else(|| copy.start_scene.clone());
     if copy.scene(&start).is_none() {

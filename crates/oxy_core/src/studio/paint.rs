@@ -4,7 +4,7 @@
 use crate::{
     geometry::{ComponentId, EditableMesh, uv::UvRect},
     painting::{
-        Brush, BrushShape, PaintImage, PixelMask, StrokeMask,
+        self, Brush, BrushShape, PaintImage, PixelMask, StrokeMask,
         mask::{face_mask, padded_face_mask, piece_mask},
         palette,
     },
@@ -19,6 +19,10 @@ pub const MAX_STEPS: usize = 64;
 pub const MAX_POINTS: usize = 4096;
 /// The radius of a brush an agent gives, in pixels of the texture.
 pub const RADIUS: std::ops::RangeInclusive<f32> = 0.5..=2048.;
+/// How many pixels the brushes of one batch's paint commands may walk in the editor, where
+/// they run as it draws (about a second): the limits above hold one by one, but together a
+/// batch could take minutes there. See [`work`].
+pub const LIVE_MAX_WORK: u64 = 500_000_000;
 
 /// The pixels `faces` show on an image of `size` under a material of this filter: with a smooth
 /// filter, also the ones around them that it blends into their edges and no other face shows.
@@ -309,6 +313,97 @@ fn face_box(surface: &Surface, id: ComponentId) -> Result<UvRect, String> {
     Ok(rect)
 }
 
+/// The piece of a step that paints through one, or why the step needs one.
+fn on_piece<'s, 'a>(surface: Option<&'s Surface<'a>>) -> Result<&'s Surface<'a>, String> {
+    surface.ok_or_else(|| {
+        "este passo pinta pelas faces de uma peça: use entity em vez de texture".to_owned()
+    })
+}
+
+/// Where the points of a stroke fall on an image of `size`, in pixels (a pixel's centre at its
+/// index + 0.5).
+fn stroke_centres(
+    points: &[[f32; 2]],
+    space: PointSpace,
+    face: Option<ComponentId>,
+    surface: Option<&Surface>,
+    size: [u32; 2],
+) -> Result<Vec<[f32; 2]>, String> {
+    let scale = Vec2::new(size[0] as f32, size[1] as f32);
+    let rect = match (space, face) {
+        (PointSpace::Face, Some(face)) => Some(face_box(on_piece(surface)?, face)?),
+        (PointSpace::Face, None) => {
+            return Err("space \"face\" precisa de face: a face dos pontos".into());
+        }
+        (_, Some(_)) => {
+            return Err("face só vale com space \"face\"".into());
+        }
+        _ => None,
+    };
+    Ok(points
+        .iter()
+        .map(|&[x, y]| match space {
+            PointSpace::Pixels => [x + 0.5, y + 0.5],
+            PointSpace::Uv => [x * scale.x, y * scale.y],
+            PointSpace::Face => {
+                let rect = rect.expect("checked above");
+                let uv = rect.min + Vec2::new(x, y) * rect.size();
+                [uv.x * scale.x, uv.y * scale.y]
+            }
+        })
+        .collect())
+}
+
+/// The parts of a stroke through `at`: one dab where there is a single point.
+fn stroke_parts(at: &[[f32; 2]]) -> Vec<([f32; 2], [f32; 2])> {
+    if at.len() == 1 {
+        vec![(at[0], at[0])]
+    } else {
+        at.windows(2).map(|pair| (pair[0], pair[1])).collect()
+    }
+}
+
+/// About how many pixels the brushes of `steps` walk on an image of `size`: each stamp walks
+/// the box around the brush ([`painting::stamp_pixels`]), and a stroke stamps along every part
+/// ([`painting::stroke_stamps`]). The fills walk the image once or so and are not counted, nor
+/// is a step that is refused for what it gives.
+pub fn work(steps: &[PaintStep], size: [u32; 2], surface: Option<&Surface>) -> u64 {
+    let parts = |at: &[[f32; 2]], radius: f32| -> u64 {
+        let stamp = painting::stamp_pixels(radius, size);
+        stroke_parts(at)
+            .into_iter()
+            .map(|(from, to)| {
+                (painting::stroke_stamps(from, to, radius) as u64).saturating_mul(stamp)
+            })
+            .fold(0, u64::saturating_add)
+    };
+    steps
+        .iter()
+        .map(|step| match step {
+            PaintStep::Stroke {
+                points,
+                space,
+                face,
+                brush,
+                ..
+            } if !points.is_empty()
+                && points.len() <= MAX_POINTS
+                && RADIUS.contains(&brush.radius) =>
+            {
+                stroke_centres(points, *space, *face, surface, size)
+                    .map_or(0, |at| parts(&at, brush.radius))
+            }
+            PaintStep::Line {
+                from, to, brush, ..
+            } if RADIUS.contains(&brush.radius) => {
+                let centre = |[x, y]: [u32; 2]| [x as f32 + 0.5, y as f32 + 0.5];
+                parts(&[centre(*from), centre(*to)], brush.radius)
+            }
+            _ => 0,
+        })
+        .fold(0, u64::saturating_add)
+}
+
 /// Paints `steps` on `image`, in order, only on the pixels of `clip` when there is one, through
 /// `surface` when the steps name one; `faces` gives the faces a `select` names on its mesh.
 /// Answers whether a pixel changed. A step that is refused says which.
@@ -355,12 +450,6 @@ fn paint_step(
     faces: &dyn Fn(&Spec) -> Result<Vec<ComponentId>, String>,
 ) -> Result<bool, String> {
     let size = [image.width, image.height];
-    let scale = Vec2::new(size[0] as f32, size[1] as f32);
-    let piece = || {
-        surface.ok_or_else(|| {
-            "este passo pinta pelas faces de uma peça: use entity em vez de texture".to_owned()
-        })
-    };
     match step {
         PaintStep::Stroke {
             points,
@@ -373,36 +462,10 @@ fn paint_step(
             check_points(points.len())?;
             let brush = brush.brush()?;
             let color = color_of(color.as_ref(), *erase)?;
-            let rect = match (space, face) {
-                (PointSpace::Face, Some(face)) => Some(face_box(piece()?, *face)?),
-                (PointSpace::Face, None) => {
-                    return Err("space \"face\" precisa de face: a face dos pontos".into());
-                }
-                (_, Some(_)) => {
-                    return Err("face só vale com space \"face\"".into());
-                }
-                _ => None,
-            };
-            let at: Vec<[f32; 2]> = points
-                .iter()
-                .map(|&[x, y]| match space {
-                    PointSpace::Pixels => [x + 0.5, y + 0.5],
-                    PointSpace::Uv => [x * scale.x, y * scale.y],
-                    PointSpace::Face => {
-                        let rect = rect.expect("checked above");
-                        let uv = rect.min + Vec2::new(x, y) * rect.size();
-                        [uv.x * scale.x, uv.y * scale.y]
-                    }
-                })
-                .collect();
+            let at = stroke_centres(points, *space, *face, surface, size)?;
             let mut coats = StrokeMask::new(image);
             let mut changed = false;
-            let pairs: Vec<([f32; 2], [f32; 2])> = if at.len() == 1 {
-                vec![(at[0], at[0])]
-            } else {
-                at.windows(2).map(|pair| (pair[0], pair[1])).collect()
-            };
-            for (from, to) in pairs {
+            for (from, to) in stroke_parts(&at) {
                 changed |= image.stroke_part_with(&mut coats, from, to, &brush, color, clip)?;
             }
             Ok(changed)
@@ -447,7 +510,7 @@ fn paint_step(
             piece: whole,
             color,
         } => {
-            let surface = piece()?;
+            let surface = on_piece(surface)?;
             let color = palette::from_hex(color)?;
             let mut mask = match (select, whole) {
                 (Some(_), true) => {

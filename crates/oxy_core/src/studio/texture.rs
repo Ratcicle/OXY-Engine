@@ -108,7 +108,8 @@ pub fn create_texture(
 ) -> Result<Id, String> {
     if size.iter().any(|side| !(1..=MAX_NEW_SIDE).contains(side)) {
         return Err(format!(
-            "Uma textura nova tem de 1 a {MAX_NEW_SIDE} pixels de largura e de altura; recebeu              {}×{}",
+            "Uma textura nova tem de 1 a {MAX_NEW_SIDE} pixels de largura e de altura; \
+             recebeu {}×{}",
             size[0], size[1]
         ));
     }

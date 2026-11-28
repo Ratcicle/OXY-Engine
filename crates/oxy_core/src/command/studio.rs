@@ -20,14 +20,18 @@ mod paint;
 mod uv;
 
 /// Where the commands of the Estúdio run.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct StudioCtx<'a> {
     /// The project's folder, where a new image gets a free file name; None for a project never
     /// saved.
     pub root: Option<&'a Path>,
     /// In the editor, where a command runs where the editor draws: what may take seconds on a
-    /// large texture is refused there (see [`crate::studio::uv::LIVE_MAX_SIDE`]).
+    /// large texture is refused there (see [`crate::studio::uv::LIVE_MAX_SIDE`]), and so are
+    /// paints that walk too many pixels (see [`crate::studio::paint::LIVE_MAX_WORK`]).
     pub live: bool,
+    /// How many pixels the batch's paints walked so far, against
+    /// [`crate::studio::paint::LIVE_MAX_WORK`] in the editor; each batch starts at zero.
+    pub(crate) painted: std::cell::Cell<u64>,
 }
 
 /// What each earlier command of the batch left selected, as `{"from": N}` reads it.
@@ -229,6 +233,7 @@ pub(super) fn apply(
         } => paint::paint(
             project,
             images,
+            ctx,
             default,
             scene,
             entity.as_ref(),

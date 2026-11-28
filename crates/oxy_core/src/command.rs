@@ -1245,6 +1245,7 @@ fn plan(
     let mut draft = project.clone();
     // Images share their pixels until a command paints one (copy on write).
     let mut drawn = images.clone();
+    ctx.painted.set(0);
     let mut applied: Vec<Applied> = Vec::with_capacity(commands.len());
     let mut checks: Vec<(usize, Check)> = Vec::new();
     // Nodes added without a position: (scene, object, node).
@@ -2050,6 +2051,7 @@ pub fn apply_and_report_live(
     let ctx = StudioCtx {
         root: None,
         live: true,
+        ..StudioCtx::default()
     };
     apply_and_report_in(project, images, &ctx, default_scene, commands, scripts)
 }
@@ -2163,6 +2165,7 @@ fn apply_on_files_in(
     let ctx = StudioCtx {
         root: Some(root),
         live,
+        ..StudioCtx::default()
     };
     if !needs_files(project, commands) {
         // The scripts tell the names they give that the batch takes away, when they can be read.

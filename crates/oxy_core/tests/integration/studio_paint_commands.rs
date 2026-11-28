@@ -215,8 +215,13 @@ fn every_uv_edit_is_the_core_call_of_the_uv_tab_in_pixels() {
             Ok(after) => {
                 let report = answer.unwrap_or_else(|e| panic!("{edit}: {e}"));
                 let e = named(&project, "Caixa");
-                assert_eq!(e.mesh.as_ref().unwrap().data(), after.data(), "{edit}");
-                assert!(e.primitive.is_none(), "{edit}");
+                if uv::changed_faces(&mesh, &after).is_empty() {
+                    // An edit that moves no UV leaves the ready-made shape, as the editor does.
+                    assert!(e.mesh.is_none() && e.primitive.is_some(), "{edit}");
+                } else {
+                    assert_eq!(e.mesh.as_ref().unwrap().data(), after.data(), "{edit}");
+                    assert!(e.primitive.is_none(), "{edit}");
+                }
                 // Without carry_paint the pixels stay, and the batch left the faces it took.
                 assert_eq!(pixels(&images, &texture), before, "{edit}");
                 assert!(!images.is_dirty(&texture), "{edit}");
@@ -700,7 +705,13 @@ fn the_limits_are_told_by_name() {
                 "edit": {"type": "create", "size": [5000, 8]}}]),
     )
     .unwrap_err();
-    assert!(refused.contains("de 1 a 4096 pixels"), "{refused}");
+    assert!(
+        refused.ends_with(
+            ": Uma textura nova tem de 1 a 4096 pixels de largura e de altura; recebeu 5000×8. \
+             Nada foi alterado."
+        ),
+        "{refused}"
+    );
     let refused = run(
         &mut project,
         &mut images,
@@ -782,4 +793,149 @@ fn a_test_setup_does_not_paint() {
         {"op": "uv_edit", "entity": "Outra", "edit": {"type": "snap"}, "carry_paint": false}]}))
     .unwrap();
     headless::simulate(&project, &request).unwrap();
+}
+
+#[test]
+fn a_test_setup_lays_uvs_out_by_the_texture_it_is_given() {
+    use oxy_core::headless::{self, SimulationRequest};
+    let (project, images, texture) = painted();
+    let request: SimulationRequest = serde_json::from_value(json!({"seconds": 0.1, "setup": [
+        {"op": "uv_edit", "entity": "Caixa", "select": top(),
+         "edit": {"type": "quarter", "turns": 1}, "carry_paint": false}]}))
+    .unwrap();
+    // Without the project's images, the setup names the texture it cannot measure by.
+    let refused = headless::simulate(&project, &request).unwrap_err();
+    assert!(
+        refused.starts_with("Preparação (setup)")
+            && refused.contains("Os pixels da textura Pele não estão disponíveis"),
+        "{refused}"
+    );
+    // With them it lays the faces out in the texture's pixels, on its copy alone.
+    let (report, runtime) =
+        headless::run_with_images(&project, Default::default(), &images, &request).unwrap();
+    assert_eq!(report.setup.len(), 1);
+    let (mesh, faces) = source(&project, "Caixa", &top());
+    let expected =
+        uv::rotate_quarter(&mesh, &UvSelection::from_faces(&mesh, &faces), 1, SIZE).unwrap();
+    let caixa = runtime
+        .scene()
+        .entities
+        .iter()
+        .find(|e| e.name == "Caixa")
+        .unwrap();
+    assert_eq!(caixa.mesh.as_ref().unwrap().data(), expected.data());
+    assert!(named(&project, "Caixa").mesh.is_none());
+    assert!(!images.is_dirty(&texture));
+}
+
+#[test]
+fn a_uv_edit_that_moves_nothing_leaves_the_shape_as_it_was() {
+    let (mut project, mut images, texture) = painted();
+    for name in ["Caixa", "Outra"] {
+        let report = run(
+            &mut project,
+            &mut images,
+            json!([{"op": "uv_edit", "entity": name, "edit": {"type": "move", "by": [0, 0]}}]),
+        )
+        .unwrap();
+        assert_eq!(
+            report["notes"]["0"],
+            json!(["Nenhuma UV mudou"]),
+            "{report}"
+        );
+        let e = named(&project, name);
+        assert_eq!(e.primitive, Some(Primitive::Cube), "{name}");
+        assert!(e.mesh.is_none(), "{name}");
+    }
+    assert!(!images.is_dirty(&texture));
+}
+
+#[test]
+fn a_uv_edit_without_select_leaves_every_face_for_from() {
+    let (mut project, mut images, texture) = painted();
+    let mesh = studio_mesh::source(named(&project, "Caixa")).unwrap();
+    let every: Vec<ComponentId> = mesh.data().faces.iter().map(|face| face.id).collect();
+    let report = run(
+        &mut project,
+        &mut images,
+        json!([
+            {"op": "uv_edit", "entity": "Caixa", "edit": {"type": "auto"}},
+            {"op": "paint", "entity": "Caixa", "steps": [
+                {"type": "fill_faces", "select": {"from": 0}, "color": "#FF00FF"}]},
+        ]),
+    )
+    .unwrap();
+    assert_eq!(report["selections"]["0"]["ids"], json!(every), "{report}");
+    let after = named(&project, "Caixa").mesh.clone().unwrap();
+    let shown = piece_mask(&after, SIZE).unwrap();
+    let image = pixels(&images, &texture);
+    for y in 0..SIZE[1] {
+        for x in 0..SIZE[0] {
+            if shown.contains(x, y) {
+                assert_eq!(image.pixel(x, y), [255, 0, 255, 255], "{x}, {y}");
+            }
+        }
+    }
+}
+
+#[test]
+fn live_paints_of_a_batch_walk_a_bounded_number_of_pixels() {
+    use oxy_core::{
+        painting,
+        studio::paint::{LIVE_MAX_WORK, PaintStep, work},
+    };
+    // The estimate: each stamp walks the box around the brush, a stamp every 0.3 radius.
+    let step: PaintStep = serde_json::from_value(json!({"type": "stroke",
+        "points": [[0, 0], [10, 0]], "brush": {"radius": 2}, "color": "#FFFFFF"}))
+    .unwrap();
+    assert_eq!(painting::stroke_stamps([0.5, 0.5], [10.5, 0.5], 2.), 18);
+    assert_eq!(painting::stamp_pixels(2., [64, 64]), 36);
+    assert_eq!(work(&[step], [64, 64], None), 18 * 36);
+    assert_eq!(painting::stamp_pixels(2048., [64, 32]), 64 * 32);
+    // Strokes far outside the image walk nothing, but their estimate counts every stamp: two
+    // paints that fit alone pass the budget together in the editor, and run on files.
+    let (mut project, mut images, texture) = painted();
+    let scene = project.scenes[0].id.clone();
+    *images.get_mut(&texture).unwrap() = PaintImage::new(2048, 2048, BASE).unwrap();
+    let away: Vec<Json> = (0..36).map(|n| json!([-100_000 - n, -100_000])).collect();
+    let paint = json!({"op": "paint", "entity": "Caixa", "steps": [
+        {"type": "stroke", "points": away, "brush": {"radius": 1024}, "color": "#FFFFFF"}]});
+    let one: PaintStep = serde_json::from_value(paint["steps"][0].clone()).unwrap();
+    let each = work(&[one], [2048, 2048], None);
+    assert!(each < LIVE_MAX_WORK && 2 * each > LIVE_MAX_WORK, "{each}");
+    let alone = command::parse(&json!([paint.clone()])).unwrap();
+    command::apply_and_report_live(
+        &mut project,
+        &mut images,
+        &scene,
+        &alone,
+        &ScriptSources::default(),
+    )
+    .unwrap();
+    let both = command::parse(&json!([paint.clone(), paint])).unwrap();
+    let before = project.clone();
+    let refused = command::apply_and_report_live(
+        &mut project,
+        &mut images,
+        &scene,
+        &both,
+        &ScriptSources::default(),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        refused.contains("até 500 milhões de pixels")
+            && refused.contains("pincel menor")
+            && refused.contains("Comando 1"),
+        "{refused}"
+    );
+    assert_eq!(project, before);
+    command::apply_and_report_with_scripts(
+        &mut project,
+        &mut images,
+        &scene,
+        &both,
+        &ScriptSources::default(),
+    )
+    .unwrap();
 }

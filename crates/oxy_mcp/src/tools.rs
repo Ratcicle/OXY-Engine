@@ -29,6 +29,23 @@ use std::{
     sync::Arc,
 };
 
+/// The images of `project`, kept in the folder `root`, that a run's `setup` measures by: read
+/// from their PNGs only when a setup command needs them (a mesh or UV edit of the Estúdio).
+/// Live, they are the saved PNGs, without the paint the person has not saved yet.
+fn setup_images(
+    project: &Project,
+    root: Option<&Path>,
+    setup: &[command::Command],
+) -> TextureCache {
+    let mut images = TextureCache::default();
+    if let Some(root) = root
+        && command::needs_images(setup)
+    {
+        images.configure(root, project);
+    }
+    images
+}
+
 /// The scripts a run of `project`, kept in the folder `root`, needs: those of its tree when its
 /// objects attach one, as the editor's test reads them (a file an object attaches that the tree
 /// lacks or cannot read refuses the run), or when the setup's attach_script attaches one; none
@@ -1446,15 +1463,16 @@ unless name; notes: its faces and size. Only in 3D scenes.
 - uv_edit {entity, select? (faces; every face without it), islands?: false, edit, carry_paint?: \
 true}: the Estúdio's UV tab on those faces (with islands, the whole islands they are in), in \
 pixels of the entity's texture (512×512 without one), origin at its top-left, y down. edit, tagged \
-by type: auto {density? (pixels per metre)} (free room, flat, at their real size); project {view: \
-front|back|left|right|top|bottom | {eye: [x, y, z], target: [x, y, z]} (world), target?: {min: \
-[px, px], max: [px, px]}} (as that view sees them, into target or where they are now); move {by: \
+by type: auto {density? (pixels per unit of the piece's mesh, before its scale)} (free room, \
+flat, at their real size); project {view: front|back|left|right|top|bottom | {eye: [x, y, z], \
+target: [x, y, z]} (world), target?: {min: [px, px], max: [px, px]}} (as that view sees them, into target or where they are now); move {by: \
 [px, px]}; scale {by: n | [x, y], about?: [px, px]}; rotate {degrees (clockwise on the image), \
 about?}; quarter {turns}; mirror {axis: u|v}; snap (points on pixel corners); separate_overlaps \
 (whole piece, no select). A corner leaving the image is refused. With carry_paint the paint of the \
 faces that move goes with them on the texture, in the same undo step. A ready-made shape becomes a \
-mesh. The faces it took are its selection ({from: N}). Only in 3D scenes; live in the editor, \
-auto and separate_overlaps are refused on a texture over 2048 pixels a side.
+mesh. The faces it took (every face without select) are its selection ({from: N}); an edit \
+that moves no UV changes nothing. Only in 3D scenes; live in the editor, auto and \
+separate_overlaps are refused on a texture over 2048 pixels a side.
 - texture {entity, edit}: the Estúdio's Textura menu. edit: create {size: [w, h] (1..4096), \
 color?: #RRGGBB(AA)} (a new image the entity shows under a white material; created: it, named \
 \"Pintura <w>×<h> · <entity>\", or \"Pintura <side> · <entity>\" when square); copy (the entity shows \
@@ -1473,10 +1491,13 @@ uv: 0..1 across the image; face: 0..1 across the rectangle that face takes on th
 at: [x, y], tolerance?: 0..255, color} (the joined pixels of that pixel's colour, or every pixel \
 of it); fill_faces {select | piece: true, color} (what those faces or the whole piece show); \
 pixels {at: [[x, y]…] (up to 4096), color} (set as given, alpha too). Colours are #RRGGBB or \
-#RRGGBBAA. Notes tell when no pixel changed and when other pieces show the same texture (texture \
-copy gives one its own). The PNG is written when the project is saved (on files, at once, keeping \
+#RRGGBBAA. Live in the editor, the brushes of a batch's paints may walk up to 500 million \
+pixels (each stamp walks the box around the brush, one stamp every 0.3 radius along a stroke); \
+more is refused (fewer points, a smaller brush, or paint on files). Notes tell when no pixel \
+changed and when other pieces show the same texture (texture copy gives one its own). The PNG is written when the project is saved (on files, at once, keeping \
 the old one as previous_textures). setup in oxy_simulate and oxy_screenshot does not paint: \
-texture, paint and uv_edit with carry_paint are refused there.
+texture, paint and uv_edit with carry_paint are refused there; mesh_edit and uv_edit without \
+carry_paint measure there by the texture's saved PNG.
 Project, scene, asset, input action, surface and variable commands take no `scene`; the others \
 accept it, and the tool's `scene` fills it when absent (for copy_entities, the scene copied from). \
 Wherever a command or a node takes a scene (scene, to_scene, the scene parameter of \
@@ -2748,7 +2769,9 @@ impl Tools {
         let target = self.target(args)?;
         let (project, root, opened) = self.document(&target)?;
         let scripts = run_scripts(&project, root.as_deref(), &request.setup)?;
-        let (report, mut runtime) = headless::run_with_scripts(&project, scripts, &request)?;
+        let images = setup_images(&project, root.as_deref(), &request.setup);
+        let (report, mut runtime) =
+            headless::run_with_images(&project, scripts, &images, &request)?;
         let image = if args["screenshot"].as_bool() == Some(true) {
             let (png, _) = self.render_view(
                 &mut runtime,
@@ -2808,7 +2831,9 @@ impl Tools {
         request.ui &= shot == Shot::Game;
         let (project, root, opened) = self.document(&target)?;
         let scripts = run_scripts(&project, root.as_deref(), &request.setup)?;
-        let (report, mut runtime) = headless::run_with_scripts(&project, scripts, &request)?;
+        let images = setup_images(&project, root.as_deref(), &request.setup);
+        let (report, mut runtime) =
+            headless::run_with_images(&project, scripts, &images, &request)?;
         let shot = shot.resolve(&runtime, &report.setup)?;
         let size = report.view_size;
         let (image, camera) = self.render_view(&mut runtime, root.as_deref(), args, &shot, size)?;

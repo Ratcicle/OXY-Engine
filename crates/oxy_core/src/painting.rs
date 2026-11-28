@@ -184,6 +184,25 @@ pub struct PaintImage {
     pub height: u32,
     pub pixels: Vec<u8>,
 }
+
+/// How many times a stroke part from `from` to `to` stamps a brush of `radius`: one stamp every
+/// 0.3 radius along it, both ends included. Each stamp walks the box around the brush.
+pub fn stroke_stamps(from: [f32; 2], to: [f32; 2], radius: f32) -> usize {
+    let dx = to[0] - from[0];
+    let dy = to[1] - from[1];
+    ((dx * dx + dy * dy).sqrt() / (radius.max(0.5) * 0.3))
+        .ceil()
+        .clamp(1., 32768.) as usize
+        + 1
+}
+
+/// How many pixels one stamp of a brush of `radius` walks on an image of `size`: the box around
+/// it, at most the image.
+pub fn stamp_pixels(radius: f32, size: [u32; 2]) -> u64 {
+    let side = (2. * radius.max(0.)).ceil() as u64 + 2;
+    side.min(u64::from(size[0])) * side.min(u64::from(size[1]))
+}
+
 impl PaintImage {
     pub fn new(width: u32, height: u32, color: [u8; 4]) -> Result<Self, String> {
         if width == 0
@@ -439,7 +458,8 @@ impl PaintImage {
         self.stroke_part_with(mask, from, to, &Brush::new(radius), color, None)
             .unwrap_or(false)
     }
-    /// One part of a stroke of `brush` drawn over many frames; `coats` lasts the whole stroke
+    /// One part of a stroke of `brush` drawn over many frames ([`stroke_stamps`] stamps of it);
+    /// `coats` lasts the whole stroke
     /// and keeps it at one coat, the strongest each pixel got.
     pub fn stroke_part_with(
         &mut self,
@@ -456,9 +476,7 @@ impl PaintImage {
         }
         let dx = to[0] - from[0];
         let dy = to[1] - from[1];
-        let steps = ((dx * dx + dy * dy).sqrt() / (brush.radius.max(0.5) * 0.3))
-            .ceil()
-            .clamp(1., 32768.) as usize;
+        let steps = stroke_stamps(from, to, brush.radius) - 1;
         let mut changed = false;
         for i in 0..=steps {
             let t = i as f32 / steps as f32;

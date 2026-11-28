@@ -9,7 +9,7 @@ use crate::{
     painting::palette,
     studio::{
         mesh as studio_mesh,
-        paint::{self as studio_paint, MAX_STEPS, PaintStep, Surface, faces_mask},
+        paint::{self as studio_paint, LIVE_MAX_WORK, MAX_STEPS, PaintStep, Surface, faces_mask},
         select::{Context, Spec},
         shape,
         texture::{self as studio_texture, BLANK, TextureEdit, texture_of},
@@ -140,6 +140,7 @@ fn faces_of(
 pub(super) fn paint(
     project: &mut Project,
     images: &mut TextureCache,
+    ctx: &StudioCtx,
     default: &str,
     scene: &Option<Id>,
     entity: Option<&Id>,
@@ -204,8 +205,31 @@ pub(super) fn paint(
     let mut image = studio_texture::read(images, &texture, &name)?.clone();
     let size = [image.width, image.height];
     let earlier = earlier(applied);
-    let painted = match &piece {
-        Some((owner, Some(mesh), nearest, world)) => {
+    let surface = match &piece {
+        Some((owner, Some(mesh), nearest, _)) => Some(Surface {
+            owner,
+            mesh,
+            nearest: *nearest,
+        }),
+        _ => None,
+    };
+    if ctx.live {
+        let work = studio_paint::work(steps, size, surface.as_ref());
+        let total = ctx.painted.get().saturating_add(work);
+        if total > LIVE_MAX_WORK {
+            return Err(format!(
+                "No editor aberto, os comandos paint de um lote passam o pincel por até {} \
+                 milhões de pixels, porque rodam onde o editor desenha: com este, seriam uns {} \
+                 milhões. Use menos pontos ou um pincel menor, ou feche o projeto no editor para \
+                 pintar pelos arquivos",
+                LIVE_MAX_WORK / 1_000_000,
+                total.div_ceil(1_000_000)
+            ));
+        }
+        ctx.painted.set(total);
+    }
+    let painted = match (&piece, &surface) {
+        (Some((owner, Some(mesh), nearest, world)), Some(surface)) => {
             let entity = entity.expect("a piece is named by entity");
             let context = Context::in_batch(owner, entity, *world, &earlier);
             let clip = only_faces
@@ -214,12 +238,7 @@ pub(super) fn paint(
                         .and_then(|faces| faces_mask(mesh, &faces, size, *nearest))
                 })
                 .transpose()?;
-            let surface = Surface {
-                owner,
-                mesh,
-                nearest: *nearest,
-            };
-            studio_paint::paint(&mut image, steps, Some(&surface), clip.as_ref(), &|spec| {
+            studio_paint::paint(&mut image, steps, Some(surface), clip.as_ref(), &|spec| {
                 faces_of(mesh, spec, &context, "select")
             })?
         }
