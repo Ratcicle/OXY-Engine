@@ -423,6 +423,17 @@ impl Editor {
                 }
                 Ok(answer)
             }
+            // oxy_studio: exact reads of meshes, UVs, textures and clips, with the pixels the
+            // person painted and has not saved yet.
+            "studio" => {
+                let scene = self.agent_scene(params)?;
+                oxy_core::studio::read::answer(
+                    &self.state.project,
+                    &self.state.images,
+                    &scene,
+                    params,
+                )
+            }
             "catalog" => query::catalog_query(params),
             "validate" => {
                 self.agent_scene(params)?;

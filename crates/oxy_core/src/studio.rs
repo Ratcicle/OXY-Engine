@@ -4,6 +4,7 @@ pub mod curve;
 pub mod keys;
 pub mod mesh;
 pub mod paint;
+pub mod read;
 pub mod select;
 pub mod shape;
 pub mod texture;

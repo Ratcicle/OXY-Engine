@@ -27,8 +27,8 @@ legacy (frozen since 0.7) and still runs: oxy_catalog nodes lists its nodes; cle
 object's graph off once a script does its work. Reads are compact JSON with floats rounded \
 to 4 decimals (4 significant digits below 1; under 0.00001 they read 0): long lists come in pages \
 (limit, offset, next_offset), oxy_entity summarizes logic and geometry unless asked in full, and \
-world positions and boxes (oxy_scene fields, oxy_entity) measure distances across parent groups. \
-Edit the project only through oxy_apply (atomic batches, validated with the editor's own rules) \
+world positions and boxes (oxy_scene fields, oxy_entity) measure distances across parent groups; \
+oxy_studio reads meshes, their components, UVs, texture pixels and animation keys exactly. Edit the project only through oxy_apply (atomic batches, validated with the editor's own rules) \
 and oxy_import (PNG and WAV files the person points you to). In a project in folders (oxy_project \
 layout: tree) the project folder is the Library: .png, .wav, <Name>.modelo.json and .luau files in \
 any folder, named after their files (unique per kind); oxy_project lists folders and scripts, and \
@@ -157,9 +157,10 @@ mod tests {
             .map(|t| t["name"].as_str().unwrap().to_owned())
             .collect();
         assert!(
-            names.contains(&"oxy_apply".to_owned()) && names.len() == 21,
+            names.contains(&"oxy_apply".to_owned()) && names.len() == 22,
             "{names:?}"
         );
+        assert!(names.contains(&"oxy_studio".to_owned()));
         assert!(names.contains(&"oxy_play".to_owned()) && names.contains(&"oxy_save".to_owned()));
         assert!(names.contains(&"oxy_new_project".to_owned()));
         // Saving live is the person's choice.

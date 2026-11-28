@@ -3394,7 +3394,11 @@ fn asset_kind(kind: AssetKind) -> (&'static str, &'static str, &'static str, &'s
 
 /// An asset of any kind by ID or, when no asset has that ID, by name (ignoring case); `kind`
 /// keeps only assets of that kind, telling apart a model and a sound that share a name.
-fn find_asset(project: &Project, asset: &str, kind: Option<AssetKind>) -> Result<Id, String> {
+pub(crate) fn find_asset(
+    project: &Project,
+    asset: &str,
+    kind: Option<AssetKind>,
+) -> Result<Id, String> {
     // Said as when the ID is of an asset of another kind.
     let other_kind = |found: &[&Asset], kind: AssetKind| {
         let kinds: BTreeSet<&str> = found.iter().map(|a| asset_kind(a.kind).1).collect();
@@ -5272,7 +5276,7 @@ fn place_model(
 }
 
 /// The index of `entity`'s animation `clip`, by ID or, failing that, by name (ignoring case).
-fn find_clip(entity: &Entity, clip: &str) -> Result<usize, String> {
+pub(crate) fn find_clip(entity: &Entity, clip: &str) -> Result<usize, String> {
     let wanted = clip.trim().to_lowercase();
     entity
         .clips

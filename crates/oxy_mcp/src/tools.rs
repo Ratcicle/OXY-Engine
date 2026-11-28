@@ -224,10 +224,6 @@ impl Output {
     /// Compact JSON with every float as it is: no rounding, and a value an f32 holds exactly
     /// written as the shortest decimal that reads back as that f32 (0.1, not
     /// 0.10000000149011612), so an agent can write a read position back unchanged.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the exact reads of a later stage call it")
-    )]
     fn exact(value: Json) -> Self {
         let mut text = String::new();
         compact(&value, &mut text, true);
@@ -282,7 +278,11 @@ fn compact(value: &Json, out: &mut String, exact: bool) {
 /// writes it, and -0 reads 0.0.
 fn shortest(value: f64) -> String {
     let single = value as f32;
-    if f64::from(single) != value {
+    // An f32 that came from the editor's channel was written as its f64 and read back, and
+    // serde_json's reading may miss that f64 by its last bit: a few f64 steps from an f32 is
+    // that f32, still a hundred million times closer than any other value an f32 holds.
+    let slack = value.abs() * 4. * f64::EPSILON;
+    if !single.is_finite() || (f64::from(single) - value).abs() > slack {
         return Json::from(value).to_string();
     }
     if single == 0. {
@@ -509,8 +509,31 @@ that differ from the operation's defaults (see oxy_catalog), a value that names 
 its name too ({\"Object\": \"<id>\", \"name\": \"Resultado\"}), and edges are text such as \
 \"event.input(Reiniciar).exec -> character.teleport.exec\" (label.port -> label.port). Meshes \
 and convex/triangle collision geometry come as counts. graph=full and geometry=full give them as \
-stored, IDs only, the form update_entity patches. Options the tool does not know are ignored and \
+stored, IDs only, the form update_entity patches (floats rounded, as every value here: \
+oxy_studio reads meshes, their components, UVs, textures and animation keys exactly, page by \
+page). Options the tool does not know are ignored and \
 named in unknown_options, with the nearest known one.";
+const STUDIO_DESCRIPTION: &str = "Exact reads of the Estúdio's work, live (unsaved paint \
+included) or on files: floats come unrounded, each as the shortest decimal that reads back as \
+the f32 stored, so a position, UV or time read can be written back unchanged (oxy_entity rounds \
+to 4 decimals). An object still a ready-made shape answers with from_shape (its shape) and the \
+mesh convert_to_mesh (or the first mesh_edit) gives it, with the same component numbers. what: \
+mesh {entity, counts {vertices, edges, faces, corners, triangles, folded_faces, islands}, \
+next_id, shading, bounds and world_bounds {min, max}, texture {id, name, path, size} | null}; \
+components: the components select names (default every face), paged: faces [{id, vertices, \
+edges, normal, center (mean of its corners), area}], edges [{id, vertices, faces, length}] or \
+vertices [{id, position}], with mode, space, total and next_offset; data: true gives the mesh \
+as stored instead; uv: texture, size (the texture's pixels, 512×512 without one), texel_density \
+(pixels per unit, median), overlaps [{faces, pixels}] (faces of different islands on one \
+another, up to 256, overlaps_total) and overlapping_faces, then islands [{faces, bounds_px {min, \
+max}, area (px²), texel_density}] paged, or with select the corners of those faces [{face, \
+island (index), corners [{vertex, uv, px}]}] paged; texture: size and what at, box, palette and \
+faces ask (the whole image's colours in image when none is asked), colours as #RRGGBB or \
+#RRGGBBAA; clip: clip {id, name, duration, looping}, keys {items [{target, name, time, \
+interpolation, position, rotation (radians), rotation_degrees, scale}], total, next_offset?} in \
+track order, events, long_turns [{target, name, turns [[start, end]]}] (Linear segments \
+turning more than half a turn, which play the short way: edit_keys split_long_turns) and, with \
+times, poses. Options of another what are refused.";
 const CATALOG_DESCRIPTION: &str = "Catalog of the Luau scripts' API and of what commands build. \
 By default: api {areas: [{area, title, names}], total, types_file}, each area of the API with \
 the names of its callbacks, functions, properties and methods, then components, shapes, \
@@ -731,8 +754,70 @@ pub fn definitions() -> Json {
                         every parameter, edges by node ID)."},
                    "geometry": {"type": "string", "enum": ["summary", "full"], "description":
                        "Meshes and convex/triangle collision geometry: summary (default, counts \
-                        of vertices, edges, faces and triangles) or full."}}),
+                        of vertices, edges, faces and triangles) or full (rounded; oxy_studio \
+                        reads a mesh exactly, with normals, centers and areas)."}}),
             json!([])
+        ),
+        tool(
+            "oxy_studio",
+            STUDIO_DESCRIPTION,
+            json!({"project": project, "scene": scene,
+                   "what": {"type": "string", "enum": oxy_core::studio::read::WHATS,
+                            "description": "Which read: mesh, components, uv, texture or clip."},
+                   "entity": {"type": "string", "description":
+                       "The object read (its mesh, UVs, texture or animation), by ID or name as \
+                        oxy_entity's id."},
+                   "select": {"type": "object", "description":
+                       "Components, in oxy_apply mesh_edit's select form ({mode, ids}, {mode, \
+                        all: true}, {mode: face, where: {normal, within, box, space}}, {loop}, \
+                        {ring}, {face_loop}, {mode, linked}, {vertex_pairs}, {any}; not from). \
+                        components: which to list (default every face); uv: the faces whose \
+                        corners to list; texture: the faces of faces: true."},
+                   "space": {"type": "string", "enum": ["local", "world"], "description":
+                       "components: positions, centers, normals, areas and lengths in the mesh \
+                        (local, default) or in the scene (world)."},
+                   "data": {"type": "boolean", "description":
+                       "components: the mesh as stored instead (next_id, shading, vertices, \
+                        edges, faces with corners {vertex, uv, normal?}), each list paged by \
+                        offset and limit; totals counts them and next_offset is the next page."},
+                   "texture": {"type": "string", "description":
+                       "texture: a texture asset by ID, name or path, in place of entity."},
+                   "at": {"type": "array", "items": {"type": "array", "items": {"type":
+                       "integer", "minimum": 0}, "minItems": 2, "maxItems": 2}, "maxItems":
+                       oxy_core::studio::read::MAX_SAMPLES, "description":
+                       "texture: pixels [x, y] (from the top-left) to sample, answered in \
+                        samples [{at, color}]."},
+                   "box": {"type": "object", "description":
+                       "texture: {min: [x, y], max: [x, y]}, pixels with both corners included: \
+                        box {pixels, mean, distinct, colors [{color, pixels, coverage}]}."},
+                   "top": {"type": "integer", "minimum": 1, "maximum":
+                       oxy_core::studio::read::MAX_TOP, "description":
+                       "texture: colours listed per box, face or image (default 8)."},
+                   "palette": {"type": "integer", "minimum": 1, "maximum": 256, "description":
+                       "texture: the image's most used opaque colours, at most this many, as \
+                        the Estúdio's Tirar paleta da imagem."},
+                   "faces": {"type": "boolean", "description":
+                       "texture: the colour each face of entity shows most (select narrows the \
+                        faces), paged: faces {items [{face, color, coverage, pixels, mean, \
+                        colors}], total, next_offset?}."},
+                   "clip": {"type": "string", "description":
+                       "clip: an animation of entity, by ID or name."},
+                   "times": {"type": "array", "items": {"type": "number"}, "maxItems":
+                       oxy_core::studio::read::MAX_TIMES, "description":
+                       "clip: instants (seconds, within the clip) to pose: poses [{time, pieces \
+                        [{target, name, position, rotation, rotation_degrees, scale, \
+                        world_position?}]}], as pose_at gives them."},
+                   "targets": {"type": "array", "items": {"type": "string"}, "description":
+                       "clip: the pieces posed (\"self\", IDs or names of pieces of entity); \
+                        default every piece the clip animates."},
+                   "world": {"type": "boolean", "description":
+                       "clip: adds each posed piece's world_position (its pivot in the scene, \
+                        the whole clip posed)."},
+                   "offset": offset,
+                   "limit": {"type": "integer", "minimum": 0, "description":
+                       "Entries per page (default 100): components, data lists, uv islands or \
+                        selected faces, texture faces, clip keys."}}),
+            json!(["what"])
         ),
         tool(
             "oxy_find",
@@ -2025,6 +2110,7 @@ impl Tools {
                     _ => read,
                 })
             }
+            "oxy_studio" => self.studio(args),
             "oxy_validate" => self.validate(args),
             "oxy_apply" => self.apply(args),
             "oxy_simulate" => self
@@ -2269,6 +2355,33 @@ impl Tools {
                 let mut answer = local(&project, &scene, root)?;
                 add_open_lines(&mut answer, report.lines());
                 Ok(Output::json(answer))
+            }
+        }
+    }
+
+    /// oxy_studio: the editor answers live, with the pixels the person has not saved; on files
+    /// the project's PNGs are read as the read needs them. Both answer through
+    /// `studio::read::answer`, and the floats go out exact.
+    fn studio(&mut self, args: &Json) -> Result<Output, String> {
+        // Bad options fail before any editor or file is reached.
+        oxy_core::studio::read::Query::parse(args)?;
+        match self.target(args)? {
+            Target::Live(port) => {
+                let mut params = args.clone();
+                if let Some(map) = params.as_object_mut() {
+                    map.remove("project");
+                }
+                self.live(port, "studio", params).map(Output::exact)
+            }
+            Target::File(file) => {
+                let (project, report) = open_file(&file)?;
+                let root = file.parent().unwrap_or(Path::new("."));
+                let mut images = TextureCache::default();
+                images.configure(root, &project);
+                let scene = text_arg(args, "scene").unwrap_or_else(|| project.start_scene.clone());
+                let mut answer = oxy_core::studio::read::answer(&project, &images, &scene, args)?;
+                add_open_lines(&mut answer, report.lines());
+                Ok(Output::exact(answer))
             }
         }
     }
@@ -6304,6 +6417,156 @@ mod tests {
             filled
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn files_studio_reads_are_exact_and_paged() {
+        use oxy_core::{geometry::MeshData, painting::PaintImage, studio::mesh as studio_mesh};
+        let dir = std::env::temp_dir().join(format!("oxy-mcp-leituras-{}", new_id()));
+        std::fs::create_dir_all(dir.join("Imagens")).unwrap();
+        let mut image = PaintImage::new(8, 4, [30, 90, 160, 255]).unwrap();
+        image.set_pixel(3, 1, [255, 0, 0, 128]);
+        std::fs::write(dir.join("Imagens/Pele.png"), image.to_png().unwrap()).unwrap();
+        let mut project = editing::blank_project("Leituras", SceneKind::ThreeD).unwrap();
+        project.layout = Layout::Tree;
+        let skin = new_id();
+        project.assets.push(Asset {
+            id: skin.clone(),
+            name: "Pele".into(),
+            path: "Imagens/Pele.png".into(),
+            kind: AssetKind::Texture,
+            model: None,
+        });
+        // A mesh whose numbers no rounding keeps: a third, a tenth, a value under 0.00001.
+        let mut mug = Entity::new("Caneca", Some(Primitive::Cube));
+        let mut data = studio_mesh::source(&mug).unwrap().data().clone();
+        data.vertices[0].position = [0.1, 1. / 3., -4.371139e-8];
+        data.faces[0].corners[0].uv = [0.123_456_79, 0.7];
+        mug.mesh = Some(oxy_core::geometry::EditableMesh::new(data.clone()).unwrap());
+        mug.primitive = None;
+        mug.material.texture = Some(skin);
+        mug.transform.position = [0.1, 0.2, 0.3];
+        project.scenes[0].entities.push(mug);
+        let file = dir.join(persistence::PROJECT_FILE);
+        persistence::save_project(&file, &project).unwrap();
+        let project_arg = dir.display().to_string();
+        let mut tools = Tools::default();
+        let text = |tools: &mut Tools, extra: Json| {
+            let mut args = json!({"project": project_arg});
+            args.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            tools.call("oxy_studio", &args).map(|output| output.text)
+        };
+        let vertex = data.vertices[0].id;
+        let read = text(
+            &mut tools,
+            json!({"what": "components", "entity": "Caneca",
+                   "select": {"mode": "vertex", "ids": [vertex]}}),
+        )
+        .unwrap();
+        assert!(
+            read.contains(r#""position":[0.1,0.33333334,-4.371139e-8]"#),
+            "{read}"
+        );
+        // oxy_entity rounds the same mesh; oxy_studio does not.
+        let rounded = on_files(
+            &mut tools,
+            &project_arg,
+            "oxy_entity",
+            json!({"id": "Caneca", "geometry": "full"}),
+        )
+        .unwrap();
+        assert_eq!(rounded["mesh"]["vertices"][0]["position"][1], 0.3333);
+        // The stored mesh, page by page, reads back as it was saved.
+        let mut whole = json!({"vertices": [], "edges": [], "faces": []});
+        let mut offset = 0;
+        loop {
+            let page: Json = serde_json::from_str(
+                &text(
+                    &mut tools,
+                    json!({"what": "components", "entity": "Caneca", "data": true,
+                           "limit": 7, "offset": offset}),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            for key in ["vertices", "edges", "faces"] {
+                let items = page["data"][key].as_array().unwrap().clone();
+                whole[key].as_array_mut().unwrap().extend(items);
+            }
+            whole["next_id"] = page["data"]["next_id"].clone();
+            whole["shading"] = page["data"]["shading"].clone();
+            match page["next_offset"].as_u64() {
+                Some(next) => offset = next as usize,
+                None => break,
+            }
+        }
+        let back: MeshData = serde_json::from_value(whole).unwrap();
+        assert_eq!(back, data);
+        // The pixels come from the PNG on disk.
+        let texture: Json = serde_json::from_str(
+            &text(
+                &mut tools,
+                json!({"what": "texture", "entity": "Caneca", "at": [[3, 1], [0, 0]]}),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(texture["size"], json!([8, 4]));
+        assert_eq!(
+            texture["samples"],
+            json!([{"at": [3, 1], "color": "#FF000080"}, {"at": [0, 0], "color": "#1E5AA0"}])
+        );
+        let uv = text(
+            &mut tools,
+            json!({"what": "uv", "entity": "Caneca",
+                   "select": {"mode": "face", "ids": [data.faces[0].id]}}),
+        )
+        .unwrap();
+        assert!(uv.contains(r#""uv":[0.12345679,0.7]"#), "{uv}");
+        // Bad options are refused before the project is opened.
+        let error = tools
+            .call(
+                "oxy_studio",
+                &json!({"what": "mesh", "entity": "Caneca", "at": []}),
+            )
+            .unwrap_err();
+        assert_eq!(error, "at só vale com what texture; what mesh não o usa");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Live, the editor writes oxy_studio's answer as JSON text and the server reads it back
+    /// before writing it exactly: every f32 survives the trip as the shortest decimal it is.
+    #[test]
+    fn studio_answers_cross_the_editor_channel_exactly() {
+        let mut state = 0x2545_f491_u32;
+        let values: Vec<f32> = (0..20_000)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                let value = f32::from_bits(state);
+                if value.is_finite() {
+                    value
+                } else {
+                    (state >> 8) as f32 / 3.
+                }
+            })
+            .chain([0.1, 1. / 3., -4.371139e-8, 1e-30, 3.4e38, 7. / 60.])
+            .collect();
+        let answer = json!({"positions": values});
+        let direct = Output::exact(answer.clone()).text;
+        let carried: Json = serde_json::from_str(&answer.to_string()).unwrap();
+        assert_eq!(Output::exact(carried).text, direct);
+        let back: Json = serde_json::from_str(&direct).unwrap();
+        let read: Vec<f32> = back["positions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_f64().unwrap() as f32)
+            .collect();
+        assert_eq!(read, values);
     }
 
     #[test]
