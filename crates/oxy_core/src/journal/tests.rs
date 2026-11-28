@@ -935,6 +935,7 @@ fn files_that_stay_moved_when_putting_them_back_fails_too_are_a_step_the_project
     history.begin("Mover", &project, &images);
     let error = command::apply_on_files(
         &mut project,
+        &mut images,
         &scene,
         &commands,
         &root,
@@ -975,6 +976,7 @@ fn files_that_stay_moved_when_putting_them_back_fails_too_are_a_step_the_project
     history.begin("Mover", &project, &images);
     let done = command::apply_on_files(
         &mut project,
+        &mut images,
         &scene,
         &commands,
         &root,

@@ -1364,20 +1364,26 @@ impl Editor {
             let scene = self.scene().clone();
             self.selection.retain_scene(&scene);
             self.follow_loose_redo(&loose);
-            self.state
-                .images
-                .configure(&self.root(), &self.state.project);
-            let changed = self.history.last_texture_changes().to_vec();
-            for id in changed {
-                self.renderer.clear_texture_override(&id);
-                self.play.game_ui.clear_texture_override(&id);
-                if self.state.images.is_registered(&id) && self.ensure_texture(&id) {
-                    self.refresh_texture(&id);
-                }
-            }
-            self.asset_ui.thumbnail = None;
+            self.refresh_changed_textures();
         }
         Ok(())
+    }
+    /// Shows again the textures the last step of the history changed, done (an agent's batch),
+    /// undone or redone: the renderer and the game interface drop what they kept of them and
+    /// take the pixels the document has now.
+    pub(crate) fn refresh_changed_textures(&mut self) {
+        self.state
+            .images
+            .configure(&self.root(), &self.state.project);
+        let changed = self.history.last_texture_changes().to_vec();
+        for id in changed {
+            self.renderer.clear_texture_override(&id);
+            self.play.game_ui.clear_texture_override(&id);
+            if self.state.images.is_registered(&id) && self.ensure_texture(&id) {
+                self.refresh_texture(&id);
+            }
+        }
+        self.asset_ui.thumbnail = None;
     }
     /// Jogar: the person tests the open scene.
     fn start(&mut self) {

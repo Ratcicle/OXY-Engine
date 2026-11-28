@@ -152,9 +152,12 @@ impl Editor {
         });
         self.history
             .begin(label.clone(), &self.state.project, &self.state.images);
+        // The commands of the Estúdio paint the images the editor shows, all or nothing with
+        // the batch; the step keeps their pixels to undo.
         let applied = match &root {
             Some(root) => command::apply_on_files(
                 &mut self.state.project,
+                &mut self.state.images,
                 &self.scene_id,
                 commands,
                 root,
@@ -164,6 +167,7 @@ impl Editor {
             .map(|done| (done.report, done.files)),
             None => command::apply_and_report_with_scripts(
                 &mut self.state.project,
+                &mut self.state.images,
                 &self.scene_id,
                 commands,
                 &scripts,
@@ -193,6 +197,8 @@ impl Editor {
                 ) {
                     self.log(error);
                 }
+                // What the batch painted shows at once, as an undo shows it.
+                self.refresh_changed_textures();
                 if moved {
                     self.rebase_scan();
                     self.script_status.look_again();
@@ -420,6 +426,11 @@ impl Editor {
         self.state
             .images
             .configure(&self.root(), &self.state.project);
+        // The components selected in the Estúdio keep only those the piece's mesh still has.
+        // The UV tab's points and the paint lock follow the mesh's revision by themselves.
+        if let Ok(mesh) = self.model_source() {
+            self.modeling.selection.sanitize(&mesh);
+        }
     }
     /// An agent's `play` request: start (in `scene`, by its ID or name, else the open one, as
     /// Jogar), stop, pause, resume or input. Its test never takes the mouse or the keyboard. The

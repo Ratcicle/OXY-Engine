@@ -166,6 +166,7 @@ impl Session {
         let scene = self.project.start_scene.clone();
         match command::apply_on_files(
             &mut self.project,
+            &mut self.images,
             &scene,
             &commands,
             &self.root,

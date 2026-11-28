@@ -179,6 +179,7 @@ impl Session {
         let scene = self.project.start_scene.clone();
         match command::apply_on_files(
             &mut self.project,
+            &mut self.images,
             &scene,
             &commands,
             &self.root,
@@ -457,6 +458,7 @@ fn a_batch_finds_a_file_where_an_earlier_command_put_it_and_a_refused_one_touche
     old.layout = Layout::Legacy;
     let error = command::apply_on_files(
         &mut old,
+        &mut TextureCache::default(),
         &session.project.start_scene.clone(),
         &command::parse(&json!([{"op": "create_folder", "path": "X"}])).unwrap(),
         root,

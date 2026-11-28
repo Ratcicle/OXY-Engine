@@ -60,6 +60,7 @@ impl Editor {
         let applied = match &root {
             Some(root) => command::apply_on_files(
                 &mut self.state.project,
+                &mut self.state.images,
                 &self.scene_id,
                 &commands,
                 root,

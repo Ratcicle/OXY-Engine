@@ -692,7 +692,8 @@ fn parse_mode(value: &Json) -> Result<Mode, String> {
     }
 }
 
-fn mode_name(mode: Mode) -> &'static str {
+/// How agents write `mode`: "face", "edge" or "vertex".
+pub fn mode_name(mode: Mode) -> &'static str {
     match mode {
         Mode::Face | Mode::Object => "face",
         Mode::Edge => "edge",

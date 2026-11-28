@@ -19,6 +19,7 @@ use oxy_core::{
     runtime::Runtime,
     script::{self, ScriptSources},
     script_files,
+    texture_cache::TextureCache,
 };
 use oxy_render::{CameraState, offscreen::ShotView};
 use serde_json::{Value as Json, json};
@@ -67,15 +68,23 @@ fn open_file(file: &Path) -> Result<(Project, OpenReport), String> {
 /// models' files: a project of the old layout is organized in folders on the way (an agent may
 /// do it by itself; see `conversion::convert`), and `project` becomes the one saved. Answers what
 /// the save tells and, when it organized the project, what changed; one that cannot be organized
-/// now is saved in the old layout, the reason first among the lines.
+/// now is saved in the old layout, the reason first among the lines. The pixels the batch
+/// painted in `images` are written to their PNGs in the same save.
 fn save_on_files(
     file: &Path,
     project: &mut Project,
+    images: &mut TextureCache,
     known: &mut persistence::KnownFiles,
 ) -> Result<(Vec<String>, Option<Json>), String> {
     use conversion::ConversionError::{Busy, Failed, Kept, Refused};
     if project.layout == Layout::Legacy && file.is_file() {
-        let why = match conversion::convert(file, project, None, known, conversion::Who::Agent) {
+        let why = match conversion::convert(
+            file,
+            project,
+            Some(&mut *images),
+            known,
+            conversion::Who::Agent,
+        ) {
             Ok(done) => {
                 let converted = done.json();
                 let told = done.warnings;
@@ -85,17 +94,27 @@ fn save_on_files(
             Err(Kept(why) | Busy(why)) => return Err(why),
             Err(Refused(why) | Failed(why)) => why,
         };
-        let mut told =
-            persistence::save_project_with(file, project, known).map_err(|e| e.to_string())?;
+        let mut told = persistence::save_cached_bundle_with(file, project, images, known)
+            .map_err(|e| e.to_string())?;
         told.insert(
             0,
             format!("O projeto continua no formato antigo, sem organizar em pastas: {why}."),
         );
         return Ok((told, None));
     }
-    persistence::save_project_with(file, project, known)
+    persistence::save_cached_bundle_with(file, project, images, known)
         .map(|told| (told, None))
         .map_err(|e| e.to_string())
+}
+
+/// The copies an agent's write on files keeps before it saves (see `Tools::keep_copies`).
+struct KeptCopies {
+    /// The project file's copy, in full.
+    project: PathBuf,
+    /// The models' copies, from the project's folder.
+    models: Vec<String>,
+    /// The copies of the PNGs the save writes over, from the project's folder.
+    textures: Vec<String>,
 }
 
 /// What a write on files that failed after its batch moved files says, once the files went back
@@ -1105,8 +1124,9 @@ labelled 'Agente: …' in the editor and the person saves (or oxy_save, if they 
 files, the project file is saved (.oxy/agente/project.oxy.json.bak keeps it as it was before \
 this server session first changed it: taken once per session, not on every call, and answered \
 as previous_version; each model's file the save changes gets the same in \
-.oxy/agente/<path>.bak, answered as previous_models; a project from an older OXY is saved in the \
-current format and its original is kept once: in the full copy in .oxy/backup when the write \
+.oxy/agente/<path>.bak, answered as previous_models, and so does each PNG the save writes \
+over with pixels the batch painted, answered as previous_textures; a project from an older OXY \
+is saved in the current format and its original is kept once: in the full copy in .oxy/backup when the write \
 organizes it in folders, answered as converted, else as project.oxy.json.schema-N.….backup.json; \
 a batch that needs folders organizes an old project first). The answer is {created, \
 warnings?}: created maps the index of each command that created something to [{id, name}] \
@@ -1158,7 +1178,8 @@ textures in the editor (oxy_project palette), the whole list in the person's ord
 each once, none fully transparent (alpha 00); [] leaves the project without a palette
 - create_entity {kind, name?, parent?, position?: [x,y,z]} where kind is {type: group} | \
 {type: shape, shape: Cube|Sphere|Cylinder|Plane|Pyramid|Cone|Tube|Torus|Disc|Icosphere|BeveledCube \
-(3D; oxy_catalog shapes tells the parameters of each) or Rectangle|Circle|Sprite (2D)} | {type: camera} | {type: ui, element: Text|Image|Button|Bar} | {type: preset, preset: \
+(3D; oxy_catalog shapes tells the parameters of each) or Rectangle|Circle|Sprite (2D), \
+segments?, parameters? (as set_shape takes them)} | {type: camera} | {type: ui, element: Text|Image|Button|Bar} | {type: preset, preset: \
 first_person|third_person|platform, camera?: create|reuse|none (characters; default create), \
 travel?: [x,y,z] metres and period?: seconds (platform; default [4,0,0] and 4), pause_at_ends?: \
 seconds standing still at each end, within the period (less than half of it; default 0), spin?: \
@@ -1368,6 +1389,18 @@ puts them back at their initial values and erases the progress, save.state (exis
 whether there is any; nothing is saved without save.write. The exported game keeps it in \
 %APPDATA%\\OXY Engine\\Jogos\\<project id>\\progresso.json, the editor test in memory until \
 another project opens; oxy_simulate takes and reports it (save, saves).
+- convert_to_mesh {entity}: turns a ready-made 3D shape into an editable mesh of the same look, \
+as the Estúdio's Converter em malha editável: its size goes into the mesh, dimensions become \
+[1, 1, 1] (scale it with set_transform) and its UVs and paint stay; a mesh already is left as it \
+is, with a note. set_shape {entity, shape?, segments?, parameters?: {latitude, height_divisions, \
+plane_divisions: [x, z], wall_fraction, tube_segments, subdivisions, bevel: [x, y, z], \
+bevel_segments}}: changes a ready-made shape (not a mesh) as the Estúdio's Ajustar forma: its \
+kind (of the scene's kind; a new kind starts from its own sides and parameters), its sides \
+(3 to 256) and the parameters given, the others kept; a field the shape does not read is \
+refused naming those it reads (oxy_catalog shapes tells the ranges). A Torus' height follows \
+its tube (dimensions y = wall_fraction × x / 2). The answer's notes maps a command's index to \
+what it tells as it is (a torus' new height; that a painted shape whose topology changed may \
+show its paint elsewhere, the PNG keeping its pixels).
 Project, scene, asset, input action, surface and variable commands take no `scene`; the others \
 accept it, and the tool's `scene` fills it when absent (for copy_entities, the scene copied from). \
 Wherever a command or a node takes a scene (scene, to_scene, the scene parameter of \
@@ -2200,8 +2233,15 @@ impl Tools {
             [one] => format!("Agente: {}", one.label()),
             many => format!("Agente: {} comandos", many.len()),
         };
+        // The images' pixels are read from their PNGs only for a batch that paints, and the
+        // save writes those it painted.
+        let mut images = TextureCache::default();
+        if command::needs_images(&parsed) {
+            images.configure(&root, &project);
+        }
         let done = command::apply_on_files(
             &mut project,
+            &mut images,
             &start,
             &parsed,
             &root,
@@ -2217,11 +2257,13 @@ impl Tools {
             &mut report,
             persistence::added_script_warnings(&known, &project, &root),
         );
-        let saved = self.keep_copies(file, &project).and_then(|copies| {
-            save_on_files(file, &mut project, &mut opened.known)
-                .map(|(told, converted)| (copies, told, converted))
-        });
-        let ((backup, models), told, converted) = match saved {
+        let saved = self
+            .keep_copies(file, &project, &images)
+            .and_then(|copies| {
+                save_on_files(file, &mut project, &mut images, &mut opened.known)
+                    .map(|(told, converted)| (copies, told, converted))
+            });
+        let (copies, told, converted) = match saved {
             Ok(saved) => saved,
             Err(error) => {
                 let error = put_back(&root, &mut opened.known, &done.files, error);
@@ -2240,9 +2282,12 @@ impl Tools {
         }
         add_open_lines(&mut report, opened.lines());
         report["saved"] = json!(file.display().to_string());
-        report["previous_version"] = json!(backup.display().to_string());
-        if !models.is_empty() {
-            report["previous_models"] = json!(models);
+        report["previous_version"] = json!(copies.project.display().to_string());
+        if !copies.models.is_empty() {
+            report["previous_models"] = json!(copies.models);
+        }
+        if !copies.textures.is_empty() {
+            report["previous_textures"] = json!(copies.textures);
         }
         // Whoever writes the scripts in VS Code gets the API's types.
         if command::needs_scripts(&parsed) {
@@ -2265,7 +2310,7 @@ impl Tools {
         project: &mut Project,
         known: &mut persistence::KnownFiles,
     ) -> Result<(Json, Vec<String>), String> {
-        self.keep_copies(file, project)?;
+        self.keep_copies(file, project, &TextureCache::default())?;
         match conversion::convert(file, project, None, known, conversion::Who::Agent) {
             Ok(done) => {
                 let answer = done.json();
@@ -2330,22 +2375,28 @@ impl Tools {
     /// they were before this session first changed them, in .oxy/agente/<path>.bak, so the
     /// copies are what the session can go back to however many writes follow: taken once per
     /// session (and again if someone deleted them; see `persistence::keep_agent_copies`).
-    /// Answers the project file's copy, in full, and the models' copies, from the project's
-    /// folder.
+    /// The PNGs of the textures `images` painted, which the save writes over, are kept the same
+    /// way. Answers the project file's copy, in full, and the models' and the textures' copies,
+    /// from the project's folder.
     fn keep_copies(
         &mut self,
         file: &Path,
         project: &Project,
-    ) -> Result<(PathBuf, Vec<String>), String> {
-        let copies = persistence::keep_agent_copies(file, project, &mut self.kept)
+        images: &TextureCache,
+    ) -> Result<KeptCopies, String> {
+        let copies = persistence::keep_agent_copies_with(file, project, images, &mut self.kept)
             .map_err(|e| format!("Não foi possível guardar a versão anterior: {e}"))?;
         let root = file.parent().unwrap_or(Path::new("."));
-        let mut copies = copies.into_iter();
-        let backup = copies
+        let mut files = copies.files.into_iter();
+        let backup = files
             .next()
             .map(|copy| root.join(copy.replace('/', std::path::MAIN_SEPARATOR_STR)))
             .unwrap_or_default();
-        Ok((backup, copies.collect()))
+        Ok(KeptCopies {
+            project: backup,
+            models: files.collect(),
+            textures: copies.textures,
+        })
     }
 
     fn import(&mut self, args: &Json) -> Result<Output, String> {
@@ -2381,11 +2432,14 @@ impl Tools {
                             Some((converted, _)) => after_conversion(converted, &error),
                             None => error,
                         })?;
-                let saved = self.keep_copies(&file, &project).and_then(|copies| {
-                    save_on_files(&file, &mut project, &mut opened.known)
-                        .map(|(told, converted)| (copies, told, converted))
-                });
-                let ((backup, _), told, converted) = match saved {
+                let mut images = TextureCache::default();
+                let saved = self
+                    .keep_copies(&file, &project, &images)
+                    .and_then(|copies| {
+                        save_on_files(&file, &mut project, &mut images, &mut opened.known)
+                            .map(|(told, converted)| (copies.project, told, converted))
+                    });
+                let (backup, told, converted) = match saved {
                     Ok(saved) => saved,
                     Err(error) => {
                         // The project file does not name the copies: they go too.
@@ -3674,6 +3728,11 @@ mod tests {
             json!({"op": "set_scene_background", "background": {"color": [0.2, 0.4, 0.6, 1]},
                    "scene": "s"}),
             json!({"op": "set_scene_background", "background": "default", "scene": "s"}),
+            json!({"op": "convert_to_mesh", "entity": "e", "scene": "s"}),
+            json!({"op": "set_shape", "entity": "e", "shape": "Torus", "segments": 24,
+                   "parameters": {"wall_fraction": 0.3, "tube_segments": 12}, "scene": "s"}),
+            json!({"op": "create_entity", "kind": {"type": "shape", "shape": "Sphere",
+                   "segments": 12, "parameters": {"latitude": 6}}, "scene": "s"}),
         ] {
             command::parse(&command).unwrap();
         }
@@ -3694,6 +3753,10 @@ mod tests {
             "input_keys",
             ".oxy/agente/project.oxy.json.bak",
             "previous_models",
+            "previous_textures",
+            "convert_to_mesh {entity}",
+            "set_shape {entity, shape?, segments?, parameters?",
+            "segments?, parameters? (as set_shape takes them)",
             "schema-N.….backup.json",
         ] {
             assert!(APPLY_DESCRIPTION.contains(text), "{text}");
@@ -5931,6 +5994,93 @@ mod tests {
             assert_eq!(summary["assets"][0]["path"], "Pista/Pedra.png");
             assert!(summary.get("open_warnings").is_none(), "{summary}");
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn files_convert_and_reshape_shapes_and_keep_the_pngs_a_save_paints_over() {
+        let dir = std::env::temp_dir().join(format!("oxy-mcp-estudio-{}", new_id()));
+        std::fs::create_dir_all(dir.join("Imagens")).unwrap();
+        let original = oxy_core::painting::PaintImage::new(4, 4, [30, 90, 160, 255])
+            .unwrap()
+            .to_png()
+            .unwrap();
+        std::fs::write(dir.join("Imagens/Pele.png"), &original).unwrap();
+        let mut project = editing::blank_project("Estúdio", SceneKind::ThreeD).unwrap();
+        project.layout = Layout::Tree;
+        let skin = new_id();
+        project.assets.push(Asset {
+            id: skin.clone(),
+            name: "Pele".into(),
+            path: "Imagens/Pele.png".into(),
+            kind: AssetKind::Texture,
+            model: None,
+        });
+        let mut mug = Entity::new("Caneca", Some(Primitive::Cylinder));
+        mug.material.texture = Some(skin.clone());
+        project.scenes[0].entities.push(mug);
+        project.scenes[0]
+            .entities
+            .push(Entity::new("Caixa", Some(Primitive::Cube)));
+        let file = dir.join(persistence::PROJECT_FILE);
+        persistence::save_project(&file, &project).unwrap();
+        let project_arg = dir.display().to_string();
+        let mut tools = Tools::default();
+        let report = on_files(
+            &mut tools,
+            &project_arg,
+            "oxy_apply",
+            json!({"commands": [
+                {"op": "set_shape", "entity": "Caneca", "segments": 12},
+                {"op": "convert_to_mesh", "entity": "Caixa"},
+            ]}),
+        )
+        .unwrap();
+        assert_eq!(
+            report["notes"],
+            json!({"0": ["A nova topologia de Caneca pode mudar onde a pintura aparece; os \
+                          pixels do PNG ficaram como estavam"]})
+        );
+        // No pixel changed: no PNG was kept or written.
+        assert!(report.get("previous_textures").is_none(), "{report}");
+        assert!(!dir.join(".oxy/agente/Imagens/Pele.png.bak").exists());
+        assert_eq!(
+            std::fs::read(dir.join("Imagens/Pele.png")).unwrap(),
+            original
+        );
+        let (saved, _) = open_file(&file).unwrap();
+        let by_name = |name: &str| {
+            saved.scenes[0]
+                .entities
+                .iter()
+                .find(|e| e.name == name)
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(by_name("Caneca").segments, 12);
+        assert!(by_name("Caixa").mesh.is_some() && by_name("Caixa").primitive.is_none());
+        // A save of painted pixels keeps the PNG it writes over first, once per session.
+        let mut images = TextureCache::default();
+        images.configure(&dir, &saved);
+        images.ensure(&skin).unwrap();
+        images
+            .get_mut(&skin)
+            .unwrap()
+            .set_pixel(0, 0, [255, 255, 255, 255]);
+        let copies = tools.keep_copies(&file, &saved, &images).unwrap();
+        assert_eq!(copies.textures, [".oxy/agente/Imagens/Pele.png.bak"]);
+        assert!(copies.models.is_empty());
+        let mut project = saved.clone();
+        let mut known = persistence::KnownFiles::default();
+        save_on_files(&file, &mut project, &mut images, &mut known).unwrap();
+        assert!(!images.has_dirty());
+        assert_eq!(
+            std::fs::read(dir.join(".oxy/agente/Imagens/Pele.png.bak")).unwrap(),
+            original
+        );
+        let painted = oxy_core::painting::PaintImage::load(&dir.join("Imagens/Pele.png")).unwrap();
+        assert_eq!(painted.pixel(0, 0), [255, 255, 255, 255]);
+        assert_eq!(painted.pixel(1, 1), [30, 90, 160, 255]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
