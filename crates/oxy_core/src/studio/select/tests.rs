@@ -194,6 +194,74 @@ fn where_filters_by_normal_and_box_in_either_space() {
 }
 
 #[test]
+fn world_normals_hold_for_tiny_mirrored_and_sheared_pieces() {
+    let mesh = cube();
+    let top = facing(&mesh, Vec3::Y);
+    let world_normal = |world: Mat4, normal: [f32; 3]| {
+        spec(json!({"mode": "face", "where": {"normal": normal, "space": "world"}}))
+            .resolve(&mesh, &Context::new("Caneca", world))
+            .map(|picked| picked.ids)
+    };
+
+    // Small enough that the determinant (6.4e-8) is under f32::EPSILON, as a piece at 0.4
+    // inside a group at 0.01: it still turns 90° about X like the full-size one.
+    let tiny = Mat4::from_scale_rotation_translation(
+        Vec3::splat(0.004),
+        Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
+        Vec3::new(0., 10., 0.),
+    );
+    assert_eq!(world_normal(tiny, [0., 0., 1.]).unwrap(), vec![top]);
+    assert_eq!(
+        world_normal(tiny, [0., 1., 0.]).unwrap(),
+        vec![facing(&mesh, Vec3::NEG_Z)]
+    );
+
+    // Mirrored on X: the local +X face sits on the scene's -X side and faces out that way.
+    let mirrored = Mat4::from_scale(Vec3::new(-1., 1., 1.));
+    assert_eq!(
+        world_normal(mirrored, [-1., 0., 0.]).unwrap(),
+        vec![facing(&mesh, Vec3::X)]
+    );
+    assert_eq!(world_normal(mirrored, [0., 1., 0.]).unwrap(), vec![top]);
+
+    // Turned 45° about Z, then stretched 3× along the scene's Y: the faces lean, and their
+    // normals turn by the inverse transpose, not with the points. The local +X face's normal
+    // ends up 18.43° above the scene's +X (it would be 71.57° turned as a point).
+    let sheared = Mat4::from_scale(Vec3::new(1., 3., 1.))
+        * Mat4::from_rotation_z(std::f32::consts::FRAC_PI_4);
+    let inverse_transpose = Mat3::from_mat4(sheared).inverse().transpose();
+    let expected = |asked: Vec3| {
+        let asked = asked.normalize();
+        let index = mesh
+            .prepared()
+            .face_normals
+            .iter()
+            .enumerate()
+            .max_by(|(_, a), (_, b)| {
+                let along = |n: &Vec3| (inverse_transpose * *n).normalize().dot(asked);
+                along(a).total_cmp(&along(b))
+            })
+            .unwrap()
+            .0;
+        mesh.data().faces[index].id
+    };
+    for asked in [[3., 1., 0.], [-3., 1., 0.], [-3., -1., 0.], [0., 0., 1.]] {
+        assert_eq!(
+            world_normal(sheared, asked).unwrap(),
+            vec![expected(Vec3::from(asked))],
+            "{asked:?}"
+        );
+    }
+    assert_eq!(expected(Vec3::new(3., 1., 0.)), facing(&mesh, Vec3::X));
+    assert_eq!(expected(Vec3::new(-3., 1., 0.)), top);
+    // Where +X would point had it turned as a point: no face there.
+    assert_eq!(
+        world_normal(sheared, [1., 3., 0.]).unwrap_err(),
+        "A seleção não pegou nenhuma face da malha de Caneca"
+    );
+}
+
+#[test]
 fn loops_rings_and_linked_are_the_editor_selections() {
     let mesh = grid();
     let data = mesh.data();
@@ -289,8 +357,20 @@ fn from_reads_what_an_earlier_command_left() {
         ids: vec![999],
         through: false,
     };
-    let earlier = [Some(&left), None, Some(&stale)];
-    let batch = Context::in_batch("Caneca", Mat4::IDENTITY, &earlier);
+    let edges = Selection {
+        mode: Mode::Edge,
+        ids: vec![999],
+        through: false,
+    };
+    let on_mug = |selection| {
+        Some(Earlier {
+            piece: "caneca-1",
+            owner: "Caneca",
+            selection,
+        })
+    };
+    let earlier = [on_mug(&left), None, on_mug(&stale), on_mug(&edges)];
+    let batch = Context::in_batch("Caneca", "caneca-1", Mat4::IDENTITY, &earlier);
     let read = |value: Json| spec(value).resolve(&mesh, &batch);
     assert_eq!(read(json!({"from": 0})).unwrap(), left);
     assert!(!read(json!({"from": 0, "through": false})).unwrap().through);
@@ -304,13 +384,32 @@ fn from_reads_what_an_earlier_command_left() {
         "O comando 1 não deixou uma seleção de componentes"
     );
     assert_eq!(
-        read(json!({"from": 3})).unwrap_err(),
-        "{\"from\": 3} lê o que um comando anterior deixou selecionado, e o comando 3 não vem \
+        read(json!({"from": 4})).unwrap_err(),
+        "{\"from\": 4} lê o que um comando anterior deixou selecionado, e o comando 4 não vem \
          antes deste"
     );
     assert_eq!(
         read(json!({"from": 2})).unwrap_err(),
-        "A face 999, que o comando 2 deixou selecionado, não existe mais na malha de Caneca"
+        "A face 999, que o comando 2 deixou selecionada, não existe mais na malha de Caneca"
+    );
+    assert_eq!(
+        read(json!({"from": 3})).unwrap_err(),
+        "A aresta 999, que o comando 3 deixou selecionada, não existe mais na malha de Caneca"
+    );
+    let vertices = Selection {
+        mode: Mode::Vertex,
+        ids: vec![999],
+        through: false,
+    };
+    let earlier_vertices = [on_mug(&vertices)];
+    assert_eq!(
+        spec(json!({"from": 0}))
+            .resolve(
+                &mesh,
+                &Context::in_batch("Caneca", "caneca-1", Mat4::IDENTITY, &earlier_vertices)
+            )
+            .unwrap_err(),
+        "O vértice 999, que o comando 0 deixou selecionado, não existe mais na malha de Caneca"
     );
     assert_eq!(
         resolve(&mesh, json!({"from": 0})).unwrap_err(),
@@ -319,6 +418,40 @@ fn from_reads_what_an_earlier_command_left() {
     assert_eq!(
         spec(json!({"any": [{"from": 0}, {"from": 2}]})).reads(),
         [0, 2]
+    );
+}
+
+#[test]
+fn from_refuses_a_selection_of_another_mesh() {
+    // Component ids are counted per mesh: the plate has faces with the mug's ids.
+    let mesh = cube();
+    let faces = face_ids(&mesh);
+    let on_plate = Selection {
+        mode: Mode::Face,
+        ids: vec![faces[0]],
+        through: false,
+    };
+    let earlier = [Some(Earlier {
+        piece: "prato-1",
+        owner: "Prato",
+        selection: &on_plate,
+    })];
+    let batch = Context::in_batch("Caneca", "caneca-1", Mat4::IDENTITY, &earlier);
+    assert_eq!(
+        spec(json!({"from": 0})).resolve(&mesh, &batch).unwrap_err(),
+        "A seleção do comando 0 é da malha de Prato, não de Caneca"
+    );
+    assert_eq!(
+        spec(json!({"any": [{"mode": "face", "ids": [faces[1]]}, {"from": 0}]}))
+            .resolve(&mesh, &batch)
+            .unwrap_err(),
+        "A seleção do comando 0 é da malha de Prato, não de Caneca"
+    );
+    // The same object reads it, even under another name than it had then.
+    let renamed = Context::in_batch("Caneca nova", "prato-1", Mat4::IDENTITY, &earlier);
+    assert_eq!(
+        spec(json!({"from": 0})).resolve(&mesh, &renamed).unwrap(),
+        on_plate
     );
 }
 
@@ -374,13 +507,88 @@ fn any_joins_specs_of_one_mode() {
         ids: vec![mesh.data().edges[0].id],
         through: false,
     };
-    let earlier = [Some(&left)];
-    let batch = Context::in_batch("Caneca", Mat4::IDENTITY, &earlier);
+    let earlier = [Some(Earlier {
+        piece: "caneca-1",
+        owner: "Caneca",
+        selection: &left,
+    })];
+    let batch = Context::in_batch("Caneca", "caneca-1", Mat4::IDENTITY, &earlier);
     assert_eq!(
         spec(json!({"any": [{"mode": "face", "ids": [top]}, {"from": 0}]}))
             .resolve(&mesh, &batch)
             .unwrap_err(),
         "As seleções de any misturam faces e arestas; todas precisam do mesmo mode"
+    );
+}
+
+#[test]
+fn the_mode_of_any_covers_its_specs() {
+    let mesh = cube();
+    let top = facing(&mesh, Vec3::Y);
+    let front = facing(&mesh, Vec3::Z);
+    let joined = spec(json!({"mode": "face", "any": [
+        {"ids": [front]},
+        {"where": {"normal": [0, 1, 0]}},
+        {"any": [{"all": true}]},
+    ]}));
+    assert_eq!(
+        joined.resolve(&mesh, &local()).unwrap().ids[..2],
+        [front, top]
+    );
+    assert_eq!(joined.resolve(&mesh, &local()).unwrap().ids.len(), 6);
+    // Each spec writes the mode it took, and reads back the same.
+    assert_eq!(
+        joined.to_json()["any"][0],
+        json!({"mode": "face", "ids": [front]})
+    );
+    assert_eq!(Spec::parse(&joined.to_json()).unwrap(), joined);
+    let edges = resolve(
+        &mesh,
+        json!({"mode": "edge", "any": [{"linked": [mesh.data().edges[0].id]}]}),
+    )
+    .unwrap();
+    assert_eq!((edges.mode, edges.ids.len()), (Mode::Edge, 12));
+    // The mixed-mode checks stay.
+    assert_eq!(
+        error(json!({"mode": "face", "any": [{"ids": [1]}, {"mode": "edge", "ids": [2]}]})),
+        "As seleções de any misturam faces e arestas; todas precisam do mesmo mode"
+    );
+    assert_eq!(
+        error(json!({"mode": "edge", "any": [{"where": {"normal": [0, 1, 0]}}]})),
+        "O filtro normal de where só vale para faces (mode \"face\")"
+    );
+    assert_eq!(
+        error(json!({"any": [{"ids": [1]}]})),
+        "A seleção com ids precisa de mode: \"face\", \"edge\" ou \"vertex\""
+    );
+}
+
+#[test]
+fn any_joins_a_bounded_number_of_specs() {
+    let mesh = cube();
+    let top = facing(&mesh, Vec3::Y);
+    let one = json!({"mode": "face", "ids": [top]});
+    let flat = |count: usize| json!({"any": vec![one.clone(); count]});
+    assert_eq!(resolve(&mesh, flat(MAX_JOINED)).unwrap().ids, vec![top]);
+    assert_eq!(
+        error(flat(MAX_JOINED + 1)),
+        format!("any junta no máximo {MAX_JOINED} seleções")
+    );
+    // Counted across the levels: seven anys of eight specs are 7 + 56 specs, under the cap;
+    // eight of them are 8 + 64, over it...
+    let eights = |count: usize| json!({"any": vec![flat(8); count]});
+    assert_eq!(MAX_JOINED, 64);
+    assert_eq!(resolve(&mesh, eights(7)).unwrap().ids, vec![top]);
+    assert_eq!(
+        error(eights(8)),
+        format!("any junta no máximo {MAX_JOINED} seleções")
+    );
+    // ...and nesting cannot hide more of them.
+    let mut deep = flat(MAX_JOINED / 2);
+    deep = json!({"any": vec![deep; 2]});
+    assert_eq!(
+        error(deep),
+        format!("any junta no máximo {MAX_JOINED} seleções")
     );
 }
 

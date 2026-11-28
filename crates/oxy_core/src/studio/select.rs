@@ -16,8 +16,10 @@
 //! - `{"face_loop":{"face":4,"edge":9}}`: the strip of quads crossing side 9 of face 4;
 //! - `{"mode":"face","linked":[4]}`: every component of the pieces those ones touch;
 //! - `{"vertex_pairs":[[1,2],[2,3]]}`: the edges that join those vertices;
-//! - `{"from":3}`: what command 3 of the same batch left selected;
-//! - `{"any":[spec, …]}`: the union of the specs, which share one mode, in order.
+//! - `{"from":3}`: what command 3 of the same batch left selected, on the same object;
+//! - `{"any":[spec, …]}`: the union of the specs, which share one mode, in order; its `mode`
+//!   covers the specs that name none, and its specs number at most [`MAX_JOINED`], counted
+//!   across every level.
 //!
 //! The loop, ring and pair forms are edges and `face_loop` is faces, so those need no mode.
 use crate::geometry::{
@@ -68,6 +70,9 @@ const BOX_SLACK: f32 = 1e-5;
 const ANGLE_SLACK: f32 = 1e-3;
 /// How deep `any` may nest.
 const MAX_DEPTH: usize = 8;
+/// How many specs the `any`s of one spec may join, counted across every level: each one costs
+/// up to a pass over the mesh.
+pub const MAX_JOINED: usize = 64;
 const EXAMPLE: &str = r#"{"mode":"face","ids":[3,7]}"#;
 
 /// Components of a mesh, as an agent names them.
@@ -129,25 +134,51 @@ pub struct Context<'a> {
     pub owner: &'a str,
     /// The object's world matrix, for `space: "world"`.
     pub world: Mat4,
-    /// In a batch, what each command before this one left selected, by index; none outside a
-    /// batch, where `from` is refused.
-    pub earlier: Option<&'a [Option<&'a Selection>]>,
+    /// Inside a batch, the commands before this one; none outside a batch, where `from` is
+    /// refused.
+    pub batch: Option<Batch<'a>>,
 }
+
+/// The commands of a batch before the one resolving a spec.
+#[derive(Clone, Copy, Debug)]
+pub struct Batch<'a> {
+    /// The id of the object the mesh belongs to: `from` only reads selections of this object.
+    pub piece: &'a str,
+    /// What each earlier command left selected, by index.
+    pub earlier: &'a [Option<Earlier<'a>>],
+}
+
+/// What an earlier command of the batch left selected, and on which object.
+#[derive(Clone, Copy, Debug)]
+pub struct Earlier<'a> {
+    /// The id of the object whose mesh the selection names (component ids are per mesh).
+    pub piece: &'a str,
+    /// That object's name, as errors give it.
+    pub owner: &'a str,
+    pub selection: &'a Selection,
+}
+
 impl<'a> Context<'a> {
     /// Outside a batch: a read or a screenshot.
     pub fn new(owner: &'a str, world: Mat4) -> Self {
         Self {
             owner,
             world,
-            earlier: None,
+            batch: None,
         }
     }
-    /// Inside a batch, after the commands that left `earlier`.
-    pub fn in_batch(owner: &'a str, world: Mat4, earlier: &'a [Option<&'a Selection>]) -> Self {
+    /// Inside a batch, on the object `piece` (named `owner`), after the commands that left
+    /// `earlier`.
+    pub fn in_batch(
+        owner: &'a str,
+        piece: &'a str,
+        world: Mat4,
+        earlier: &'a [Option<Earlier<'a>>],
+    ) -> Self {
         Self {
             owner,
             world,
-            earlier: Some(earlier),
+            batch: Some(Batch { piece, earlier }),
         }
     }
 }
@@ -155,7 +186,7 @@ impl<'a> Context<'a> {
 impl Spec {
     /// Reads a spec as an agent writes it.
     pub fn parse(value: &Json) -> Result<Self, String> {
-        parse(value, 0)
+        parse(value, 0, None, &mut 0)
     }
 
     /// The spec as an agent writes it, each field in its own form: what [`Spec::parse`] reads
@@ -219,7 +250,7 @@ impl Spec {
     pub fn resolve(&self, mesh: &EditableMesh, context: &Context) -> Result<Selection, String> {
         let selection = self.gather(mesh, context)?;
         if selection.ids.is_empty() {
-            let (_, none, _) = nouns(selection.mode);
+            let (_, none, ..) = nouns(selection.mode);
             return Err(format!(
                 "A seleção não pegou {none} da malha de {}",
                 context.owner
@@ -299,9 +330,9 @@ impl Spec {
                 }
                 for &id in &earlier.ids {
                     if !exists(mesh, earlier.mode, id) {
-                        let (article, _, _) = nouns(earlier.mode);
+                        let (article, _, _, participle) = nouns(earlier.mode);
                         return Err(format!(
-                            "{article} {id}, que o comando {index} deixou selecionado, não existe \
+                            "{article} {id}, que o comando {index} deixou {participle}, não existe \
                              mais na malha de {owner}"
                         ));
                     }
@@ -313,29 +344,30 @@ impl Spec {
                 });
             }
             Form::Any(specs) => {
-                let mut joined: Option<Selection> = None;
+                let mut joined: Option<Mode> = None;
+                let mut ids = Vec::new();
+                let mut seen = HashSet::new();
+                let mut through = false;
                 for spec in specs {
                     let part = spec.gather(mesh, context)?;
-                    match &mut joined {
-                        None => joined = Some(part),
-                        Some(all) if all.mode != part.mode => {
-                            return Err(mixed(all.mode, part.mode));
-                        }
-                        Some(all) => {
-                            all.ids = unique(all.ids.iter().copied().chain(part.ids));
-                            all.through |= part.through;
-                        }
+                    match joined {
+                        None => joined = Some(part.mode),
+                        Some(mode) if mode != part.mode => return Err(mixed(mode, part.mode)),
+                        Some(_) => {}
                     }
+                    ids.extend(part.ids.into_iter().filter(|id| seen.insert(*id)));
+                    through |= part.through;
                 }
                 let joined = joined.ok_or("any precisa de ao menos uma seleção")?;
                 if let Some(wanted) = self.mode
-                    && wanted != joined.mode
+                    && wanted != joined
                 {
-                    return Err(mixed(wanted, joined.mode));
+                    return Err(mixed(wanted, joined));
                 }
                 return Ok(Selection {
-                    through: self.through.unwrap_or(joined.through),
-                    ..joined
+                    mode: joined,
+                    ids,
+                    through: self.through.unwrap_or(through),
                 });
             }
         };
@@ -359,7 +391,14 @@ impl<'de> Deserialize<'de> for Spec {
     }
 }
 
-fn parse(value: &Json, depth: usize) -> Result<Spec, String> {
+/// Reads a spec `depth` levels of `any` deep. `inherited` is the mode an enclosing `any` gives
+/// its specs that name none; `joined` counts the specs of every `any` read so far.
+fn parse(
+    value: &Json,
+    depth: usize,
+    inherited: Option<Mode>,
+    joined: &mut usize,
+) -> Result<Spec, String> {
     let Json::Object(map) = value else {
         return Err(format!(
             "A seleção precisa ser um objeto, como {EXAMPLE}; veio {}",
@@ -476,10 +515,15 @@ fn parse(value: &Json, depth: usize) -> Result<Spec, String> {
             if specs.is_empty() {
                 return Err("any precisa de ao menos uma seleção".into());
             }
+            // Each spec is resolved on its own, so the cap holds across every level.
+            *joined += specs.len();
+            if *joined > MAX_JOINED {
+                return Err(format!("any junta no máximo {MAX_JOINED} seleções"));
+            }
             Form::Any(
                 specs
                     .iter()
-                    .map(|spec| parse(spec, depth + 1))
+                    .map(|spec| parse(spec, depth + 1, given.or(inherited), joined))
                     .collect::<Result<_, _>>()?,
             )
         }
@@ -513,6 +557,12 @@ fn parse(value: &Json, depth: usize) -> Result<Spec, String> {
             });
         }
         (given, implied) => given.or(implied),
+    };
+    // A form that needs a mode takes the enclosing any's; the others keep theirs, so a mismatch
+    // reads as specs of any that mix modes.
+    let mode = match form {
+        Form::Ids(_) | Form::All | Form::Where(_) | Form::Linked(_) => mode.or(inherited),
+        _ => mode,
     };
     if mode.is_none()
         && matches!(
@@ -651,12 +701,12 @@ fn mode_name(mode: Mode) -> &'static str {
 }
 
 /// How messages name one component of `mode` ("A face"), none of them ("nenhuma face") and
-/// several ("faces").
-fn nouns(mode: Mode) -> (&'static str, &'static str, &'static str) {
+/// several ("faces"), and the participle that agrees with it ("selecionada").
+fn nouns(mode: Mode) -> (&'static str, &'static str, &'static str, &'static str) {
     match mode {
-        Mode::Face | Mode::Object => ("A face", "nenhuma face", "faces"),
-        Mode::Edge => ("A aresta", "nenhuma aresta", "arestas"),
-        Mode::Vertex => ("O vértice", "nenhum vértice", "vértices"),
+        Mode::Face | Mode::Object => ("A face", "nenhuma face", "faces", "selecionada"),
+        Mode::Edge => ("A aresta", "nenhuma aresta", "arestas", "selecionada"),
+        Mode::Vertex => ("O vértice", "nenhum vértice", "vértices", "selecionado"),
     }
 }
 
@@ -748,13 +798,14 @@ fn is_side(mesh: &EditableMesh, face: ComponentId, edge: ComponentId) -> bool {
         .any(|i| pair([corners[i].vertex, corners[(i + 1) % corners.len()].vertex]) == ends)
 }
 
+/// What command `index` of the batch left selected, refused unless it names this same mesh.
 fn earlier<'a>(index: usize, context: &Context<'a>) -> Result<&'a Selection, String> {
-    let Some(earlier) = context.earlier else {
+    let Some(batch) = context.batch else {
         return Err(format!(
             "{{\"from\": {index}}} só vale entre os comandos de um lote do oxy_apply"
         ));
     };
-    match earlier.get(index) {
+    match batch.earlier.get(index) {
         None => Err(format!(
             "{{\"from\": {index}}} lê o que um comando anterior deixou selecionado, e o comando \
              {index} não vem antes deste"
@@ -762,7 +813,12 @@ fn earlier<'a>(index: usize, context: &Context<'a>) -> Result<&'a Selection, Str
         Some(None) => Err(format!(
             "O comando {index} não deixou uma seleção de componentes"
         )),
-        Some(Some(selection)) => Ok(selection),
+        // Component ids are counted per mesh, so another mesh may well have the same ones.
+        Some(Some(earlier)) if earlier.piece != batch.piece => Err(format!(
+            "A seleção do comando {index} é da malha de {}, não de {}",
+            earlier.owner, context.owner
+        )),
+        Some(Some(earlier)) => Ok(earlier.selection),
     }
 }
 
@@ -804,12 +860,17 @@ fn matching(mesh: &EditableMesh, mode: Mode, filter: &Filter, world: Mat4) -> Ve
             .collect(),
         Mode::Face => {
             // Normals turn with the inverse transpose, so a stretched piece keeps them square to
-            // its faces; a flattened one keeps its own.
+            // its faces. The cofactor matrix is that times the determinant: the same directions
+            // at any size, a tiny piece included, with no inverse to fail. A mirrored piece has a
+            // negative determinant, which the sign undoes so normals still point out; the faces
+            // a flattened piece squashes to nothing have no normal and are left out.
             let linear = Mat3::from_mat4(world);
-            let turn = if linear.determinant().abs() > f32::EPSILON {
-                linear.inverse().transpose()
+            let [c0, c1, c2] = [linear.x_axis, linear.y_axis, linear.z_axis];
+            let cofactor = Mat3::from_cols(c1.cross(c2), c2.cross(c0), c0.cross(c1));
+            let turn = if linear.determinant() < 0. {
+                -cofactor
             } else {
-                Mat3::IDENTITY
+                cofactor
             };
             let cosine = (filter.within + ANGLE_SLACK).min(180.).to_radians().cos();
             data.faces
