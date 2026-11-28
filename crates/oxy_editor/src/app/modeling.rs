@@ -461,13 +461,7 @@ impl Editor {
         {
             return Ok(mesh.clone());
         }
-        let mesh = if let Some(mesh) = &entity.mesh {
-            mesh.clone()
-        } else {
-            let mut candidate = entity.clone();
-            primitives::convert(&mut candidate)?;
-            candidate.mesh.unwrap()
-        };
+        let mesh = oxy_core::studio::mesh::source(entity)?;
         if self
             .modeling
             .source
@@ -1125,10 +1119,8 @@ impl Editor {
                     *self.scene_mut().entity_mut(&id).unwrap() = original;
                 } else {
                     let entity = self.scene_mut().entity_mut(&id).unwrap();
-                    entity.mesh = Some(mesh);
-                    entity.primitive = None;
-                    entity.primitive_parameters = None;
-                    entity.dimensions = [1.; 3];
+                    let texture = entity.material.texture.clone();
+                    oxy_core::studio::mesh::set_piece_mesh(entity, mesh, texture);
                 }
             }
             Err(error) => {

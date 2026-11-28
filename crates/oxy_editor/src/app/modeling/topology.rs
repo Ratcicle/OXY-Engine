@@ -1,8 +1,8 @@
 use super::*;
 use crate::icons::Icon;
 use oxy_core::{
-    geometry::{atlas, bevel, cuts, dissolve, duplicate, inset, operations, solidify},
-    painting::PaintImage,
+    geometry::{bevel, cuts, dissolve, duplicate, inset, operations, solidify},
+    studio::mesh::{self as studio_mesh, FitError},
 };
 
 /// Mesh operations in toolbar and menu order: icon, label, shortcut, description.
@@ -222,27 +222,18 @@ impl Editor {
                 | Operation::Solidify => preview.reshape(),
                 _ => unreachable!(),
             }?;
-            let size = preview
-                .texture
-                .as_ref()
-                .map_or([512, 512], |(_, size)| *size);
-            let expansion = if preview.allow_expansion && preview.texture.is_some() {
-                2
-            } else {
-                1
-            };
-            let mut allocation = atlas::allocate(&output.mesh, &output.new_faces, size, expansion);
             preview.needs_space = false;
-            if allocation.is_err() && !output.new_faces.is_empty() {
-                if preview.texture.is_none() {
-                    allocation = atlas::allocate(&output.mesh, &output.new_faces, size, 2);
-                } else {
+            let size = preview.texture.as_ref().map(|(_, size)| *size);
+            let fitted = match studio_mesh::fit_new_faces(&output, size, preview.allow_expansion) {
+                Ok(fitted) => fitted,
+                Err(FitError::NeedsGrowth(error)) => {
                     preview.needs_space = true;
+                    return Err(error);
                 }
-            }
-            let allocation = allocation?;
-            let texture = if let Some((original, size)) = &preview.texture {
-                if allocation.expansion == 2 {
+                Err(FitError::Refused(error)) => return Err(error),
+            };
+            let texture = if let Some((original, _)) = &preview.texture {
+                if fitted.grown {
                     if preview
                         .expanded_texture
                         .as_deref()
@@ -251,33 +242,19 @@ impl Editor {
                         let source = self.state.images.get(original).ok_or(
                             "Textura não carregada; cancele e abra a pintura para recarregar.",
                         )?;
-                        let image = expand_image(source)?;
-                        let id = preview.expanded_texture.clone().unwrap_or_else(new_id);
-                        let (name, path) = oxy_core::persistence::new_asset_file(
-                            &self.state.project,
-                            self.path.as_deref().and_then(std::path::Path::parent),
-                            &id,
-                            &format!(
-                                "{} — atlas ampliado",
-                                self.state
-                                    .project
-                                    .asset(original)
-                                    .map_or("Pintura", |a| a.name.as_str())
-                            ),
-                            AssetKind::Texture,
+                        let image = studio_mesh::expand_image(source)?;
+                        let root = self.path.as_deref().and_then(std::path::Path::parent);
+                        let id = studio_mesh::adopt_texture(
+                            &mut self.state.project,
+                            &mut self.state.images,
+                            root,
+                            original,
+                            image,
+                            preview.expanded_texture.clone(),
                         );
-                        self.state.project.assets.push(Asset {
-                            id: id.clone(),
-                            name,
-                            path,
-                            kind: AssetKind::Texture,
-                            model: None,
-                        });
-                        self.state.images.insert(id.clone(), image);
                         self.refresh_texture(&id);
                         preview.expanded_texture = Some(id);
                     }
-                    let _ = size;
                     preview.expanded_texture.clone()
                 } else {
                     self.remove_preview_texture(&mut preview.expanded_texture.clone());
@@ -290,11 +267,7 @@ impl Editor {
                 .scene_mut()
                 .entity_mut(&preview.entity)
                 .ok_or("A peça deixou de existir.")?;
-            entity.mesh = Some(allocation.mesh);
-            entity.primitive = None;
-            entity.primitive_parameters = None;
-            entity.dimensions = [1.; 3];
-            entity.material.texture = texture;
+            studio_mesh::set_piece_mesh(entity, fitted.mesh, texture);
             self.modeling.selection = output.selection;
             Ok::<(), String>(())
         })();
@@ -352,7 +325,7 @@ impl Preview {
             Operation::DuplicateFaces => duplicate::apply(source, own)?,
             Operation::Mirror => {
                 let pivot = self.original.transform.pivot[self.axis as usize];
-                mirror_about(source, self.axis, self.weld, pivot)?
+                studio_mesh::mirror_about(source, self.axis, self.weld, pivot)?
             }
             Operation::Solidify => solidify::apply(source, own, self.values[0])?,
             _ => unreachable!(),
@@ -373,80 +346,6 @@ fn adopt(chosen: Components, own: &Components, mesh: &EditableMesh) -> Component
     selection.through = own.through;
     selection.sanitize(mesh);
     selection
-}
-
-/// The mirror of the core, which is across the plane through the local origin, across the plane
-/// through `pivot` on that axis: the pivot is the point of the piece the person sees and moves.
-fn mirror_about(
-    mesh: &EditableMesh,
-    axis: mirror::Axis,
-    weld: bool,
-    pivot: f32,
-) -> Result<operations::Output, String> {
-    if pivot == 0. {
-        return mirror::apply(mesh, axis, weld);
-    }
-    let i = axis as usize;
-    let mut shifted = mesh.data().clone();
-    for vertex in &mut shifted.vertices {
-        vertex.position[i] -= pivot;
-    }
-    let shifted = EditableMesh::new(shifted)?;
-    let mut output = mirror::apply(&shifted, axis, weld)?;
-    let mut data = output.mesh.data().clone();
-    for vertex in &mut data.vertices {
-        match (shifted.position(vertex.id), mesh.position(vertex.id)) {
-            // A vertex the mirror left alone goes back to the very number it had.
-            (Some(before), Some(original)) if before[i] == vertex.position[i] => {
-                vertex.position[i] = original[i];
-            }
-            _ => vertex.position[i] += pivot,
-        }
-    }
-    output.mesh = EditableMesh::new(data)?;
-    Ok(output)
-}
-
-pub(super) fn expand_image(source: &PaintImage) -> Result<PaintImage, String> {
-    if source.width > 4096 || source.height > 4096 {
-        return Err("A ampliação excederia o limite de 8192 pixels.".into());
-    }
-    let mut image = PaintImage::new(source.width * 2, source.height * 2, [235, 231, 218, 255])?;
-    let stride = source.width as usize * 4;
-    for y in 0..source.height as usize {
-        image.pixels[y * stride * 2..y * stride * 2 + stride]
-            .copy_from_slice(&source.pixels[y * stride..y * stride + stride]);
-        let last = source.pixel(source.width - 1, y as u32);
-        image.set_pixel(source.width, y as u32, last);
-    }
-    for x in 0..=source.width {
-        image.set_pixel(
-            x,
-            source.height,
-            source.pixel(x.min(source.width - 1), source.height - 1),
-        );
-    }
-    Ok(image)
-}
-#[test]
-fn expanded_atlas_keeps_pixel_centers_and_clamped_edges() {
-    let mut image = PaintImage::new(32, 32, [0, 0, 0, 255]).unwrap();
-    for y in 0..32 {
-        for x in 0..32 {
-            image.set_pixel(x, y, [x as u8, y as u8, 100, 255]);
-        }
-    }
-    let expanded = expand_image(&image).unwrap();
-    for y in 0..=32 {
-        for x in 0..=32 {
-            let uv = [x as f32 / 32., y as f32 / 32.];
-            assert_eq!(image.sample_uv(uv), expanded.sample_uv(uv.map(|v| v * 0.5)));
-        }
-    }
-    assert_eq!(
-        PaintImage::from_png(&expanded.to_png().unwrap()).unwrap(),
-        expanded
-    );
 }
 
 #[cfg(test)]
@@ -579,47 +478,6 @@ mod tests {
         assert_eq!(output.selection.ids.len(), 1);
         assert!(!faces(&source).contains(&output.selection.ids[0]));
         assert!(output.new_faces.is_empty());
-    }
-
-    #[test]
-    fn the_mirror_plane_goes_through_the_pivot() {
-        let mesh = cube();
-        let position = |mesh: &EditableMesh, id: u32| mesh.position(id).unwrap();
-        // The pivot at the origin is the mirror of the core.
-        let plain = mirror_about(&mesh, mirror::Axis::X, false, 0.).unwrap();
-        assert_eq!(plain.mesh.data().vertices.len(), 16);
-        // Away from the piece the copy lands on the other side of the pivot.
-        let away = mirror_about(&mesh, mirror::Axis::X, false, 2.).unwrap();
-        for vertex in &away.mesh.data().vertices {
-            let x = vertex.position[0];
-            match mesh.position(vertex.id) {
-                // The piece itself does not move by a rounding.
-                Some(original) => assert_eq!(Vec3::from(vertex.position), original),
-                None => assert!((3.5..=4.5).contains(&x), "{x}"),
-            }
-        }
-        // On the +X side of the cube the weld makes one closed box, twice as long.
-        let welded = mirror_about(&mesh, mirror::Axis::X, true, 0.5).unwrap();
-        let data = welded.mesh.data();
-        assert_eq!((data.vertices.len(), data.faces.len()), (12, 10));
-        for vertex in &mesh.data().vertices {
-            assert_eq!(
-                position(&welded.mesh, vertex.id),
-                position(&mesh, vertex.id)
-            );
-        }
-        let (min, max) = welded.mesh.prepared().bounds.unwrap();
-        assert_eq!((min.x, max.x), (-0.5, 1.5));
-        assert_eq!((min.y, max.y, min.z, max.z), (-0.5, 0.5, -0.5, 0.5));
-        // A plane lying on the mirror has no other side to go to; off the pivot it has.
-        let plane = primitives::generate(Primitive::Plane, 8, Default::default()).unwrap();
-        let refused = mirror_about(&plane, mirror::Axis::Y, true, 0.)
-            .err()
-            .unwrap();
-        assert!(refused.contains("solda"), "{refused}");
-        let lifted = mirror_about(&plane, mirror::Axis::Y, true, 0.25).unwrap();
-        assert_eq!(lifted.mesh.data().faces.len(), plane.data().faces.len() * 2);
-        assert_eq!(lifted.mesh.prepared().bounds.unwrap().1.y, 0.5);
     }
 
     #[test]

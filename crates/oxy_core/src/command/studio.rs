@@ -3,7 +3,8 @@
 //! images as well as the project (see `plan`): a copy of each, so a batch that fails leaves the
 //! pixels as they were too.
 use super::{
-    Check, Command, LeftSelection, box_fit, entity_mut, scene_id, scene_mut, stale_geometry,
+    Applied, Check, Command, LeftSelection, box_fit, entity_mut, scene_id, scene_mut,
+    stale_geometry,
 };
 use crate::{
     document::{Id, Project},
@@ -11,6 +12,8 @@ use crate::{
     texture_cache::TextureCache,
 };
 use std::path::Path;
+
+mod mesh;
 
 /// Where the commands of the Estúdio run.
 #[derive(Clone, Copy, Debug, Default)]
@@ -35,12 +38,17 @@ pub(super) struct Done {
 pub(super) fn handles(command: &Command) -> bool {
     matches!(
         command,
-        Command::ConvertToMesh { .. } | Command::SetShape { .. }
+        Command::ConvertToMesh { .. }
+            | Command::SetShape { .. }
+            | Command::MeshEdit { .. }
+            | Command::SeparatePiece { .. }
+            | Command::JoinPieces { .. }
     )
 }
 
 /// Whether `command` reads or changes pixels. Converting a shape and changing one touch the
-/// mesh alone; the commands that paint, carry paint with the UVs or grow a texture will.
+/// mesh alone; a mesh edit reads the size of the texture its new faces get room on (and may
+/// grow it), and separating and joining pieces copy their paintings.
 pub(super) fn needs_images(command: &Command) -> bool {
     handles(command)
         && !matches!(
@@ -49,17 +57,49 @@ pub(super) fn needs_images(command: &Command) -> bool {
         )
 }
 
-/// Applies `command`, one of the Estúdio's ([`handles`]), to `project` and its `images`; what
+/// Applies `command`, one of the Estúdio's ([`handles`]), to `project` and its `images`, after
+/// the commands of the batch that left `applied` (whose selections `{"from": N}` reads); what
 /// the batch checks once it ends goes to `checks`.
 pub(super) fn apply(
     project: &mut Project,
-    _images: &mut TextureCache,
-    _ctx: &StudioCtx,
+    images: &mut TextureCache,
+    ctx: &StudioCtx,
     default: &str,
     command: &Command,
+    applied: &[Applied],
     checks: &mut Vec<Check>,
 ) -> Result<Done, String> {
     match command {
+        Command::MeshEdit {
+            scene,
+            entity,
+            select,
+            edit,
+            grow_texture,
+        } => mesh::mesh_edit(
+            project,
+            images,
+            ctx,
+            default,
+            scene,
+            entity,
+            select.as_ref(),
+            edit,
+            *grow_texture,
+            applied,
+            checks,
+        ),
+        Command::SeparatePiece {
+            scene,
+            entity,
+            select,
+            place,
+        } => mesh::separate_piece(
+            project, images, ctx, default, scene, entity, select, *place, applied, checks,
+        ),
+        Command::JoinPieces { scene, ids } => {
+            mesh::join_pieces(project, images, ctx, default, scene, ids, checks)
+        }
         Command::ConvertToMesh { scene, entity } => {
             let id = scene_id(project, scene, default)?;
             let e = entity_mut(scene_mut(project, &id), entity)?;

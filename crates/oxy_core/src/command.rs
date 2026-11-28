@@ -33,7 +33,11 @@ use std::sync::Arc;
 
 mod studio;
 mod tree;
-pub use crate::studio::shape::ShapeParameters;
+pub use crate::studio::{
+    mesh::{MeshEdit, PiecePlace},
+    select::Spec as SelectSpec,
+    shape::ShapeParameters,
+};
 pub use studio::StudioCtx;
 pub(crate) use tree::follow_files;
 pub use tree::{Entry as TreeEntry, TreeView};
@@ -840,6 +844,36 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         parameters: Option<ShapeParameters>,
     },
+    /// Edits the mesh of an object as the Estúdio's tools do (see
+    /// [`crate::studio::mesh::edit`]), on the components `select` names; a ready-made shape is
+    /// converted first. New faces get room in the atlas; when only a texture twice as large has
+    /// it, the edit is refused unless `grow_texture`, which makes that copy.
+    MeshEdit {
+        #[serde(default)]
+        scene: Option<Id>,
+        entity: Id,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        select: Option<SelectSpec>,
+        edit: MeshEdit,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        grow_texture: bool,
+    },
+    /// Separar em nova peça: the faces `select` names become a piece of their own (see
+    /// [`crate::pieces::separate`]).
+    SeparatePiece {
+        #[serde(default)]
+        scene: Option<Id>,
+        entity: Id,
+        select: SelectSpec,
+        #[serde(default)]
+        place: PiecePlace,
+    },
+    /// Unir peças: the others enter the mesh of the first (see [`crate::pieces::join`]).
+    JoinPieces {
+        #[serde(default)]
+        scene: Option<Id>,
+        ids: Vec<Id>,
+    },
 }
 impl Command {
     /// The command's name as written in JSON.
@@ -910,6 +944,9 @@ impl Command {
             Self::DeleteVariable { .. } => "Excluir variável do jogo",
             Self::ConvertToMesh { .. } => "Converter em malha",
             Self::SetShape { .. } => "Mudar forma",
+            Self::MeshEdit { .. } => "Editar malha",
+            Self::SeparatePiece { .. } => "Separar em nova peça",
+            Self::JoinPieces { .. } => "Unir peças",
         }
     }
 }
@@ -1165,6 +1202,7 @@ fn plan(
                 ctx,
                 default_scene,
                 &command,
+                &applied,
                 &mut raised,
             )
             .map(|done| {
@@ -4392,9 +4430,11 @@ fn apply_one(
             Ok(vec![])
         }
         // Planned with the project's images (see `studio::apply`), never here.
-        C::ConvertToMesh { .. } | C::SetShape { .. } => {
-            Err(format!("{} é um comando do Estúdio", command.op()))
-        }
+        C::ConvertToMesh { .. }
+        | C::SetShape { .. }
+        | C::MeshEdit { .. }
+        | C::SeparatePiece { .. }
+        | C::JoinPieces { .. } => Err(format!("{} é um comando do Estúdio", command.op())),
     }
 }
 

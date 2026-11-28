@@ -1402,6 +1402,28 @@ its tube (dimensions y = wall_fraction × x / 2), and a shape that becomes a Tor
 width as its depth (z = x) so the ring is round. The answer's notes maps a command's index to \
 what it tells as it is (a torus' new depth and height; that a painted shape whose topology changed may \
 show its paint elsewhere, the PNG keeping its pixels).
+- mesh_edit {entity, select?, edit, grow_texture?: false}: edits the mesh as the Estúdio's tools \
+do (a ready-made shape is converted first). select names components by id as the mesh numbers \
+them (oxy_entity geometry: \"full\"), in one form: {mode: face|edge|vertex, ids} | {mode, all: true} | {mode: face, where: \
+{normal, within, box: {min, max}, space}} | {loop: edge} | {ring: edge} | {face_loop: {face, \
+edge}} | {mode, linked: [ids]} | {vertex_pairs: [[a, b]…]} | {from: N} (what command N of the \
+batch left selected on the same object, told in the answer's selections) | {any: [specs]}, each \
+with through?). edit, tagged by type: extrude {distance, direction?: normal|x|y|z|[x, y, z], \
+space?: local|world, per_face?}; inset {size (percent of the face kept inside), depth?, \
+individual?}; bevel {width, segments?: 1..16} (edges or vertices); loop_cut {edge, count?, \
+slide?: -1..1} and knife {segments: [{face, from: {edge, factor}, to: {edge, factor}}]} (no \
+select); merge {at?: center|first|last}; merge_by_distance {distance} (whole mesh without select); \
+dissolve; duplicate; delete {keep_edges?: true}; flip; create; triangulate; swap_diagonal; mirror \
+{axis: x|y|z, weld?: true, about?: pivot|origin|number} (whole mesh, no select); solidify \
+{thickness} (whole mesh without select); transform {move?, rotate? (degrees), scale?, about?: \
+selection|pivot|origin|[x, y, z], space?, proportional?: {radius, falloff?: smooth|round|sharp, \
+connected?}} (scale, then rotate, then move); set_shading {shading: flat|smooth} (no select). New \
+faces get room in the texture's atlas; when only a copy twice as large has it the edit is refused \
+unless grow_texture: true, which makes \"<name> — atlas ampliado\" (in created) for this piece. \
+separate_piece {entity, select (faces), place?: loose|inside}: those faces become a new piece \
+(created: the piece, then the copy of its texture when only it used one). join_pieces {ids}: the \
+others enter the mesh of the first, each where it is (created: the shared texture when one was \
+made). Notes tell welds, cuts, grown textures and joins.
 Project, scene, asset, input action, surface and variable commands take no `scene`; the others \
 accept it, and the tool's `scene` fills it when absent (for copy_entities, the scene copied from). \
 Wherever a command or a node takes a scene (scene, to_scene, the scene parameter of \
@@ -3734,6 +3756,14 @@ mod tests {
                    "parameters": {"wall_fraction": 0.3, "tube_segments": 12}, "scene": "s"}),
             json!({"op": "create_entity", "kind": {"type": "shape", "shape": "Sphere",
                    "segments": 12, "parameters": {"latitude": 6}}, "scene": "s"}),
+            json!({"op": "mesh_edit", "entity": "e", "select": {"mode": "face", "ids": [1]},
+                   "edit": {"type": "extrude", "distance": 0.5}, "grow_texture": true,
+                   "scene": "s"}),
+            json!({"op": "mesh_edit", "entity": "e", "edit": {"type": "mirror", "axis": "x"},
+                   "scene": "s"}),
+            json!({"op": "separate_piece", "entity": "e", "select": {"from": 0},
+                   "place": "inside", "scene": "s"}),
+            json!({"op": "join_pieces", "ids": ["a", "b"], "scene": "s"}),
         ] {
             command::parse(&command).unwrap();
         }
@@ -3758,6 +3788,10 @@ mod tests {
             "convert_to_mesh {entity}",
             "set_shape {entity, shape?, segments?, parameters?",
             "segments?, parameters? (as set_shape takes them)",
+            "mesh_edit {entity, select?, edit, grow_texture?: false}",
+            "separate_piece {entity, select (faces), place?: loose|inside}",
+            "join_pieces {ids}",
+            "— atlas ampliado",
             "schema-N.….backup.json",
         ] {
             assert!(APPLY_DESCRIPTION.contains(text), "{text}");
