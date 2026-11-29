@@ -13,6 +13,12 @@ use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 mod clip;
+// The analysis of the strips (mapas/estudio/arredondar/desenho.md, stage 2): only its tests use
+// it until the strips are built and the route chosen (stage 3).
+#[allow(dead_code)]
+mod ends;
+#[allow(dead_code)]
+mod fan;
 
 /// How long the editor's preview may take before it stops and refuses. The cost is the number
 /// of profile planes times the size of the piece, at a per-face price that changes tenfold
