@@ -1,7 +1,11 @@
 //! The analysis of a bevel by strips, in f64 and without building anything: the cross-section
 //! of each rounded edge (`Frame`), how each end finishes (`End`: a join of two rounded edges, a
-//! slide onto the edges beside it or a step), which path the bevel takes (`Route`) and the
-//! widths past which an end stops fitting (`Limit`).
+//! slide onto the edges beside it, a floor or a step), which path the bevel takes (`Route`)
+//! and the widths past which an end stops fitting (`Limit`).
+//!
+//! Around each end, a run of coplanar faces (a sector) counts as one face: the fans the ends
+//! are read from are merged ([`Fan::merged`]), and `sectors` cuts the flat edges inside a
+//! sector where the new border passes.
 //!
 //! Once the kind of every end is fixed, every new point is `vertex + width * c` with `c` fixed:
 //! the planes the ends lie in do not move with the width, and each limit is a ratio. The kinds
@@ -17,6 +21,7 @@ use super::{
     },
     Refusal, clip,
     fan::{self, Fan, point},
+    sectors::{self, Crossing, Insert, Mark},
 };
 use glam::{DVec2, DVec3};
 use std::collections::{BTreeMap, BTreeSet};
@@ -150,7 +155,7 @@ impl Frame {
         self.profile.iter().map(|&c| self.onto(c, normal)).collect()
     }
     /// Along the edge, from `vertex` toward its other end.
-    fn leaving(&self, vertex: Id) -> DVec3 {
+    pub(super) fn leaving(&self, vertex: Id) -> DVec3 {
         if vertex == self.ends[0] {
             self.direction
         } else {
@@ -158,7 +163,7 @@ impl Frame {
         }
     }
     /// The other end of the edge.
-    fn across(&self, vertex: Id) -> Id {
+    pub(super) fn across(&self, vertex: Id) -> Id {
         if vertex == self.ends[0] {
             self.ends[1]
         } else {
@@ -201,17 +206,13 @@ pub(super) enum Cause {
     Edge(Id),
     /// Three or more rounded edges meet at this vertex.
     Knot(Id),
-    /// Two rounded edges meet at this vertex without one face between them and one edge across.
+    /// Two rounded edges meet at this vertex without one sector between them and one edge
+    /// across.
     Apart(Id),
     /// Two rounded edges meet at this convex vertex, but their sections are not each other's
     /// mirror on the plane between them: the clip miters them.
     Uneven(Id),
-    /// An edge around this vertex lies between coplanar faces.
-    Flat(Id),
-    /// The rounded edge ends here on a surface outside its two faces (the floor a block stands
-    /// on).
-    Floor(Id),
-    /// The rounded edge ends here among more faces than the strips build an end for.
+    /// The rounded edge ends here among more sectors than the strips build an end for.
     Unbuilt(Id),
 }
 
@@ -220,9 +221,13 @@ pub(super) enum Cause {
 pub(super) enum Kind {
     /// Two rounded edges weld their sections on the plane between them, and the vertex goes.
     Join { concave: bool },
-    /// Both legs slide onto the edges beside the end, the face beyond takes the arc, and the
+    /// Both legs slide onto the edges beside the end, the sector beyond takes the arc, and the
     /// vertex goes (the end of an edge of a cube).
     Slide,
+    /// Both legs slide onto the edges beside the end, which run on a floor around the rounded
+    /// edge (the sector beyond lies outside the arc): the vertex stays, and a new face of that
+    /// floor closes the end (the foot of a block risen from a wider one).
+    Floor,
     /// A leg cannot slide: the end closes with a new flat face, and the vertex stays.
     Step,
 }
@@ -266,17 +271,25 @@ pub(super) struct End {
     /// profile: on the plane, each on the line along the edge through its profile point. A join
     /// gives both frames the same points, those of the first.
     pub sections: Vec<Vec<DVec3>>,
-    /// The face that takes the arc of a slide.
-    pub far: Option<usize>,
     pub why: Option<StepWhy>,
     /// For a join, which point of the first section each point of the second one is.
     pub welds: Vec<usize>,
+    /// What each face around the vertex that changes puts in its place, in the order of the
+    /// face (filled by [`sectors::place`]).
+    pub faces: Vec<(usize, Vec<Mark>)>,
+    /// The points that slide onto an edge whose end stays, for the faces there that keep it.
+    pub inserted: Vec<Insert>,
+    /// The new points where the border crosses the flat edges inside the sectors.
+    pub crossings: Vec<Crossing>,
+    /// Every new point on a flat edge, crossings and points of the section that lie on one: the
+    /// edge, its other end and how far along it, at unit width.
+    pub passing: Vec<(usize, Id, f64)>,
 }
 
 impl End {
     /// Whether the vertex stays, with a new face closing the end.
     pub(super) fn keeps_vertex(&self) -> bool {
-        self.kind == Kind::Step
+        matches!(self.kind, Kind::Step | Kind::Floor)
     }
 }
 
@@ -315,17 +328,20 @@ pub(super) struct Plan {
     pub strips_only: Option<Id>,
 }
 
-/// One side of a lone end: the face beside the rounded edge and its other edge at the end.
+/// One side of a lone end: the face beside the rounded edge and the other edge of its sector at
+/// the end.
 #[derive(Clone, Debug)]
 struct Side {
     face: usize,
+    /// The sector of `face`, a spoke of the merged fan.
+    spoke: usize,
     edge: usize,
     /// The other end of `edge`.
     other: Id,
     /// Unit, along `edge` from the vertex.
     direction: DVec3,
     length: f64,
-    /// The inner angle of the face at the vertex.
+    /// The inner angle of the sector at the vertex.
     angle: f64,
     /// Into the face, perpendicular to the rounded edge.
     inward: DVec3,
@@ -360,8 +376,11 @@ struct Lone {
     frame: usize,
     /// On the faces of the frame, in its order.
     sides: [Side; 2],
-    /// The face beyond, which takes the arc, and its normal: when both sides can slide.
-    far: Option<(usize, DVec3)>,
+    /// The normal of the sector beyond: when both sides can slide.
+    far: Option<DVec3>,
+    /// Whether the sector beyond is a floor around the end, outside the arc, and not the
+    /// corner that takes it.
+    floor: bool,
     /// The side that steps although both could slide by their angles, because the face beyond
     /// runs nearly along the rounded edge (the side whose angle is farthest from square).
     square: Option<usize>,
@@ -374,12 +393,15 @@ impl Lone {
     }
 }
 
-/// Two rounded edges meeting with one face between them (the cap) and one edge across.
+/// Two rounded edges meeting with one sector between them (the cap) and one edge across.
 #[derive(Clone, Debug)]
 struct Join {
     /// In the order of the selection.
     frames: [usize; 2],
+    /// The sector, as its spoke.
     cap: usize,
+    /// The face of each frame in the cap.
+    caps: [usize; 2],
     /// The other face of each.
     walls: [usize; 2],
     /// The edge between the walls, which both wall legs slide along.
@@ -417,6 +439,7 @@ struct Touched {
     position: DVec3,
     /// The frames that end here, in the order of the selection.
     frames: Vec<usize>,
+    /// Merged: one spoke for each sector.
     fan: Option<Fan>,
     /// How far, in radians, the f32 rounding of the positions may turn a direction measured
     /// here, times `ROUNDING`.
@@ -521,11 +544,12 @@ impl Analysis {
             } else {
                 None
             };
+            // Every edge counts for the jitter, flat ones too; the ends read the sectors.
             let jitter = fan.as_ref().map_or(0., |fan| jitter(mesh, fan, noise));
+            let fan = fan.map(|fan| fan.merged());
             let shape = match (&fan, here.len()) {
                 (_, 3..) => Err(Cause::Knot(vertex)),
                 (None, _) => Ok(Shape::Unsupported),
-                (Some(fan), _) if fan.has_flat() => Err(Cause::Flat(vertex)),
                 (Some(fan), 2) => join(mesh, fan, frames, [here[0], here[1]], jitter),
                 (Some(fan), _) => lone(mesh, fan, frames, here[0]),
             };
@@ -581,10 +605,11 @@ impl Analysis {
                 strips_only.get_or_insert(self.frames[touched.frames[0]].id);
             };
             // By the shape alone, whatever the end does at this width: a concave fold around
-            // the vertex, or a side that steps at every width.
+            // the vertex (but the foot of a floor, which the clip rounds too), or a side that
+            // steps at every width.
             let (by_shape, end) = match &touched.shape {
                 Shape::Lone(lone) => (
-                    touched.concave() || (0..2).any(|x| !lone.could(x)),
+                    (touched.concave() && !lone.floor) || (0..2).any(|x| !lone.could(x)),
                     self.lone_end(mesh, &room, touched, lone),
                 ),
                 Shape::Join(join) => (touched.concave(), self.join_end(mesh, &room, touched, join)),
@@ -594,15 +619,53 @@ impl Analysis {
                 mark(&mut strips_only);
             }
             match end {
-                Ok(end) => {
+                Ok(mut end) => {
                     // A step because the slide does not fit at this width.
                     if matches!(end.why, Some(StepWhy::SlideTooLong(_))) {
                         mark(&mut strips_only);
                     }
+                    let fan = touched.fan.as_ref().expect("an end has a fan");
+                    let turn = SYMMETRIC.max(touched.jitter);
+                    sectors::place(mesh, fan, &self.frames, &mut end, self.segments, turn);
                     ends.push(end);
                 }
                 Err(limit) => limits.push(limit),
             }
+        }
+        // The points on each flat edge, from its two ends, keep clear of each other and of its
+        // other end, as the slides do on the edges beside an end.
+        let mut passing = BTreeMap::<usize, Vec<(usize, Id, f64)>>::new();
+        for (n, end) in ends.iter().enumerate() {
+            for &(edge, other, length) in &end.passing {
+                passing.entry(edge).or_default().push((n, other, length));
+            }
+        }
+        for (edge, uses) in passing {
+            let [a, b] = mesh.data().edges[edge].vertices.map(|v| point(mesh, v));
+            let free = a.distance(b) - room.gap;
+            let total: f64 = uses.iter().map(|u| u.2).sum();
+            if width * total <= free {
+                continue;
+            }
+            let (n, other, own) = uses[0];
+            let component = self.frames[ends[n].frames[0]].id;
+            limits.push(if width * own <= free {
+                Limit {
+                    kind: LimitKind::Overlap,
+                    component,
+                    reached: None,
+                    others: self.selected_at(other),
+                    fits: Some(free / total),
+                }
+            } else {
+                Limit {
+                    kind: LimitKind::Reach,
+                    component,
+                    reached: Some(other),
+                    others: Vec::new(),
+                    fits: Some(free / own).filter(|f| *f > 0.),
+                }
+            });
         }
         // A strip vanishes where the points of its two ends pass each other along it.
         let index: BTreeMap<Id, usize> = ends
@@ -650,15 +713,17 @@ impl Analysis {
     }
 
     /// The vertices and faces the strips add with `plan`, as casos.md counts them: each end
-    /// adds the points of its section, less the vertex when it goes, and each strip adds its
-    /// faces, one per segment, and each step its closing face.
+    /// adds the points of its section, less the vertex when it goes, and a point on each flat
+    /// edge it cuts off a point of its own, and each strip adds its faces, one per segment, and
+    /// each step or floor its closing face.
     // The plan for the card and the agents (stage 5) reports these; the tests check them now.
     #[allow(dead_code)]
     pub(super) fn counts(&self, plan: &Plan) -> (isize, isize) {
         let s = self.segments as isize;
         let steps = plan.ends.iter().filter(|e| e.keeps_vertex()).count() as isize;
+        let crossings: usize = plan.ends.iter().map(|e| e.crossings.len()).sum();
         (
-            plan.ends.len() as isize * s + steps,
+            plan.ends.len() as isize * s + steps + crossings as isize,
             self.frames.len() as isize * s + steps,
         )
     }
@@ -689,7 +754,7 @@ impl Analysis {
         let s = self.segments as usize;
         let could = [0, 1].map(|x| lone.could(x));
         let slides = [0, 1].map(|x| could[x] && !room.overfull(lone.sides[x].edge));
-        let end = |kind, normal, legs: Vec<Leg>, far, why| {
+        let end = |kind, normal, legs: Vec<Leg>, why| {
             let mut section = frame.section(normal);
             section[0] = legs[0].at;
             section[s] = legs[1].at;
@@ -701,15 +766,21 @@ impl Analysis {
                 normal,
                 legs,
                 sections: vec![section],
-                far,
                 why,
                 welds: Vec::new(),
+                faces: Vec::new(),
+                inserted: Vec::new(),
+                crossings: Vec::new(),
+                passing: Vec::new(),
             }
         };
         if slides == [true, true] {
-            let (face, normal) = lone.far.expect("both sides slide only with a face beyond");
+            let normal = lone
+                .far
+                .expect("both sides slide only with a sector beyond");
             let legs = vec![lone.sides[0].leg(0), lone.sides[1].leg(s)];
-            return Ok(end(Kind::Slide, normal, legs, Some(face), None));
+            let kind = if lone.floor { Kind::Floor } else { Kind::Slide };
+            return Ok(end(kind, normal, legs, None));
         }
         let step = usize::from(slides[0]);
         let side = &lone.sides[step];
@@ -738,8 +809,7 @@ impl Analysis {
             // not fit.
             let along = side.direction.dot(toward).abs() <= PERPENDICULAR.max(touched.jitter)
                 && side.direction.dot(side.inward) > 0.;
-            let normal = fan.spokes[fan.of_face(side.face).expect("its face")].normal;
-            let drawn = Drawn::new(mesh, side.face, normal, touched.vertex, touched.position);
+            let drawn = Drawn::new(mesh, fan, side.spoke);
             let at = drawn.flat(side.inward * room.width);
             if along
                 || drawn
@@ -765,27 +835,40 @@ impl Analysis {
             return Err(unplaned(side.other));
         }
         // The corner beyond the plane of the step stays whole: every other edge around the
-        // vertex lies behind it.
+        // vertex lies behind it. The flat edges in the sectors of the two sides are cut where
+        // the strip passes instead.
         let used: Vec<usize> = (0..2)
             .filter(|&x| slides[x])
             .map(|x| lone.sides[x].edge)
             .collect();
+        let beside = [lone.sides[0].spoke, lone.sides[1].spoke];
         let behind = BEHIND.max(touched.jitter);
-        let ahead = fan.spokes.iter().find(|spoke| {
-            let f = point(mesh, spoke.other) - touched.position;
-            spoke.edge != frame.edge
-                && !used.contains(&spoke.edge)
-                && f.dot(normal) > behind * f.length()
-        });
-        if let Some(spoke) = ahead {
-            return Err(unplaned(spoke.other));
+        let ahead = fan
+            .spokes
+            .iter()
+            .enumerate()
+            .flat_map(|(i, spoke)| {
+                let passive = if beside.contains(&i) {
+                    &[][..]
+                } else {
+                    &spoke.passive[..]
+                };
+                std::iter::once((spoke.edge, spoke.other))
+                    .chain(passive.iter().map(|p| (p.edge, p.other)))
+            })
+            .find(|&(edge, other)| {
+                let f = point(mesh, other) - touched.position;
+                edge != frame.edge && !used.contains(&edge) && f.dot(normal) > behind * f.length()
+            });
+        if let Some((_, other)) = ahead {
+            return Err(unplaned(other));
         }
         let why = if could[step] {
             StepWhy::SlideTooLong(mesh.data().edges[side.edge].id)
         } else {
             side.bend()
         };
-        Ok(end(Kind::Step, normal, legs, None, Some(why)))
+        Ok(end(Kind::Step, normal, legs, Some(why)))
     }
 
     /// The limit of a lone end whose `side` has no leg at the width: its slide does not fit,
@@ -825,8 +908,7 @@ impl Analysis {
         // How far the perpendicular goes into the face before it reaches another side. When
         // that is past the width refused, something else stopped it, and no estimate is made.
         let fan = touched.fan.as_ref().expect("a lone end has a fan");
-        let normal = fan.spokes[fan.of_face(side.face).expect("its face")].normal;
-        let drawn = Drawn::new(mesh, side.face, normal, touched.vertex, touched.position);
+        let drawn = Drawn::new(mesh, fan, side.spoke);
         reach(
             drawn
                 .room(drawn.flat(side.inward))
@@ -864,8 +946,7 @@ impl Analysis {
             });
         }
         let fan = touched.fan.as_ref().expect("a join has a fan");
-        let normal = fan.spokes[fan.of_face(join.cap).expect("its cap")].normal;
-        let drawn = Drawn::new(mesh, join.cap, normal, touched.vertex, touched.position);
+        let drawn = Drawn::new(mesh, fan, join.cap);
         let skip = join.frames.map(|f| self.frames[f].across(touched.vertex));
         if let Err(nearest) = drawn.clear(drawn.flat(join.meet * room.width), room.gap, &skip) {
             // As for a perpendicular: past the width refused, no estimate.
@@ -887,7 +968,7 @@ impl Analysis {
             face,
             at: join.direction * join.slide,
             on: Some((join.between, join.slide)),
-            point: first.counted_from(join.cap, s),
+            point: first.counted_from(join.caps[0], s),
         };
         Ok(End {
             vertex: touched.vertex,
@@ -899,20 +980,23 @@ impl Analysis {
             normal: join.normal,
             legs: vec![
                 Leg {
-                    face: join.cap,
+                    face: join.caps[0],
                     at: join.meet,
                     on: None,
-                    point: first.counted_from(join.cap, 0),
+                    point: first.counted_from(join.caps[0], 0),
                 },
                 wall(join.walls[0]),
                 wall(join.walls[1]),
             ],
             sections: join.sections.to_vec(),
-            far: None,
             why: None,
             welds: (0..=s)
-                .map(|j| first.counted_from(join.cap, second.counted_from(join.cap, j)))
+                .map(|j| first.counted_from(join.caps[0], second.counted_from(join.caps[1], j)))
                 .collect(),
+            faces: Vec::new(),
+            inserted: Vec::new(),
+            crossings: Vec::new(),
+            passing: Vec::new(),
         })
     }
 }
@@ -979,7 +1063,8 @@ impl Room {
     }
 }
 
-/// Lone end: the sides, and whether the face beyond can take the arc of a slide.
+/// Lone end: the sides, and whether the sector beyond takes the arc of a slide or is a floor
+/// around the end. `fan` is merged.
 fn lone(mesh: &EditableMesh, fan: &Fan, frames: &[Frame], at: usize) -> Result<Shape, Cause> {
     let frame = &frames[at];
     let mut sides = Vec::with_capacity(2);
@@ -998,6 +1083,7 @@ fn lone(mesh: &EditableMesh, fan: &Fan, frames: &[Frame], at: usize) -> Result<S
         let to = point(mesh, other) - fan.position;
         sides.push(Side {
             face,
+            spoke: i,
             edge,
             other,
             direction: to.normalize(),
@@ -1011,45 +1097,46 @@ fn lone(mesh: &EditableMesh, fan: &Fan, frames: &[Frame], at: usize) -> Result<S
         frame: at,
         sides,
         far: None,
+        floor: false,
         square: None,
     };
     if shape.sides.iter().all(Side::slides) {
         if fan.spokes.len() != 3 {
             return Err(Cause::Unbuilt(fan.vertex));
         }
-        let (n, spoke) = fan
-            .spokes
-            .iter()
-            .enumerate()
-            .find(|(_, s)| !frame.faces.contains(&s.face))
-            .expect("a third face");
+        let beside = [shape.sides[0].spoke, shape.sides[1].spoke];
+        let n = (0..3)
+            .find(|i| !beside.contains(i))
+            .expect("a third sector");
+        let spoke = &fan.spokes[n];
         if spoke.normal.dot(frame.direction).abs() < CROSSING {
-            // The face beyond runs nearly along the edge: the side that runs on nearly straight
-            // steps instead.
+            // The sector beyond runs nearly along the edge: the side that runs on nearly
+            // straight steps instead.
             let off = |x: usize| (shape.sides[x].angle - PI / 2.).abs();
             shape.square = Some(usize::from(off(1) > off(0)));
         } else {
+            // The sector beyond is bounded by the two edges the legs slide along, so it lies in
+            // the plane of the end: it takes the arc, or it covers the rest of the turn around
+            // the vertex and is a floor the end stands on.
             let middle = frame.onto(frame.middle, spoke.normal);
-            if !within(mesh, fan, n, middle) {
-                return Err(Cause::Floor(fan.vertex));
-            }
-            shape.far = Some((spoke.face, spoke.normal));
+            shape.floor = !within(mesh, fan, n, middle);
+            shape.far = Some(spoke.normal);
         }
     }
     Ok(Shape::Lone(Box::new(shape)))
 }
 
-/// Whether the direction `x` from the vertex points into the corner of the face of spoke `i`.
+/// Whether the direction `x` from the vertex points into the corner of the sector of spoke `i`.
 fn within(mesh: &EditableMesh, fan: &Fan, i: usize, x: DVec3) -> bool {
     let spoke = &fan.spokes[i];
-    let corners = &mesh.data().faces[spoke.face].corners;
-    let next = point(mesh, corners[(spoke.corner + 1) % corners.len()].vertex) - fan.position;
+    let next = point(mesh, fan.spokes[fan.next(i)].other) - fan.position;
     let turn = fan::turn(next, x, spoke.normal);
     turn > 0. && turn < spoke.angle
 }
 
 /// Two rounded edges at one vertex: welded when their sections mirror each other on the plane
-/// between them, within `SYMMETRIC` or the `jitter` of the vertex.
+/// between them, within `SYMMETRIC` or the `jitter` of the vertex. `fan` is merged: the cap is
+/// the sector both edges have a face in.
 fn join(
     mesh: &EditableMesh,
     fan: &Fan,
@@ -1062,10 +1149,18 @@ fn join(
         return Err(apart);
     }
     let pair = at.map(|f| &frames[f]);
-    let Some(&cap) = pair[0].faces.iter().find(|f| pair[1].faces.contains(f)) else {
+    let shared = (0..2)
+        .flat_map(|x| (0..2).map(move |y| (x, y)))
+        .find(|&(x, y)| {
+            let sector = fan.of_face(pair[0].faces[x]);
+            sector.is_some() && sector == fan.of_face(pair[1].faces[y])
+        });
+    let Some((x, y)) = shared else {
         return Err(apart);
     };
-    let walls = pair.map(|f| f.faces[1 - f.side_of(cap)]);
+    let caps = [pair[0].faces[x], pair[1].faces[y]];
+    let cap = fan.of_face(caps[0]).expect("a face of the fan");
+    let walls = [pair[0].faces[1 - x], pair[1].faces[1 - y]];
     let Some(across) = fan
         .spokes
         .iter()
@@ -1083,7 +1178,7 @@ fn join(
     if !angles.iter().all(|a| (SLIDE_MIN..=SLIDE_MAX).contains(a)) {
         return uneven;
     }
-    let Some(meet) = meet(pair.map(|f| f.inward[f.side_of(cap)])) else {
+    let Some(meet) = meet([pair[0].inward[x], pair[1].inward[y]]) else {
         return uneven;
     };
     let to = point(mesh, across.other) - fan.position;
@@ -1109,8 +1204,8 @@ fn join(
     };
     let symmetric = near((slides[0] - slides[1]).abs(), slides[0].max(slides[1]))
         && (0..=s).all(|k| {
-            let a = sections[0][pair[0].counted_from(cap, k)];
-            let b = sections[1][pair[1].counted_from(cap, k)];
+            let a = sections[0][pair[0].counted_from(caps[0], k)];
+            let b = sections[1][pair[1].counted_from(caps[1], k)];
             near(a.distance(b), a.length().max(b.length()))
         });
     if !symmetric {
@@ -1118,14 +1213,15 @@ fn join(
     }
     // Welded: the points of the first edge, exact on the cap and on the edge across.
     let mut welded = sections[0].clone();
-    welded[pair[0].counted_from(cap, 0)] = meet;
-    welded[pair[0].counted_from(cap, s)] = far;
+    welded[pair[0].counted_from(caps[0], 0)] = meet;
+    welded[pair[0].counted_from(caps[0], s)] = far;
     let second = (0..=s)
-        .map(|j| welded[pair[0].counted_from(cap, pair[1].counted_from(cap, j))])
+        .map(|j| welded[pair[0].counted_from(caps[0], pair[1].counted_from(caps[1], j))])
         .collect();
     Ok(Shape::Join(Box::new(Join {
         frames: at,
         cap,
+        caps,
         walls,
         between: across.edge,
         other: across.other,
@@ -1139,57 +1235,91 @@ fn join(
     })))
 }
 
-/// A face in its own plane, measured from one of its corners.
+/// The faces of a sector in their plane, measured from the vertex: one face, or several split
+/// by flat edges, which count as one.
 struct Drawn {
     axes: [DVec3; 2],
+    /// The corners of the faces, one face after the other.
     points: Vec<DVec2>,
     ids: Vec<Id>,
-    corner: usize,
+    /// Where each face starts in `points`, and its corner count.
+    faces: Vec<(usize, usize)>,
+    /// The sides that are not between two faces of the sector, as indices into `points`.
+    sides: Vec<(usize, usize)>,
+    vertex: Id,
+    /// From the vertex, toward the other ends of the edge after the sector and the edge before
+    /// it: the corner of the sector runs from the first to the second.
+    next: DVec2,
+    previous: DVec2,
 }
 
 impl Drawn {
-    fn new(mesh: &EditableMesh, face: usize, normal: DVec3, vertex: Id, origin: DVec3) -> Self {
+    /// The sector of spoke `i` of the merged `fan`.
+    fn new(mesh: &EditableMesh, fan: &Fan, i: usize) -> Self {
+        let normal = fan.spokes[i].normal;
         let first = normal.any_orthonormal_vector();
         let axes = [first, normal.cross(first)];
-        let corners = &mesh.data().faces[face].corners;
-        let ids: Vec<Id> = corners.iter().map(|c| c.vertex).collect();
-        let points = ids
+        let flat = |v: Id| {
+            let p = point(mesh, v) - fan.position;
+            DVec2::new(p.dot(axes[0]), p.dot(axes[1]))
+        };
+        let (mut points, mut ids, mut faces) = (Vec::new(), Vec::new(), Vec::new());
+        for face in fan.faces(i) {
+            faces.push((points.len(), mesh.data().faces[face].corners.len()));
+            for corner in &mesh.data().faces[face].corners {
+                points.push(flat(corner.vertex));
+                ids.push(corner.vertex);
+            }
+        }
+        let all: Vec<(usize, usize)> = faces
             .iter()
-            .map(|&v| {
-                let p = point(mesh, v) - origin;
-                DVec2::new(p.dot(axes[0]), p.dot(axes[1]))
+            .flat_map(|&(start, count)| {
+                (0..count).map(move |k| (start + k, start + (k + 1) % count))
             })
             .collect();
-        let corner = ids.iter().position(|&v| v == vertex).unwrap_or(0);
+        let key = |(i, j): (usize, usize)| {
+            let (a, b) = (ids[i], ids[j]);
+            if a < b { (a, b) } else { (b, a) }
+        };
+        let mut uses = BTreeMap::<(Id, Id), usize>::new();
+        for &side in &all {
+            *uses.entry(key(side)).or_default() += 1;
+        }
+        let sides = all.iter().copied().filter(|&s| uses[&key(s)] < 2).collect();
         Self {
             axes,
+            next: flat(fan.spokes[fan.next(i)].other),
+            previous: flat(fan.spokes[i].other),
             points,
             ids,
-            corner,
+            faces,
+            sides,
+            vertex: fan.vertex,
         }
     }
-    /// `x`, from the corner, in the plane of the face.
+    /// `x`, from the vertex, in the plane of the sector.
     fn flat(&self, x: DVec3) -> DVec2 {
         DVec2::new(x.dot(self.axes[0]), x.dot(self.axes[1]))
     }
-    fn sides(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
-        let count = self.points.len();
-        (0..count).map(move |i| (i, (i + 1) % count))
-    }
+    /// Whether `p` lies inside one of the faces. A point on a flat edge between two of them
+    /// lies inside one: the crossing rule counts that side for one face only.
     fn inside(&self, p: DVec2) -> bool {
-        let mut inside = false;
-        for (i, j) in self.sides() {
-            let (a, b) = (self.points[i], self.points[j]);
-            if (a.y > p.y) != (b.y > p.y) && p.x < a.x + (p.y - a.y) * (b.x - a.x) / (b.y - a.y) {
-                inside = !inside;
+        self.faces.iter().any(|&(start, count)| {
+            let mut inside = false;
+            for k in 0..count {
+                let (a, b) = (self.points[start + k], self.points[start + (k + 1) % count]);
+                if (a.y > p.y) != (b.y > p.y) && p.x < a.x + (p.y - a.y) * (b.x - a.x) / (b.y - a.y)
+                {
+                    inside = !inside;
+                }
             }
-        }
-        inside
+            inside
+        })
     }
-    /// Whether `p` lies inside the face, at least `gap` from each of its sides but those from
-    /// the corner to `skip`: else the corner, other than this one, nearest to where it fails.
+    /// Whether `p` lies inside the sector, at least `gap` from each of its sides but those from
+    /// the vertex to `skip`: else the corner, other than the vertex, nearest to where it fails.
     fn clear(&self, p: DVec2, gap: f64, skip: &[Id]) -> Result<(), Id> {
-        let vertex = self.ids[self.corner];
+        let vertex = self.vertex;
         let skipped = |i: usize, j: usize| {
             (self.ids[i] == vertex && skip.contains(&self.ids[j]))
                 || (self.ids[j] == vertex && skip.contains(&self.ids[i]))
@@ -1197,7 +1327,7 @@ impl Drawn {
         let nearest = |of: &[usize]| {
             of.iter()
                 .copied()
-                .filter(|&k| k != self.corner)
+                .filter(|&k| self.ids[k] != vertex)
                 .min_by(|&a, &b| {
                     p.distance(self.points[a])
                         .total_cmp(&p.distance(self.points[b]))
@@ -1209,9 +1339,10 @@ impl Drawn {
             return Err(nearest(&all));
         }
         let close = self
-            .sides()
-            .filter(|&(i, j)| !skipped(i, j))
-            .map(|(i, j)| (distance(p, self.points[i], self.points[j]), i, j))
+            .sides
+            .iter()
+            .filter(|&&(i, j)| !skipped(i, j))
+            .map(|&(i, j)| (distance(p, self.points[i], self.points[j]), i, j))
             .filter(|&(d, _, _)| d < gap)
             .min_by(|a, b| a.0.total_cmp(&b.0));
         match close {
@@ -1219,25 +1350,23 @@ impl Drawn {
             None => Ok(()),
         }
     }
-    /// How many times `direction` fits from the corner into the face before it meets a side,
-    /// when it points into the corner.
+    /// How many times `direction` fits from the vertex into the sector before it meets a side,
+    /// when it points into its corner.
     fn room(&self, direction: DVec2) -> Option<f64> {
-        let count = self.points.len();
-        let origin = self.points[self.corner];
-        let next = self.points[(self.corner + 1) % count] - origin;
-        let previous = self.points[(self.corner + count - 1) % count] - origin;
         let turn = |from: DVec2, to: DVec2| {
             let angle = from.perp_dot(to).atan2(from.dot(to));
             if angle < 0. { angle + TAU } else { angle }
         };
-        let at = turn(next, direction);
-        if !(at > 0. && at < turn(next, previous)) {
+        let at = turn(self.next, direction);
+        if !(at > 0. && at < turn(self.next, self.previous)) {
             return None;
         }
-        self.sides()
-            .filter(|&(i, j)| i != self.corner && j != self.corner)
-            .filter_map(|(i, j)| {
-                let (a, b) = (self.points[i] - origin, self.points[j] - origin);
+        let vertex = self.vertex;
+        self.sides
+            .iter()
+            .filter(|&&(i, j)| self.ids[i] != vertex && self.ids[j] != vertex)
+            .filter_map(|&(i, j)| {
+                let (a, b) = (self.points[i], self.points[j]);
                 let along = b - a;
                 let across = direction.perp_dot(along);
                 if across.abs() < 1e-300 {
@@ -1552,11 +1681,7 @@ mod tests {
         let one = edge_at(&cube, at(0.5, 0.5, 0.5), at(0.5, 0.5, -0.5));
         for s in [1, 4] {
             let plan = strips(&cube, &[one], 0.15, s, (2 * s as isize, s as isize));
-            assert!(
-                plan.ends
-                    .iter()
-                    .all(|e| e.kind == Kind::Slide && e.far.is_some())
-            );
+            assert!(plan.ends.iter().all(|e| e.kind == Kind::Slide));
         }
         // R2: an edge of the cube rounds at 0.5, its legs sliding half the neighbours; at 1 a
         // leg reaches the far corner.
@@ -1917,15 +2042,39 @@ mod tests {
     }
 
     #[test]
-    fn flat_fans_and_floors_go_to_the_cuts() {
-        // G5: the upright of a tube ends among the quads of its cap.
+    fn sectors_and_floors_round_by_strips() {
+        // G5: the upright of a tube ends among the quads of its caps. With an even count of
+        // segments the middle of the arc lies on the radial edge between them, which ends
+        // there; with an odd one the arc crosses it, one new point at each end.
         let tube = primitives::generate(Primitive::Tube, 8, Parameters::default()).unwrap();
         let upright = edges_where(&tube, |a, b| {
             (a.y - b.y).abs() > 0.9 && a.x.hypot(a.z) > 0.49
         })[0];
+        for (s, added, crossings) in [(4, (8, 4), 0), (3, (8, 3), 1), (1, (4, 1), 1)] {
+            let plan = strips(&tube, &[upright], 0.02, s, added);
+            for end in &plan.ends {
+                assert_eq!(end.kind, Kind::Slide);
+                assert_eq!(end.crossings.len(), crossings, "{s}");
+                assert_eq!(end.passing.len(), 1, "{s}");
+            }
+        }
+        // The rim inside the top cap: the cap beside it turns in past the radial edge, which
+        // lies behind both steps and does not change.
+        let r = 0.375 * std::f32::consts::FRAC_1_SQRT_2;
+        let rim = edge_at(&tube, at(0., 0.5, 0.375), at(r, 0.5, r));
+        for s in [1, 3] {
+            let n = s as isize;
+            let plan = strips(&tube, &[rim], 0.02, s, (2 * n + 2, n + 2));
+            assert!(plan.ends.iter().all(|e| e.why == Some(StepWhy::TurnsIn)));
+            assert!(plan.ends.iter().all(|e| e.passing.is_empty()));
+        }
+        // The tip of a pyramid has more sectors around it than an end is built for.
+        let pyramid = primitives::generate(Primitive::Pyramid, 8, Parameters::default()).unwrap();
+        let (_, top) = pyramid.prepared().bounds.unwrap();
+        let side = edges_where(&pyramid, |a, b| (a.y.max(b.y) - top.y).abs() < 1e-5)[0];
         assert!(matches!(
-            analysis(&tube, &[upright], 4).route,
-            Route::Cuts(Cause::Flat(_))
+            analysis(&pyramid, &[side], 2).route,
+            Route::Cuts(Cause::Unbuilt(_))
         ));
         // G7: a block risen from the middle of the top of a cube, whose uprights end on the
         // floor around it; its top is a loop of joins (C7).
@@ -1959,10 +2108,19 @@ mod tests {
             (low - 0.5).abs() < 1e-5 && (high - 0.75).abs() < 1e-5
         });
         assert_eq!(uprights.len(), 4);
-        assert!(matches!(
-            analysis(&block, &uprights[..1], 2).route,
-            Route::Cuts(Cause::Flat(_))
-        ));
+        // T on the top, and a floor at the foot, whose flat diagonal lies outside the arc.
+        for s in [1, 2, 4] {
+            let n = s as isize;
+            let plan = strips(&block, &uprights[..1], 0.05, s, (2 * n + 1, n + 1));
+            let foot = plan.ends.iter().find(|e| e.position.y < 0.6).unwrap();
+            assert_eq!(foot.kind, Kind::Floor);
+            assert!(foot.normal.y > 0.999 && foot.passing.is_empty());
+            assert_eq!(foot.inserted.len(), 2);
+            let top = plan.ends.iter().find(|e| e.position.y > 0.6).unwrap();
+            assert_eq!(top.kind, Kind::Slide);
+            // The floor is no end only the strips round.
+            assert_eq!(plan.strips_only, None);
+        }
         let rim = edges_where(&block, |a, b| {
             (a.y - 0.75).abs() < 1e-5 && (b.y - 0.75).abs() < 1e-5
         });
@@ -2006,10 +2164,13 @@ mod tests {
             (low - 0.5).abs() < 1e-5 && (high - 0.75).abs() < 1e-5 && a.x.abs() < 0.3
         });
         assert_eq!(uprights.len(), 4);
-        assert!(matches!(
-            analysis(&floor, &uprights, 2).route,
-            Route::Cuts(Cause::Flat(_))
-        ));
+        // The floor around each foot is three squares, the grid's edges outside the arc.
+        for s in [1, 2, 4] {
+            let n = s as isize;
+            let plan = strips(&floor, &uprights, 0.05, s, (4 * (2 * n + 1), 4 * (n + 1)));
+            let floors = plan.ends.iter().filter(|e| e.kind == Kind::Floor).count();
+            assert_eq!(floors, 4);
+        }
     }
 
     #[test]

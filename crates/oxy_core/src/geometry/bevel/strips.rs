@@ -4,13 +4,15 @@
 //! checks passed, so a width that fails costs no copy of the piece.
 //!
 //! The order is fixed (desenho.md 4.1): points edge by edge in the order of the selection, the
-//! end at its first vertex and then the one at its second, each from face A to face B; faces,
-//! all strips first and then the faces that close the steps. Nothing here walks a hash map.
+//! end at its first vertex and then the one at its second, each from face A to face B, then the
+//! crossings with the flat edges, end by end; faces, all strips first and then the faces that
+//! close the steps and the floors. Nothing here walks a hash map.
 use super::{
     super::{ComponentId as Id, Corner, EditableMesh, MAX_FACE_CORNERS, MeshData},
     CORNERS, Failure, Refusal,
-    ends::{Analysis, End, Kind, Leg, Limit, LimitKind, Plan},
+    ends::{Analysis, End, Kind, Limit, LimitKind, Plan},
     fan::point,
+    sectors::{self, Mark, Onto},
 };
 use glam::{DVec3, Vec2, Vec3};
 use std::collections::{BTreeMap, BTreeSet};
@@ -96,15 +98,34 @@ fn runs_from(mesh: &EditableMesh, index: usize, face: usize, from: Id) -> bool {
         .is_some_and(|&(_, corner)| mesh.data().faces[face].corners[corner].vertex == from)
 }
 
-/// The corner before `vertex` in `face`.
-fn before(mesh: &EditableMesh, face: usize, vertex: Id) -> Id {
-    let corners = &mesh.data().faces[face].corners;
-    let count = corners.len();
-    let at = corners
-        .iter()
-        .position(|c| c.vertex == vertex)
-        .expect("a corner of the face");
-    corners[(at + count - 1) % count].vertex
+/// A side of a new face, by its two points, either way round.
+fn key(a: usize, b: usize) -> (usize, usize) {
+    (a.min(b), a.max(b))
+}
+
+/// `ring` with the crossings that lie on its sides, in order along each.
+fn with_crossings(
+    ring: Vec<At>,
+    points: &[(DVec3, Id, usize)],
+    on: &BTreeMap<(usize, usize), Vec<usize>>,
+) -> Vec<At> {
+    let count = ring.len();
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        out.push(ring[i]);
+        if let (At::New(a), At::New(b)) = (ring[i], ring[(i + 1) % count])
+            && let Some(list) = on.get(&key(a, b))
+        {
+            let mut list = list.clone();
+            let from = points[a].0;
+            list.sort_by(|&x, &y| {
+                from.distance(points[x].0)
+                    .total_cmp(&from.distance(points[y].0))
+            });
+            out.extend(list.into_iter().map(At::New));
+        }
+    }
+    out
 }
 
 /// The corners of a new face, with the provisional UVs of the clip's caps (the atlas maps them
@@ -161,88 +182,86 @@ pub(super) fn build(
             made_at.insert((vertex, i), ids);
         }
     }
+    // The crossings with the flat edges, end by end, each also on a side of a strip.
+    let mut crossed = BTreeMap::<(usize, usize), usize>::new();
+    let mut on_sides = BTreeMap::<(usize, usize), Vec<usize>>::new();
+    for (n, end) in plan.ends.iter().enumerate() {
+        for (c, crossing) in end.crossings.iter().enumerate() {
+            let (frame, a, b) = match crossing.onto {
+                Onto::Along { frame, k } => {
+                    let other = frames[frame].across(end.vertex);
+                    (
+                        frame,
+                        made_at[&(end.vertex, frame)][k],
+                        made_at[&(other, frame)][k],
+                    )
+                }
+                Onto::Across { frame, k } => {
+                    let ids = &made_at[&(end.vertex, frame)];
+                    (frame, ids[k], ids[k + 1])
+                }
+            };
+            points.push((end.position + crossing.at * width, frames[frame].id, n));
+            crossed.insert((n, c), points.len() - 1);
+            on_sides
+                .entry(key(a, b))
+                .or_default()
+                .push(points.len() - 1);
+        }
+    }
     // What each end puts in place of its vertex in the faces around it, and the points that
-    // slide onto a side whose end stays (a step's).
+    // slide onto a side whose end stays (a step's or a floor's).
     let mut pieces = BTreeMap::<(usize, Id), Vec<Piece>>::new();
     let mut inserted = BTreeMap::<(Id, Id), Vec<(f64, usize)>>::new();
     let mut touched = BTreeSet::<usize>::new();
-    for end in &plan.ends {
+    for (n, end) in plan.ends.iter().enumerate() {
         let vertex = end.vertex;
-        let first = end.frames[0];
-        let ids = &made_at[&(vertex, first)];
-        let on_side = |leg: &Leg| match leg.on {
-            Some((edge, length)) => {
-                let toward = across(mesh, edge, vertex);
-                Piece::Side {
-                    point: ids[leg.point],
-                    toward,
-                    t: length * width / point(mesh, toward).distance(end.position),
-                }
-            }
-            None => Piece::Inside {
-                point: ids[leg.point],
-            },
+        let ids = &made_at[&(vertex, end.frames[0])];
+        let id = |p: sectors::Point| match p {
+            sectors::Point::Section(k) => ids[k],
+            sectors::Point::Crossing(c) => crossed[&(n, c)],
         };
-        let mut replace = |face: usize, list: Vec<Piece>| {
-            let previous = pieces.insert((face, vertex), list);
+        let along = |edge: usize, length: f64| {
+            let toward = across(mesh, edge, vertex);
+            (
+                toward,
+                length * width / point(mesh, toward).distance(end.position),
+            )
+        };
+        for (face, marks) in &end.faces {
+            let list = marks
+                .iter()
+                .map(|mark| match *mark {
+                    Mark::Kept => Piece::Kept,
+                    Mark::Point {
+                        point,
+                        on: Some((edge, length)),
+                    } => {
+                        let (toward, t) = along(edge, length);
+                        Piece::Side {
+                            point: id(point),
+                            toward,
+                            t,
+                        }
+                    }
+                    Mark::Point { point, on: None } => Piece::Inside { point: id(point) },
+                })
+                .collect();
+            let previous = pieces.insert((*face, vertex), list);
             debug_assert!(previous.is_none(), "one end for each corner");
-        };
-        match end.kind {
-            Kind::Join { .. } | Kind::Slide => {
-                for leg in &end.legs {
-                    replace(leg.face, vec![on_side(leg)]);
-                }
-                if let Some(far) = end.far {
-                    // The arc runs from the leg on face A to the one on face B, as the face
-                    // beyond runs around the vertex.
-                    let mut arc: Vec<Piece> = (0..=s)
-                        .map(|k| match k {
-                            0 => on_side(&end.legs[0]),
-                            k if k == s => on_side(&end.legs[1]),
-                            k => Piece::Inside { point: ids[k] },
-                        })
-                        .collect();
-                    let from_a = end.legs[0].on.map(|(edge, _)| across(mesh, edge, vertex));
-                    if from_a != Some(before(mesh, far, vertex)) {
-                        arc.reverse();
-                    }
-                    replace(far, arc);
-                }
-            }
-            Kind::Step => {
-                let frame = &frames[first];
-                let other = if frame.ends[0] == vertex {
-                    frame.ends[1]
-                } else {
-                    frame.ends[0]
-                };
-                for leg in &end.legs {
-                    if let Some((edge, length)) = leg.on {
-                        replace(leg.face, vec![on_side(leg)]);
-                        // The face across the side keeps the vertex and takes the point.
-                        let toward = across(mesh, edge, vertex);
-                        let t = length * width / point(mesh, toward).distance(end.position);
-                        inserted
-                            .entry((vertex, toward))
-                            .or_default()
-                            .push((t, ids[leg.point]));
-                        touched
-                            .extend(mesh.prepared().incident_faces[edge].iter().map(|&(f, _)| f));
-                    } else {
-                        // The point inside the face, on the side of the vertex the rounded
-                        // edge comes from.
-                        let inside = on_side(leg);
-                        replace(
-                            leg.face,
-                            if before(mesh, leg.face, vertex) == other {
-                                vec![inside, Piece::Kept]
-                            } else {
-                                vec![Piece::Kept, inside]
-                            },
-                        );
-                    }
-                }
-            }
+        }
+        for insert in &end.inserted {
+            // The faces across the side that keep the vertex take the point.
+            let (toward, t) = along(insert.edge, insert.length);
+            inserted
+                .entry((vertex, toward))
+                .or_default()
+                .push((t, id(insert.point)));
+            touched.extend(
+                mesh.prepared().incident_faces[insert.edge]
+                    .iter()
+                    .map(|&(f, _)| f),
+            );
         }
     }
     touched.extend(pieces.keys().map(|&(face, _)| face));
@@ -285,30 +304,51 @@ pub(super) fn build(
             } else {
                 [first[k], second[k], second[k + 1], first[k + 1]]
             };
+            let ring = with_crossings(quad.map(At::New).to_vec(), &built.points, &on_sides);
             built.made.push(Made {
-                spots: provisional(quad.map(At::New)),
+                spots: provisional(ring),
                 owner: frame.id,
                 facing,
             });
         }
     }
-    // The faces that close the steps, in the order the ends first appear: each runs its arc
-    // against the strips.
+    // The faces that close the steps and the floors, in the order the ends first appear: a
+    // step's runs its arc against the strips and faces away from the rounded edge, a floor's
+    // lies on the floor and faces as it does.
     for end in plan.ends.iter().filter(|e| e.keeps_vertex()) {
         let i = end.frames[0];
         let frame = &frames[i];
         let ids = &made_at[&(end.vertex, i)];
-        let forward = runs_from(mesh, frame.edge, frame.faces[0], frame.ends[0]);
         let mut ring: Vec<At> = ids.iter().map(|&p| At::New(p)).collect();
-        if forward != (end.vertex == frame.ends[1]) {
-            ring.reverse();
-        }
-        ring.insert(0, At::Old(end.vertex));
-        let facing = if end.vertex == frame.ends[0] {
-            frame.direction
+        let facing = if end.kind == Kind::Floor {
+            let around = |ring: &[At]| {
+                let origin = end.position;
+                let corners: Vec<DVec3> = std::iter::once(origin)
+                    .chain(ring.iter().map(|&at| built.position(mesh, at)))
+                    .map(|p| p - origin)
+                    .collect();
+                let count = corners.len();
+                (0..count)
+                    .map(|k| corners[k].cross(corners[(k + 1) % count]))
+                    .sum::<DVec3>()
+            };
+            if around(&ring).dot(end.normal) < 0. {
+                ring.reverse();
+            }
+            end.normal
         } else {
-            -frame.direction
+            let forward = runs_from(mesh, frame.edge, frame.faces[0], frame.ends[0]);
+            if forward != (end.vertex == frame.ends[1]) {
+                ring.reverse();
+            }
+            if end.vertex == frame.ends[0] {
+                frame.direction
+            } else {
+                -frame.direction
+            }
         };
+        ring.insert(0, At::Old(end.vertex));
+        let ring = with_crossings(ring, &built.points, &on_sides);
         built.made.push(Made {
             spots: provisional(ring),
             owner: frame.id,

@@ -264,6 +264,48 @@ fn offered(refusal: &Refusal) -> Option<f32> {
         })
         .map(|number| number.parse().unwrap())
 }
+/// [`plate`] with caps of two rings of quads around a small face: flat edges at every corner of
+/// the outline.
+fn ringed(points: &[(f32, f32, bool)], thickness: f32) -> EditableMesh {
+    let outline = curve::Curve {
+        points: points
+            .iter()
+            .map(|&(x, y, corner)| curve::Point {
+                at: Vec2::new(x, y),
+                corner,
+            })
+            .collect(),
+        closed: true,
+        segments: 1,
+        mirror: None,
+    };
+    let shape = curve::Shape::Plate(curve::Plate {
+        thickness,
+        side: curve::Side::Center,
+        smooth_walls: true,
+        fill: curve::Fill::Rings { count: 2 },
+    });
+    curve::build(&outline, &shape, glam::Mat4::IDENTITY)
+        .unwrap()
+        .mesh
+}
+/// The polygonal handle with its front cap cut in two from (0.65; 0.51) to (0.529; 0.415), off
+/// the bisector of either corner.
+fn knife_split_handle() -> EditableMesh {
+    let whole = polygon_handle();
+    let cap = whole
+        .data()
+        .faces
+        .iter()
+        .find(|f| {
+            f.corners
+                .iter()
+                .all(|c| (whole.position(c.vertex).unwrap().z - 0.05).abs() < 1e-5)
+        })
+        .unwrap()
+        .id;
+    knife_between(&whole, cap, at(0.65, 0.51, 0.05), at(0.529, 0.415, 0.05))
+}
 /// A cut of `face` from the vertex at `from` to the one at `to`, each the end of an edge of it.
 fn knife_between(mesh: &EditableMesh, face: u32, from: Vec3, to: Vec3) -> EditableMesh {
     let point = |p: Vec3| {
@@ -437,29 +479,40 @@ fn tube_and_floor_ends_keep_their_counts() {
             m.triangle_points(&m.prepared().triangles[i])
         });
     assert!(down.is_none(), "the hole stays open");
-    // G5 on the rim inside the top cap, by the clip (its radial edges are flat): from two
-    // segments on, the closing faces meet the cap along a radial edge the clip cut in pieces,
-    // a straight path through vertices of valence 2 and no fin (desvios.md 3.13).
+    // With four segments the middle of each arc lies on the radial edge between the two quads
+    // of the cap, which ends there. With three the arc crosses it: one point more at each end,
+    // on the side of the middle strip.
+    let out = rounds(&tube, Mode::Edge, &[upright], 0.02, 3);
+    clean_with_euler(&out.mesh, 0);
+    assert_eq!(delta(&tube, &out.mesh), (8, 3));
+    let middle = out.new_faces[1];
+    assert_eq!(out.mesh.face(middle).unwrap().corners.len(), 6);
+    // G5 on the rim inside the top cap: the cap turns in past it, and each end steps (P), the
+    // radial edge between the quads of the cap behind the step. The clip, before the sectors,
+    // cut that radial edge in pieces from two segments on (desvios.md 3.13); now nothing splits.
     let r = 0.375 * std::f32::consts::FRAC_1_SQRT_2;
     let rim = edge_at(&tube, at(0., 0.5, 0.375), at(r, 0.5, r));
-    for (segments, split) in [(1u32, 0), (3, 2)] {
+    for segments in [1u32, 3] {
         let out = rounds(&tube, Mode::Edge, &[rim], 0.02, segments);
-        assert_eq!(clean_but_split(&out.mesh, 0), split, "{segments}");
+        assert_eq!(clean_but_split(&out.mesh, 0), 0, "{segments}");
+        let n = segments as isize;
+        assert_eq!(delta(&tube, &out.mesh), (2 * n + 2, n + 2), "{segments}");
     }
-    // G7: an upright of the risen block ends on the floor around it, which keeps its size.
-    // From two segments on, the clip fills that floor with a face a plane, and the second
-    // one keeps a vertex of valence 2 on the side it shares with the floor: one pair of
-    // faces sharing two edges (desvios.md, etapa 0).
+    // G7: an upright of the risen block ends on the floor around it, which keeps its size. The
+    // strips close that floor with one face, (v, E_0, …, E_s), so the end adds s + 1 points and
+    // one face. The clip, before the sectors, cut the floor's sides with the planes of the
+    // chords and filled it a plane at a time: +7/+4 and +15/+8 with 2 and 4 segments, and a
+    // floor split in two (desvios.md, etapa 0 and etapa 4).
     let block = risen_block();
     let upright = block_edges(&block, 0.5, 0.75)[0];
     let width = 0.05f32;
-    for (segments, area, added, split) in [
-        (1u32, 0.5f32, (3, 2), 0),
-        (2, 0.292_893, (7, 4), 1),
-        (4, 0.234_633, (15, 8), 1),
+    for (segments, area, added) in [
+        (1u32, 0.5f32, (3, 2)),
+        (2, 0.292_893, (5, 3)),
+        (4, 0.234_633, (9, 5)),
     ] {
         let out = rounds(&block, Mode::Edge, &[upright], width, segments);
-        assert_eq!(clean_but_split(&out.mesh, 2), split, "{segments}");
+        clean(&out.mesh);
         assert_eq!(delta(&block, &out.mesh), added, "{segments}");
         let lost = volume(&block) - volume(&out.mesh);
         let removed = area * width * width * 0.25;
@@ -468,17 +521,18 @@ fn tube_and_floor_ends_keep_their_counts() {
             "{segments}: {lost} {removed}"
         );
     }
-    // G9: the four uprights of a block extruded from a floor of squares, one split each.
+    // G9: the four uprights of a block extruded from a floor of squares, each a floor end whose
+    // grid edges lie outside the arc. The clip gave +28/+16 and +60/+32, with one split each.
     let floor = floor_of_squares();
     let uprights = block_edges(&floor, 0.5, 0.75);
     assert_eq!(uprights.len(), 4);
-    for (segments, area, added, split) in [
-        (1u32, 0.5f32, (12, 8), 0),
-        (2, 0.292_893, (28, 16), 4),
-        (4, 0.234_633, (60, 32), 4),
+    for (segments, area, added) in [
+        (1u32, 0.5f32, (12, 8)),
+        (2, 0.292_893, (20, 12)),
+        (4, 0.234_633, (36, 20)),
     ] {
         let out = rounds(&floor, Mode::Edge, &uprights, width, segments);
-        assert_eq!(clean_but_split(&out.mesh, 2), split, "{segments}");
+        clean(&out.mesh);
         assert_eq!(delta(&floor, &out.mesh), added, "{segments}");
         let lost = volume(&floor) - volume(&out.mesh);
         let removed = 4. * area * width * width * 0.25;
@@ -1115,7 +1169,20 @@ fn the_same_bevel_twice_is_byte_equal() {
             && Vec2::new(a.x, a.z).length() > 0.499
             && Vec2::new(b.x, b.z).length() > 0.499
     });
-    for (mesh, ids, width, segments) in [(&handle, all, 0.02, 2), (&cylinder, rim, 0.05, 3)] {
+    // With sectors: the cap cut by the knife, and the floor of squares.
+    let knifed = knife_split_handle();
+    let cut = edge_at(&knifed, at(0.65, 0.51, 0.05), at(0.529, 0.415, 0.05));
+    let mut outline = edges_where(&knifed, front(0.1));
+    outline.retain(|&e| e != cut);
+    assert_eq!(outline.len(), 18);
+    let floor = floor_of_squares();
+    let uprights = block_edges(&floor, 0.5, 0.75);
+    for (mesh, ids, width, segments) in [
+        (&handle, all, 0.02, 2),
+        (&cylinder, rim, 0.05, 3),
+        (&knifed, outline, 0.02, 3),
+        (&floor, uprights, 0.05, 3),
+    ] {
         let first = rounds(mesh, Mode::Edge, &ids, width, segments);
         let second = rounds(mesh, Mode::Edge, &ids, width, segments);
         assert_eq!(
@@ -1152,6 +1219,13 @@ fn every_bevel_of_the_pieces_is_clean_or_offers_what_passes() {
             1,
             0.1,
         ),
+        // Sectors: the caps of a tube, the floor around a risen block and a floor of squares,
+        // caps in rings and a cap cut by the knife.
+        primitives::generate(Primitive::Tube, 8, Parameters::default()).unwrap(),
+        risen_block(),
+        floor_of_squares(),
+        ringed(&CHAMFERED, 0.2),
+        knife_split_handle(),
     ];
     let mut rounded = 0;
     let mut failures = Vec::new();
@@ -1210,25 +1284,13 @@ fn every_bevel_of_the_pieces_is_clean_or_offers_what_passes() {
 // Stage 4: sectors, for ends whose fan has a flat edge.
 
 #[test]
-#[ignore = "arredondar: etapa 4"]
 fn knife_split_caps_round_like_whole_caps() {
     // The polygonal handle with its front cap cut in two from (0.65; 0.51) to (0.529; 0.415),
     // off the bisector of either corner: the counts of C2a, C2b and C2c, plus one vertex
     // where the new border crosses that cut at each of its ends the selection welds. (A cut
     // along the bisector would end on the cap's leg itself, and add nothing.)
     let whole = polygon_handle();
-    let cap = whole
-        .data()
-        .faces
-        .iter()
-        .find(|f| {
-            f.corners
-                .iter()
-                .all(|c| (whole.position(c.vertex).unwrap().z - 0.05).abs() < 1e-5)
-        })
-        .unwrap()
-        .id;
-    let handle = knife_between(&whole, cap, at(0.65, 0.51, 0.05), at(0.529, 0.415, 0.05));
+    let handle = knife_split_handle();
     assert_eq!(delta(&whole, &handle), (0, 1));
     // The cut itself is an edge of the cap, not of the outline.
     let cut = edge_at(&handle, at(0.65, 0.51, 0.05), at(0.529, 0.415, 0.05));
@@ -1247,6 +1309,27 @@ fn knife_split_caps_round_like_whole_caps() {
         rounds_to(&handle, &outer, width, segments, (9 * s + 1, 8 * s));
         rounds_to(&handle, &inner, width, segments, (9 * s + 1, 8 * s));
         rounds_to(&handle, &all, width, segments, (18 * s + 2, 18 * s));
+    }
+    // Caps in rings: at each corner of the outline a flat edge runs in toward the middle,
+    // between two quads of the cap. The top edge slides at both ends (T T), and the strip on
+    // the cap crosses that flat edge at each: one point more an end.
+    let rings = ringed(&CHAMFERED, 0.2);
+    let top = edge_at(&rings, at(0.9, 1., 0.1), at(0., 1., 0.1));
+    for (width, segments) in [(0.05, 1), (0.05, 3), (0.002, 2)] {
+        let s = segments as isize;
+        let out = rounds_to(&rings, &[top], width, segments, (2 * s + 2, s));
+        // The strip along the cap has the two crossings on its long side.
+        let corners: Vec<usize> = out
+            .new_faces
+            .iter()
+            .map(|&f| out.mesh.face(f).unwrap().corners.len())
+            .collect();
+        assert_eq!(
+            corners.iter().filter(|&&c| c == 6).count(),
+            1,
+            "{corners:?}"
+        );
+        assert!(corners.iter().all(|&c| c == 4 || c == 6), "{corners:?}");
     }
 }
 

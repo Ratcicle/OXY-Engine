@@ -1623,10 +1623,12 @@ individual?}; bevel {width, segments?: 1..16} (edges or vertices. Chains and loo
 to the strips, which round on concave corners too, and there an edge whose neighbour goes on \
 nearly straight (under 2° within the face, or a face beyond under about 6° from the edge), \
 turns in or is too short for the slide ends in a flat step: select the following edges of a \
-curve too for a continuous rounding. The clip of before still rounds vertices, three or more \
-edges at a corner, and chains with an end it alone takes: a face around the end split into \
-coplanar faces (after a loop cut or knife, a Rings fill, a tube's caps), a convex join between \
-faces of different slopes, or an edge ending on a floor; it rounds no concave corner. When the \
+curve too for a continuous rounding. Coplanar faces around an end (after a loop cut or knife, \
+a Rings fill, a tube's caps) count as one, their edges cut where the rounding passes, and an \
+edge ending on a floor (a block risen from a wider one) closes it with a face of that floor. \
+The clip of before still rounds vertices, three or more edges at a corner, and chains with an \
+end it alone takes: a convex join between faces of different slopes, or an end among more \
+than three runs of coplanar faces (the tip of a pyramid); it rounds no concave corner. When the \
 clip refuses a selection where three or more edges meet at a corner that also has a step or \
 concave end, the refusal is replaced by one asking to round it in two operations. A refusal \
 names the selected edge or vertex that stops it, the vertex it would reach or the selected \

@@ -26,8 +26,9 @@ fn closed(mesh: &EditableMesh) {
     bevel_checks::clean(mesh);
 }
 /// [`closed`], but with `splits` pairs of floor faces that share two edges through a vertex of
-/// valence 2, as the clip of today leaves at the foot of an upright rounded with two or more
-/// segments (mapas/estudio/arredondar/desvios.md, etapa 0).
+/// valence 2, as the clip leaves at the foot of an upright rounded with two or more segments
+/// with the edges around the top (a knot, which goes to it; mapas/estudio/arredondar/desvios.md,
+/// etapa 0).
 fn closed_but_split(mesh: &EditableMesh, splits: usize) {
     assert_eq!(bevel_checks::clean_but_split(mesh, 2), splits);
 }
@@ -232,7 +233,9 @@ fn an_upright_edge_of_a_risen_block_rounds_down_to_the_base() {
             segments,
         )
         .unwrap_or_else(|e| panic!("{segments}: {e}"));
-        closed_but_split(&out.mesh, usize::from(segments > 1));
+        // The strips close the floor at its foot with one face (the clip split it in two from
+        // two segments on).
+        closed(&out.mesh);
         let removed = area * width * width * 0.25;
         assert!(
             (volume(&mesh) - volume(&out.mesh) - removed).abs() < 2e-6,
@@ -325,7 +328,7 @@ fn a_block_risen_from_a_floor_of_squares_rounds_too() {
             segments,
         )
         .unwrap_or_else(|e| panic!("{segments}: {e}"));
-        closed_but_split(&out.mesh, if segments > 1 { 4 } else { 0 });
+        closed(&out.mesh);
         let removed = 4. * area * width * width * 0.25;
         assert!(
             (volume(&mesh) - volume(&out.mesh) - removed).abs() < 4e-6,

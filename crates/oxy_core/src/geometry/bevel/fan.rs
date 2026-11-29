@@ -1,6 +1,7 @@
 //! The faces and edges around a vertex a bevel touches, in order around it: which edges are
 //! flat or fold convex, the angle each face makes at the vertex and the runs of coplanar faces
-//! (sectors). Everything is in f64, measured from the vertex.
+//! (sectors), which the strips take as one face each. Everything is in f64, measured from the
+//! vertex.
 use super::super::{ComponentId as Id, EditableMesh, pair};
 use glam::DVec3;
 use std::collections::BTreeMap;
@@ -21,8 +22,6 @@ pub(super) struct Spoke {
     /// The face, an index into the faces of the mesh. It runs from the vertex along the edge of
     /// the next spoke.
     pub face: usize,
-    /// Where the vertex is among the corners of `face`.
-    pub corner: usize,
     /// The unit normal of `face`.
     pub normal: DVec3,
     /// The inner angle of `face` at the vertex, in radians, from 0 to 2π: above π on the
@@ -32,6 +31,21 @@ pub(super) struct Spoke {
     pub flat: bool,
     /// Whether the faces on the two sides of `edge` meet pointing out of the piece.
     pub convex: bool,
+    /// In a fan of sectors ([`Fan::merged`]), the faces after `face` in its sector, each with the
+    /// flat edge before it, in order around the vertex; `angle` is then the sector's. Empty in a
+    /// fan of faces.
+    pub passive: Vec<Passive>,
+}
+
+/// A flat edge inside a sector and the face after it.
+#[derive(Clone, Debug)]
+pub(super) struct Passive {
+    pub edge: usize,
+    /// The other end of `edge`.
+    pub other: Id,
+    pub face: usize,
+    /// The inner angle of `face` at the vertex.
+    pub angle: f64,
 }
 
 /// The faces and edges around one vertex, each face between the edge of its spoke and the edge
@@ -147,7 +161,6 @@ pub(super) fn around(mesh: &EditableMesh, vertex: Id, edges: &[usize]) -> Option
             edge,
             other: if ends[0] == vertex { ends[1] } else { ends[0] },
             face,
-            corner,
             normal,
             angle: turn(
                 point(mesh, next) - position,
@@ -156,6 +169,7 @@ pub(super) fn around(mesh: &EditableMesh, vertex: Id, edges: &[usize]) -> Option
             ),
             flat: false,
             convex: false,
+            passive: Vec::new(),
         });
         // The side that leaves the vertex is the side the next face runs toward it.
         let leaving = *prepared.edge_pairs.get(&pair([vertex, next]))?;
@@ -192,27 +206,55 @@ pub(super) fn around(mesh: &EditableMesh, vertex: Id, edges: &[usize]) -> Option
 }
 
 impl Fan {
-    /// The spoke whose face is `face`.
+    /// The spoke whose face, or one of the faces of whose sector, is `face`.
     pub(super) fn of_face(&self, face: usize) -> Option<usize> {
-        self.spokes.iter().position(|s| s.face == face)
-    }
-    /// The spoke whose edge is `edge`.
-    // The sectors (stage 4) use these two.
-    #[allow(dead_code)]
-    pub(super) fn of_edge(&self, edge: usize) -> Option<usize> {
-        self.spokes.iter().position(|s| s.edge == edge)
+        self.spokes
+            .iter()
+            .position(|s| s.face == face || s.passive.iter().any(|p| p.face == face))
     }
     /// The spoke after `i`, around the vertex.
     pub(super) fn next(&self, i: usize) -> usize {
         (i + 1) % self.spokes.len()
     }
-    /// Whether an edge of the fan lies between coplanar faces.
-    pub(super) fn has_flat(&self) -> bool {
-        self.spokes.iter().any(|s| s.flat)
+    /// The faces of spoke `i`, in order around the vertex: its own and those of its sector.
+    pub(super) fn faces(&self, i: usize) -> impl Iterator<Item = usize> + '_ {
+        let spoke = &self.spokes[i];
+        std::iter::once(spoke.face).chain(spoke.passive.iter().map(|p| p.face))
+    }
+    /// The fan with one spoke for each sector: its first face and the edge before it, the sum
+    /// of the angles of its faces, and the others in `passive`. A fan with no flat edge is the
+    /// same fan.
+    pub(super) fn merged(&self) -> Fan {
+        let count = self.spokes.len();
+        let spokes = self
+            .sectors()
+            .into_iter()
+            .map(|(start, faces)| {
+                let mut spoke = self.spokes[start].clone();
+                spoke.passive = (1..faces)
+                    .map(|k| {
+                        let s = &self.spokes[(start + k) % count];
+                        Passive {
+                            edge: s.edge,
+                            other: s.other,
+                            face: s.face,
+                            angle: s.angle,
+                        }
+                    })
+                    .collect();
+                spoke.angle += spoke.passive.iter().map(|p| p.angle).sum::<f64>();
+                spoke
+            })
+            .collect();
+        Fan {
+            vertex: self.vertex,
+            position: self.position,
+            spokes,
+        }
     }
     /// The runs of coplanar faces around the vertex, as the spoke each one starts at (its edge
-    /// is not flat) and how many faces it has. A fan with no fold at all is one sector.
-    #[allow(dead_code)]
+    /// is not flat) and how many faces it has, in order around the vertex. A fan with no fold
+    /// at all is one sector.
     pub(super) fn sectors(&self) -> Vec<(usize, usize)> {
         let count = self.spokes.len();
         let starts: Vec<usize> = (0..count).filter(|&i| !self.spokes[i].flat).collect();
@@ -264,9 +306,9 @@ mod tests {
         for (i, spoke) in fan.spokes.iter().enumerate() {
             let corners = &mesh.data().faces[spoke.face].corners;
             let count = corners.len();
-            assert_eq!(corners[spoke.corner].vertex, fan.vertex);
-            let before = corners[(spoke.corner + count - 1) % count].vertex;
-            let after = corners[(spoke.corner + 1) % count].vertex;
+            let at = corners.iter().position(|c| c.vertex == fan.vertex).unwrap();
+            let before = corners[(at + count - 1) % count].vertex;
+            let after = corners[(at + 1) % count].vertex;
             assert_eq!(
                 mesh.prepared().edge_pairs[&pair([before, fan.vertex])],
                 spoke.edge
@@ -375,17 +417,33 @@ mod tests {
         let fan = fan_at(&tube, top).unwrap();
         consistent(&tube, &fan);
         assert_eq!(fan.spokes.len(), 4);
-        assert!(fan.has_flat());
         assert_eq!(fan.spokes.iter().filter(|s| s.flat).count(), 1);
         let sectors = fan.sectors();
         assert_eq!(sectors.len(), 3);
         // The cap's sector has two faces, the walls one each, and the angles of the cap's
         // faces add up to a straight angle or less.
         let (start, count) = *sectors.iter().find(|(_, n)| *n == 2).unwrap();
-        let cap: f64 = (0..count).map(|k| fan.spokes[(start + k) % 4].angle).sum();
-        assert!(cap < PI, "{cap}");
+        let cap_angle: f64 = (0..count).map(|k| fan.spokes[(start + k) % 4].angle).sum();
+        assert!(cap_angle < PI, "{cap_angle}");
         assert!(fan.spokes[(start + 1) % 4].flat && !fan.spokes[start].flat);
         assert_eq!(sectors.iter().map(|(_, n)| n).sum::<usize>(), 4);
+        // Merged, the cap is one spoke with the flat edge inside it, and the angles add up.
+        let merged = fan.merged();
+        assert_eq!(merged.spokes.len(), 3);
+        let second = &fan.spokes[(start + 1) % 4];
+        let cap = merged.of_face(fan.spokes[start].face).unwrap();
+        assert_eq!(merged.of_face(second.face), Some(cap));
+        assert_eq!(merged.spokes[cap].edge, fan.spokes[start].edge);
+        assert_eq!(merged.spokes[cap].passive.len(), 1);
+        assert_eq!(merged.spokes[cap].passive[0].edge, second.edge);
+        assert_eq!(
+            merged.faces(cap).collect::<Vec<_>>(),
+            [fan.spokes[start].face, second.face]
+        );
+        assert!((merged.spokes[cap].angle - cap_angle).abs() < 1e-12);
+        assert!(merged.spokes.iter().all(|s| !s.flat));
+        let total = |fan: &Fan| fan.spokes.iter().map(|s| s.angle).sum::<f64>();
+        assert!((total(&merged) - total(&fan)).abs() < 1e-12);
     }
 
     #[test]

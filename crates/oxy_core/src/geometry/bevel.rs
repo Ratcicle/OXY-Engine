@@ -22,6 +22,7 @@ mod checks;
 mod clip;
 mod ends;
 mod fan;
+mod sectors;
 mod strips;
 
 /// How long the editor's preview may take before it stops and refuses. The cost is the number
@@ -498,6 +499,9 @@ mod tests {
     use glam::{Mat4, Vec2};
 
     fn plate(points: &[(f32, f32)], thickness: f32) -> EditableMesh {
+        filled(points, thickness, Fill::Single)
+    }
+    fn filled(points: &[(f32, f32)], thickness: f32, fill: Fill) -> EditableMesh {
         let curve = Curve {
             points: points
                 .iter()
@@ -514,9 +518,33 @@ mod tests {
             thickness,
             side: Side::Center,
             smooth_walls: true,
-            fill: Fill::Single,
+            fill,
         });
         curve::build(&curve, &shape, Mat4::IDENTITY).unwrap().mesh
+    }
+    /// A unit cube with a block half as wide risen 0.25 from the middle of its top: the floor
+    /// around the block is four faces, with a flat diagonal at each foot.
+    fn risen_block() -> EditableMesh {
+        let cube = primitives::generate(Primitive::Cube, 8, Parameters::default()).unwrap();
+        let top = cube
+            .data()
+            .faces
+            .iter()
+            .find(|f| {
+                f.corners
+                    .iter()
+                    .all(|c| cube.position(c.vertex).unwrap().y == 0.5)
+            })
+            .unwrap()
+            .id;
+        let selection = Selection {
+            mode: Mode::Face,
+            ids: vec![top],
+            through: false,
+        };
+        crate::geometry::inset::apply(&cube, &selection, 50., Vec3::new(0., 0.25, 0.), false)
+            .unwrap()
+            .mesh
     }
 
     /// The safety net is for the clip: by strips, a fin or a face out of its plane would be a
@@ -556,6 +584,14 @@ mod tests {
             // the strips redo.
             plate(&[(0., 0.), (1., 0.), (0., 0.1)], 0.1),
             plate(&[(0., 0.), (1., 0.), (0., 4.6f32.to_radians().tan())], 0.1),
+            // Sectors: caps of quads with flat edges, a floor around a block, and caps in rings.
+            primitives::generate(Primitive::Tube, 8, Parameters::default()).unwrap(),
+            risen_block(),
+            filled(
+                &[(0., 0.), (1., 0.), (1., 0.9), (0.9, 1.), (0., 1.)],
+                0.2,
+                Fill::Rings { count: 2 },
+            ),
         ];
         let mut strips = 0;
         for mesh in &pieces {
