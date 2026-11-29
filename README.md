@@ -9,9 +9,10 @@ Editor e runtime de jogos desktop escritos em Rust, sem outra engine como núcle
 ## O que ela faz
 
 - **Cenas 2D e 3D** com hierarquia, grupos, câmeras, fundo com o céu da OXY ou uma cor, interface de jogo (texto, imagem, botão, barra) e importação de PNG/WAV.
-- **Modelagem** de primitivas paramétricas e malhas poligonais: extrusão, borda interna, corte em loop, bisturi, arredondamento e encaixe.
-- **Pintura** direto na imagem ou na superfície da peça, com atlas UV que preserva os pixels após cortes.
-- **Animação** rígida por peças, com timeline, quadros-chave e eventos.
+- **Modelagem** no Estúdio, com vistas ortográficas e imagem de referência: primitivas paramétricas e malhas poligonais, com extrusão, borda interna, corte em loop, bisturi, arredondamento que segue curvas e quinas côncavas, encaixe, seleção em loop, mesclar, dissolver, espelhar, dar espessura, edição proporcional, separar e unir peças e curvas desenhadas que viram placas ou peças de torno.
+- **Pintura** direto na imagem ou na superfície da peça: pincel e borracha com opacidade, suavidade e forma, Preencher por vizinhos, face, peça ou cor, paleta salva no projeto, zoom e tamanho livre da textura.
+- **Editor de UV** com ilhas, faces e pontos, caixa de transformação, Auto UV, projeção da vista e a pintura que acompanha as faces.
+- **Animação** rígida por peças, com timeline, quadros-chave e eventos: edição de vários quadros, zoom no tempo, curva Suave, copiar, colar e espelhar a pose, gravar ao mover, fantasmas e rastro.
 - **Scripts em Luau**, o jeito principal de fazer a lógica: arquivos `.luau` nas pastas do projeto, escritos por você no VS Code (com a extensão luau-lsp e os tipos da API que a OXY prepara) ou por um agente de IA pelo MCP. A OXY anexa os scripts aos objetos, mostra o código e os erros com o arquivo e a linha e recarrega o script no meio do teste. Ações de entrada, variáveis do jogo, progresso salvo e menu de pausa valem para os scripts; a lógica por nós das versões anteriores continua rodando, como legado.
 - **Guia** offline: como escrever scripts, a referência das 175 funções da API e receitas prontas, em script e em nós.
 - **Biblioteca** com as pastas reais do projeto: imagens, sons, modelos e scripts juntos como você quiser, cada arquivo com o nome que você vê; renomear e mover na OXY muda o disco, com Ctrl+Z.
@@ -19,7 +20,7 @@ Editor e runtime de jogos desktop escritos em Rust, sem outra engine como núcle
 - **Personagem 3D** com corpo de movimento configurável, câmeras em primeira/terceira pessoa, plataformas móveis que levam o personagem também quando giram e um laboratório de movimento editável.
 - **Jogos exportados** pelo editor: uma pasta com o executável do jogo (o player, `oxy_player.exe`, com o nome do jogo), os dados e as licenças, para distribuir só o jogo, sem o editor.
 - **OXY Parkour**, um jogo completo em primeira pessoa (menu, pista, cronômetro, pausa, recorde salvo e música) feito com os componentes da engine e 16 scripts em Luau, organizado nas pastas `Pista/`, `Menu/` e `Comum/`, que abre como exemplo na tela inicial.
-- **Agentes de IA** pelo servidor MCP (`oxy-mcp.exe`): leem, editam, escrevem os scripts, testam (com um bot que percorre a fase) e capturam o projeto, ao vivo no editor e com as edições desfazíveis, e criam projetos e exportam o jogo quando você pede. Veja [Agentes de IA (MCP)](docs/agentes-mcp.md).
+- **Agentes de IA** pelo servidor MCP (`oxy-mcp.exe`): leem, editam, escrevem os scripts, modelam, pintam e animam com as ferramentas do Estúdio, testam (com um bot que percorre a fase) e capturam o projeto (também nas vistas do Estúdio e sobre as UVs, sem rodar o jogo), ao vivo no editor e com as edições desfazíveis, e criam projetos e exportam o jogo quando você pede. Veja [Agentes de IA (MCP)](docs/agentes-mcp.md).
 
 ## Baixar e abrir
 
@@ -81,7 +82,7 @@ O CI (`ci.yml`) verifica formatação, build (com o Luau compilado com `/EHsc`),
 
 ## Compatibilidade
 
-O formato atual dos projetos é **schema_version 6**, da 0.7, que acrescenta a lista de scripts de cada objeto e organiza o projeto em pastas, com cada modelo num arquivo `.modelo.json`. Documentos de versões anteriores são migrados em memória sem mudar IDs; o primeiro salvamento organiza o projeto em pastas, depois de guardar uma cópia completa dele em `.oxy/backup/`. Versões futuras ou inválidas são recusadas, e a 0.6.x e versões anteriores não abrem projetos salvos pela 0.7. Os limites de cada ferramenta estão no [guia do editor](docs/guia-do-editor.md#compatibilidade-e-domínio-suportado).
+O formato atual dos projetos é **schema_version 6**, da 0.7, que acrescenta a lista de scripts de cada objeto e organiza o projeto em pastas, com cada modelo num arquivo `.modelo.json`. Documentos de versões anteriores são migrados em memória sem mudar IDs; o primeiro salvamento organiza o projeto em pastas, depois de guardar uma cópia completa dele em `.oxy/backup/`. Versões futuras ou inválidas são recusadas, e a 0.6.x e versões anteriores não abrem projetos salvos pela 0.7. A 0.7.1 continua no formato 6, mas a 0.7.0 não abre um projeto que use o que veio depois dela: as formas Toro, Disco, Icosfera ou Cubo chanfrado ainda paramétricas, um quadro-chave Suave, uma paleta do projeto com cores, que impede o projeto inteiro de abrir, ou uma face dobrada, como as que ficam ao mover pontos ou, às vezes, na ponta de um degrau estreito do Arredondar (uma forma, um quadro Suave ou uma face dobrada num modelo deixam indisponível só esse modelo). Os limites de cada ferramenta estão no [guia do editor](docs/guia-do-editor.md#compatibilidade-e-domínio-suportado).
 
 ## Licença
 
