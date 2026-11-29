@@ -26,6 +26,7 @@ if (!$GraphicsOnly) {
         @('oxy_editor','native_direct_modeling_v021_workflow'),
         @('oxy_editor','native_basic_modeling_workflow'),
         @('oxy_editor','native_cut_bevel_workflow'),
+        @('oxy_editor','native_bevel_inner_workflow'),
         @('oxy_editor','native_mesh_painting_workflow'),
         @('oxy_editor','native_estudio_unlocked_workflow'),
         @('oxy_editor','native_estudio_modeling_workflow'),

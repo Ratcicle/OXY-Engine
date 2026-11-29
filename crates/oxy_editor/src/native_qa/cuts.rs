@@ -494,6 +494,8 @@ fn native_bevel_inner_workflow() {
         Box::new(move |cc| {
             let mut qa = NativeQa::new(cc, path, artifacts, shared);
             qa.actions = VecDeque::from([
+                // The old format's notice stays up and would hide the toast of the whole curve.
+                Action::OptionalClick("Dispensar"),
                 Action::SelectEntity(HANDLE),
                 Action::Click("Estúdio"),
                 // Seen from the front, where the front cap faces the camera.

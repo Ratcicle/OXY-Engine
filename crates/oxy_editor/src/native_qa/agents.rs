@@ -1668,25 +1668,48 @@ fn native_agents_studio_live() {
     assert!(r.done && r.error.is_none(), "{text}");
 }
 
-/// The native suite runs each check by name as a filter, so an agents test missing from its
-/// list never runs and the suite still reports success.
+/// The native suite runs each check by name as a filter, so a native test missing from its list
+/// never runs and the suite still reports success. Every function under `native_qa` whose name
+/// starts with `native_` counts.
 #[test]
-fn every_native_agents_test_is_in_the_native_suite() {
-    let source = include_str!("agents.rs");
+fn every_native_qa_test_is_in_the_native_suite() {
+    fn sources(dir: &std::path::Path, out: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                sources(&path, out);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                out.push(std::fs::read_to_string(&path).unwrap());
+            }
+        }
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = vec![std::fs::read_to_string(root.join("native_qa.rs")).unwrap()];
+    sources(&root.join("native_qa"), &mut files);
     let suite = include_str!("../../../../scripts/test-native.ps1");
-    let prefix = ["fn ", "native_agents_"].concat();
-    let names: Vec<&str> = source
-        .match_indices(&prefix)
-        .map(|(at, _)| {
+    let prefix = ["fn ", "native_"].concat();
+    let mut names: Vec<String> = Vec::new();
+    for source in &files {
+        for (at, _) in source.match_indices(&prefix) {
             let name = &source[at + 3..];
             let end = name
                 .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
                 .unwrap_or(name.len());
-            &name[..end]
-        })
-        .collect();
-    assert!(names.len() >= 2, "{names:?}");
-    let missing: Vec<&&str> = names
+            names.push(name[..end].to_owned());
+        }
+    }
+    assert!(
+        names
+            .iter()
+            .any(|name| name == "native_bevel_inner_workflow")
+            && names
+                .iter()
+                .filter(|name| name.starts_with("native_agents_"))
+                .count()
+                >= 2,
+        "{names:?}"
+    );
+    let missing: Vec<&String> = names
         .iter()
         .filter(|name| !suite.contains(&format!("@('oxy_editor','{name}')")))
         .collect();
