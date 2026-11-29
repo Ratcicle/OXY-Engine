@@ -1,9 +1,9 @@
 //! What every bevel test checks on a result, and the pieces the bevel cases are built from:
 //! plates drawn from an outline, edges picked by where their ends are, and the invariants of
 //! mapas/estudio/arredondar/casos.md (closed, no fins, flat faces, no self-intersection).
-use glam::{Mat4, Vec2, Vec3};
+use glam::{DVec3, Mat4, Vec2, Vec3};
 use oxy_core::geometry::{
-    EditableMesh,
+    Corner, Edge, EditableMesh, Face, MeshData, Vertex,
     curve::{self, Curve, Fill, Plate, Point, Shape, Side},
     selection::{Mode, Selection},
 };
@@ -192,7 +192,10 @@ pub fn split_faces(mesh: &EditableMesh) -> usize {
         })
         .count()
 }
-/// The farthest any corner of `faces` lies from its face's plane (by Newell's normal).
+/// The farthest any corner of `faces` lies from its face's plane (by Newell's normal). In `f64`
+/// and relative to the first corner, as the core's `triangulate` does: in `f32` from absolute
+/// positions, a face a few thousandths across about 1 from the origin gets a normal made of
+/// rounding, and an exactly flat face measures out of its plane.
 pub fn planarity(mesh: &EditableMesh, faces: &[u32]) -> f32 {
     let set: HashSet<_> = faces.iter().collect();
     mesh.data()
@@ -200,18 +203,19 @@ pub fn planarity(mesh: &EditableMesh, faces: &[u32]) -> f32 {
         .iter()
         .filter(|f| set.contains(&f.id))
         .map(|f| {
-            let p: Vec<Vec3> = f
+            let o = mesh.position(f.corners[0].vertex).unwrap().as_dvec3();
+            let p: Vec<DVec3> = f
                 .corners
                 .iter()
-                .map(|c| mesh.position(c.vertex).unwrap())
+                .map(|c| mesh.position(c.vertex).unwrap().as_dvec3() - o)
                 .collect();
             let n = (0..p.len())
                 .map(|i| p[i].cross(p[(i + 1) % p.len()]))
-                .sum::<Vec3>()
+                .sum::<DVec3>()
                 .normalize_or_zero();
-            p.iter().map(|q| n.dot(*q - p[0]).abs()).fold(0., f32::max)
+            p.iter().map(|q| n.dot(*q).abs()).fold(0., f64::max)
         })
-        .fold(0., f32::max)
+        .fold(0., f64::max) as f32
 }
 /// [`planarity`] of every face.
 pub fn planarity_all(mesh: &EditableMesh) -> f32 {
@@ -226,13 +230,17 @@ pub fn scale(mesh: &EditableMesh) -> f32 {
     );
     (max - min).length().max(1e-5)
 }
-/// Whether the segment pq crosses the inside of the triangle abc.
+/// Whether the segment pq crosses the inside of the triangle abc, in `f64` and relative to `a`.
+/// The plane tolerance is a distance (1e-7); the inside test is a barycentric weight (1e-6 of
+/// the triangle), so that a triangle a few ten-thousandths across can still be pierced.
 fn crosses(p: Vec3, q: Vec3, [a, b, c]: [Vec3; 3]) -> bool {
-    let n = (b - a).cross(c - a);
-    if n.length() < 1e-12 {
+    let o = a.as_dvec3();
+    let [p, q, b, c] = [p, q, b, c].map(|x| x.as_dvec3() - o);
+    let n = b.cross(c);
+    if n.length() < 1e-14 {
         return false;
     }
-    let (dp, dq) = (n.dot(p - a), n.dot(q - a));
+    let (dp, dq) = (n.dot(p), n.dot(q));
     let eps = 1e-7 * n.length();
     if (dp > eps && dq > eps) || (dp < -eps && dq < -eps) || (dp.abs() <= eps && dq.abs() <= eps) {
         return false;
@@ -242,13 +250,27 @@ fn crosses(p: Vec3, q: Vec3, [a, b, c]: [Vec3; 3]) -> bool {
         return false;
     }
     let x = p + (q - p) * t;
-    let inside = |u: Vec3, v: Vec3| n.dot((v - u).cross(x - u)) > 1e-6 * n.length();
-    inside(a, b) && inside(b, c) && inside(c, a)
+    let inside = |u: DVec3, v: DVec3| n.dot((v - u).cross(x - u)) > 1e-6 * n.length_squared();
+    inside(DVec3::ZERO, b) && inside(b, c) && inside(c, DVec3::ZERO)
 }
-/// Pairs of triangles without a shared vertex where a side of one crosses the other. Coplanar
-/// overlaps are not seen here: [`fins`] finds those.
+/// The sides of the triangle `of` to test against a triangle with the vertices `other`: all
+/// three when they share no vertex. When they share one, they meet along a line from it that
+/// leaves one of them through the side opposite it, so only that side is tested (a side through
+/// the shared vertex touches the other plane there, where [`crosses`] ignores it). None when
+/// they share a side, since they can only meet along it.
+fn sides_to_test(of: &[u32; 3], other: &[u32; 3]) -> Vec<usize> {
+    let shared: Vec<usize> = (0..3).filter(|&k| other.contains(&of[k])).collect();
+    match shared[..] {
+        [] => vec![0, 1, 2],
+        [k] => vec![(k + 1) % 3],
+        _ => Vec::new(),
+    }
+}
+/// Pairs of triangles of different faces where a side of one crosses the other, also around a
+/// vertex they share (see [`sides_to_test`]). Coplanar overlaps are not seen here: [`fins`]
+/// finds those.
 pub fn self_intersections(mesh: &EditableMesh) -> usize {
-    let mut triangles: Vec<([u32; 3], [Vec3; 3], Vec3, Vec3)> = mesh
+    let mut triangles: Vec<(_, [u32; 3], [Vec3; 3], Vec3, Vec3)> = mesh
         .prepared()
         .triangles
         .iter()
@@ -257,26 +279,33 @@ pub fn self_intersections(mesh: &EditableMesh) -> usize {
             let points = mesh.triangle_points(t);
             let min = points[0].min(points[1]).min(points[2]);
             let max = points[0].max(points[1]).max(points[2]);
-            (t.corners.map(|i| face.corners[i].vertex), points, min, max)
+            (
+                t.face,
+                t.corners.map(|i| face.corners[i].vertex),
+                points,
+                min,
+                max,
+            )
         })
         .collect();
     // Sweep along x: only triangles whose boxes overlap can cross.
-    triangles.sort_by(|a, b| a.2.x.total_cmp(&b.2.x));
+    triangles.sort_by(|a, b| a.3.x.total_cmp(&b.3.x));
     let margin = 1e-6 * scale(mesh);
     let mut hits = 0;
-    for (i, (vi, pi, mini, maxi)) in triangles.iter().enumerate() {
-        for (vj, pj, minj, maxj) in &triangles[i + 1..] {
+    for (i, (fi, vi, pi, mini, maxi)) in triangles.iter().enumerate() {
+        for (fj, vj, pj, minj, maxj) in &triangles[i + 1..] {
             if minj.x > maxi.x + margin {
                 break;
             }
-            if (minj.cmpgt(*maxi + margin) | mini.cmpgt(*maxj + margin)).any()
-                || vi.iter().any(|v| vj.contains(v))
-            {
+            if fi == fj || (minj.cmpgt(*maxi + margin) | mini.cmpgt(*maxj + margin)).any() {
                 continue;
             }
-            if (0..3).any(|k| crosses(pi[k], pi[(k + 1) % 3], *pj))
-                || (0..3).any(|k| crosses(pj[k], pj[(k + 1) % 3], *pi))
-            {
+            let pierces = |of: &[u32; 3], p: &[Vec3; 3], other: &[u32; 3], q: &[Vec3; 3]| {
+                sides_to_test(of, other)
+                    .into_iter()
+                    .any(|k| crosses(p[k], p[(k + 1) % 3], *q))
+            };
+            if pierces(vi, pi, vj, pj) || pierces(vj, pj, vi, pi) {
                 hits += 1;
             }
         }
@@ -375,4 +404,109 @@ pub fn profile_on_circle(
             ((offset - axis * offset.dot(axis)).length() - radius).abs()
         })
         .fold(0., f32::max)
+}
+
+// The checks above are what every bevel result is held to, so they are tested too: each test
+// below is a case an earlier version of them missed.
+
+/// An open mesh of `points` (ids 1..) and `faces` (lists of indices into `points`), with one
+/// edge per side.
+fn mesh_of(points: &[Vec3], faces: &[&[usize]]) -> EditableMesh {
+    let id = |i: usize| i as u32 + 1;
+    let mut next = id(points.len());
+    let mut edges = Vec::<Edge>::new();
+    let mut data_faces = Vec::new();
+    for face in faces {
+        for (k, &a) in face.iter().enumerate() {
+            let b = face[(k + 1) % face.len()];
+            let side = [id(a.min(b)), id(a.max(b))];
+            if !edges.iter().any(|e| e.vertices == side) {
+                edges.push(Edge {
+                    id: next,
+                    vertices: side,
+                });
+                next += 1;
+            }
+        }
+        data_faces.push(Face {
+            id: next,
+            corners: face
+                .iter()
+                .map(|&i| Corner {
+                    vertex: id(i),
+                    uv: [0., 0.],
+                    normal: None,
+                })
+                .collect(),
+        });
+        next += 1;
+    }
+    EditableMesh::new(MeshData {
+        next_id: next,
+        vertices: points
+            .iter()
+            .enumerate()
+            .map(|(i, p)| Vertex {
+                id: id(i),
+                position: p.to_array(),
+            })
+            .collect(),
+        edges,
+        faces: data_faces,
+        ..Default::default()
+    })
+    .unwrap()
+}
+#[test]
+fn checks_see_a_tiny_flat_face_far_from_the_origin_as_flat() {
+    // The closing face of C8a's P end: a quarter disc of radius w in the plane perpendicular to
+    // the edge (1; 1; 0.1)–(0.5; 1 + d; 0.1), around v = (0.5; 1 + d; 0.1). In `f32` from absolute
+    // positions, faces like these measured up to 3.4e-5 out of their plane, above the 1.43e-5
+    // that `clean` allows on the 1 × 1 × 0.2 plate.
+    let d = 0.5 * 0.2_f64.to_radians().tan();
+    let v = DVec3::new(0.5, 1. + d, 0.1);
+    let along = (DVec3::new(1., 1., 0.1) - v).normalize();
+    let down = DVec3::NEG_Z;
+    let across = along.cross(down).normalize();
+    for (w, s) in [(0.002, 2), (0.003, 2), (0.0035, 2), (0.0035, 3)] {
+        let mut points = vec![v.as_vec3()];
+        for j in 0..=s {
+            let angle = std::f64::consts::FRAC_PI_2 * f64::from(j) / f64::from(s);
+            points.push((v + (down * angle.cos() + across * angle.sin()) * w).as_vec3());
+        }
+        let face: Vec<usize> = (0..points.len()).collect();
+        let flat = planarity_all(&mesh_of(&points, &[&face]));
+        assert!(flat <= 1e-7, "w = {w}, s = {s}: {flat}");
+    }
+}
+#[test]
+fn checks_see_a_segment_through_a_tiny_triangle() {
+    // With the inside test asking for an absolute area, a side through a triangle with legs of
+    // 0.001 or less was never seen.
+    for leg in [0.05, 0.01, 0.002, 0.001, 0.0005, 0.0002] {
+        let a = Vec3::new(0.5, 0.5, 0.);
+        let triangle = [a, a + Vec3::X * leg, a + Vec3::Y * leg];
+        let up = Vec3::Z * leg;
+        let centre = a + Vec3::new(leg, leg, 0.) / 3.;
+        let past = a + Vec3::new(leg, leg, 0.) * 0.6;
+        assert!(crosses(centre - up, centre + up, triangle), "legs of {leg}");
+        assert!(!crosses(past - up, past + up, triangle), "legs of {leg}");
+    }
+}
+#[test]
+fn checks_see_faces_crossing_around_a_shared_vertex() {
+    let floor = [Vec3::ZERO, Vec3::new(2., 0., 0.), Vec3::new(0., 2., 0.)];
+    // The far side of the first upright triangle passes through the floor at (0.5; 0.5; 0); the
+    // second one stands beside the floor and meets it only at the shared vertex.
+    let through = [Vec3::new(0.5, 0.5, -1.), Vec3::new(0.5, 0.5, 1.)];
+    let beside = [Vec3::new(-1., 0., 1.), Vec3::new(-1., 0., -1.)];
+    for (upright, hits) in [(through, 1), (beside, 0)] {
+        let points = [floor[0], floor[1], floor[2], upright[0], upright[1]];
+        let mesh = mesh_of(&points, &[&[0, 1, 2], &[0, 3, 4]]);
+        assert_eq!(self_intersections(&mesh), hits);
+    }
+    // Two faces folded at 90° on a shared side only meet along it.
+    let points = [floor[0], floor[1], floor[2], Vec3::new(0., 0., 2.)];
+    let mesh = mesh_of(&points, &[&[0, 1, 2], &[0, 3, 1]]);
+    assert_eq!(self_intersections(&mesh), 0);
 }

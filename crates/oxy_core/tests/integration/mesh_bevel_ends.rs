@@ -956,7 +956,7 @@ fn ids_selection_and_through() {
     })[0];
     let l = plate(&L_PLATE, 1, 0.1);
     let arm = edge_at(&l, at(0.6, 0.2, 0.05), at(0.2, 0.2, 0.05));
-    for (mesh, id, width) in [(&cube, edge, 0.05), (&l, arm, 0.02)] {
+    for (mesh, id, width, closing) in [(&cube, edge, 0.05, None), (&l, arm, 0.02, Some(0.2))] {
         let mut through = selection(Mode::Edge, vec![id]);
         through.through = true;
         let out = bevel::apply(mesh, &through, width, 3).unwrap();
@@ -975,12 +975,55 @@ fn ids_selection_and_through() {
         for (i, face) in old.faces.iter().enumerate() {
             assert_eq!(new.faces[i].id, face.id);
         }
+        // I5: `new_faces` in the order of `data.faces`.
         let added: Vec<u32> = new.faces[old.faces.len()..].iter().map(|f| f.id).collect();
-        let mut sorted = out.new_faces.clone();
-        sorted.sort_unstable();
-        let mut fresh = added.clone();
-        fresh.sort_unstable();
-        assert_eq!(sorted, fresh);
+        assert_eq!(added, out.new_faces);
+        // Desenho 4.1: the strips first, k = 0..s-1, so `new_faces[1]` is strip 1 (the native
+        // painting QA paints it): quads with two sides along the edge, each one beside the
+        // next.
+        let [a, b] = mesh
+            .data()
+            .edges
+            .iter()
+            .find(|e| e.id == id)
+            .unwrap()
+            .vertices
+            .map(|v| mesh.position(v).unwrap());
+        let along = (b - a).normalize();
+        let corners = |face: u32| -> Vec<u32> {
+            out.mesh
+                .face(face)
+                .unwrap()
+                .corners
+                .iter()
+                .map(|c| c.vertex)
+                .collect()
+        };
+        for (k, &face) in out.new_faces[..3].iter().enumerate() {
+            let c = corners(face);
+            assert_eq!(c.len(), 4, "strip {k}");
+            let parallel = (0..4)
+                .filter(|&i| {
+                    let side = out.mesh.position(c[(i + 1) % 4]).unwrap()
+                        - out.mesh.position(c[i]).unwrap();
+                    side.normalize().cross(along).length() < 1e-4
+                })
+                .count();
+            assert_eq!(parallel, 2, "strip {k}");
+            if k > 0 {
+                let before = corners(out.new_faces[k - 1]);
+                assert_eq!(c.iter().filter(|v| before.contains(v)).count(), 2);
+            }
+        }
+        // Then the closing faces: on C3, the P one at the concave corner, in x = 0.2.
+        if let Some(x) = closing {
+            assert_eq!(out.new_faces.len(), 4);
+            let last = corners(out.new_faces[3]);
+            assert!(
+                last.iter()
+                    .all(|&v| (out.mesh.position(v).unwrap().x - x).abs() < 1e-5)
+            );
+        }
         let highest = old
             .vertices
             .iter()
