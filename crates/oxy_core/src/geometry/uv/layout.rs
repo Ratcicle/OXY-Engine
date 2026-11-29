@@ -28,8 +28,14 @@ const NO_REAL_AREA: f64 = 1e-12;
 /// the rounding of its size times the density.
 const PIXEL_ROUNDING: f64 = 1e-6;
 
-const NO_ROOM: &str = "Não há espaço livre na textura para essas faces. Aumente o tamanho da \
-    textura ou escolha menos faces.";
+/// How many halvings narrow down the largest density that fits, between one that fits and
+/// the one a tenth larger that did not: to under a twentieth of a percent.
+const NARROWING: usize = 8;
+
+/// A density as the refusals write it, with the decimal comma.
+fn shown(density: f32) -> String {
+    format!("{density}").replace('.', ",")
+}
 
 /// A piece with new UVs for some faces, and the density they were laid out at.
 #[derive(Clone, Debug, PartialEq)]
@@ -318,7 +324,62 @@ pub fn auto_layout(
             }
         },
     };
-    let (density, corners) = found.ok_or(NO_ROOM)?;
+    let Some((density, corners)) = found else {
+        let [wide, tall] = image_size;
+        let one = groups.len() == 1;
+        let they = if one { "Ela cabe" } else { "Elas cabem" };
+        let Some(asked) = density else {
+            let islands = if one {
+                "nem reduzida, a ilha cabe".to_owned()
+            } else {
+                format!("nem reduzidas, as {} ilhas cabem", groups.len())
+            };
+            return Err(format!(
+                "Não há espaço livre na textura para essas faces: {islands} nos {free} pixels \
+                 livres da textura de {wide} × {tall}. Aumente o tamanho da textura ou escolha \
+                 menos faces."
+            ));
+        };
+        // What the islands ask for at that density, the image aside.
+        let need: Vec<[u64; 2]> = groups
+            .iter()
+            .map(|group| {
+                let need = (group.extent * f64::from(asked) - PIXEL_ROUNDING)
+                    .ceil()
+                    .max(DVec2::ONE);
+                [need.x as u64, need.y as u64]
+            })
+            .collect();
+        let total: u64 = need.iter().map(|[w, h]| w * h).sum();
+        let [largest_w, largest_h] = need
+            .iter()
+            .copied()
+            .max_by_key(|[w, h]| w * h)
+            .unwrap_or([0, 0]);
+        let asked_for = if one {
+            format!("a ilha pede {total} pixels ({largest_w} × {largest_h})")
+        } else {
+            format!(
+                "as {} ilhas pedem {total} pixels (a maior, {largest_w} × {largest_h})",
+                groups.len()
+            )
+        };
+        let advice = match fits_below(&place, &fit, f64::from(asked)) {
+            Some(fits) => format!(
+                "{they} a {} pixels por unidade; use essa densidade, aumente o tamanho da \
+                 textura ou escolha menos faces.",
+                shown(fits)
+            ),
+            None => "Nenhuma densidade menor cabe; aumente o tamanho da textura ou escolha \
+                 menos faces."
+                .to_owned(),
+        };
+        return Err(format!(
+            "Não há espaço livre na textura para essas faces a {} pixels por unidade: \
+             {asked_for}, e a textura de {wide} × {tall} tem {free} pixels livres. {advice}",
+            shown(asked)
+        ));
+    };
     let moved: Vec<(usize, usize, DVec2)> = groups
         .iter()
         .zip(&corners)
@@ -336,6 +397,49 @@ pub fn auto_layout(
         density: density as f32,
         wanted,
     })
+}
+
+/// The largest density under `asked` at which the islands fit, as a number a command can give
+/// back: whole pixels per unit from 10 up, hundredths below, checked to fit. `fit` tries smaller
+/// and smaller densities from the one given; between the one it found and the one a tenth larger,
+/// which did not fit, halvings narrow it down.
+fn fits_below<T>(
+    place: &impl Fn(f64) -> Option<T>,
+    fit: &impl Fn(f64) -> Option<(f64, T)>,
+    asked: f64,
+) -> Option<f32> {
+    let (mut low, _) = fit(asked * FIT_STEP)?;
+    let mut high = (low / FIT_STEP).min(asked);
+    for _ in 0..NARROWING {
+        let middle = (low + high) * 0.5;
+        if place(middle).is_some() {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    // Whole pixels per unit from 10 up, hundredths below: the step `low` is written in.
+    let step = if low >= 10. { 1. } else { 0.01 };
+    let written = |count: f64| (count * step) as f32;
+    // The islands take whole pixels, so the largest density that fits often lies on a step:
+    // the step just above where the halvings stopped first, then the ones below it.
+    let mut count = (low / step).ceil();
+    for _ in 0..4 {
+        if count <= 0. {
+            break;
+        }
+        let density = written(count);
+        if place(f64::from(density)).is_some() {
+            return Some(density);
+        }
+        count = if count * step > low {
+            (low / step).floor()
+        } else {
+            (count * 0.99).floor().min(count - 1.)
+        };
+    }
+    let low = low as f32;
+    Some(low).filter(|_| place(f64::from(low)).is_some())
 }
 
 #[cfg(test)]

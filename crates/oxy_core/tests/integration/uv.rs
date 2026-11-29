@@ -18,8 +18,8 @@ use oxy_core::{
 use std::f32::consts::FRAC_PI_2;
 
 const CLEAR: [u8; 4] = [0; 4];
-const NO_ROOM: &str = "Não há espaço livre na textura para essas faces. Aumente o tamanho da \
-    textura ou escolha menos faces.";
+/// How the refusal of an automatic layout without room starts; the rest tells the sizes.
+const NO_ROOM: &str = "Não há espaço livre na textura para essas faces";
 
 fn shape(primitive: Primitive) -> EditableMesh {
     primitives::generate(
@@ -919,9 +919,10 @@ fn auto_layout_on_a_full_atlas_lays_the_faces_out_smaller() {
 
     // A density asked for is that one or none.
     for density in [1000., around] {
-        assert_eq!(
-            uv::auto_layout(&cube, &f[..1], size, Some(density)).unwrap_err(),
-            NO_ROOM
+        assert!(
+            uv::auto_layout(&cube, &f[..1], size, Some(density))
+                .unwrap_err()
+                .starts_with(NO_ROOM)
         );
     }
     let size = [96, 64];
@@ -931,9 +932,10 @@ fn auto_layout_on_a_full_atlas_lays_the_faces_out_smaller() {
     assert_eq!((corner, extent), (Vec2::ZERO, Vec2::splat(24.)));
     assert!(!closer_than(&laid.mesh, &f[..1], &f[1..], size, 2));
     assert!(uv::auto_layout(&cube, &f[..1], size, Some(30.)).is_ok());
-    assert_eq!(
-        uv::auto_layout(&cube, &f[..1], size, Some(31.)).unwrap_err(),
-        NO_ROOM
+    assert!(
+        uv::auto_layout(&cube, &f[..1], size, Some(31.))
+            .unwrap_err()
+            .starts_with(NO_ROOM)
     );
     // Without one, the 32 pixels of the others become the 29 that fit.
     let laid = uv::auto_layout(&cube, &f[..1], size, None).unwrap();
@@ -948,10 +950,73 @@ fn auto_layout_on_a_full_atlas_lays_the_faces_out_smaller() {
     }
     let full = EditableMesh::new(data).unwrap();
     let tiles = face_ids(&full);
-    assert_eq!(
-        uv::auto_layout(&full, &tiles[..1], [64, 64], None).unwrap_err(),
-        NO_ROOM
+    assert!(
+        uv::auto_layout(&full, &tiles[..1], [64, 64], None)
+            .unwrap_err()
+            .starts_with(NO_ROOM)
     );
+}
+
+/// A density asked for that does not fit is refused with what the islands ask for at it, in
+/// pixels, the room the image has and the largest density that fits there, checked: an agent
+/// that laid out a tube 0.168 long at 2000 pixels per unit on an image of 256 read only that
+/// there was no room, and tried sizes blind.
+#[test]
+fn a_density_that_does_not_fit_tells_the_sizes_and_the_density_that_fits() {
+    let cube = shape(Primitive::Cube);
+    let f = face_ids(&cube);
+    // Each face of the cube, 1 unit a side, is 300 pixels a side at 300: more than the image.
+    let error = uv::auto_layout(&cube, &f, [256, 256], Some(300.)).unwrap_err();
+    let (head, fits) = error
+        .split_once(" Elas cabem a ")
+        .unwrap_or_else(|| panic!("{error}"));
+    assert_eq!(
+        head,
+        "Não há espaço livre na textura para essas faces a 300 pixels por unidade: as 6 ilhas \
+         pedem 540000 pixels (a maior, 300 × 300), e a textura de 256 × 256 tem 65536 pixels \
+         livres."
+    );
+    let (fits, tail) = fits.split_once(' ').unwrap();
+    assert_eq!(
+        tail,
+        "pixels por unidade; use essa densidade, aumente o tamanho da textura ou escolha menos \
+         faces."
+    );
+    // A whole number, checked to fit, and about the largest: not a tenth below what fits.
+    let fits: f32 = fits.parse().unwrap();
+    assert_eq!(fits, fits.floor());
+    let laid = uv::auto_layout(&cube, &f, [256, 256], Some(fits)).unwrap();
+    assert_eq!(uv::overlapping_faces(&laid.mesh, [256, 256]).unwrap(), []);
+    let free = uv::auto_layout(&cube, &f, [256, 256], None).unwrap();
+    assert!(fits >= free.density * 0.99, "{fits} {}", free.density);
+
+    // One face, where the others leave a room 30 pixels tall: it fits at 30 and no more.
+    let size = [96, 64];
+    let error = uv::auto_layout(&cube, &f[..1], size, Some(31.)).unwrap_err();
+    assert!(
+        error.starts_with(
+            "Não há espaço livre na textura para essas faces a 31 pixels por unidade: a ilha \
+             pede 961 pixels (31 × 31), e a textura de 96 × 64 tem "
+        ) && error.ends_with(
+            " pixels livres. Ela cabe a 30 pixels por unidade; use essa densidade, aumente o \
+             tamanho da textura ou escolha menos faces."
+        ),
+        "{error}"
+    );
+    // A density under ten pixels per unit is written with its hundredths.
+    let error = uv::auto_layout(&cube, &f, [16, 16], Some(50.)).unwrap_err();
+    let fits: f32 = error
+        .split_once(" Elas cabem a ")
+        .and_then(|(_, rest)| rest.split_once(' '))
+        .map(|(fits, _)| fits.replace(',', "."))
+        .unwrap_or_else(|| panic!("{error}"))
+        .parse()
+        .unwrap();
+    assert!(
+        fits < 10. && ((fits * 100.).round() - fits * 100.).abs() < 1e-3,
+        "{error}"
+    );
+    assert!(uv::auto_layout(&cube, &f, [16, 16], Some(fits)).is_ok());
 }
 
 #[test]
@@ -978,9 +1043,10 @@ fn auto_layout_of_a_whole_piece_takes_the_largest_density_that_fits() {
         let density = uv::texel_density(&laid.mesh, &f, size).unwrap();
         assert!((density - laid.density).abs() < 1e-3);
         // It uses the room: a density a quarter larger no longer fits.
-        assert_eq!(
-            uv::auto_layout(&cube, &f, size, Some(laid.density * 1.25)).unwrap_err(),
-            NO_ROOM
+        assert!(
+            uv::auto_layout(&cube, &f, size, Some(laid.density * 1.25))
+                .unwrap_err()
+                .starts_with(NO_ROOM)
         );
     }
     // Upright: the top of each wall of the cube is at the top of its square.

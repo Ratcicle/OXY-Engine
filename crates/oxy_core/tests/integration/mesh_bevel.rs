@@ -555,6 +555,84 @@ fn the_agent_reads_where_a_refusal_is_and_what_width_passes() {
         format!("{} Quem bloqueia é a aresta 40 da seleção.", mixed.message)
     );
 }
+/// The clip's refusal of a width over its estimate names the selected edge or vertex whose
+/// corners hold the shortest edge, which sets the width it offers for the whole selection, and
+/// that edge: an agent that chamfered two loops and four edges at once read only the width.
+#[test]
+fn the_clip_names_the_corner_and_the_short_edge_that_limit_the_width() {
+    // A plate 1 × 1, 0.2 thick, with a short edge at 45° (0.1414 long) on one corner.
+    let chamfered = bevel_checks::plate(
+        &[
+            (0., 0., true),
+            (1., 0., true),
+            (1., 0.9, true),
+            (0.9, 1., true),
+            (0., 1., true),
+        ],
+        1,
+        0.2,
+    );
+    let corner = Vec3::new(0., 0., 0.1);
+    let three = vec![
+        edge_at(&chamfered, corner, Vec3::new(1., 0., 0.1)),
+        edge_at(&chamfered, Vec3::new(0., 1., 0.1), corner),
+        edge_at(&chamfered, Vec3::new(0., 0., -0.1), corner),
+    ];
+    let short = edge_at(&chamfered, Vec3::new(1., 0.9, 0.1), Vec3::new(0.9, 1., 0.1));
+    // Three edges at a corner go to the clip. The first stops at 0.09 (45 % of the 0.2 of the
+    // upright at its corner), but the short edge, last, lets through only 45 % of itself.
+    let mixed = selection(Mode::Edge, [three.clone(), vec![short]].concat());
+    let refusal = bevel::apply_detailed(&chamfered, &mixed, 0.1, 2, None)
+        .err()
+        .unwrap();
+    assert_eq!(
+        refusal.message,
+        "Largura excessiva: use no máximo 0,0636 unidade(s) nesta seleção para evitar \
+         sobreposição; outras quinas ainda podem limitar."
+    );
+    assert_eq!(refusal.component, Some(short));
+    let (edge, length) = refusal.shortest.unwrap();
+    assert_eq!(edge, short);
+    assert!((length - 0.1f32.hypot(0.1)).abs() < 1e-4, "{length}");
+    assert_eq!(
+        studio::mesh::located_bevel(refusal, Mode::Edge),
+        format!(
+            "Largura excessiva: use no máximo 0,0636 unidade(s) nesta seleção para evitar \
+             sobreposição; outras quinas ainda podem limitar. Quem bloqueia é a aresta {short} \
+             da seleção, que mede 0,1414 unidade(s) e é a mais curta junto dela: a largura vai \
+             até 45% dela."
+        )
+    );
+    // The width offered passes the rule at every corner of the selection.
+    let offered = bevel::apply(&chamfered, &mixed, 0.0636, 2).err();
+    assert!(
+        offered
+            .as_ref()
+            .is_none_or(|e| !e.starts_with("Largura excessiva")),
+        "{offered:?}"
+    );
+    // A vertex: the short edge beside it limits it.
+    let vertex = bevel_checks::vertex_at(&chamfered, Vec3::new(1., 0.9, 0.1));
+    let refusal = bevel::apply_detailed(
+        &chamfered,
+        &selection(Mode::Vertex, vec![vertex]),
+        0.1,
+        2,
+        None,
+    )
+    .err()
+    .unwrap();
+    assert_eq!(refusal.component, Some(vertex));
+    assert_eq!(
+        studio::mesh::located_bevel(refusal, Mode::Vertex),
+        format!(
+            "Largura excessiva: use no máximo 0,0636 unidade(s) nesta seleção para evitar \
+             sobreposição; outras quinas ainda podem limitar. Quem bloqueia é o vértice {vertex} \
+             da seleção, limitado pela aresta {short}, a mais curta junto dele, que mede 0,1414 \
+             unidade(s): a largura vai até 45% dela."
+        )
+    );
+}
 /// A vertex another selected corner makes slides along its side as the width changes, so no
 /// width is offered to keep clear of it: one computed as if it stayed put was still refused.
 /// Where the strips of two selected edges overlap, the width the message offers was checked.

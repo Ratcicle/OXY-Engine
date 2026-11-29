@@ -138,6 +138,7 @@ pub fn section() -> Json {
             "fill_modes": variants::<paint::FillName>(),
             "tolerance": [0, u8::MAX],
             "colors": ["#RRGGBB", "#RRGGBBAA"],
+            "whole_pixels": paint::WHOLE_PIXELS,
             "live_brush_pixels_max": paint::LIVE_MAX_WORK,
         },
         "edit_keys": {
@@ -214,5 +215,29 @@ mod tests {
         assert_eq!(studio["texture"]["resize_side"], json!([1, 8192]));
         assert_eq!(studio["paint"]["brush_radius"], json!([0.5, 2048.0]));
         assert_eq!(studio["batch_commands_max"], json!(500));
+        // The fields listed take whole pixels, a fraction refused; a stroke's points take one.
+        let brush = json!({"radius": 1});
+        let step = |field: &str, at: Json| -> Json {
+            let (kind, name) = field.split_once('.').unwrap();
+            let mut step = match kind {
+                "line" => json!({"type": "line", "from": [0, 0], "to": [1, 1], "brush": brush}),
+                "fill" => json!({"type": "fill", "at": [0, 0], "color": "#000000"}),
+                _ => json!({"type": "pixels", "at": [[0, 0]], "color": "#000000"}),
+            };
+            step[name] = if kind == "pixels" { json!([at]) } else { at };
+            step
+        };
+        let listed = studio["paint"]["whole_pixels"].as_array().unwrap();
+        assert_eq!(listed.len(), 4);
+        for field in listed {
+            let field = field.as_str().unwrap();
+            assert!(serde_json::from_value::<paint::PaintStep>(step(field, json!([0, 1]))).is_ok());
+            let error = serde_json::from_value::<paint::PaintStep>(step(field, json!([0.5, 1])))
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("expected u32"), "{field}: {error}");
+        }
+        let stroke = json!({"type": "stroke", "points": [[0.5, 1.25]], "brush": brush});
+        assert!(serde_json::from_value::<paint::PaintStep>(stroke).is_ok());
     }
 }

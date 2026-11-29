@@ -31,6 +31,7 @@ use serde_json::{Map, Value as Json, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
+mod field;
 mod studio;
 mod tree;
 pub use crate::studio::{
@@ -1706,6 +1707,14 @@ enum Check {
         path: String,
         callbacks: Vec<&'static str>,
     },
+    /// set_material gave an object `texture` without a colour, and the material kept `color`,
+    /// which is not white and tints every pixel of it.
+    TintedTexture {
+        scene: Id,
+        entity: Id,
+        texture: Id,
+        color: [f32; 4],
+    },
     /// What a command tells as it is.
     Note(String),
 }
@@ -2001,6 +2010,26 @@ impl Check {
                 }
                 let told = script::unheard_callbacks(e, scene.kind, path, callbacks);
                 (!told.is_empty()).then(|| told.join("; "))
+            }
+            Self::TintedTexture {
+                scene,
+                entity,
+                texture,
+                color,
+            } => {
+                let e = project.scene(scene)?.entity(entity)?;
+                if e.material.texture.as_ref() != Some(texture) || e.material.color != *color {
+                    return None;
+                }
+                let image = project.asset(texture).map_or(texture.as_str(), |a| &a.name);
+                let [r, g, b, a] = *color;
+                Some(format!(
+                    "{} ({entity}) mostra a textura {image} sob a cor [{r}, {g}, {b}, {a}] do \
+                     material, que a tinge: cada pixel sai multiplicado por essa cor. Para ver a \
+                     textura como ela é, use set_material {{\"entity\": \"{entity}\", \"color\": \
+                     [1, 1, 1, {a}]}}",
+                    e.name
+                ))
             }
             Self::Note(text) => Some(text.clone()),
         }
@@ -2777,11 +2806,20 @@ pub fn parse(json: &Json) -> Result<Vec<Command>, String> {
         .enumerate()
         .map(|(i, item)| {
             let op = item["op"].as_str().unwrap_or_default().to_owned();
-            serde_json::from_value(item).map_err(|e| {
+            Command::deserialize(&item).map_err(|e| {
+                let message = e.to_string();
+                // Where the value is, for a command of many steps.
+                let place = field::locate(&item, &message, |tried| {
+                    serde_json::from_value::<Command>(tried)
+                        .err()
+                        .map(|e| e.to_string())
+                })
+                .map(|path| format!(" (em `{path}`)"))
+                .unwrap_or_default();
                 format!(
-                    "{} não reconhecido: {}",
+                    "{} não reconhecido: {}{place}",
                     which(i, &op),
-                    explain(&e.to_string())
+                    explain(&message)
                 )
             })
         })
@@ -2852,6 +2890,8 @@ fn wrong_shape(message: &str) -> Option<String> {
         if let Some(n) = what
             .strip_prefix("an array of length ")
             .or_else(|| what.strip_prefix("a tuple of size "))
+            .or_else(|| what.strip_suffix(" elements in sequence"))
+            .or_else(|| what.strip_suffix(" element in sequence"))
         {
             return format!("uma lista de {}", items(n));
         }
@@ -4136,6 +4176,16 @@ fn apply_one(
                 e.material.texture = None;
             } else if let Some(texture) = texture {
                 e.material.texture = Some(texture.clone());
+                // The colour multiplies every pixel the piece shows: one not given with the
+                // texture, other than white, tints it.
+                if color.is_none() && e.material.color[..3] != [1., 1., 1.] {
+                    checks.push(Check::TintedTexture {
+                        scene: id,
+                        entity: entity.clone(),
+                        texture: texture.clone(),
+                        color: e.material.color,
+                    });
+                }
             }
             Ok(vec![])
         }

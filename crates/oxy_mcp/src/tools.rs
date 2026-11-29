@@ -1339,7 +1339,10 @@ pub fn definitions() -> Json {
 
 const APPLY_DESCRIPTION: &str = "Edits the project with a batch of commands, all-or-nothing: if \
 one fails, nothing changes and the error names it as \"Comando N (op, o Kº do lote)\", N being \
-its 0-based index, the one \"$N\" and created use (K = N + 1). Live, the batch is one undo step \
+its 0-based index, the one \"$N\" and created use (K = N + 1). A command that does not parse (a \
+field unknown or missing, a value of the wrong type or length) is refused naming the field's \
+path in the command: \"Comando 0 (paint, o 1º do lote) não reconhecido: tipo errado: recebeu o \
+número `180.5`, esperava um número inteiro, 0 ou mais (em `steps[5].from[0]`)\". Live, the batch is one undo step \
 labelled 'Agente: …' in the editor and the person saves (or oxy_save, if they allow it); on \
 files there is no undo: the project file is saved (.oxy/agente/project.oxy.json.bak keeps it as it was before \
 this server session first changed it: taken once per session, not on every call, and answered \
@@ -1358,7 +1361,9 @@ project lacks, two actions on one key (the game fires both), an action.component
 parameter names an object lacking the part it switches (the node stops with an error), a \
 variable.set whose value parameter is not of the variable's type (the same), a box \
 collider left at an object's old dimensions, a convex or mesh collider left at an object's old \
-shape, logic copied to another scene that still opens the scene it came from, and wires \
+shape, logic copied to another scene that still opens the scene it came from, a texture \
+set_material gave without a colour to a material that is not white (the colour multiplies \
+every pixel: the warning gives the set_material that makes it white), and wires \
 arrange_logic left running across the logic, which make it hard to follow.
 Placeholders: in later commands, a whole string \"$N\" is the first ID created by command N \
 (0-based) and \"$N.M\" its M-th (from 0), anywhere, patch and params included. \"$N@<id>\" \
@@ -1481,7 +1486,9 @@ empties it
 - set_transform {entity, position?, rotation? (degrees), scale?, move_tracks?}: keyframes that \
 animate the object follow it (a moved platform keeps its path around its new place) when \
 move_tracks is true; by default when its own animations move it. set_visible {entity, visible}; \
-set_material {entity, color?: [r,g,b,a] 0-1, texture?: asset ID, clear_texture?}
+set_material {entity, color?: [r,g,b,a] 0-1, texture?: asset ID, clear_texture?} (the colour \
+tints the texture, multiplying each pixel; texture create gives a white material, a texture \
+given here keeps the colour, and one not white is warned unless color comes with it)
 - set_clip {entity, clip?, name, duration (s), looping?, tracks: [{target?: \"self\" (default) or \
 the ID of a piece under entity, keyframes: [{time, position?, rotation? (degrees), scale?, \
 interpolation?: linear|hold|smooth}]}], events?: [{time, name}]}: creates an animation of entity \
@@ -1652,8 +1659,10 @@ concave end, the refusal is replaced by one asking to round it in two operations
 names the selected edge or vertex that stops it, the vertex it would reach or the selected \
 edges whose rounding it would overlap and, when that vertex is one of the piece's own (not one \
 the bevel makes), about the widest width that clears it; a width over the room is answered with \
-the most that fits, rounded down: checked to pass by the strips, an estimate by the clip, which \
-other corners may still limit; an end the strips close at no smaller width says so instead); \
+the most that fits, rounded down: checked to pass by the strips, an estimate by the clip (45% \
+of the shortest edge at a selected corner, for the whole selection: the refusal names the \
+selected edge or vertex at that corner and the shortest edge, with its length), which other corners may \
+still limit; an end the strips close at no smaller width says so instead); \
 loop_cut {edge, count?, slide?: -1..1} and knife {segments: [{face, \
 from: {edge, factor}, to: {edge, factor}}]} (no select): one path, each segment across its \
 face from where the last one ended, on an adjacent face, and each face crossed once per \
@@ -1704,7 +1713,9 @@ unless name; notes: its faces and size. Only in 3D scenes.
 true}: the Estúdio's UV tab on those faces (with islands, the whole islands they are in), in \
 pixels of the entity's texture (512×512 without one), origin at its top-left, y down. edit, tagged \
 by type: auto {density? (pixels per unit of the piece's mesh, before its scale)} (free room, \
-flat, at their real size); project {view: front|back|left|right|top|bottom | {eye: [x, y, z], \
+flat, at their real size; a density that does not fit is refused with the pixels its islands \
+ask for there, the largest island, the free pixels and the largest density that fits, checked: \
+whole pixels per unit from 10 up, hundredths below); project {view: front|back|left|right|top|bottom | {eye: [x, y, z], \
 target: [x, y, z]} (world), target?: {min: [px, px], max: [px, px]}} (as that view sees them, into target or where they are now); move {by: \
 [px, px]}; scale {by: n | [x, y], about?: [px, px]}; rotate {degrees (clockwise on the image), \
 about?}; quarter {turns}; mirror {axis: u|v}; snap (points on pixel corners); separate_overlaps \
@@ -1726,8 +1737,9 @@ pixels they show change), steps}: the Estúdio's Pintura tab, up to 64 steps in 
 tagged by type: stroke {points (up to 4096), space?: pixels|uv|face, face? (for space face), \
 brush: {radius (0.5..2048 px), shape?: round|square, opacity?: 0..1 (1), softness?: 0..1 (0)}, \
 color? | erase: true} (one coat along the points; pixels: [x, y] is the pixel x, y, its centre; \
-uv: 0..1 across the image; face: 0..1 across the rectangle that face takes on the image); line \
-{from: [x, y], to: [x, y], brush, color? | erase} (pixel to pixel); fill {mode?: connected|color, \
+uv: 0..1 across the image; face: 0..1 across the rectangle that face takes on the image; \
+fractions fall between pixels); line {from: [x, y], to: [x, y], brush, color? | erase} (pixel \
+to pixel, whole pixels like fill at and pixels at: oxy_catalog studio paint.whole_pixels); fill {mode?: connected|color, \
 at: [x, y], tolerance?: 0..255, color} (the joined pixels of that pixel's colour, or every pixel \
 of it); fill_faces {select | piece: true, color} (what those faces or the whole piece show); \
 pixels {at: [[x, y]…] (up to 4096), color} (set as given, alpha too). Colours are #RRGGBB or \
@@ -8312,6 +8324,84 @@ mod tests {
         assert_eq!(
             PaintImage::load(&dir.join("Imagens/Pele.png")).unwrap(),
             filled
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// What an agent that built a pistol through the MCP missed in the answers: the field of a
+    /// value of the wrong type in a long batch, the edge that limits a rounding, what an
+    /// automatic UV layout would need, and that a texture comes out tinted by the colour of the
+    /// piece's material.
+    #[test]
+    fn files_refusals_name_the_field_the_edge_and_the_room_and_a_tint_is_warned() {
+        let dir = std::env::temp_dir().join(format!("oxy-mcp-atritos-{}", new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut project = editing::blank_project("Atritos", SceneKind::ThreeD).unwrap();
+        project.layout = Layout::Tree;
+        let mut piece = Entity::new("Armação", Some(Primitive::Cube));
+        piece.material.color = [0.45, 0.7, 0.8, 1.];
+        project.scenes[0].entities.push(piece);
+        let file = dir.join(persistence::PROJECT_FILE);
+        persistence::save_project(&file, &project).unwrap();
+        let project_arg = dir.display().to_string();
+        let mut tools = Tools::default();
+        let mut apply = |commands: Json| {
+            on_files(
+                &mut tools,
+                &project_arg,
+                "oxy_apply",
+                json!({ "commands": commands }),
+            )
+        };
+        let error = apply(json!([
+            {"op": "texture", "entity": "Armação", "edit": {"type": "create", "size": [64, 64]}},
+            {"op": "paint", "entity": "Armação", "steps": [
+                {"type": "stroke", "points": [[3.5, 2.25]], "brush": {"radius": 1}},
+                {"type": "line", "from": [3.5, 2], "to": [9, 9], "brush": {"radius": 1}}]},
+        ]))
+        .unwrap_err();
+        assert!(
+            error.contains(
+                "Comando 1 (paint, o 2º do lote) não reconhecido: tipo errado: recebeu o número \
+                 `3.5`, esperava um número inteiro, 0 ou mais (em `steps[1].from[0]`)"
+            ),
+            "{error}"
+        );
+        let error = apply(json!([
+            {"op": "mesh_edit", "entity": "Armação", "select": {"mode": "edge", "all": true},
+             "edit": {"type": "bevel", "width": 0.5}},
+        ]))
+        .unwrap_err();
+        assert!(
+            error.contains("use no máximo 0,4499")
+                && error.contains("Quem bloqueia é a aresta")
+                && error.contains("que mede 1,0000 unidade(s) e é a mais curta junto dela"),
+            "{error}"
+        );
+        let error = apply(json!([
+            {"op": "uv_edit", "entity": "Armação", "edit": {"type": "auto", "density": 2000}},
+        ]))
+        .unwrap_err();
+        assert!(
+            error.contains(
+                "Não há espaço livre na textura para essas faces a 2000 pixels por unidade: as 6 \
+                 ilhas pedem 24000000 pixels (a maior, 2000 × 2000), e a textura de 512 × 512 \
+                 tem 262144 pixels livres. Elas cabem a "
+            ),
+            "{error}"
+        );
+        let shown = apply(json!([
+            {"op": "texture", "entity": "Armação", "edit": {"type": "create", "size": [64, 64]}},
+            {"op": "set_material", "entity": "Armação", "color": [0.45, 0.7, 0.8, 1]},
+            {"op": "set_material", "entity": "Armação", "texture": "$0"},
+        ]))
+        .unwrap();
+        let warnings = shown["warnings"].to_string();
+        assert!(
+            warnings.contains("Comando 2 (set_material, o 3º do lote): Armação (")
+                && warnings.contains("que a tinge")
+                && warnings.contains("\\\"color\\\": [1, 1, 1, 1]"),
+            "{shown}"
         );
         std::fs::remove_dir_all(dir).unwrap();
     }

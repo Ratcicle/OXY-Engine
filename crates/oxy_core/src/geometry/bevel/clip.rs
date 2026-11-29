@@ -99,38 +99,61 @@ impl From<&str> for Stop {
         message.to_owned().into()
     }
 }
-/// The shortest edge of the surface at any of `corners`.
-fn nearest(mesh: &EditableMesh, loose_edges: &HashSet<Id>, corners: &[Id]) -> f32 {
+/// The shortest edge of the surface at any of `corners`, with its length.
+fn nearest(mesh: &EditableMesh, loose_edges: &HashSet<Id>, corners: &[Id]) -> (Option<Id>, f32) {
     mesh.data()
         .edges
         .iter()
         .filter(|e| !loose_edges.contains(&e.id))
         .filter(|e| e.vertices.iter().any(|v| corners.contains(v)))
         .map(|e| {
-            mesh.position(e.vertices[0])
+            let length = mesh
+                .position(e.vertices[0])
                 .unwrap()
-                .distance(mesh.position(e.vertices[1]).unwrap())
+                .distance(mesh.position(e.vertices[1]).unwrap());
+            (Some(e.id), length)
         })
-        .fold(f32::INFINITY, f32::min)
+        .fold((None, f32::INFINITY), |least, each| {
+            if each.1 < least.1 { each } else { least }
+        })
+}
+/// The corners each selected edge or vertex rounds: the ends of an edge, or the vertex. None
+/// when a selected component is missing.
+fn corners_of(mesh: &EditableMesh, selection: &Selection, id: Id) -> Option<Vec<Id>> {
+    if selection.mode == Mode::Edge {
+        Some(mesh.edge(id)?.vertices.to_vec())
+    } else {
+        mesh.position(id)?;
+        Some(vec![id])
+    }
+}
+/// The selected edge or vertex whose corners hold the shortest edge of the surface, that edge
+/// and its length: what the clip's rule of 45 % of the shortest edge at each selected corner
+/// stops first. None when a selected component is missing or no edge is at any corner.
+fn tightest(mesh: &EditableMesh, selection: &Selection, piece: &Piece) -> Option<(Id, Id, f32)> {
+    let mut least: Option<(Id, Id, f32)> = None;
+    for &id in &selection.ids {
+        let corners = corners_of(mesh, selection, id)?;
+        if let (Some(edge), length) = nearest(mesh, &piece.loose_edges, &corners)
+            && least.is_none_or(|(_, _, shortest)| length < shortest)
+        {
+            least = Some((id, edge, length));
+        }
+    }
+    least
 }
 /// The widest width the clip's rule of 45 % of the shortest edge at each selected corner lets
 /// through, as the number its refusal shows: an estimate, since other corners may still limit.
 /// None when a selected component is missing.
 pub(super) fn widest(mesh: &EditableMesh, selection: &Selection, piece: &Piece) -> Option<f32> {
-    let mut least = f32::INFINITY;
     for &id in &selection.ids {
-        let corners = if selection.mode == Mode::Edge {
-            mesh.edge(id)?.vertices.to_vec()
-        } else {
-            mesh.position(id)?;
-            vec![id]
-        };
-        least = least.min(nearest(mesh, &piece.loose_edges, &corners) * 0.45);
+        corners_of(mesh, selection, id)?;
     }
-    if !least.is_finite() {
-        return None;
-    }
-    below(least).parse().ok().filter(|w: &f32| *w > 0.)
+    let (_, _, shortest) = tightest(mesh, selection, piece)?;
+    below(shortest * 0.45)
+        .parse()
+        .ok()
+        .filter(|w: &f32| *w > 0.)
 }
 /// Rounds every selected edge or vertex of `mesh` by clipping, in the order of the selection,
 /// and answers the clipped data before it is closed.
@@ -269,13 +292,19 @@ pub(super) fn cut(
             (created, vec![id], None, p)
         };
         // A strict neighborhood bound prevents opposite bevels consuming the intervening face.
-        let nearest = nearest(mesh, loose_edges, &corner_ids);
+        let (_, nearest) = nearest(mesh, loose_edges, &corner_ids);
         if width >= nearest * 0.45 {
-            return Err(format!(
+            // The width offered is the one the whole selection lets through, and the refusal
+            // names the selected corner with the shortest edge, which sets it.
+            let (component, edge, shortest) = tightest(mesh, selection, piece)
+                .map_or((id, None, nearest), |(c, e, l)| (c, Some(e), l));
+            let mut refusal = Refusal::from(format!(
                 "Largura excessiva: use no máximo {} unidade(s) nesta seleção para evitar sobreposição; outras quinas ainda podem limitar.",
-                super::comma(&below(nearest * 0.45))
-            )
-            .into());
+                super::comma(&below(shortest * 0.45))
+            ));
+            refusal.component = Some(component);
+            refusal.shortest = edge.map(|edge| (edge, shortest));
+            return Err(refusal);
         }
         planes.extend(created.into_iter().map(|plane| (plane, owners.len())));
         owners.push(Owner {

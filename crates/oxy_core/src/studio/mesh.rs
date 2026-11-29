@@ -255,6 +255,26 @@ pub fn located_bevel(refusal: bevel::Refusal, mode: Mode) -> String {
     } else {
         ("da aresta", "das arestas")
     };
+    // The clip's widest width is 45 % of the shortest edge at the corners it rounds.
+    if let Some((edge, length)) = refusal.shortest {
+        let length = significant(length).replace('.', ",");
+        if mode == Mode::Edge && edge == component {
+            text.push_str(&format!(
+                ", que mede {length} unidade(s) e é a mais curta junto dela: a largura vai até \
+                 45% dela"
+            ));
+        } else {
+            let (limited, of) = if mode == Mode::Vertex {
+                ("limitado", "dele")
+            } else {
+                ("limitada", "dela")
+            };
+            text.push_str(&format!(
+                ", {limited} pela aresta {edge}, a mais curta junto {of}, que mede {length} \
+                 unidade(s): a largura vai até 45% dela"
+            ));
+        }
+    }
     match (refusal.reached, refusal.reached_from.as_slice()) {
         (Some(vertex), _) => text.push_str(&format!(", que alcançaria o vértice {vertex}")),
         (None, []) => {}
@@ -284,6 +304,16 @@ pub fn located_bevel(refusal: bevel::Refusal, mode: Mode) -> String {
         (None, _) => text.push('.'),
     }
     text
+}
+
+/// A length with four decimals, or more below a thousandth, so that four digits show.
+fn significant(length: f32) -> String {
+    let decimals = if length > 0. && length < 1e-3 {
+        (3. - length.log10().floor()) as usize
+    } else {
+        4
+    };
+    format!("{length:.decimals$}")
 }
 
 /// The note an agent reads for a rounded edge that ends in a step, from

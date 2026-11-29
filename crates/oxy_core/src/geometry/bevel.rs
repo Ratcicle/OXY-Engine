@@ -110,6 +110,9 @@ pub struct Refusal {
     /// A width checked to pass, when the bevel found one: the number that `clears` or the
     /// message shows. None where the width offered is an estimate (the clip's).
     pub fits: Option<f32>,
+    /// For the clip's estimate of the widest width: the edge of the piece whose length sets it
+    /// (45 % of it), the shortest at the corners of `component`, and that length.
+    pub shortest: Option<(Id, f32)>,
 }
 impl From<String> for Refusal {
     fn from(message: String) -> Self {
@@ -120,6 +123,7 @@ impl From<String> for Refusal {
             reached_from: Vec::new(),
             clears: None,
             fits: None,
+            shortest: None,
         }
     }
 }
