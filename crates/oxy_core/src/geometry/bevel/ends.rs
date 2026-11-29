@@ -7,7 +7,9 @@
 //! the planes the ends lie in do not move with the width, and each limit is a ratio. The kinds
 //! and the route depend on the topology, the angles and the symmetry of the piece only, so
 //! dragging the width never changes the path; at one width, a slide that no longer fits turns
-//! its end into a step.
+//! its end into a step. The thresholds that tell straight, square, behind and symmetric apart
+//! widen to the f32 rounding of the positions, so where the piece sits and how small it is
+//! do not change them either.
 use super::{
     super::{
         ComponentId as Id, EditableMesh,
@@ -36,6 +38,9 @@ const BEHIND: f64 = 1e-4;
 /// How far apart, for each unit of width, the sections of two rounded edges may be on the plane
 /// they meet in and still be welded.
 const SYMMETRIC: f64 = 1e-5;
+/// How many times the f32 rounding of the positions those three thresholds allow for: a
+/// direction measured at a vertex turns by up to the rounding over the shortest edge there.
+const ROUNDING: f64 = 16.;
 
 /// Two rounded edges meet on a concave corner between faces of different slopes.
 pub(super) const UNEVEN_JOIN: &str = "As duas arestas se encontram numa quina côncava entre faces de inclinações diferentes, e a junção não ficaria plana. Arredonde uma de cada vez.";
@@ -351,6 +356,13 @@ struct Lone {
     square: Option<usize>,
 }
 
+impl Lone {
+    /// Whether side `x` slides when its slide fits: by its angle, and not the square one.
+    fn could(&self, x: usize) -> bool {
+        self.sides[x].slides() && self.square != Some(x)
+    }
+}
+
 /// Two rounded edges meeting with one face between them (the cap) and one edge across.
 #[derive(Clone, Debug)]
 struct Join {
@@ -395,7 +407,34 @@ struct Touched {
     /// The frames that end here, in the order of the selection.
     frames: Vec<usize>,
     fan: Option<Fan>,
+    /// How far, in radians, the f32 rounding of the positions may turn a direction measured
+    /// here, times `ROUNDING`.
+    jitter: f64,
     shape: Shape,
+}
+
+impl Touched {
+    /// Whether an edge around the vertex folds in.
+    fn concave(&self) -> bool {
+        self.fan
+            .as_ref()
+            .is_some_and(|fan| fan.spokes.iter().any(|s| !s.convex))
+    }
+}
+
+/// The `jitter` at the vertex of `fan`, whose coordinates are rounded to f32 with up to
+/// `noise` of error.
+fn jitter(mesh: &EditableMesh, fan: &Fan, noise: f64) -> f64 {
+    let shortest = fan
+        .spokes
+        .iter()
+        .map(|s| point(mesh, s.other).distance(fan.position))
+        .fold(f64::INFINITY, f64::min);
+    if shortest > 0. && shortest.is_finite() {
+        ROUNDING * noise / shortest
+    } else {
+        0.
+    }
 }
 
 /// What does not depend on the width: the frames, the fans, the shape of each end and the
@@ -456,6 +495,10 @@ impl Analysis {
             }
         }
         let edges = fan::edges_at(mesh, &order);
+        // The error of an f32 coordinate of the piece, at most.
+        let noise = mesh.prepared().bounds.map_or(0., |(min, max)| {
+            f64::from(min.abs().max(max.abs()).max_element()) * f64::from(f32::EPSILON)
+        });
         let frames = &analysis.frames;
         let mut cause = None;
         let mut refusal = None;
@@ -467,11 +510,12 @@ impl Analysis {
             } else {
                 None
             };
+            let jitter = fan.as_ref().map_or(0., |fan| jitter(mesh, fan, noise));
             let shape = match (&fan, here.len()) {
                 (_, 3..) => Err(Cause::Knot(vertex)),
                 (None, _) => Ok(Shape::Unsupported),
                 (Some(fan), _) if fan.has_flat() => Err(Cause::Flat(vertex)),
-                (Some(fan), 2) => join(mesh, fan, frames, [here[0], here[1]]),
+                (Some(fan), 2) => join(mesh, fan, frames, [here[0], here[1]], jitter),
                 (Some(fan), _) => lone(mesh, fan, frames, here[0]),
             };
             let shape = shape.unwrap_or_else(|why| {
@@ -500,6 +544,7 @@ impl Analysis {
                 position: point(mesh, vertex),
                 frames: here,
                 fan,
+                jitter,
                 shape,
             });
         }
@@ -521,19 +566,27 @@ impl Analysis {
         let mut limits = Vec::new();
         let mut strips_only = None;
         for touched in &self.touched {
-            let end = match &touched.shape {
-                Shape::Lone(lone) => self.lone_end(mesh, &room, touched, lone),
-                Shape::Join(join) => self.join_end(mesh, &room, touched, join),
+            let mark = |strips_only: &mut Option<Id>| {
+                strips_only.get_or_insert(self.frames[touched.frames[0]].id);
+            };
+            // By the shape alone, whatever the end does at this width: a concave fold around
+            // the vertex, or a side that steps at every width.
+            let (by_shape, end) = match &touched.shape {
+                Shape::Lone(lone) => (
+                    touched.concave() || (0..2).any(|x| !lone.could(x)),
+                    self.lone_end(mesh, &room, touched, lone),
+                ),
+                Shape::Join(join) => (touched.concave(), self.join_end(mesh, &room, touched, join)),
                 _ => continue,
             };
+            if by_shape {
+                mark(&mut strips_only);
+            }
             match end {
                 Ok(end) => {
-                    let concave = touched
-                        .fan
-                        .as_ref()
-                        .is_some_and(|fan| fan.spokes.iter().any(|s| !s.convex));
-                    if strips_only.is_none() && (end.kind == Kind::Step || concave) {
-                        strips_only = Some(self.frames[end.frames[0]].id);
+                    // A step because the slide does not fit at this width.
+                    if matches!(end.why, Some(StepWhy::SlideTooLong(_))) {
+                        mark(&mut strips_only);
                     }
                     ends.push(end);
                 }
@@ -616,7 +669,7 @@ impl Analysis {
         let frame = &self.frames[lone.frame];
         let fan = touched.fan.as_ref().expect("a lone end has a fan");
         let s = self.segments as usize;
-        let could = [0, 1].map(|x| lone.sides[x].slides() && lone.square != Some(x));
+        let could = [0, 1].map(|x| lone.could(x));
         let slides = [0, 1].map(|x| could[x] && !room.overfull(lone.sides[x].edge));
         let end = |kind, normal, legs: Vec<Leg>, far, why| {
             let mut section = frame.section(normal);
@@ -641,7 +694,19 @@ impl Analysis {
         }
         let step = usize::from(slides[0]);
         let side = &lone.sides[step];
-        let blocked = || self.blocked(mesh, room, touched, frame, side, could[step]);
+        // The plane of the step fails the same way at every width, since its legs do not
+        // depend on it: a width fixes it only below the one where an overfull side slides
+        // again, and the end is a slide or another step there.
+        let unplaned = |reached: Id| match (0..2).find(|&x| could[x] && !slides[x]) {
+            Some(x) => self.blocked(mesh, room, touched, frame, &lone.sides[x], true),
+            None => Limit {
+                kind: LimitKind::Reach,
+                component: frame.id,
+                reached: Some(reached),
+                others: Vec::new(),
+                fits: None,
+            },
+        };
         let toward = frame.leaving(touched.vertex);
         let mut legs = Vec::with_capacity(2);
         for (x, side) in lone.sides.iter().enumerate() {
@@ -651,7 +716,7 @@ impl Analysis {
             }
             // Along an edge square to the rounded one, the perpendicular is the slide that did
             // not fit.
-            let along = side.direction.dot(toward).abs() <= PERPENDICULAR
+            let along = side.direction.dot(toward).abs() <= PERPENDICULAR.max(touched.jitter)
                 && side.direction.dot(side.inward) > 0.;
             let normal = fan.spokes[fan.of_face(side.face).expect("its face")].normal;
             let drawn = Drawn::new(mesh, side.face, normal, touched.vertex, touched.position);
@@ -670,13 +735,13 @@ impl Analysis {
             });
         }
         let Some(mut normal) = legs[0].at.cross(legs[1].at).try_normalize() else {
-            return Err(blocked());
+            return Err(unplaned(side.other));
         };
         if normal.dot(toward) < 0. {
             normal = -normal;
         }
         if normal.dot(frame.direction).abs() < CROSSING {
-            return Err(blocked());
+            return Err(unplaned(side.other));
         }
         // The corner beyond the plane of the step stays whole: every other edge around the
         // vertex lies behind it.
@@ -684,14 +749,15 @@ impl Analysis {
             .filter(|&x| slides[x])
             .map(|x| lone.sides[x].edge)
             .collect();
-        let ahead = fan.spokes.iter().any(|spoke| {
+        let behind = BEHIND.max(touched.jitter);
+        let ahead = fan.spokes.iter().find(|spoke| {
             let f = point(mesh, spoke.other) - touched.position;
             spoke.edge != frame.edge
                 && !used.contains(&spoke.edge)
-                && f.dot(normal) > BEHIND * f.length()
+                && f.dot(normal) > behind * f.length()
         });
-        if ahead {
-            return Err(blocked());
+        if let Some(spoke) = ahead {
+            return Err(unplaned(spoke.other));
         }
         let why = if could[step] {
             StepWhy::SlideTooLong(mesh.data().edges[side.edge].id)
@@ -701,7 +767,9 @@ impl Analysis {
         Ok(end(Kind::Step, normal, legs, None, Some(why)))
     }
 
-    /// The limit of a lone end whose `side` has no leg at the width.
+    /// The limit of a lone end whose `side` has no leg at the width: its slide does not fit,
+    /// or its perpendicular does not stay clear. A width it offers is always below the one
+    /// refused.
     fn blocked(
         &self,
         mesh: &EditableMesh,
@@ -733,14 +801,16 @@ impl Analysis {
             }
             return reach(Some(free / own));
         }
-        // How far the perpendicular goes into the face before it reaches another side.
+        // How far the perpendicular goes into the face before it reaches another side. When
+        // that is past the width refused, something else stopped it, and no estimate is made.
         let fan = touched.fan.as_ref().expect("a lone end has a fan");
         let normal = fan.spokes[fan.of_face(side.face).expect("its face")].normal;
         let drawn = Drawn::new(mesh, side.face, normal, touched.vertex, touched.position);
         reach(
             drawn
                 .room(drawn.flat(side.inward))
-                .map(|width| width - room.gap),
+                .map(|width| width - room.gap)
+                .filter(|f| *f < room.width),
         )
     }
 
@@ -777,10 +847,11 @@ impl Analysis {
         let drawn = Drawn::new(mesh, join.cap, normal, touched.vertex, touched.position);
         let skip = join.frames.map(|f| self.frames[f].across(touched.vertex));
         if let Err(nearest) = drawn.clear(drawn.flat(join.meet * room.width), room.gap, &skip) {
+            // As for a perpendicular: past the width refused, no estimate.
             let fits = drawn
                 .room(drawn.flat(join.meet))
                 .map(|width| width - room.gap / join.meet.length())
-                .filter(|f| *f > 0.);
+                .filter(|f| *f > 0. && *f < room.width);
             return Err(Limit {
                 kind: LimitKind::Reach,
                 component: first.id,
@@ -847,7 +918,7 @@ impl Room {
             match &touched.shape {
                 Shape::Lone(lone) => {
                     for (x, side) in lone.sides.iter().enumerate() {
-                        if side.slides() && lone.square != Some(x) {
+                        if lone.could(x) {
                             add(
                                 side.edge,
                                 side.length,
@@ -950,8 +1021,14 @@ fn within(mesh: &EditableMesh, fan: &Fan, i: usize, x: DVec3) -> bool {
 }
 
 /// Two rounded edges at one vertex: welded when their sections mirror each other on the plane
-/// between them.
-fn join(mesh: &EditableMesh, fan: &Fan, frames: &[Frame], at: [usize; 2]) -> Result<Shape, Cause> {
+/// between them, within `SYMMETRIC` or the `jitter` of the vertex.
+fn join(
+    mesh: &EditableMesh,
+    fan: &Fan,
+    frames: &[Frame],
+    at: [usize; 2],
+    jitter: f64,
+) -> Result<Shape, Cause> {
     let apart = Cause::Apart(fan.vertex);
     if fan.spokes.len() != 3 {
         return Err(apart);
@@ -996,11 +1073,17 @@ fn join(mesh: &EditableMesh, fan: &Fan, frames: &[Frame], at: [usize; 2]) -> Res
     }
     let sections = pair.map(|f| f.section(normal));
     let s = sections[0].len() - 1;
-    let symmetric = (slides[0] - slides[1]).abs() <= SYMMETRIC
+    // A turn of the directions by the jitter moves a point `p` of unit width by about
+    // jitter · |p|²: 1/sin θ and the carrying onto the plane both grow that way.
+    let near = |apart: f64, size: f64| {
+        let size = size.max(1.);
+        apart <= SYMMETRIC.max(jitter * size * size)
+    };
+    let symmetric = near((slides[0] - slides[1]).abs(), slides[0].max(slides[1]))
         && (0..=s).all(|k| {
             let a = sections[0][pair[0].counted_from(cap, k)];
             let b = sections[1][pair[1].counted_from(cap, k)];
-            a.distance(b) <= SYMMETRIC
+            near(a.distance(b), a.length().max(b.length()))
         });
     if !symmetric {
         return uneven;
@@ -1912,20 +1995,185 @@ mod tests {
         }
         let analysis = analysis(&handle, &ids, 2);
         assert!(matches!(analysis.route, Route::Cuts(Cause::Knot(_))));
-        let plan = analysis.at(&handle, 0.01, tolerance(&handle));
         let inner = edges_where(&handle, |a, b| {
             front(0.1)(a, b) && r_c(a) < 0.24 && r_c(b) < 0.24
         });
+        // The same edge at any width, also past where the concave joins stop fitting on the
+        // 0.1 uprights.
+        let first = analysis.at(&handle, 0.01, tolerance(&handle)).strips_only;
+        assert!(first.is_some_and(|e| inner.contains(&e)), "{first:?}");
+        for width in [0.05, 0.08, 0.1, 0.12, 0.2] {
+            let plan = analysis.at(&handle, width, tolerance(&handle));
+            assert_eq!(plan.strips_only, first, "{width}");
+        }
         assert!(
-            plan.strips_only.is_some_and(|e| inner.contains(&e)),
-            "{:?}",
-            plan.strips_only
+            analysis
+                .at(&handle, 0.12, tolerance(&handle))
+                .ends
+                .is_empty()
         );
         // The outer arc alone has no such end.
         let outer = edges_where(&handle, |a, b| {
             front(0.1)(a, b) && r_c(a) > 0.24 && r_c(b) > 0.24
         });
         assert_eq!(strips(&handle, &outer, 0.01, 1, (9, 8)).strips_only, None);
+    }
+
+    #[test]
+    fn a_step_whose_plane_fails_offers_no_width() {
+        // Two notches whose outline comes back ahead of the plane of the step at every width:
+        // a V in a square (289°) and a 300° one. The other end of the edge slides.
+        let cases = [
+            (
+                vec![(0., 0.), (1., 0.), (1., 1.), (0.5, 0.3), (0., 1.)],
+                0.1,
+                at(1., 1., 0.05),
+                at(0.5, 0.3, 0.05),
+                at(0., 1., 0.05),
+            ),
+            (
+                vec![
+                    (0., 0.),
+                    (2., 0.),
+                    (2., 1.866),
+                    (1.5, 1.866),
+                    (1., 1.),
+                    (0.5, 1.866),
+                    (0., 1.866),
+                ],
+                0.2,
+                at(1.5, 1.866, 0.1),
+                at(1., 1., 0.1),
+                at(0.5, 1.866, 0.1),
+            ),
+        ];
+        for (outline, thickness, from, notch, beyond) in cases {
+            let plate = plate(&corners(&outline), 1, thickness);
+            let edge = edge_at(&plate, from, notch);
+            let analysis = analysis(&plate, &[edge], 2);
+            assert_eq!(analysis.route, Route::Strips);
+            for width in [0.02, 0.005, 0.001, 1e-4] {
+                let plan = analysis.at(&plate, width, tolerance(&plate));
+                assert_eq!(
+                    plan.limits,
+                    [Limit {
+                        kind: LimitKind::Reach,
+                        component: edge,
+                        reached: Some(vertex_at(&plate, beyond)),
+                        others: Vec::new(),
+                        fits: None,
+                    }],
+                    "{notch} at {width}"
+                );
+                assert_eq!(kind(&plate, &plan, from), Kind::Slide);
+                // The reflex corner is the strips' at every width, though they stop there.
+                assert_eq!(plan.strips_only, Some(edge));
+            }
+        }
+    }
+
+    #[test]
+    fn limits_offer_only_widths_below_the_refused_one() {
+        // The arm of the L shrunk to a hundredth far from the origin, the notch plates, the
+        // cube and the triangle, at widths past their limits.
+        let l = plate(&corners(&L_PLATE), 1, 0.1);
+        let arm = edge_at(&l, at(0.6, 0.2, 0.05), at(0.2, 0.2, 0.05));
+        let small = moved(&l, None, 0.01, 10.);
+        let cube = cube();
+        let one = edge_at(&cube, at(0.5, 0.5, 0.5), at(0.5, 0.5, -0.5));
+        let notch = plate(
+            &corners(&[(0., 0.), (1., 0.), (1., 1.), (0.5, 0.3), (0., 1.)]),
+            1,
+            0.1,
+        );
+        let v = edge_at(&notch, at(1., 1., 0.05), at(0.5, 0.3, 0.05));
+        let cases: [(&EditableMesh, Id, &[f64]); 4] = [
+            (&small, arm, &[0.0002, 0.001, 0.003]),
+            (&l, arm, &[0.06, 0.1, 0.3, 0.5]),
+            (&cube, one, &[0.6, 1., 2.]),
+            (&notch, v, &[0.05, 0.2, 0.5, 0.9]),
+        ];
+        for (mesh, edge, widths) in cases {
+            let analysis = analysis(mesh, &[edge], 2);
+            for &width in widths {
+                let plan = analysis.at(mesh, width, tolerance(mesh));
+                for limit in &plan.limits {
+                    assert!(
+                        limit.fits.is_none_or(|f| f > 0. && f < width),
+                        "{width}: {limit:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// `mesh` turned by 0.7 rad about (1, 2, 3) when `turned`, scaled by `scale` and moved by
+    /// `by` on each axis, with the same ids.
+    fn moved(mesh: &EditableMesh, turned: Option<f32>, scale: f32, by: f32) -> EditableMesh {
+        let turn = Mat4::from_axis_angle(Vec3::new(1., 2., 3.).normalize(), turned.unwrap_or(0.));
+        let transform =
+            Mat4::from_translation(Vec3::splat(by)) * turn * Mat4::from_scale(Vec3::splat(scale));
+        let mut data = mesh.data().clone();
+        for vertex in &mut data.vertices {
+            vertex.position = transform
+                .transform_point3(Vec3::from(vertex.position))
+                .to_array();
+        }
+        EditableMesh::new(data).unwrap()
+    }
+
+    #[test]
+    fn where_the_piece_sits_does_not_change_the_ends() {
+        let l = plate(&corners(&L_PLATE), 1, 0.1);
+        let arm = edge_at(&l, at(0.6, 0.2, 0.05), at(0.2, 0.2, 0.05));
+        let arms = vec![arm, edge_at(&l, at(0.2, 0.2, 0.05), at(0.2, 0.6, 0.05))];
+        let handle = plate(&corners(&POLY_C), 3, 0.1);
+        let inner = edges_where(&handle, |a, b| {
+            front(0.1)(a, b) && r_c(a) < 0.24 && r_c(b) < 0.24
+        });
+        let cube = cube();
+        let pair = vec![
+            edge_at(&cube, at(0.5, 0.5, 0.5), at(0.5, 0.5, -0.5)),
+            edge_at(&cube, at(0.5, 0.5, 0.5), at(-0.5, 0.5, 0.5)),
+        ];
+        // C3, C4, C2b and G3 with two edges.
+        let cases = [
+            ("C3", &l, vec![arm], 0.02, 1),
+            ("C4", &l, arms, 0.02, 3),
+            ("C2b", &handle, inner, 0.01, 1),
+            ("G3", &cube, pair, 0.1, 3),
+        ];
+        let ends = |plan: &Plan| -> Vec<(Id, Kind, Option<StepWhy>)> {
+            plan.ends
+                .iter()
+                .map(|e| (e.vertex, e.kind, e.why))
+                .collect()
+        };
+        for (name, mesh, ids, width, s) in cases {
+            let (base, plan) = planned(mesh, &ids, width, s);
+            assert_eq!(base.route, Route::Strips, "{name}");
+            assert!(plan.limits.is_empty(), "{name}: {:?}", plan.limits);
+            let expected = (ends(&plan), base.counts(&plan));
+            for turned in [None, Some(0.7)] {
+                for scale in [1., 0.1, 0.01] {
+                    for by in [0., 1., 10., 100.] {
+                        let at = format!("{name} turned {turned:?}, × {scale}, + {by}");
+                        let copy = moved(mesh, turned, scale, by);
+                        let selection = Selection {
+                            mode: Mode::Edge,
+                            ids: ids.clone(),
+                            through: false,
+                        };
+                        let analysis = Analysis::new(&copy, &selection, s)
+                            .unwrap_or_else(|r| panic!("{at}: {}", r.message));
+                        assert_eq!(analysis.route, Route::Strips, "{at}");
+                        let plan = analysis.at(&copy, width * f64::from(scale), tolerance(&copy));
+                        assert!(plan.limits.is_empty(), "{at}: {:?}", plan.limits);
+                        assert_eq!((ends(&plan), analysis.counts(&plan)), expected, "{at}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
