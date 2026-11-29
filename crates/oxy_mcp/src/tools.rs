@@ -1205,8 +1205,12 @@ pub fn definitions() -> Json {
                              rotation in the scene the view's axes follow, so a turned piece or \
                              group is seen square: front looks along its -Z, with its +X right and \
                              +Y up, and so on for each direction; ids are framed along those axes. \
-                             The answer gives align {entity, right, up}, the scene directions right \
-                             and up in the image. Default: the scene's axes."},
+                             With clip, the rotation the document has, the same in every tile. A \
+                             mirrored object (negative scale) is followed by its rotation without \
+                             the mirror, so its own X runs the other way, with a warning. The \
+                             answer gives align {entity, right, up}, the scene directions right \
+                             and up in the image, true in every case. Default: the scene's axes. \
+                             Refused in 2D scenes."},
                         "yaw": {"type": "number", "description":
                             "view=orbit: degrees around +Y from the front (0 looks from +Z, 90 from \
                              +X; default 35)."},
@@ -2000,6 +2004,11 @@ fn catalog(args: &Json) -> Result<Json, String> {
                     times ortho_margin on its longer side in the image, never under \
                     ortho_min_height metres high; top and side add 0.25 m more on each side of \
                     the image, beyond that margin",
+                "ortho_align": "align (3D scenes only) turns the view's axes with the object's \
+                    rotation in the scene; with clip, the rotation the document has, the same in \
+                    every tile; a mirrored object (negative scale) is followed without its \
+                    mirror, so its own X runs against the view's, with a warning; the answer's \
+                    align right and up are the scene directions in the image",
                 "times_max": oxy_render::offscreen::MAX_TILES,
                 "side": [oxy_render::offscreen::SHOT_SIDES.start(),
                     oxy_render::offscreen::SHOT_SIDES.end()],
@@ -2040,7 +2049,8 @@ there; setup applies, painting commands excepted): ortho frames ids orthographic
 direction, as the Estúdio's six views, their box filling the image but for an 8% margin (at \
 least 1 cm high; the catalog's screenshot.ortho_margin and ortho_min_height), with the view's \
 axes turned as the object align is turned when given (a piece or group turned in the scene seen \
-square); orbit in perspective around ids at yaw and pitch, far \
+square; 3D scenes; with clip, as the document has it; the catalog's screenshot.ortho_align); \
+orbit in perspective around ids at yaw and pitch, far \
 enough for them to fit; fov and pitch outside their ranges are held at the nearest end, with a \
 warning; with clip and time (or times, tiled) they show the animation posed at \
 those instants. uv draws the UVs of entity on its texture (the texture grown by a whole \
@@ -2189,6 +2199,15 @@ fn short(value: f32) -> f64 {
 }
 fn short3(value: Vec3) -> [f64; 3] {
     value.to_array().map(short)
+}
+
+/// The object an ortho view follows (`align`): its ID, its rotation in the scene and, when it is
+/// mirrored, the warning that its own X runs against the view's.
+#[derive(Debug, PartialEq)]
+struct Aligned {
+    id: Id,
+    turn: glam::Quat,
+    warning: Option<String>,
 }
 
 /// Where oxy_screenshot looks from, as asked; object IDs wait for the run (or, for the views
@@ -2375,18 +2394,18 @@ impl Shot {
     }
 
     /// The object whose rotation an ortho view follows (`align`), found in `scene` (by ID, name
-    /// or `"$N"` from setup), and that rotation in the scene; none without `align`.
-    fn aligned(
-        &self,
-        scene: &Scene,
-        setup: &[Applied],
-    ) -> Result<Option<(Id, glam::Quat)>, String> {
+    /// or `"$N"` from setup), and that rotation in the scene; none without `align`. Refused in
+    /// 2D scenes, whatever the object's rotation, since their view never turns.
+    fn aligned(&self, scene: &Scene, setup: &[Applied]) -> Result<Option<Aligned>, String> {
         let Self::Ortho {
             align: Some(text), ..
         } = self
         else {
             return Ok(None);
         };
+        if scene.kind == SceneKind::TwoD {
+            return Err("Cenas 2D mostram o plano da cena sem girar a vista; tire align".into());
+        }
         let text = headless::resolve(text, setup)?;
         let entity = scene.find_entity(&text, "align")?;
         let world = scene.world_matrix(&entity.id)?;
@@ -2400,12 +2419,27 @@ impl Shot {
         if !world.is_finite() || world.determinant().abs() < 1e-12 {
             return Err(flat());
         }
+        // A mirror (negative determinant) is not a rotation: glam moves its sign into the scale
+        // along X, so the object's own X runs against the rotation's.
         let (_, turn, _) = world.to_scale_rotation_translation();
         let turn = turn.normalize();
         if !turn.is_finite() {
             return Err(flat());
         }
-        Ok(Some((entity.id.clone(), turn)))
+        let warning = (world.determinant() < 0.).then(|| {
+            format!(
+                "align: {} está espelhado (escala negativa nele ou num pai): a vista segue a \
+                 rotação dele sem o espelho, e o eixo X dele aponta ao contrário do que a \
+                 direction diz (em front, o +X dele fica à esquerda); right e up da resposta \
+                 são as direções certas",
+                entity.name
+            )
+        });
+        Ok(Some(Aligned {
+            id: entity.id.clone(),
+            turn,
+            warning,
+        }))
     }
 
     /// The camera of the capture, with objects (by ID, name or `"$N"` from setup) found in
@@ -3815,7 +3849,7 @@ impl Tools {
         let aligned = shot.aligned(scene, &applied)?;
         let turn = aligned
             .as_ref()
-            .map_or(glam::Quat::IDENTITY, |(_, turn)| *turn);
+            .map_or(glam::Quat::IDENTITY, |aligned| aligned.turn);
         let mut camera_view = shot.resolve(&posed[0], &applied, turn)?;
         for scene in &posed[1..] {
             camera_view = widened(camera_view, &shot.resolve(scene, &applied, turn)?);
@@ -3874,9 +3908,11 @@ impl Tools {
         if let Some(highlighted) = &highlighted {
             text["highlight"] = highlight_text(highlighted, scene);
         }
-        if let Some((id, _)) = &aligned
-            && let Some(entity) = scene.entity(id)
+        let mut warnings = shot.held_values();
+        if let Some(aligned) = &aligned
+            && let Some(entity) = scene.entity(&aligned.id)
         {
+            warnings.extend(aligned.warning.clone());
             let (forward, right) = (camera.forward(), camera.right());
             text["align"] = json!({
                 "entity": {"id": entity.id, "name": entity.name},
@@ -3884,7 +3920,7 @@ impl Tools {
                 "up": short3((-forward).cross(right)),
             });
         }
-        command::add_warnings(&mut text, shot.held_values());
+        command::add_warnings(&mut text, warnings);
         live.tell(&mut text);
         add_open_lines(&mut text, &opened);
         let mut output = Output::json(text);
@@ -7763,8 +7799,9 @@ mod tests {
             &json!({"direction": "front", "ids": ["Pistola"], "align": "pistola"}),
         )
         .unwrap();
-        let (id, turn) = shot.aligned(scene, &applied).unwrap().unwrap();
+        let Aligned { id, turn, warning } = shot.aligned(scene, &applied).unwrap().unwrap();
         assert_eq!(scene.entity(&id).unwrap().name, "Pistola");
+        assert_eq!(warning, None, "a plain rotation is no mirror");
         assert!(
             turn.abs_diff_eq(glam::Quat::from_rotation_y(yaw), 1e-5),
             "{turn}"
@@ -7800,6 +7837,67 @@ mod tests {
         let missing = Shot::parse("ortho", &json!({"align": "Fantasma"})).unwrap();
         let error = missing.aligned(scene, &applied).unwrap_err();
         assert!(error.contains("align"), "{error}");
+    }
+
+    /// A left grip made as a mirror copy of the right one: glam keeps its rotation without the
+    /// mirror, so the view's right is the scene's +X while the grip's own +X runs left, and the
+    /// answer says so.
+    #[test]
+    fn ortho_align_warns_that_a_mirrored_object_runs_the_other_way() {
+        let mut project = editing::blank_project("Espelho", SceneKind::ThreeD).unwrap();
+        let start = project.start_scene.clone();
+        let mut grip = Entity::new("Empunhadura E", Some(Primitive::Cube));
+        grip.transform.scale = [-1., 1., 1.];
+        project.scene_mut(&start).unwrap().entities.push(grip);
+        let scene = project.scene(&start).unwrap();
+        let shot = Shot::parse(
+            "ortho",
+            &json!({"ids": ["Empunhadura E"], "align": "Empunhadura E"}),
+        )
+        .unwrap();
+        let aligned = shot.aligned(scene, &[]).unwrap().unwrap();
+        let warning = aligned.warning.expect("a mirror warns");
+        assert!(
+            warning.contains("Empunhadura E está espelhado") && warning.contains("à esquerda"),
+            "{warning}"
+        );
+        assert!(
+            !warning.contains(&aligned.id.to_string()),
+            "no IDs: {warning}"
+        );
+        // The view keeps the scene's axes: right is the scene's +X, where the grip's -X points.
+        let view = shot.resolve(scene, &[], aligned.turn).unwrap();
+        let camera = view.camera(scene, None, [640, 640]).unwrap();
+        assert!(
+            camera.right().abs_diff_eq(Vec3::X, 1e-5),
+            "{}",
+            camera.right()
+        );
+    }
+
+    /// 2D scenes never turn their view: align is refused by the scene kind, also for an object
+    /// with no rotation, which would otherwise pass as if it had done something.
+    #[test]
+    fn ortho_align_is_refused_in_2d_scenes_whatever_the_rotation() {
+        let mut project = editing::blank_project("Plano", SceneKind::TwoD).unwrap();
+        let start = project.start_scene.clone();
+        let mut turned = Entity::new("Girado", Some(Primitive::Cube));
+        turned.transform.rotation = [0., 0., 0.3];
+        let still = Entity::new("Fundo", Some(Primitive::Cube));
+        project
+            .scene_mut(&start)
+            .unwrap()
+            .entities
+            .extend([turned, still]);
+        let scene = project.scene(&start).unwrap();
+        for name in ["Fundo", "Girado", "Fantasma"] {
+            let shot = Shot::parse("ortho", &json!({"align": name})).unwrap();
+            let error = shot.aligned(scene, &[]).unwrap_err();
+            assert!(
+                error.contains("Cenas 2D") && error.contains("align"),
+                "{name}: {error}"
+            );
+        }
     }
 
     #[test]
