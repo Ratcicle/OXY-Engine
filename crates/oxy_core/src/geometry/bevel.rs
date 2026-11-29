@@ -494,6 +494,7 @@ mod tests {
     use crate::document::Primitive;
     use crate::geometry::{
         curve::{self, Curve, Fill, Plate, Point, Shape, Side},
+        cuts,
         primitives::{self, Parameters},
     };
     use glam::{Mat4, Vec2};
@@ -584,7 +585,8 @@ mod tests {
             // the strips redo.
             plate(&[(0., 0.), (1., 0.), (0., 0.1)], 0.1),
             plate(&[(0., 0.), (1., 0.), (0., 4.6f32.to_radians().tan())], 0.1),
-            // Sectors: caps of quads with flat edges, a floor around a block, and caps in rings.
+            // Sectors: caps of quads with flat edges, a floor around a block, caps in rings and
+            // a cube cut by a loop.
             primitives::generate(Primitive::Tube, 8, Parameters::default()).unwrap(),
             risen_block(),
             filled(
@@ -592,6 +594,11 @@ mod tests {
                 0.2,
                 Fill::Rings { count: 2 },
             ),
+            {
+                let cube = primitives::generate(Primitive::Cube, 8, Parameters::default()).unwrap();
+                let edge = edge_at(&cube, Vec3::new(-0.5, 0.5, 0.5), Vec3::splat(0.5));
+                cuts::loop_cut(&cube, edge, 1, 0.).unwrap().output.mesh
+            },
         ];
         let mut strips = 0;
         for mesh in &pieces {

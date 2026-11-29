@@ -51,6 +51,8 @@ pub(super) struct Built {
     /// each one (the first of the two at a join) and the end it belongs to (its index in the
     /// plan's ends).
     pub points: Vec<(DVec3, Id, usize)>,
+    /// How many of `points` are points of the sections; the crossings come after them.
+    pub sections: usize,
     /// Old faces with new corners, by index into the faces of the mesh, in the order of the mesh.
     pub redone: Vec<(usize, Vec<Spot>)>,
     /// The strips, then the faces that close the steps.
@@ -183,6 +185,7 @@ pub(super) fn build(
         }
     }
     // The crossings with the flat edges, end by end, each also on a side of a strip.
+    let sections = points.len();
     let mut crossed = BTreeMap::<(usize, usize), usize>::new();
     let mut on_sides = BTreeMap::<(usize, usize), Vec<usize>>::new();
     for (n, end) in plan.ends.iter().enumerate() {
@@ -270,6 +273,7 @@ pub(super) fn build(
     }
     let mut built = Built {
         points,
+        sections,
         redone: Vec::new(),
         made: Vec::new(),
     };

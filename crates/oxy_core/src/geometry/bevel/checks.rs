@@ -174,10 +174,11 @@ fn polygon(
         .map(|i| matches!(ats[i], At::New(_)) || matches!(ats[(i + 1) % count], At::New(_)))
         .collect();
     // The end a side lies on, when both its corners are points of one end's section: an arc,
-    // as short as the width and the segments make it, convex, and never across itself.
+    // as short as the width and the segments make it, convex, and never across itself. A
+    // crossing is no point of the section: a side to it is measured.
     let end = |at: At| match at {
-        At::New(i) => Some(built.points[i].2),
-        At::Old(_) => None,
+        At::New(i) if i < built.sections => Some(built.points[i].2),
+        _ => None,
     };
     let arc: Vec<Option<usize>> = (0..count)
         .map(|i| {

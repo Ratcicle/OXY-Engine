@@ -1220,12 +1220,34 @@ fn every_bevel_of_the_pieces_is_clean_or_offers_what_passes() {
             0.1,
         ),
         // Sectors: the caps of a tube, the floor around a risen block and a floor of squares,
-        // caps in rings and a cap cut by the knife.
+        // caps in rings, a cap cut by the knife, a square cut a little off its diagonal and a
+        // cube cut by a loop.
         primitives::generate(Primitive::Tube, 8, Parameters::default()).unwrap(),
         risen_block(),
         floor_of_squares(),
         ringed(&CHAMFERED, 0.2),
         knife_split_handle(),
+        knife_to_top(
+            &plate(
+                &[
+                    (0., 0., true),
+                    (1., 0., true),
+                    (1., 1., true),
+                    (0., 1., true),
+                ],
+                1,
+                0.2,
+            ),
+            0.2,
+            at(0., 0., 0.1),
+            [0., 1.],
+            0.998,
+        ),
+        {
+            let cube = cube();
+            let edge = edge_at(&cube, at(-0.5, 0.5, 0.5), at(0.5, 0.5, 0.5));
+            cuts::loop_cut(&cube, edge, 1, 0.).unwrap().output.mesh
+        },
     ];
     let mut rounded = 0;
     let mut failures = Vec::new();
@@ -1331,6 +1353,235 @@ fn knife_split_caps_round_like_whole_caps() {
         );
         assert!(corners.iter().all(|&c| c == 4 || c == 6), "{corners:?}");
     }
+}
+
+/// The shortest edge of `after` that `before` does not have, by its two vertices.
+fn shortest_new_edge(before: &EditableMesh, after: &EditableMesh) -> f32 {
+    let key = |e: &Edge| {
+        let [a, b] = e.vertices;
+        (a.min(b), a.max(b))
+    };
+    let old: std::collections::HashSet<(u32, u32)> = before.data().edges.iter().map(key).collect();
+    after
+        .data()
+        .edges
+        .iter()
+        .filter(|e| !old.contains(&key(e)))
+        .map(|e| {
+            let [a, b] = e.vertices.map(|v| after.position(v).unwrap());
+            a.distance(b)
+        })
+        .fold(f32::INFINITY, f32::min)
+}
+/// Rounds `ids` clean and with no new edge shorter than the gap the bevel keeps (ten times its
+/// tolerance, 1e-5 of the piece's size): the result.
+fn rounds_apart(mesh: &EditableMesh, ids: &[u32], width: f32, segments: u32) -> Output {
+    let out = rounds(mesh, Mode::Edge, ids, width, segments);
+    clean_with_euler(&out.mesh, euler(mesh));
+    let shortest = shortest_new_edge(mesh, &out.mesh);
+    let gap = 1e-4 * scale(mesh);
+    assert!(
+        shortest >= gap * 0.999,
+        "{} edges at {width}/{segments}: a new edge of {shortest}, under {gap}",
+        ids.len()
+    );
+    out
+}
+/// The front cap of `mesh` (a plate `thickness` thick) cut from the vertex at `from` to the
+/// point at `x` on its edge from `left` to `right`, both at y = 1.
+fn knife_to_top(
+    mesh: &EditableMesh,
+    thickness: f32,
+    from: Vec3,
+    [left, right]: [f32; 2],
+    x: f32,
+) -> EditableMesh {
+    let z = thickness / 2.;
+    let cap = mesh
+        .data()
+        .faces
+        .iter()
+        .find(|f| {
+            f.corners
+                .iter()
+                .all(|c| (mesh.position(c.vertex).unwrap().z - z).abs() < 1e-5)
+        })
+        .unwrap()
+        .id;
+    let start = {
+        let v = vertex_at(mesh, from);
+        let f = mesh.face(cap).unwrap();
+        let k = f.corners.iter().position(|c| c.vertex == v).unwrap();
+        let next = f.corners[(k + 1) % f.corners.len()].vertex;
+        let edge = edge_at(mesh, from, mesh.position(next).unwrap());
+        let factor = if mesh.edge(edge).unwrap().vertices[0] == v {
+            0.
+        } else {
+            1.
+        };
+        Point { edge, factor }
+    };
+    let top = edge_at(mesh, at(left, 1., z), at(right, 1., z));
+    let [a, b] = mesh
+        .edge(top)
+        .unwrap()
+        .vertices
+        .map(|v| mesh.position(v).unwrap());
+    let factor = (x - a.x) / (b.x - a.x);
+    cuts::knife(
+        mesh,
+        &[Segment {
+            face: cap,
+            from: start,
+            to: Point { edge: top, factor },
+        }],
+    )
+    .unwrap()
+    .output
+    .mesh
+}
+
+// Stage 4 review: a passive edge a hair off a point of the section ends on it.
+
+#[test]
+fn a_flat_edge_beside_a_point_of_the_section_ends_on_it() {
+    // The unit square with its front cap cut from the corner (0; 0) to (1 − ε; 1), about ε/2
+    // off the corner's bisector: the cut passes a little beside the middle of the upright's
+    // arc and beside the leg of the join of the two front edges. It ends on them, at every
+    // width, and the counts are the uncut plate's.
+    let square = [
+        (0., 0., true),
+        (1., 0., true),
+        (1., 1., true),
+        (0., 1., true),
+    ];
+    let whole = plate(&square, 1, 0.2);
+    let upright = |m: &EditableMesh| edge_at(m, at(0., 0., 0.1), at(0., 0., -0.1));
+    let pair = |m: &EditableMesh| {
+        vec![
+            edge_at(m, at(0., 0., 0.1), at(1., 0., 0.1)),
+            edge_at(m, at(0., 0., 0.1), at(0., 1., 0.1)),
+        ]
+    };
+    for eps in [2e-5f32, 2e-4, 2e-3] {
+        let cut = knife_to_top(&whole, 0.2, at(0., 0., 0.1), [0., 1.], 1. - eps);
+        for segments in [2, 4] {
+            let out = rounds_apart(&cut, &[upright(&cut)], 0.05, segments);
+            let plain = rounds(&whole, Mode::Edge, &[upright(&whole)], 0.05, segments);
+            assert_eq!(
+                delta(&cut, &out.mesh),
+                delta(&whole, &plain.mesh),
+                "{eps}/{segments}"
+            );
+        }
+        for segments in [1, 2] {
+            let out = rounds_apart(&cut, &pair(&cut), 0.05, segments);
+            let plain = rounds(&whole, Mode::Edge, &pair(&whole), 0.05, segments);
+            assert_eq!(
+                delta(&cut, &out.mesh),
+                delta(&whole, &plain.mesh),
+                "{eps}/{segments}"
+            );
+        }
+    }
+    // A step: the outline turns in 0.57° at (0; 0), and the cut from there toward (0.001; 1)
+    // runs 0.06° off the step's perpendicular leg.
+    let notch = [
+        (-1., -0.01, true),
+        (0., 0., true),
+        (1., 0., true),
+        (1., 1., true),
+        (-1., 1., true),
+    ];
+    let whole = plate(&notch, 1, 0.2);
+    let cut = knife_to_top(&whole, 0.2, at(0., 0., 0.1), [-1., 1.], 0.001);
+    for segments in [1, 3] {
+        let edge = |m: &EditableMesh| edge_at(m, at(0., 0., 0.1), at(1., 0., 0.1));
+        let out = rounds_apart(&cut, &[edge(&cut)], 0.05, segments);
+        let plain = rounds(&whole, Mode::Edge, &[edge(&whole)], 0.05, segments);
+        assert_eq!(
+            delta(&cut, &out.mesh),
+            delta(&whole, &plain.mesh),
+            "{segments}"
+        );
+    }
+    // G5 with the inner end of the radial edge in each cap moved along the cap: the middle of
+    // the arc stays on that edge, which ends there, as without the move.
+    let tube = primitives::generate(Primitive::Tube, 8, Parameters::default()).unwrap();
+    let upright = edges_where(&tube, |a, b| {
+        (a.y - b.y).abs() > 0.9 && a.x.hypot(a.z) > 0.49
+    })[0];
+    let tops = tube.edge(upright).unwrap().vertices;
+    for by in [2e-6f32, 1e-4, 1e-3] {
+        let mut data = tube.data().clone();
+        for top in tops {
+            let outer = tube.position(top).unwrap();
+            let inner = tube
+                .data()
+                .edges
+                .iter()
+                .filter(|e| e.vertices.contains(&top))
+                .map(|e| e.vertices[usize::from(e.vertices[0] == top)])
+                .find(|&v| {
+                    let p = tube.position(v).unwrap();
+                    (p.y - outer.y).abs() < 1e-5 && p.x.hypot(p.z) < 0.49
+                })
+                .unwrap();
+            let vertex = data.vertices.iter_mut().find(|v| v.id == inner).unwrap();
+            let p = Vec3::from(vertex.position);
+            let along = Vec3::new(-p.z, 0., p.x).normalize();
+            vertex.position = (p + along * by).to_array();
+        }
+        let moved = EditableMesh::new(data).unwrap();
+        for width in [0.02, 0.05, 0.2] {
+            let out = rounds_apart(&moved, &[upright], width, 4);
+            if by <= 1e-4 {
+                assert_eq!(delta(&moved, &out.mesh), (8, 4), "{by} at {width}");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_edge_a_loop_cut_split_rounds_whole() {
+    // The top front edge of the cube cut in two by a loop: both halves weld at the cut,
+    // square to the edge, and the vertex there goes. The loop's edges end on the points of
+    // the section on the two faces, and the result is the uncut edge's, with the loop.
+    let cube = cube();
+    let edge = edge_at(&cube, at(-0.5, 0.5, 0.5), at(0.5, 0.5, 0.5));
+    let cut = cuts::loop_cut(&cube, edge, 1, 0.).unwrap().output.mesh;
+    let halves = vec![
+        edge_at(&cut, at(-0.5, 0.5, 0.5), at(0., 0.5, 0.5)),
+        edge_at(&cut, at(0., 0.5, 0.5), at(0.5, 0.5, 0.5)),
+    ];
+    for (width, segments) in [(0.1f32, 2u32), (0.05, 1), (0.02, 2), (0.4, 3)] {
+        let s = segments as isize;
+        let out = rounds_apart(&cut, &halves, width, segments);
+        assert_eq!(delta(&cut, &out.mesh), (3 * s, 2 * s), "{width}/{segments}");
+        let whole = rounds(&cube, Mode::Edge, &[edge], width, segments);
+        let lost = volume64(&cut) - volume64(&out.mesh);
+        let expected = volume64(&cube) - volume64(&whole.mesh);
+        assert!(
+            (lost - expected).abs() < 1e-6,
+            "{width}/{segments}: {lost} {expected}"
+        );
+    }
+    // The whole top loop, its front and back edges in two: four joins and two welds in line.
+    let rim = |a: f32, b: f32| (a - b).abs() < 1e-5 && (a.abs() - 0.5).abs() < 1e-5;
+    let top = edges_where(&cut, |a, b| {
+        (a.y - 0.5).abs() < 1e-5 && (b.y - 0.5).abs() < 1e-5 && (rim(a.x, b.x) || rim(a.z, b.z))
+    });
+    assert_eq!(top.len(), 6);
+    for segments in [1u32, 3] {
+        let s = segments as isize;
+        let out = rounds_apart(&cut, &top, 0.1, segments);
+        assert_eq!(delta(&cut, &out.mesh), (6 * s, 6 * s), "{segments}");
+    }
+    // A width past the room the loop's edges have along the faces is refused with what fits.
+    let refusal = refused(&cut, Mode::Edge, &halves, 1.2, 2);
+    let fits = offered(&refusal).expect("a width that passes");
+    assert!(fits < 1.2, "{}", refusal.message);
+    rounds_apart(&cut, &halves, fits, 2);
 }
 
 // Stage 5: the plan for the card and the agents.

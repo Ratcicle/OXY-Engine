@@ -221,6 +221,9 @@ pub(super) enum Cause {
 pub(super) enum Kind {
     /// Two rounded edges weld their sections on the plane between them, and the vertex goes.
     Join { concave: bool },
+    /// Two rounded edges in line, between the same two sectors, weld their sections on the
+    /// plane square to them, and the vertex goes (an edge a loop cut split).
+    Through,
     /// Both legs slide onto the edges beside the end, the sector beyond takes the arc, and the
     /// vertex goes (the end of an edge of a cube).
     Slide,
@@ -431,6 +434,21 @@ enum Shape {
     Uneven,
     Lone(Box<Lone>),
     Join(Box<Join>),
+    Through(Box<Through>),
+}
+
+/// Two rounded edges in line at a vertex with two sectors around it, each with a face of both.
+#[derive(Clone, Debug)]
+struct Through {
+    /// In the order of the selection.
+    frames: [usize; 2],
+    /// The sector of each face of the first edge, as its spoke.
+    sectors: [usize; 2],
+    /// The face of the second edge beside the first face of the first one.
+    beside: usize,
+    /// Along the edges, away from the vertex along the first.
+    normal: DVec3,
+    sections: [Vec<DVec3>; 2],
 }
 
 #[derive(Clone, Debug)]
@@ -613,6 +631,10 @@ impl Analysis {
                     self.lone_end(mesh, &room, touched, lone),
                 ),
                 Shape::Join(join) => (touched.concave(), self.join_end(mesh, &room, touched, join)),
+                Shape::Through(through) => (
+                    touched.concave(),
+                    self.through_end(mesh, &room, touched, through),
+                ),
                 _ => continue,
             };
             if by_shape {
@@ -625,8 +647,13 @@ impl Analysis {
                         mark(&mut strips_only);
                     }
                     let fan = touched.fan.as_ref().expect("an end has a fan");
-                    let turn = SYMMETRIC.max(touched.jitter);
-                    sectors::place(mesh, fan, &self.frames, &mut end, self.segments, turn);
+                    // A crossing never comes closer to a point of the section than a
+                    // thousandth of the width or the gap: the passive edge ends on it.
+                    let through = sectors::Through {
+                        turn: SYMMETRIC.max(touched.jitter),
+                        near: sectors::SNAP.max(room.gap / width),
+                    };
+                    sectors::place(mesh, fan, &self.frames, &mut end, self.segments, through);
                     ends.push(end);
                 }
                 Err(limit) => limits.push(limit),
@@ -999,6 +1026,65 @@ impl Analysis {
             passing: Vec::new(),
         })
     }
+
+    fn through_end(
+        &self,
+        mesh: &EditableMesh,
+        room: &Room,
+        touched: &Touched,
+        through: &Through,
+    ) -> Result<End, Limit> {
+        let first = &self.frames[through.frames[0]];
+        let second = &self.frames[through.frames[1]];
+        let fan = touched.fan.as_ref().expect("a weld in line has a fan");
+        let skip = through
+            .frames
+            .map(|f| self.frames[f].across(touched.vertex));
+        let s = self.segments as usize;
+        let mut legs = Vec::with_capacity(2);
+        for x in 0..2 {
+            // Each leg goes one width into its sector, square to the edges, as a perpendicular.
+            let leg = first.inward[x];
+            let drawn = Drawn::new(mesh, fan, through.sectors[x]);
+            if let Err(nearest) = drawn.clear(drawn.flat(leg * room.width), room.gap, &skip) {
+                // As for a perpendicular: past the width refused, no estimate.
+                let fits = drawn
+                    .room(drawn.flat(leg))
+                    .map(|width| width - room.gap)
+                    .filter(|f| *f > 0. && *f < room.width);
+                return Err(Limit {
+                    kind: LimitKind::Reach,
+                    component: first.id,
+                    reached: Some(nearest),
+                    others: Vec::new(),
+                    fits,
+                });
+            }
+            legs.push(Leg {
+                face: first.faces[x],
+                at: leg,
+                on: None,
+                point: if x == 0 { 0 } else { s },
+            });
+        }
+        Ok(End {
+            vertex: touched.vertex,
+            position: touched.position,
+            kind: Kind::Through,
+            frames: through.frames.to_vec(),
+            normal: through.normal,
+            legs,
+            sections: through.sections.to_vec(),
+            why: None,
+            welds: (0..=s)
+                .map(|j| second.counted_from(through.beside, j))
+                .collect(),
+            faces: Vec::new(),
+            inserted: Vec::new(),
+            crossings: Vec::new(),
+            passing: Vec::new(),
+        })
+    }
 }
 
 /// The slides onto each edge at one width, which decide the legs that fit.
@@ -1145,6 +1231,9 @@ fn join(
     jitter: f64,
 ) -> Result<Shape, Cause> {
     let apart = Cause::Apart(fan.vertex);
+    if fan.spokes.len() == 2 {
+        return through(fan, frames, at, jitter).ok_or(apart);
+    }
     if fan.spokes.len() != 3 {
         return Err(apart);
     }
@@ -1233,6 +1322,54 @@ fn join(
         normal,
         sections: [welded, second],
     })))
+}
+
+/// Two rounded edges at a vertex with two sectors around it: welded when they run in line and
+/// their sections coincide on the plane square to them, within `SYMMETRIC` or the `jitter` of
+/// the vertex. Both edges then lie between the two sectors (an edge a loop cut split). `fan` is
+/// merged.
+fn through(fan: &Fan, frames: &[Frame], at: [usize; 2], jitter: f64) -> Option<Shape> {
+    let pair = at.map(|f| &frames[f]);
+    let normal = pair[0].leaving(fan.vertex);
+    let turn = SYMMETRIC.max(jitter);
+    if normal.angle_between(-pair[1].leaving(fan.vertex)) > turn {
+        return None;
+    }
+    let sectors = [0, 1].map(|x| fan.of_face(pair[0].faces[x]));
+    let [Some(a), Some(b)] = sectors else {
+        return None;
+    };
+    if a == b {
+        return None;
+    }
+    let beside = pair[1]
+        .faces
+        .into_iter()
+        .find(|&f| fan.of_face(f) == Some(a))?;
+    if fan.of_face(pair[1].faces[1 - pair[1].side_of(beside)]) != Some(b) {
+        return None;
+    }
+    // Square to both edges, the two sections are the profiles themselves.
+    let first = pair[0].section(normal);
+    let s = first.len() - 1;
+    let second: Vec<DVec3> = (0..=s)
+        .map(|j| first[pair[1].counted_from(beside, j)])
+        .collect();
+    let own = pair[1].section(normal);
+    // As for a join: a turn by the jitter moves a point `p` by about jitter · |p|².
+    let near = (0..=s).all(|j| {
+        let size = own[j].length().max(1.);
+        own[j].distance(second[j]) <= turn * size * size
+    });
+    near.then(|| {
+        Shape::Through(Box::new(Through {
+            frames: at,
+            sectors: [a, b],
+            beside,
+            normal,
+            sections: [first, second],
+        }))
+    })
 }
 
 /// The faces of a sector in their plane, measured from the vertex: one face, or several split
@@ -2170,6 +2307,33 @@ mod tests {
             let plan = strips(&floor, &uprights, 0.05, s, (4 * (2 * n + 1), 4 * (n + 1)));
             let floors = plan.ends.iter().filter(|e| e.kind == Kind::Floor).count();
             assert_eq!(floors, 4);
+        }
+    }
+
+    #[test]
+    fn an_edge_a_loop_cut_split_welds_in_line() {
+        // Both halves of the top front edge of the cube, which a loop cut split: two sectors
+        // around the cut, each with a face of both halves. They weld square to the edge, and
+        // each leg lies on the loop's edge in its sector, which ends there.
+        let cube = cube();
+        let edge = edge_at(&cube, at(-0.5, 0.5, 0.5), at(0.5, 0.5, 0.5));
+        let cut = cuts::loop_cut(&cube, edge, 1, 0.).unwrap().output.mesh;
+        let halves = [
+            edge_at(&cut, at(-0.5, 0.5, 0.5), at(0., 0.5, 0.5)),
+            edge_at(&cut, at(0., 0.5, 0.5), at(0.5, 0.5, 0.5)),
+        ];
+        for s in [1, 2, 4] {
+            let n = s as isize;
+            let plan = strips(&cut, &halves, 0.1, s, (3 * n, 2 * n));
+            let middle = end(&cut, &plan, at(0., 0.5, 0.5));
+            assert_eq!(middle.kind, Kind::Through);
+            assert!(middle.crossings.is_empty() && middle.passing.len() == 2);
+            let points = legs(&middle, 0.1);
+            assert!(has(&points, at(0., 0.4, 0.5)) && has(&points, at(0., 0.5, 0.4)));
+            assert_eq!(plan.strips_only, None);
+            // One half alone steps at the cut.
+            let alone = strips(&cut, &halves[..1], 0.1, s, (2 * n + 1, n + 1));
+            assert_eq!(kind(&cut, &alone, at(0., 0.5, 0.5)), Kind::Step);
         }
     }
 

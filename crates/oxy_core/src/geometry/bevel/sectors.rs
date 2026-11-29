@@ -52,10 +52,14 @@ pub(super) enum Onto {
 pub(super) struct Crossing {
     /// From the vertex, at unit width.
     pub at: DVec3,
-    pub edge: usize,
     /// The side of the strip the point lies on, which takes it too.
     pub onto: Onto,
 }
+
+/// How close, at unit width, a crossing may come to a point of the border beside it before the
+/// passive edge passes through that point instead: a thousandth of the width. A passive edge a
+/// hair off a point of the section ends on it at every width, as one the angle sends there.
+pub(super) const SNAP: f64 = 1e-3;
 
 /// A point that slides onto an edge whose end stays: the faces on that side that keep the vertex
 /// take it too.
@@ -136,17 +140,25 @@ impl Border {
     }
 }
 
+/// How close a passive edge must come to a point of the section to pass through it: `turn`, in
+/// radians, for its direction from the vertex, and `near`, at unit width, for its crossing with
+/// the border beside the point.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Through {
+    pub turn: f64,
+    pub near: f64,
+}
+
 /// Fills in `end` what each face around it puts in place of the vertex, the points that slide
-/// onto an edge whose end stays, and the crossings with the passive edges. `fan` is merged,
-/// `segments` the bevel's, and `turn` how close, in radians, the direction of a passive edge
-/// must come to a point of the section to pass through it.
+/// onto an edge whose end stays, and the crossings with the passive edges. `fan` is merged and
+/// `segments` the bevel's.
 pub(super) fn place(
     mesh: &EditableMesh,
     fan: &Fan,
     frames: &[Frame],
     end: &mut End,
     segments: u32,
-    turn: f64,
+    through: Through,
 ) {
     let s = segments as usize;
     let sector = |face: usize| fan.of_face(face).expect("a face of the fan");
@@ -159,7 +171,37 @@ pub(super) fn place(
         }
     };
     let mut borders: Vec<(usize, Border)> = Vec::new();
-    if let Kind::Join { .. } = end.kind {
+    if end.kind == Kind::Through {
+        // Each sector has a face of both edges and one point of the section, between the long
+        // sides of the two strips.
+        let pair = [end.frames[0], end.frames[1]];
+        let first = &frames[pair[0]];
+        for x in 0..2 {
+            let spoke = sector(first.faces[x]);
+            let other = frames[pair[1]]
+                .faces
+                .into_iter()
+                .find(|&f| sector(f) == spoke)
+                .expect("both edges in each sector");
+            let rays = [(pair[0], first.faces[x]), (pair[1], other)].map(|(i, face)| Ray {
+                onto: Onto::Along {
+                    frame: i,
+                    k: frames[i].counted_from(face, 0),
+                },
+                direction: frames[i].leaving(end.vertex),
+            });
+            let leads = usize::from(fan.spokes[spoke].edge != first.edge);
+            borders.push((
+                spoke,
+                Border {
+                    nodes: vec![node(x, end)],
+                    lead: Some(rays[leads]),
+                    trail: Some(rays[1 - leads]),
+                    sides: Vec::new(),
+                },
+            ));
+        }
+    } else if let Kind::Join { .. } = end.kind {
         let pair = [end.frames[0], end.frames[1]];
         let [first, second] = pair.map(|f| &frames[f]);
         // The cap: the sector each of the two has a face in.
@@ -260,7 +302,7 @@ pub(super) fn place(
         }
     }
     for (spoke, border) in &borders {
-        distribute(mesh, fan, *spoke, border, turn, end);
+        distribute(mesh, fan, *spoke, border, through, end);
     }
 }
 
@@ -280,7 +322,7 @@ fn distribute(
     fan: &Fan,
     spoke: usize,
     border: &Border,
-    turn: f64,
+    through: Through,
     end: &mut End,
 ) {
     let sector = &fan.spokes[spoke];
@@ -307,36 +349,60 @@ fn distribute(
             (p.edge, p.other, to.normalize())
         })
         .collect();
-    let through: Vec<f64> = passive.iter().map(|p| angle(p.2)).collect();
+    let angles: Vec<f64> = passive.iter().map(|p| angle(p.2)).collect();
     let mut slots: Vec<Option<Slot>> = vec![None; border.nodes.len()];
     let first_edge = sector.edge;
     let last_edge = fan.spokes[fan.next(spoke)].edge;
     // The elements in the order of the fan: (key along the border, slot, mark), with the
     // border's nodes at odd keys and what lies between them at the even ones.
     let mut elements: Vec<((usize, f64), Slot, Mark)> = Vec::new();
+    // Through a point of the section by the direction first, so that a crossing beside a point
+    // never takes the place of a passive edge the angle sends there.
+    let mut crossing = Vec::new();
     for (j, &(edge, other, direction)) in passive.iter().enumerate() {
-        // Through a point of the section.
         let on_node = border.nodes.iter().position(|n| match *n {
-            Node::Point { at, .. } => at.length() > 0. && at.angle_between(direction) <= turn,
+            Node::Point { at, .. } => {
+                at.length() > 0. && at.angle_between(direction) <= through.turn
+            }
             Node::Vertex => false,
         });
-        if let Some(i) = on_node {
-            slots[i] = Some(Slot::On(j));
-            if let Node::Point { at, .. } = border.nodes[i] {
-                end.passing.push((edge, other, at.length()));
+        match on_node {
+            Some(i) if slots[i].is_none() => {
+                slots[i] = Some(Slot::On(j));
+                if let Node::Point { at, .. } = border.nodes[i] {
+                    end.passing.push((edge, other, at.length()));
+                }
             }
-            continue;
+            _ => crossing.push(j),
         }
-        let Some((key, at, onto)) = cross(border, direction, normal) else {
+    }
+    for j in crossing {
+        let (edge, other, direction) = passive[j];
+        let Some(cut) = cross(border, direction, normal) else {
             // In the part of the sector the end keeps.
             continue;
         };
-        let length = at.length();
+        // Through a point of the section after all: the crossing would come within `near` of
+        // it, at unit width. A point on an edge of the sector stays there.
+        let (i, apart) = cut.beside;
+        if apart < through.near
+            && slots[i].is_none()
+            && let Node::Point { at, on, .. } = border.nodes[i]
+            && on.is_none_or(|(e, _)| e != first_edge && e != last_edge)
+        {
+            slots[i] = Some(Slot::On(j));
+            end.passing.push((edge, other, at.length()));
+            continue;
+        }
+        let length = cut.at.length();
         let index = end.crossings.len();
-        end.crossings.push(Crossing { at, edge, onto });
+        end.crossings.push(Crossing {
+            at: cut.at,
+            onto: cut.onto,
+        });
         end.passing.push((edge, other, length));
         elements.push((
-            key,
+            cut.key,
             Slot::On(j),
             Mark::Point {
                 point: Point::Crossing(index),
@@ -355,7 +421,7 @@ fn distribute(
                 Some((edge, _)) if edge == last_edge => Slot::Face(last),
                 _ => {
                     let a = angle(at);
-                    Slot::Face(through.iter().filter(|&&t| t < a).count())
+                    Slot::Face(angles.iter().filter(|&&t| t < a).count())
                 }
             });
         }
@@ -410,10 +476,21 @@ fn distribute(
     }
 }
 
-/// Where the passive edge in `direction` from the vertex crosses `border`: the key of the
-/// crossing along the border (as in [`distribute`]), the point, and the side of the strips it
-/// lies on. None when it runs where the end keeps the vertex.
-fn cross(border: &Border, direction: DVec3, normal: DVec3) -> Option<((usize, f64), DVec3, Onto)> {
+/// Where a passive edge crosses a border.
+struct Cut {
+    /// Along the border, as in [`distribute`].
+    key: (usize, f64),
+    /// From the vertex, at unit width.
+    at: DVec3,
+    /// The side of the strips it lies on.
+    onto: Onto,
+    /// The node of the border nearest to it along that side, and how far, at unit width.
+    beside: (usize, f64),
+}
+
+/// Where the passive edge in `direction` from the vertex crosses `border`. None when it runs
+/// where the end keeps the vertex.
+fn cross(border: &Border, direction: DVec3, normal: DVec3) -> Option<Cut> {
     // `direction · λ = from + t · along`, in the plane of the sector.
     let meet = |from: DVec3, along: DVec3| -> Option<(f64, f64)> {
         let below = direction.cross(along).dot(normal);
@@ -434,7 +511,12 @@ fn cross(border: &Border, direction: DVec3, normal: DVec3) -> Option<((usize, f6
         && t > 0.
     {
         // Far along the strip first.
-        return Some(((0, -t), direction * lambda, ray.onto));
+        return Some(Cut {
+            key: (0, -t),
+            at: direction * lambda,
+            onto: ray.onto,
+            beside: (0, t * ray.direction.length()),
+        });
     }
     for i in 0..count.saturating_sub(1) {
         let (Some(a), Some(b), Some(Some(onto))) = (at(i), at(i + 1), border.sides.get(i)) else {
@@ -444,14 +526,30 @@ fn cross(border: &Border, direction: DVec3, normal: DVec3) -> Option<((usize, f6
             && t > 0.
             && t < 1.
         {
-            return Some(((2 * i + 2, t), direction * lambda, *onto));
+            let chord = a.distance(b);
+            let beside = if t <= 0.5 {
+                (i, t * chord)
+            } else {
+                (i + 1, (1. - t) * chord)
+            };
+            return Some(Cut {
+                key: (2 * i + 2, t),
+                at: direction * lambda,
+                onto: *onto,
+                beside,
+            });
         }
     }
     if let (Some(ray), Some(from)) = (border.trail, count.checked_sub(1).and_then(at))
         && let Some((lambda, t)) = meet(from, ray.direction)
         && t > 0.
     {
-        return Some(((2 * count, t), direction * lambda, ray.onto));
+        return Some(Cut {
+            key: (2 * count, t),
+            at: direction * lambda,
+            onto: ray.onto,
+            beside: (count - 1, t * ray.direction.length()),
+        });
     }
     None
 }
