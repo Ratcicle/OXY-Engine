@@ -12,6 +12,24 @@ use serde_json::{Map, Number, Value as Json};
 /// whole command again.
 const TRIES: usize = 1024;
 
+/// The most values the tries may parse in all, counting each try as the values of the whole
+/// command: a command of many points gets fewer tries, so a refusal never takes long to word.
+const WORK: usize = 1 << 21;
+
+/// How many places one at a time a command of `size` values may try.
+fn tries(size: usize) -> usize {
+    (WORK / size.max(1)).clamp(1, TRIES)
+}
+
+/// How many values `value` holds, itself included.
+fn size(value: &Json) -> usize {
+    1 + match value {
+        Json::Array(items) => items.iter().map(size).sum(),
+        Json::Object(fields) => fields.values().map(size).sum(),
+        _ => 0,
+    }
+}
+
 /// What a serde message says was wrong.
 enum Wrong<'a> {
     /// "invalid type: <given>, expected <expected>", or "invalid value: …", or "invalid length
@@ -152,7 +170,7 @@ impl Given<'_> {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Step {
     Key(String),
     Index(usize),
@@ -175,7 +193,8 @@ fn written(path: &[Step]) -> String {
     text
 }
 
-/// Every place under `value` for which `wanted` holds, in the order the JSON lists them.
+/// Every place under `value` for which `wanted` holds, the shallower first (the fields of a
+/// step before the items of its lists), each depth in the order the JSON lists them.
 fn places(value: &Json, wanted: &dyn Fn(&Json) -> bool) -> Vec<Vec<Step>> {
     fn walk(
         value: &Json,
@@ -206,6 +225,7 @@ fn places(value: &Json, wanted: &dyn Fn(&Json) -> bool) -> Vec<Vec<Step>> {
     }
     let mut found = Vec::new();
     walk(value, &mut Vec::new(), wanted, &mut found);
+    found.sort_by_key(Vec::len);
     found
 }
 
@@ -232,6 +252,7 @@ pub(super) fn locate(
     parse: impl Fn(Json) -> Option<String>,
 ) -> Option<String> {
     let wrong = Wrong::parse(message)?;
+    let tries = tries(size(command));
     let path = match wrong {
         Wrong::Given { given, expected } => {
             let found = places(command, &|value| given.matches(value));
@@ -247,6 +268,7 @@ pub(super) fn locate(
                 command,
                 &found,
                 given.all_at_once(),
+                tries,
                 &parse,
                 |value, k| given.changed(value, k, expected),
                 names,
@@ -263,6 +285,7 @@ pub(super) fn locate(
                 command,
                 &found,
                 true,
+                tries,
                 &parse,
                 |_, k| Some(Json::String(format!("{name}~{k}"))),
                 names,
@@ -272,7 +295,7 @@ pub(super) fn locate(
             let found = places(command, &|value| {
                 value.as_object().is_some_and(|o| o.contains_key(name))
             });
-            let mut found = found.into_iter().take(TRIES).enumerate();
+            let mut found = found.into_iter().take(tries).enumerate();
             found.find_map(|(k, object)| {
                 let mut tried = command.clone();
                 let fields = object_mut(&mut tried, &object)?;
@@ -290,20 +313,25 @@ pub(super) fn locate(
                 value.as_object().is_some_and(|o| !o.contains_key(name))
             });
             // Given the field, the object no longer misses it: another message, or none.
-            let mut found = found.into_iter().take(TRIES).enumerate();
-            found.find_map(|(k, object)| {
+            let given = |object: &[Step], value: Json| {
                 let mut tried = command.clone();
-                object_mut(&mut tried, &object)?.insert(
-                    name.to_owned(),
-                    Number::from_f64(1e9 + k as f64 + 0.25).map(Json::Number)?,
-                );
+                object_mut(&mut tried, object)?.insert(name.to_owned(), value);
+                Some(parse(tried))
+            };
+            let mut found = found.into_iter().take(tries).enumerate();
+            found.find_map(|(k, object)| {
+                let mark = Number::from_f64(1e9 + k as f64 + 0.25).map(Json::Number)?;
                 // Accepted, refused over the value given, or missing another field now.
-                let mark = Json::from(1e9 + k as f64 + 0.25);
-                let Some(now) = parse(tried) else {
+                let Some(now) = given(&object, mark.clone())? else {
                     return Some(object);
                 };
                 match Wrong::parse(&now)? {
-                    Wrong::Given { given, .. } if given.matches(&mark) => Some(object),
+                    // An object that may leave the field out refuses a value of another type
+                    // too, but takes a null for none, and the message is the same again; the
+                    // one that needs the field refuses the null as well.
+                    Wrong::Given { given: value, .. } if value.matches(&mark) => {
+                        (given(&object, Json::Null)?.as_deref() != Some(message)).then_some(object)
+                    }
                     Wrong::Missing(other) if other != name => Some(object),
                     _ => None,
                 }
@@ -315,12 +343,13 @@ pub(super) fn locate(
 }
 
 /// The one of `found` the message is about: all changed at once first, when `together`, then
-/// each in turn, up to [`TRIES`]. `change` gives the value of the `k`-th place tried, and
+/// each in turn, up to `tries`. `change` gives the value of the `k`-th place tried, and
 /// `names` tells whether a new message names that value.
 fn narrow(
     command: &Json,
     found: &[Vec<Step>],
     together: bool,
+    tries: usize,
     parse: &impl Fn(Json) -> Option<String>,
     change: impl Fn(&Json, usize) -> Option<Json>,
     names: impl Fn(&str, &Json) -> bool,
@@ -329,10 +358,11 @@ fn narrow(
         return None;
     }
     // A place inside another is gone once that one changes: only places side by side go
-    // together.
-    let side_by_side = found
-        .iter()
-        .all(|path| found.iter().all(|other| !is_prefix(path, other)));
+    // together. In order, a place inside another comes right after it or after another
+    // inside it.
+    let mut sorted: Vec<&Vec<Step>> = found.iter().collect();
+    sorted.sort_unstable();
+    let side_by_side = sorted.windows(2).all(|pair| !is_prefix(pair[0], pair[1]));
     if together && side_by_side && found.len() > 1 {
         let mut tried = command.clone();
         let mut values = Vec::with_capacity(found.len());
@@ -354,7 +384,7 @@ fn narrow(
         }
     }
     // One at a time, each place may change as the first would.
-    found.iter().take(TRIES).find_map(|path| {
+    found.iter().take(tries).find_map(|path| {
         let mut tried = command.clone();
         let place = at_mut(&mut tried, path)?;
         let value = change(place, 0)?;
@@ -365,10 +395,5 @@ fn narrow(
 }
 
 fn is_prefix(short: &[Step], long: &[Step]) -> bool {
-    short.len() < long.len()
-        && short.iter().zip(long).all(|pair| match pair {
-            (Step::Key(a), Step::Key(b)) => a == b,
-            (Step::Index(a), Step::Index(b)) => a == b,
-            _ => false,
-        })
+    short.len() < long.len() && long.starts_with(short)
 }

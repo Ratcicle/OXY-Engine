@@ -1714,8 +1714,9 @@ true}: the Estúdio's UV tab on those faces (with islands, the whole islands the
 pixels of the entity's texture (512×512 without one), origin at its top-left, y down. edit, tagged \
 by type: auto {density? (pixels per unit of the piece's mesh, before its scale)} (free room, \
 flat, at their real size; a density that does not fit is refused with the pixels its islands \
-ask for there, the largest island, the free pixels and the largest density that fits, checked: \
-whole pixels per unit from 10 up, hundredths below); project {view: front|back|left|right|top|bottom | {eye: [x, y, z], \
+ask for there, the gutter of 2 pixels around each left out, the largest island (or one larger \
+than the texture), the free pixels and the largest density that fits, checked: whole pixels \
+per unit from 10 up, hundredths below); project {view: front|back|left|right|top|bottom | {eye: [x, y, z], \
 target: [x, y, z]} (world), target?: {min: [px, px], max: [px, px]}} (as that view sees them, into target or where they are now); move {by: \
 [px, px]}; scale {by: n | [x, y], about?: [px, px]}; rotate {degrees (clockwise on the image), \
 about?}; quarter {turns}; mirror {axis: u|v}; snap (points on pixel corners); separate_overlaps \
@@ -1739,7 +1740,8 @@ brush: {radius (0.5..2048 px), shape?: round|square, opacity?: 0..1 (1), softnes
 color? | erase: true} (one coat along the points; pixels: [x, y] is the pixel x, y, its centre; \
 uv: 0..1 across the image; face: 0..1 across the rectangle that face takes on the image; \
 fractions fall between pixels); line {from: [x, y], to: [x, y], brush, color? | erase} (pixel \
-to pixel, whole pixels like fill at and pixels at: oxy_catalog studio paint.whole_pixels); fill {mode?: connected|color, \
+to pixel, whole pixels like fill at and pixels at: oxy_catalog studio paint.whole_pixels; write \
+them as JSON integers, 4 and not 4.0, which is read as a fraction and refused); fill {mode?: connected|color, \
 at: [x, y], tolerance?: 0..255, color} (the joined pixels of that pixel's colour, or every pixel \
 of it); fill_faces {select | piece: true, color} (what those faces or the whole piece show); \
 pixels {at: [[x, y]…] (up to 4096), color} (set as given, alpha too). Colours are #RRGGBB or \
@@ -8384,9 +8386,9 @@ mod tests {
         .unwrap_err();
         assert!(
             error.contains(
-                "Não há espaço livre na textura para essas faces a 2000 pixels por unidade: as 6 \
-                 ilhas pedem 24000000 pixels (a maior, 2000 × 2000), e a textura de 512 × 512 \
-                 tem 262144 pixels livres. Elas cabem a "
+                "Não há espaço livre na textura para essas faces a 2000 pixels por unidade: uma \
+                 das 6 ilhas pede 2000 × 2000 pixels, mais que a textura de 512 × 512. Elas \
+                 cabem a "
             ),
             "{error}"
         );

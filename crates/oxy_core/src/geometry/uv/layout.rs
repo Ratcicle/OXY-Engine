@@ -6,6 +6,7 @@ use crate::{
 };
 use glam::{DVec2, DVec3};
 use std::collections::HashSet;
+use std::time::{Duration, Instant};
 
 /// How alike the directions two faces look in must be for them to lie on one plane: the cosine
 /// of under a degree, the same that giving thickness uses to tell one plane from two.
@@ -31,6 +32,11 @@ const PIXEL_ROUNDING: f64 = 1e-6;
 /// How many halvings narrow down the largest density that fits, between one that fits and
 /// the one a tenth larger that did not: to under a twentieth of a percent.
 const NARROWING: usize = 8;
+
+/// How long the search for the density to offer in a refusal may narrow it down: on a piece of
+/// thousands of faces and a large image each try takes a while, and the refusal offers the
+/// largest density found to fit by then.
+const NARROWING_TIME: Duration = Duration::from_millis(500);
 
 /// A density as the refusals write it, with the decimal comma.
 fn shown(density: f32) -> String {
@@ -238,7 +244,9 @@ fn cells(groups: &[Group], density: f64, image_size: [u32; 2]) -> Option<Vec<[u3
 /// pixels the faces left out show ([`crate::painting::mask`]), and [`atlas::SHEET_GUTTER`]
 /// pixels stay free between them. The pixels `faces` show now are free to be used again.
 /// Refused when there is no room at the density asked for, or at none of the densities tried,
-/// down to islands of one pixel.
+/// down to islands of one pixel. The refusal of a density asked for tells what the islands ask
+/// for there and offers the largest density that fits, found by more tries, narrowed for no
+/// longer than [`NARROWING_TIME`].
 ///
 /// The cost is that of [`atlas::place`] for each density tried that the free pixels could
 /// hold: a fraction of a second for thousands of faces on an image of 1024 pixels, a few
@@ -307,6 +315,13 @@ pub fn auto_layout(
         .map(|face| face.id)
         .filter(|face| !laid_out.contains(face))
         .collect();
+    // The density that would fill every free pixel: above it, the islands ask for more pixels
+    // than there are free, and never fit.
+    let area: f64 = groups
+        .iter()
+        .map(|group| group.extent.x * group.extent.y)
+        .sum();
+    let fill = (free as f64 / area.max(NO_REAL_AREA)).sqrt();
     let (wanted, found) = match density {
         Some(density) => {
             let exact = f64::from(density);
@@ -314,14 +329,7 @@ pub fn auto_layout(
         }
         None => match texel_density(mesh, &rest, image_size) {
             Some(around) => (Some(around), fit(f64::from(around))),
-            None => {
-                // No more than what would fill every free pixel.
-                let needed: f64 = groups
-                    .iter()
-                    .map(|group| group.extent.x * group.extent.y)
-                    .sum();
-                (None, fit((free as f64 / needed.max(NO_REAL_AREA)).sqrt()))
-            }
+            None => (None, fit(fill)),
         },
     };
     let Some((density, corners)) = found else {
@@ -341,30 +349,65 @@ pub fn auto_layout(
             ));
         };
         // What the islands ask for at that density, the image aside.
-        let need: Vec<[u64; 2]> = groups
+        let need: Vec<DVec2> = groups
             .iter()
             .map(|group| {
-                let need = (group.extent * f64::from(asked) - PIXEL_ROUNDING)
+                (group.extent * f64::from(asked) - PIXEL_ROUNDING)
                     .ceil()
-                    .max(DVec2::ONE);
-                [need.x as u64, need.y as u64]
+                    .max(DVec2::ONE)
             })
             .collect();
-        let total: u64 = need.iter().map(|[w, h]| w * h).sum();
-        let [largest_w, largest_h] = need
+        let side = DVec2::new(f64::from(wide), f64::from(tall));
+        // The island that passes the sides of the image the most, when one does: then the
+        // pixels of all of them tell nothing more, and may be more than a number holds.
+        let past = need
             .iter()
             .copied()
-            .max_by_key(|[w, h]| w * h)
-            .unwrap_or([0, 0]);
-        let asked_for = if one {
-            format!("a ilha pede {total} pixels ({largest_w} × {largest_h})")
-        } else {
+            .filter(|need| need.x > side.x || need.y > side.y)
+            .max_by(|a, b| {
+                (*a / side)
+                    .max_element()
+                    .total_cmp(&(*b / side).max_element())
+            });
+        let asked_for = if let Some(past) = past {
+            let island = if one {
+                "a ilha pede".to_owned()
+            } else {
+                format!("uma das {} ilhas pede", groups.len())
+            };
             format!(
-                "as {} ilhas pedem {total} pixels (a maior, {largest_w} × {largest_h})",
-                groups.len()
+                "{island} {:.0} × {:.0} pixels, mais que a textura de {wide} × {tall}",
+                past.x, past.y
             )
+        } else {
+            // Each island fits in the image, so its pixels are a number the image holds.
+            let need: Vec<[u64; 2]> = need
+                .iter()
+                .map(|need| [need.x as u64, need.y as u64])
+                .collect();
+            let total = need.iter().map(|[w, h]| w * h).fold(0, u64::saturating_add);
+            let [largest_w, largest_h] = need
+                .iter()
+                .copied()
+                .max_by_key(|[w, h]| w * h)
+                .unwrap_or([0, 0]);
+            // The gutter is not counted: it depends on where each island goes.
+            let gutter = atlas::SHEET_GUTTER;
+            let islands = if one {
+                format!(
+                    "a ilha pede {total} pixels ({largest_w} × {largest_h}), sem contar os \
+                     {gutter} pixels de folga em volta dela"
+                )
+            } else {
+                format!(
+                    "as {} ilhas pedem {total} pixels (a maior, {largest_w} × {largest_h}), sem \
+                     contar os {gutter} pixels de folga em volta de cada uma",
+                    groups.len()
+                )
+            };
+            format!("{islands}, e a textura de {wide} × {tall} tem {free} pixels livres")
         };
-        let advice = match fits_below(&place, &fit, f64::from(asked)) {
+        let advice = match fits_below(&place, &fit, f64::from(asked), fill) {
             Some(fits) => format!(
                 "{they} a {} pixels por unidade; use essa densidade, aumente o tamanho da \
                  textura ou escolha menos faces.",
@@ -376,7 +419,7 @@ pub fn auto_layout(
         };
         return Err(format!(
             "Não há espaço livre na textura para essas faces a {} pixels por unidade: \
-             {asked_for}, e a textura de {wide} × {tall} tem {free} pixels livres. {advice}",
+             {asked_for}. {advice}",
             shown(asked)
         ));
     };
@@ -401,16 +444,24 @@ pub fn auto_layout(
 
 /// The largest density under `asked` at which the islands fit, as a number a command can give
 /// back: whole pixels per unit from 10 up, hundredths below, checked to fit. `fit` tries smaller
-/// and smaller densities from the one given; between the one it found and the one a tenth larger,
-/// which did not fit, halvings narrow it down.
+/// and smaller densities from the one given, starting no higher than `fill`, above which the
+/// islands ask for more pixels than are free; between the one it found and the one a tenth
+/// larger, which did not fit, halvings narrow it down. Past [`NARROWING_TIME`] the narrowing
+/// stops, and the density offered is the largest found to fit by then.
 fn fits_below<T>(
     place: &impl Fn(f64) -> Option<T>,
     fit: &impl Fn(f64) -> Option<(f64, T)>,
     asked: f64,
+    fill: f64,
 ) -> Option<f32> {
-    let (mut low, _) = fit(asked * FIT_STEP)?;
+    let started = Instant::now();
+    let late = || started.elapsed() > NARROWING_TIME;
+    let (mut low, _) = fit((asked * FIT_STEP).min(fill))?;
     let mut high = (low / FIT_STEP).min(asked);
     for _ in 0..NARROWING {
+        if late() {
+            break;
+        }
         let middle = (low + high) * 0.5;
         if place(middle).is_some() {
             low = middle;
@@ -423,7 +474,12 @@ fn fits_below<T>(
     let written = |count: f64| (count * step) as f32;
     // The islands take whole pixels, so the largest density that fits often lies on a step:
     // the step just above where the halvings stopped first, then the ones below it.
-    let mut count = (low / step).ceil();
+    // Late, only the step just below.
+    let mut count = if late() {
+        (low / step).floor()
+    } else {
+        (low / step).ceil()
+    };
     for _ in 0..4 {
         if count <= 0. {
             break;
@@ -432,14 +488,21 @@ fn fits_below<T>(
         if place(f64::from(density)).is_some() {
             return Some(density);
         }
+        if late() {
+            break;
+        }
         count = if count * step > low {
             (low / step).floor()
         } else {
             (count * 0.99).floor().min(count - 1.)
         };
     }
-    let low = low as f32;
-    Some(low).filter(|_| place(f64::from(low)).is_some())
+    // The density found to fit, as a number a command gives: the nearest one not above it.
+    let mut written = low as f32;
+    if f64::from(written) > low {
+        written = f32::from_bits(written.to_bits() - 1);
+    }
+    Some(written).filter(|written| place(f64::from(*written)).is_some())
 }
 
 #[cfg(test)]

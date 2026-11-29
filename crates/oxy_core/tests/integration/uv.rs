@@ -972,9 +972,8 @@ fn a_density_that_does_not_fit_tells_the_sizes_and_the_density_that_fits() {
         .unwrap_or_else(|| panic!("{error}"));
     assert_eq!(
         head,
-        "Não há espaço livre na textura para essas faces a 300 pixels por unidade: as 6 ilhas \
-         pedem 540000 pixels (a maior, 300 × 300), e a textura de 256 × 256 tem 65536 pixels \
-         livres."
+        "Não há espaço livre na textura para essas faces a 300 pixels por unidade: uma das 6 \
+         ilhas pede 300 × 300 pixels, mais que a textura de 256 × 256."
     );
     let (fits, tail) = fits.split_once(' ').unwrap();
     assert_eq!(
@@ -996,7 +995,8 @@ fn a_density_that_does_not_fit_tells_the_sizes_and_the_density_that_fits() {
     assert!(
         error.starts_with(
             "Não há espaço livre na textura para essas faces a 31 pixels por unidade: a ilha \
-             pede 961 pixels (31 × 31), e a textura de 96 × 64 tem "
+             pede 961 pixels (31 × 31), sem contar os 2 pixels de folga em volta dela, e a \
+             textura de 96 × 64 tem "
         ) && error.ends_with(
             " pixels livres. Ela cabe a 30 pixels por unidade; use essa densidade, aumente o \
              tamanho da textura ou escolha menos faces."
@@ -1017,6 +1017,37 @@ fn a_density_that_does_not_fit_tells_the_sizes_and_the_density_that_fits() {
         "{error}"
     );
     assert!(uv::auto_layout(&cube, &f, [16, 16], Some(fits)).is_ok());
+
+    // Islands that each fit the image but not all together: the pixels they ask for leave out
+    // the gutter, and the message says so.
+    let error = uv::auto_layout(&cube, &f, [256, 256], Some(120.)).unwrap_err();
+    assert!(
+        error.contains(
+            "as 6 ilhas pedem 86400 pixels (a maior, 120 × 120), sem contar os 2 pixels de folga \
+             em volta de cada uma, e a textura de 256 × 256 tem 65536 pixels livres. Elas cabem a "
+        ),
+        "{error}"
+    );
+    // A density thousands of times what fits still gets the one that fits, and one far past
+    // what a number of pixels holds is refused in words, not by overflowing.
+    let error = uv::auto_layout(&cube, &f, [256, 256], Some(100_000.)).unwrap_err();
+    let fits: f32 = error
+        .split_once(" Elas cabem a ")
+        .and_then(|(_, rest)| rest.split_once(' '))
+        .map(|(fits, _)| fits.replace(',', "."))
+        .unwrap_or_else(|| panic!("{error}"))
+        .parse()
+        .unwrap();
+    assert!(fits >= free.density * 0.99, "{error}");
+    assert!(uv::auto_layout(&cube, &f, [256, 256], Some(fits)).is_ok());
+    let error = uv::auto_layout(&cube, &f, [256, 256], Some(1e10)).unwrap_err();
+    assert!(
+        error.contains(
+            "uma das 6 ilhas pede 10000000000 × 10000000000 pixels, mais que a textura de \
+             256 × 256. Elas cabem a "
+        ),
+        "{error}"
+    );
 }
 
 #[test]

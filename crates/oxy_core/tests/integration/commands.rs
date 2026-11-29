@@ -2393,6 +2393,44 @@ fn a_refusal_of_a_value_names_the_path_of_its_field() {
         let error = command::parse(&paint(steps)).unwrap_err();
         assert!(error.ends_with(expected), "{error}");
     }
+    // A field missing from a fill, after an eraser stroke that may leave the same field out:
+    // the fill is named, not the stroke.
+    let error = command::parse(&paint(vec![
+        json!({"type": "stroke", "points": [[1, 1]], "brush": brush, "erase": true}),
+        json!({"type": "line", "from": [0, 0], "to": [3, 3], "brush": brush, "erase": true}),
+        json!({"type": "fill", "at": [0, 0]}),
+    ]))
+    .unwrap_err();
+    assert!(
+        error.ends_with("falta o campo `color` (em `steps[2]`)"),
+        "{error}"
+    );
+    // A whole number written with a decimal point is a fraction to JSON: the refusal says how
+    // to write it.
+    let mut whole = steps.clone();
+    whole[5] = json!({"type": "line", "from": [180.0, 4], "to": [10, 12], "brush": brush});
+    assert!(command::parse(&paint(whole)).unwrap_err().ends_with(
+        "recebeu o número `180.0`, esperava um número inteiro, 0 ou mais; escreva-o sem o \
+             ponto decimal, como `180` (em `steps[5].from[0]`)"
+    ));
+    // A command of very many values gets few tries, and answers quickly: with the wrong value
+    // past them, no path rather than a long wait.
+    let points: Vec<serde_json::Value> = (0..4096).map(|i| json!([i % 64, i / 64])).collect();
+    let mut many: Vec<serde_json::Value> = (0..64)
+        .map(|_| json!({"type": "pixels", "at": points, "color": "#FF0000"}))
+        .collect();
+    many[1]["color"] = json!([255, 0, 0]);
+    let started = std::time::Instant::now();
+    let error = command::parse(&paint(many)).unwrap_err();
+    assert!(
+        error.contains("recebeu uma lista, esperava um texto"),
+        "{error}"
+    );
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(20),
+        "{:?}",
+        started.elapsed()
+    );
     // A text where a number goes, the same text a name elsewhere.
     let error = command::parse(&json!({
         "op": "create_entity", "kind": {"type": "shape", "shape": "Cube"}, "name": "dois",

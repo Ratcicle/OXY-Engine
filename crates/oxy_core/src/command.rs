@@ -2920,6 +2920,18 @@ fn wrong_shape(message: &str) -> Option<String> {
     };
     // A text given may hold ", expected " itself; what serde expects never does.
     let (given, what) = rest.rsplit_once(", expected ")?;
+    // A whole number written with a decimal point is read as a fraction: 4.0 is not 4.
+    let integer = expected(what);
+    let whole = given
+        .strip_prefix("floating point `")
+        .and_then(|value| value.strip_suffix('`')?.parse::<f64>().ok())
+        .filter(|value| value.fract() == 0. && value.abs() < 1e15)
+        .filter(|value| {
+            integer.starts_with("um número inteiro")
+                && (*value >= 0. || !integer.ends_with("0 ou mais"))
+        })
+        .map(|value| format!("; escreva-o sem o ponto decimal, como `{value}`"))
+        .unwrap_or_default();
     let given = [
         ("string ", "o texto "),
         ("integer ", "o número "),
@@ -2938,7 +2950,7 @@ fn wrong_shape(message: &str) -> Option<String> {
         .into()
     });
     Some(format!(
-        "{start}: recebeu {given}, esperava {}",
+        "{start}: recebeu {given}, esperava {}{whole}",
         expected(what)
     ))
 }
