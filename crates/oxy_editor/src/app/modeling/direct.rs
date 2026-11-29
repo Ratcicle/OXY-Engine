@@ -79,7 +79,11 @@ impl Preview {
             && self.merged.is_none_or(|(_, removed)| removed == 0)
     }
     /// Why such a card cannot be applied as it stands. It stays open: another value may do.
+    /// A refused Arredondar is one too, though it applies at the end of each gesture.
     pub(super) fn blocked(&self) -> Option<String> {
+        if self.holds_refusal() {
+            return self.error.clone();
+        }
         if !self.waits_for_apply() {
             return None;
         }
@@ -271,6 +275,7 @@ impl Editor {
         *self.scene_mut().entity_mut(&original.id).unwrap() = original.clone();
         let p = self.modeling.preview.as_mut().unwrap();
         p.error = None;
+        p.refusal = None;
         p.needs_space = false;
         p.previous = p.values;
         self.modeling.selection = selection;
@@ -284,6 +289,12 @@ impl Editor {
             self.warn("Autorize a cópia ampliada da textura nas propriedades ou pressione Esc.");
             return;
         }
+        // A refused Arredondar stays open on its refusal, which the card shows: no notice, and
+        // nothing applied or cancelled until a width passes, Esc or Cancelar.
+        if self.modeling.preview.as_mut().unwrap().keep_refusal() {
+            return;
+        }
+        let p = self.modeling.preview.as_ref().unwrap();
         if let Some(reason) = p.blocked() {
             self.warn(reason);
             return;
@@ -419,49 +430,9 @@ impl Editor {
                     edit.ended = true;
                 }
             }
-            if let Some(error) = &candidate.error {
-                ui.colored_label(crate::theme::WARNING, error);
-            }
+            refusal_rows(ui, candidate, armed, &mut controls, &mut edit);
             if armed {
-                ui.add_space(4.);
-                ui.separator();
-                let row = egui::vec2(ui.available_width(), crate::theme::CONTROL_HEIGHT + 4.);
-                ui.allocate_ui_with_layout(
-                    row,
-                    egui::Layout::right_to_left(egui::Align::Center),
-                    |ui| {
-                        let blocked = candidate.blocked().is_some();
-                        if ui
-                            .add_enabled(
-                                candidate.started && !blocked,
-                                egui::Button::new(
-                                    egui::RichText::new("Aplicar").color(egui::Color32::WHITE),
-                                )
-                                .fill(crate::theme::ACCENT)
-                                .shortcut_text(
-                                    egui::RichText::new("Enter")
-                                        .color(egui::Color32::from_rgb(214, 228, 245)),
-                                ),
-                            )
-                            .on_hover_text("Aplica a operação com os valores atuais.")
-                            .on_disabled_hover_text(if blocked {
-                                "Ajuste os valores até a prévia ser aceita, ou cancele."
-                            } else {
-                                "Arraste a alça ou informe um valor primeiro."
-                            })
-                            .clicked()
-                        {
-                            action = Some(true);
-                        }
-                        if ui
-                            .add(egui::Button::new("Cancelar").shortcut_text("Esc"))
-                            .on_hover_text("Descarta a prévia; a peça volta ao estado anterior.")
-                            .clicked()
-                        {
-                            action = Some(false);
-                        }
-                    },
-                );
+                action = footer(ui, candidate);
             }
         });
         match action {
@@ -489,12 +460,16 @@ impl Editor {
         }
         if armed {
             let candidate = self.modeling.preview.as_mut().unwrap();
+            let segments = candidate.count != controls.count;
             controls.apply(candidate);
+            if segments {
+                candidate.refresh_plan();
+            }
             if edit.changed {
                 candidate.previous = [f32::NAN; 3];
                 // A card that waits for Aplicar is no gesture in progress: the window may lose
-                // the focus and find it open when it comes back.
-                candidate.numeric_edit = !candidate.waits_for_apply();
+                // the focus and find it open when it comes back. Nor is a click on "Usar".
+                candidate.numeric_edit = !candidate.waits_for_apply() && !edit.used;
             }
             if edit.changed {
                 self.update_mesh_preview();
@@ -516,7 +491,11 @@ impl Editor {
                 .unwrap()
                 .source
                 .clone();
+            let segments = candidate.count != controls.count;
             controls.apply(&mut candidate);
+            if segments {
+                candidate.refresh_plan();
+            }
             candidate.amendment = self.modeling.last_operation.as_ref().map(|p| p.command);
             candidate.numeric_edit = true;
             candidate.previous = [f32::NAN; 3];
@@ -583,6 +562,34 @@ impl Editor {
             egui::FontId::proportional(12.),
             color,
         );
+        // Held at the widest width of the selection: a short mark across the handle, and the
+        // pointer that went on beyond it tied to it by a dashed line.
+        if p.operation == Operation::Bevel && p.at_bevel_max() {
+            let mark = crate::theme::HIGHLIGHT;
+            let across = Vec2::new(-direction.y, direction.x) * 14.;
+            painter.line_segment(
+                [endpoint - across, endpoint + across],
+                egui::Stroke::new(2., mark),
+            );
+            painter.text(
+                endpoint + Vec2::new(-16., 19.),
+                egui::Align2::LEFT_TOP,
+                "máx.",
+                egui::FontId::proportional(11.5),
+                mark,
+            );
+            if p.drag.is_some()
+                && let Some(pointer) = ui.input(|i| i.pointer.latest_pos())
+                && pointer.distance(endpoint) > 8.
+            {
+                painter.extend(egui::Shape::dashed_line(
+                    &[endpoint, pointer],
+                    egui::Stroke::new(1.2, color.gamma_multiply(0.7)),
+                    4.,
+                    4.,
+                ));
+            }
+        }
         let handle = Rect::from_center_size(endpoint, Vec2::splat(22.));
         let response=ui.interact(handle,ui.id().with("direct_topology_handle"),Sense::drag())
             .on_hover_text("Arraste para ajustar; solte para aplicar. Esc cancela o gesto. Alt suspende o encaixe.");
@@ -663,17 +670,24 @@ impl Editor {
                             .length()
                             .max(1e-8);
                     }
-                    if self.view.snap_grid && !ui.input(|i| i.modifiers.alt) {
+                    let snap = self.view.snap_grid && !ui.input(|i| i.modifiers.alt);
+                    // Arredondar snaps its width to the field's step, not to the grid, which
+                    // would jump from 0 past the room of a small piece.
+                    if snap && p.operation != Operation::Bevel {
                         distance = (distance / self.view.grid_size).round() * self.view.grid_size;
                     }
                     if p.operation == Operation::Extrude && p.direction == Direction::Vector {
                         p.values = vector_drag_values(p.world, p.global, drag.base, axis, distance);
+                    } else if p.operation == Operation::Bevel {
+                        let width = super::rounding::handle_width(
+                            drag.base[0],
+                            distance,
+                            snap.then(|| p.width_step()),
+                            p.bevel_max(),
+                        );
+                        p.values[0] = width;
                     } else {
-                        p.values[0] = if p.operation == Operation::Bevel {
-                            (drag.base[0] + distance).max(0.)
-                        } else {
-                            drag.base[0] + distance
-                        };
+                        p.values[0] = drag.base[0] + distance;
                     }
                 }
                 moved = before != (p.values, p.inner_size);
@@ -707,6 +721,8 @@ struct Edit {
     changed: bool,
     ended: bool,
     invalid: bool,
+    /// "Usar" chose the width: a change to preview, no gesture to end.
+    used: bool,
 }
 /// UI values have no mesh, pixels, graph, component arrays or gesture ownership. The edição
 /// proporcional is kept flat, so the whole stays within 32 bytes: a nested `Reach` would bring
@@ -1009,6 +1025,7 @@ fn parameters(
             }
         }
         Operation::Bevel => {
+            let step = p.width_step();
             property_row_with(
                 ui,
                 column,
@@ -1020,12 +1037,25 @@ fn parameters(
                         ui,
                         "",
                         &mut controls.values[0],
-                        0.01,
+                        super::rounding::field_speed(step),
                         Some(0. ..=100.),
                         &mut invalid,
                     ));
                 },
             );
+            // After the width, so that the fields keep their place (E1).
+            if let Some(max) = p.bevel_max() {
+                let shown = super::rounding::written(max, step);
+                if super::rounding::same_width(controls.values[0], max, step) {
+                    ui.label(
+                        egui::RichText::new(format!("No máximo desta seleção: {shown}."))
+                            .size(12.)
+                            .color(crate::theme::HIGHLIGHT),
+                    );
+                } else {
+                    hint(ui, &format!("Até {shown} nesta seleção."));
+                }
+            }
             property_row_with(
                 ui,
                 column,
@@ -1318,6 +1348,72 @@ fn proportional_rows(
         hint(ui, &super::proportional::view_note(view));
     }
 }
+/// The refusal of the preview under its fields and, for a refused Arredondar with a width
+/// that passes, "Usar", which puts that width in Largura and previews it without applying.
+fn refusal_rows(
+    ui: &mut egui::Ui,
+    p: &Preview,
+    armed: bool,
+    controls: &mut Controls,
+    edit: &mut Edit,
+) {
+    let Some(error) = &p.error else {
+        return;
+    };
+    ui.colored_label(crate::theme::WARNING, error);
+    if let Some(width) = p.bevel_use().filter(|_| armed) {
+        let label = format!("Usar {}", super::rounding::written(width, p.width_step()));
+        if ui.button(label).clicked() {
+            controls.values[0] = width;
+            edit.changed = true;
+            edit.used = true;
+        }
+    }
+}
+/// Aplicar and Cancelar of a card in preview: Some(true) to apply, Some(false) to cancel.
+fn footer(ui: &mut egui::Ui, p: &Preview) -> Option<bool> {
+    let mut action = None;
+    ui.add_space(4.);
+    ui.separator();
+    let row = egui::vec2(ui.available_width(), crate::theme::CONTROL_HEIGHT + 4.);
+    ui.allocate_ui_with_layout(
+        row,
+        egui::Layout::right_to_left(egui::Align::Center),
+        |ui| {
+            let blocked = p.blocked().is_some();
+            if ui
+                .add_enabled(
+                    p.started && !blocked,
+                    egui::Button::new(egui::RichText::new("Aplicar").color(egui::Color32::WHITE))
+                        .fill(crate::theme::ACCENT)
+                        .shortcut_text(
+                            egui::RichText::new("Enter")
+                                .color(egui::Color32::from_rgb(214, 228, 245)),
+                        ),
+                )
+                .on_hover_text("Aplica a operação com os valores atuais.")
+                .on_disabled_hover_text(if !blocked {
+                    "Arraste a alça ou informe um valor primeiro."
+                } else if p.operation == Operation::Bevel {
+                    "Ajuste a largura até a prévia ser aceita, ou cancele."
+                } else {
+                    "Ajuste os valores até a prévia ser aceita, ou cancele."
+                })
+                .clicked()
+            {
+                action = Some(true);
+            }
+            if ui
+                .add(egui::Button::new("Cancelar").shortcut_text("Esc"))
+                .on_hover_text("Descarta a prévia; a peça volta ao estado anterior.")
+                .clicked()
+            {
+                action = Some(false);
+            }
+        },
+    );
+    action
+}
 /// Which vertices a weld by distance looks at, as the card says it.
 fn merge_reach(selection: &Components) -> &'static str {
     if selection.ids.is_empty() {
@@ -1585,6 +1681,146 @@ mod tests {
             ids: vec![],
             through: false,
         }
+    }
+
+    /// One frame of the rows a card in preview draws under its fields, its refusal and the
+    /// footer, as `mesh_preview_panel` draws them: what was asked and what was painted.
+    fn refusal_card(
+        ctx: &egui::Context,
+        p: &Preview,
+        controls: &mut Controls,
+        events: Vec<egui::Event>,
+    ) -> (Edit, Option<bool>, egui::FullOutput) {
+        let mut edit = Edit::default();
+        let mut action = None;
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(320., 500.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    parameters_scope(ui, |ui| {
+                        parameters(ui, p, controls, &mut edit, false);
+                    });
+                    refusal_rows(ui, p, true, controls, &mut edit);
+                    action = footer(ui, p);
+                });
+            },
+        );
+        (edit, action, output)
+    }
+    fn press_and_release(
+        ctx: &egui::Context,
+        p: &Preview,
+        controls: &mut Controls,
+        at: egui::Pos2,
+    ) -> (Edit, Option<bool>) {
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let (first, act, _) = refusal_card(
+            ctx,
+            p,
+            controls,
+            vec![egui::Event::PointerMoved(at), button(true)],
+        );
+        let (mut edit, action, _) = refusal_card(ctx, p, controls, vec![button(false)]);
+        edit.changed |= first.changed;
+        edit.used |= first.used;
+        (edit, action.or(act))
+    }
+
+    #[test]
+    fn a_refused_bevel_stays_on_its_card_and_usar_previews_the_widest_width() {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let mut p = super::super::rounding::tests::small_plate();
+        let max = p.bevel_max().unwrap();
+        let shown = super::super::rounding::written(max, p.width_step());
+        p.values[0] = 0.15;
+        p.error = p.bevel().err();
+        let refusal = p.error.clone().expect("0,15 is past the room of the plate");
+        // The numbers of the refusal have the decimal comma.
+        assert!(!refusal.contains("0."), "{refusal}");
+        assert!(
+            p.keep_refusal(),
+            "the end of the gesture keeps the card open"
+        );
+        let mut controls = Controls::from(&p);
+        refusal_card(&ctx, &p, &mut controls, vec![]);
+        let (_, _, output) = refusal_card(&ctx, &p, &mut controls, vec![]);
+        let texts = painted(&output);
+        let at = |label: &str| {
+            texts
+                .iter()
+                .find(|(text, _)| text == label)
+                .unwrap_or_else(|| panic!("{label}: {texts:?}"))
+                .1
+        };
+        // The field shows three decimals on a piece under 1, the widest width under it.
+        at("0,150");
+        at(&format!("Até {shown} nesta seleção."));
+        at(&refusal);
+        let usar = at(&format!("Usar {shown}"));
+        // Aplicar is off while refused: a click does nothing.
+        let (_, action) = press_and_release(&ctx, &p, &mut controls, at("Aplicar"));
+        assert_eq!(action, None);
+        // "Usar" puts the widest width in Largura and previews it, without applying.
+        let (edit, action) = press_and_release(&ctx, &p, &mut controls, usar);
+        assert_eq!(action, None);
+        assert!(edit.changed && edit.used && !edit.ended && !edit.invalid);
+        assert_eq!(controls.values[0], max);
+        controls.apply(&mut p);
+        p.error = p.bevel().err();
+        assert_eq!(p.error, None);
+        assert!(!p.holds_refusal() && p.blocked().is_none());
+        // At the widest the line says so; no refusal, no button, and Aplicar applies.
+        refusal_card(&ctx, &p, &mut controls, vec![]);
+        let (_, _, output) = refusal_card(&ctx, &p, &mut controls, vec![]);
+        let texts = painted(&output);
+        assert!(
+            texts
+                .iter()
+                .any(|(t, _)| *t == format!("No máximo desta seleção: {shown}.")),
+            "{texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|(t, _)| t.starts_with("Usar")),
+            "{texts:?}"
+        );
+        let apply = texts.iter().find(|(t, _)| t == "Aplicar").unwrap().1;
+        let (_, action) = press_and_release(&ctx, &p, &mut controls, apply);
+        assert_eq!(action, Some(true));
+    }
+
+    #[test]
+    fn a_refusal_without_a_width_that_passes_has_no_usar_and_no_widest_line() {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let mut p = super::super::rounding::tests::small_plate();
+        p.plan = None;
+        p.values[0] = 0.05;
+        p.error = Some("O arredondamento não fecha nesta ponta com esta largura nem com uma menor. Selecione também a aresta vizinha nessa ponta, para as duas se juntarem na quina.".into());
+        let mut controls = Controls::from(&p);
+        refusal_card(&ctx, &p, &mut controls, vec![]);
+        let (_, _, output) = refusal_card(&ctx, &p, &mut controls, vec![]);
+        let texts: Vec<String> = painted(&output).into_iter().map(|(t, _)| t).collect();
+        assert!(texts.iter().any(|t| t == "0,050"), "{texts:?}");
+        assert!(
+            !texts
+                .iter()
+                .any(|t| t.starts_with("Usar") || t.starts_with("Até")),
+            "{texts:?}"
+        );
+        assert!(p.blocked().is_some());
     }
 
     #[test]

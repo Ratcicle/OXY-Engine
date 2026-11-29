@@ -269,7 +269,11 @@ pub fn located_bevel(refusal: bevel::Refusal, mode: Mode) -> String {
         )),
     }
     // A width the bevel checked to pass needs no warning; the clip's is an estimate.
-    match (&refusal.clears, refusal.fits) {
+    // `clears` is written by `bevel::below`; the person reads the decimal comma.
+    match (
+        refusal.clears.as_deref().map(|w| w.replace('.', ",")),
+        refusal.fits,
+    ) {
         (Some(width), Some(_)) => text.push_str(&format!(
             "; para não alcançá-lo, a largura vai até cerca de {width}."
         )),

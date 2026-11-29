@@ -15,6 +15,7 @@ mod measure;
 mod numeric;
 pub(super) mod pieces;
 mod proportional;
+mod rounding;
 mod selection;
 mod snapping;
 mod topology;
@@ -328,6 +329,10 @@ pub(super) struct Preview {
     merged: Option<(usize, usize)>,
     /// Edição proporcional of a Transform: its setting and its weights.
     proportional: proportional::Gesture,
+    /// Arredondar: the plan of the selection with the segments, asked for when they change, and
+    /// where the last refusal stopped the bevel.
+    plan: Option<oxy_core::geometry::bevel::Plan>,
+    refusal: Option<oxy_core::geometry::bevel::Refusal>,
 }
 #[derive(Clone)]
 struct Drag {
@@ -392,6 +397,8 @@ impl Preview {
             weld: true,
             merged: None,
             proportional: proportional::Gesture::off(),
+            plan: None,
+            refusal: None,
         }
     }
     /// A preview on a piece of its own, for the tests of the cards and of what they compute.
@@ -837,7 +844,8 @@ impl Editor {
             return status;
         }
         if let Some(p) = &self.modeling.preview {
-            let hint = match p.operation {
+            // A refused Arredondar, or its handle held at the widest width, says so.
+            let hint = p.bevel_status().unwrap_or(match p.operation {
                 Operation::Knife => {
                     "clique nas bordas · duplo clique ou Enter conclui · Esc cancela"
                 }
@@ -848,13 +856,13 @@ impl Editor {
                     "ajuste os valores nas Propriedades · Enter aplica · Esc cancela"
                 }
                 _ => "arraste a alça ou digite um valor · Enter aplica · Esc cancela",
-            };
+            });
             // A proportional Transform names the gesture and says its radius and what it takes
             // along, or its error.
             let hint = p
                 .proportional_hint()
                 .map_or(std::borrow::Cow::Borrowed(hint), std::borrow::Cow::Owned);
-            let dot = if p.proportional.on && p.error.is_some() {
+            let dot = if p.proportional.on && p.error.is_some() || p.holds_refusal() {
                 theme::WARNING
             } else {
                 theme::ACCENT_BRIGHT
@@ -1032,6 +1040,10 @@ impl Editor {
             ..Preview::armed(original, source, self.modeling.selection.clone(), operation)
         });
         self.arm_proportional();
+        // Arredondar knows the widest width of the selection from its first frame.
+        if let Some(preview) = self.modeling.preview.as_mut() {
+            preview.refresh_plan();
+        }
         if operation == Operation::Knife {
             self.modeling.selection.mode = Mode::Edge;
         }

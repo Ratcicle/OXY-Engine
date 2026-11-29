@@ -60,11 +60,17 @@ const NO_WIDTH: &str = "O arredondamento não fecha nesta ponta com esta largura
 const SMALL: &str = "A largura é pequena demais para esta peça: o arredondamento não fecha nesta ponta. Use uma largura maior.";
 /// A face the strips redo would pass the most corners a face may have.
 const CORNERS: &str = "O arredondamento deixaria uma face com mais de 512 cantos. Use menos segmentos ou arredonde menos arestas em volta dessa face.";
-/// The strips would overlap themselves; `fits` is the widest width checked to pass.
+/// The strips would overlap themselves; `fits` is the widest width checked to pass, as [`below`]
+/// writes it.
 fn overlap(fits: &str) -> String {
     format!(
-        "Largura excessiva: use no máximo {fits} unidade(s) nesta seleção para evitar sobreposição."
+        "Largura excessiva: use no máximo {} unidade(s) nesta seleção para evitar sobreposição.",
+        comma(fits)
     )
+}
+/// A number written by [`below`] as the refusals say it to the person, with the decimal comma.
+pub(super) fn comma(number: &str) -> String {
+    number.replace('.', ",")
 }
 fn relative_scale(mesh: &EditableMesh, surface: &HashSet<Id>) -> f32 {
     let (min, max) = mesh

@@ -262,7 +262,8 @@ fn offered(refusal: &Refusal) -> Option<f32> {
                 .nth(1)
                 .and_then(|rest| rest.split(' ').next())
         })
-        .map(|number| number.parse().unwrap())
+        // The message writes it with the decimal comma, `clears` as `below` does.
+        .map(|number| number.replace(',', ".").parse().unwrap())
 }
 /// [`plate`] with caps of two rings of quads around a small face: flat edges at every corner of
 /// the outline.

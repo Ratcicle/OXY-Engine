@@ -371,7 +371,7 @@ fn the_width_a_refusal_offers_is_below_the_limit() {
             .unwrap();
     assert_eq!(
         refusal.message,
-        "Largura excessiva: use no máximo 0.4499 unidade(s) nesta seleção para evitar sobreposição; outras quinas ainda podem limitar."
+        "Largura excessiva: use no máximo 0,4499 unidade(s) nesta seleção para evitar sobreposição; outras quinas ainda podem limitar."
     );
     assert_eq!(refusal.fits, None);
     let offered = bevel::apply(&mesh, &selection(Mode::Edge, three), 0.4499, 2);
@@ -396,7 +396,8 @@ fn the_width_a_refusal_offers_is_below_the_limit() {
     assert_eq!(
         refusal.message,
         format!(
-            "Largura excessiva: use no máximo {most} unidade(s) nesta seleção para evitar sobreposição."
+            "Largura excessiva: use no máximo {} unidade(s) nesta seleção para evitar sobreposição.",
+            most.replace('.', ",")
         )
     );
     assert_eq!(refusal.fits, Some(0.4999));
@@ -452,7 +453,8 @@ fn a_refusal_names_for_agents_the_edge_that_blocks_and_what_it_reaches() {
         format!(
             "O arredondamento alcançaria outro vértice. Reduza a largura. Quem bloqueia é a \
              aresta {edge} da seleção, que alcançaria o vértice {reached}; para não alcançá-lo, \
-             a largura vai até cerca de {clears}."
+             a largura vai até cerca de {}.",
+            clears.replace('.', ",")
         )
     );
     // The width offered was checked: it rounds. The editor's card keeps the message alone.
@@ -522,7 +524,7 @@ fn the_agent_reads_where_a_refusal_is_and_what_width_passes() {
         studio::mesh::located_bevel(checked.clone(), Mode::Edge),
         "O arredondamento alcançaria outro vértice. Reduza a largura. Quem bloqueia é a aresta 12 \
          da seleção, que alcançaria o vértice 7; para não alcançá-lo, a largura vai até cerca de \
-         0.1998."
+         0,1998."
     );
     let mut estimate = checked;
     estimate.fits = None;
@@ -530,17 +532,17 @@ fn the_agent_reads_where_a_refusal_is_and_what_width_passes() {
         studio::mesh::located_bevel(estimate, Mode::Vertex),
         "O arredondamento alcançaria outro vértice. Reduza a largura. Quem bloqueia é o vértice \
          12 da seleção, que alcançaria o vértice 7; para não alcançá-lo, a largura vai até cerca \
-         de 0.1998 (outras quinas ainda podem limitar)."
+         de 0,1998 (outras quinas ainda podem limitar)."
     );
     let mut overlap = bevel::Refusal::from(
-        "Largura excessiva: use no máximo 0.4999 unidade(s) nesta seleção para evitar sobreposição.",
+        "Largura excessiva: use no máximo 0,4999 unidade(s) nesta seleção para evitar sobreposição.",
     );
     overlap.component = Some(3);
     overlap.reached_from = vec![9];
     overlap.fits = Some(0.4999);
     assert_eq!(
         studio::mesh::located_bevel(overlap, Mode::Edge),
-        "Largura excessiva: use no máximo 0.4999 unidade(s) nesta seleção para evitar \
+        "Largura excessiva: use no máximo 0,4999 unidade(s) nesta seleção para evitar \
          sobreposição. Quem bloqueia é a aresta 3 da seleção, que alcançaria um vértice que o \
          arredondamento da aresta 9 cria."
     );

@@ -1,7 +1,7 @@
 use super::*;
 use crate::icons::Icon;
 use oxy_core::{
-    geometry::{bevel, cuts, dissolve, duplicate, inset, operations, solidify},
+    geometry::{cuts, dissolve, duplicate, inset, operations, solidify},
     studio::mesh::{self as studio_mesh, FitError},
 };
 
@@ -177,13 +177,7 @@ impl Editor {
                 Operation::Knife => {
                     cuts::knife(&preview.source, &preview.path.segments).map(|c| c.output)
                 }
-                Operation::Bevel => bevel::apply_within(
-                    &preview.source,
-                    &preview.selection,
-                    preview.values[0],
-                    preview.count,
-                    Some(bevel::PREVIEW_LIMIT),
-                ),
+                Operation::Bevel => preview.bevel(),
                 Operation::Extrude | Operation::Inset => {
                     let delta = preview.displacement(None);
                     if preview.selection.mode != Mode::Face {
@@ -272,9 +266,10 @@ impl Editor {
             Ok::<(), String>(())
         })();
         preview.error = result.err();
-        // A card that waits for Aplicar may sit on its refusal while the person changes a
-        // value: it shows the piece as it was, not the last preview that worked.
-        if preview.error.is_some() && preview.waits_for_apply() {
+        // A card that waits for Aplicar, or a refused Arredondar, may sit on its refusal while
+        // the person changes a value: it shows the piece as it was, with the selection, not the
+        // last preview that worked.
+        if preview.error.is_some() && (preview.waits_for_apply() || preview.holds_refusal()) {
             if let Some(entity) = self.scene_mut().entity_mut(&preview.entity) {
                 entity.mesh = Some(preview.source.clone());
                 entity.material.texture = preview.original.material.texture.clone();

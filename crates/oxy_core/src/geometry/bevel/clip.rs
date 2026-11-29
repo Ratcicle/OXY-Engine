@@ -273,7 +273,7 @@ pub(super) fn cut(
         if width >= nearest * 0.45 {
             return Err(format!(
                 "Largura excessiva: use no máximo {} unidade(s) nesta seleção para evitar sobreposição; outras quinas ainda podem limitar.",
-                below(nearest * 0.45)
+                super::comma(&below(nearest * 0.45))
             )
             .into());
         }
