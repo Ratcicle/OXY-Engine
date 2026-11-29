@@ -1,3 +1,4 @@
+use crate::bevel_checks::{self, edge_at, volume};
 use glam::Vec3;
 use oxy_core::{
     document::Primitive,
@@ -18,21 +19,17 @@ fn selection(mode: Mode, ids: Vec<u32>) -> Selection {
         through: false,
     }
 }
+/// Closed, oriented and of genus 0, without fins or crossing triangles, and every face flat
+/// within the bevel's own tolerance: a fin folded onto its neighbour passes the first three
+/// alone.
 fn closed(mesh: &EditableMesh) {
-    for uses in &mesh.prepared().incident_faces {
-        assert_eq!(uses.len(), 2);
-        let (a, ac) = uses[0];
-        let (b, bc) = uses[1];
-        assert_ne!(
-            mesh.data().faces[a].corners[ac].vertex,
-            mesh.data().faces[b].corners[bc].vertex
-        );
-    }
-    assert_eq!(
-        mesh.data().vertices.len() as isize - mesh.data().edges.len() as isize
-            + mesh.data().faces.len() as isize,
-        2
-    );
+    bevel_checks::clean(mesh);
+}
+/// [`closed`], but with `splits` pairs of floor faces that share two edges through a vertex of
+/// valence 2, as the clip of today leaves at the foot of an upright rounded with two or more
+/// segments (mapas/estudio/arredondar/desvios.md, etapa 0).
+fn closed_but_split(mesh: &EditableMesh, splits: usize) {
+    assert_eq!(bevel_checks::clean_but_split(mesh, 2), splits);
 }
 #[test]
 fn circular_edge_profile_adds_real_segments_and_preserves_closed_cube() {
@@ -154,16 +151,6 @@ fn exposed_prism_edges_preserve_the_hollow_tube() {
     );
 }
 
-fn volume(mesh: &EditableMesh) -> f32 {
-    mesh.prepared()
-        .triangles
-        .iter()
-        .map(|t| {
-            let [a, b, c] = mesh.triangle_points(t);
-            a.dot(b.cross(c)) / 6.
-        })
-        .sum()
-}
 /// A unit cube with a block half as wide risen 0.25 from the middle of its top.
 fn risen_block() -> EditableMesh {
     let mesh = cube();
@@ -244,7 +231,7 @@ fn an_upright_edge_of_a_risen_block_rounds_down_to_the_base() {
             segments,
         )
         .unwrap_or_else(|e| panic!("{segments}: {e}"));
-        closed(&out.mesh);
+        closed_but_split(&out.mesh, usize::from(segments > 1));
         let removed = area * width * width * 0.25;
         assert!(
             (volume(&mesh) - volume(&out.mesh) - removed).abs() < 2e-6,
@@ -279,7 +266,8 @@ fn the_edges_of_a_risen_block_round_together() {
             ids.extend(&upright[..count]);
             let out = bevel::apply(&mesh, &selection(Mode::Edge, ids), 0.05, segments)
                 .unwrap_or_else(|e| panic!("{count} upright / {segments}: {e}"));
-            closed(&out.mesh);
+            // One split floor at the foot of each upright from two segments on.
+            closed_but_split(&out.mesh, if segments > 1 { count } else { 0 });
             let lost = volume(&mesh) - volume(&out.mesh);
             assert!(lost > 0. && lost < 0.01, "{count} / {segments}: {lost}");
             let mapped = atlas::allocate(&out.mesh, &out.new_faces, [512, 512], 2).unwrap();
@@ -336,7 +324,7 @@ fn a_block_risen_from_a_floor_of_squares_rounds_too() {
             segments,
         )
         .unwrap_or_else(|e| panic!("{segments}: {e}"));
-        closed(&out.mesh);
+        closed_but_split(&out.mesh, if segments > 1 { 4 } else { 0 });
         let removed = 4. * area * width * width * 0.25;
         assert!(
             (volume(&mesh) - volume(&out.mesh) - removed).abs() < 4e-6,
@@ -382,40 +370,7 @@ fn the_width_a_refusal_offers_is_below_the_limit() {
 }
 /// A plate of `points` (x, y, corner), 0.1 thick, centred on z = 0.
 fn plate(points: &[(f32, f32, bool)], segments: u32) -> EditableMesh {
-    use glam::{Mat4, Vec2};
-    use oxy_core::geometry::curve::{self, Curve, Fill, Plate, Point, Shape, Side};
-    let curve = Curve {
-        points: points
-            .iter()
-            .map(|&(x, y, corner)| Point {
-                at: Vec2::new(x, y),
-                corner,
-            })
-            .collect(),
-        closed: true,
-        segments,
-        mirror: None,
-    };
-    let shape = Shape::Plate(Plate {
-        thickness: 0.1,
-        side: Side::Center,
-        smooth_walls: true,
-        fill: Fill::Single,
-    });
-    curve::build(&curve, &shape, Mat4::IDENTITY).unwrap().mesh
-}
-/// The edge between the vertices at `a` and `b`.
-fn edge_at(mesh: &EditableMesh, a: Vec3, b: Vec3) -> u32 {
-    let near = |id: u32, p: Vec3| mesh.position(id).unwrap().distance(p) < 1e-4;
-    mesh.data()
-        .edges
-        .iter()
-        .find(|e| {
-            (near(e.vertices[0], a) && near(e.vertices[1], b))
-                || (near(e.vertices[0], b) && near(e.vertices[1], a))
-        })
-        .unwrap()
-        .id
+    bevel_checks::plate(points, segments, 0.1)
 }
 #[test]
 fn a_refusal_names_for_agents_the_edge_that_blocks_and_what_it_reaches() {

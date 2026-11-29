@@ -2,6 +2,7 @@
 //! instead of one per file. Each file stays a module, so tests keep their file in the name.
 mod animation_tools;
 mod asset_import;
+mod bevel_checks;
 mod broadphase;
 mod camera_authoring;
 mod cameras3d;
@@ -19,6 +20,7 @@ mod library;
 mod logic_math;
 mod mesh_bevel;
 mod mesh_bevel_cost;
+mod mesh_bevel_ends;
 mod mesh_bevel_preservation;
 mod mesh_curves;
 mod mesh_cuts;

@@ -1,0 +1,1101 @@
+//! How the ends of a bevel finish: the cases of mapas/estudio/arredondar/casos.md, one test a
+//! group. The ones the clip of today already rounds clean are regressions and run now; the
+//! others are what the new ends (mapas/estudio/arredondar/desenho.md) must do, ignored until
+//! the stage that builds them.
+use crate::bevel_checks::*;
+use glam::{Vec2, Vec3};
+use oxy_core::{
+    document::Primitive,
+    geometry::{
+        bevel::Refusal,
+        cuts::{Point, Segment},
+        operations::Output,
+        primitives::Parameters,
+        selection::{Mode, Selection},
+        *,
+    },
+};
+use std::time::Instant;
+
+const REACH: &str = "O arredondamento alcançaria outro vértice. Reduza a largura.";
+const CONCAVE: &str =
+    "Uma aresta selecionada é côncava: arredondar aceita quinas que apontam para fora da peça.";
+const MIXED: &str = "Esta seleção junta três ou mais arestas num canto e também passa por uma quina côncava ou por uma borda que continua quase reta. Arredonde primeiro as arestas do contorno, sem as que se cruzam nos cantos, e depois as outras, em outra operação.";
+
+/// The handle of the mug as it was drawn (07-asa.json): a C of smooth arcs, 0.1 thick.
+const SMOOTH_C: [(f32, f32, bool); 12] = [
+    (0.37, 0.82, true),
+    (0.55, 0.80, false),
+    (0.65, 0.62, false),
+    (0.65, 0.40, false),
+    (0.55, 0.22, false),
+    (0.37, 0.20, true),
+    (0.37, 0.32, true),
+    (0.50, 0.34, false),
+    (0.54, 0.45, false),
+    (0.54, 0.57, false),
+    (0.50, 0.68, false),
+    (0.37, 0.70, true),
+];
+/// The same handle drawn with 18 corners (64-asa4.json).
+const POLY_C: [(f32, f32); 18] = [
+    (0.37, 0.82),
+    (0.48, 0.82),
+    (0.565, 0.778),
+    (0.627, 0.665),
+    (0.65, 0.51),
+    (0.627, 0.355),
+    (0.565, 0.242),
+    (0.48, 0.2),
+    (0.37, 0.2),
+    (0.37, 0.32),
+    (0.46, 0.32),
+    (0.5, 0.3455),
+    (0.529, 0.415),
+    (0.54, 0.51),
+    (0.529, 0.605),
+    (0.5, 0.6745),
+    (0.46, 0.7),
+    (0.37, 0.7),
+];
+/// An L, its concave corner at (0.2; 0.2) (31-test.json).
+const L_PLATE: [(f32, f32, bool); 6] = [
+    (0., 0., true),
+    (0.6, 0., true),
+    (0.6, 0.2, true),
+    (0.2, 0.2, true),
+    (0.2, 0.6, true),
+    (0., 0.6, true),
+];
+/// A rectangle with a short corner edge at 45° (1; 0.9)–(0.9; 1), 0.1414 long.
+const CHAMFERED: [(f32, f32, bool); 5] = [
+    (0., 0., true),
+    (1., 0., true),
+    (1., 0.9, true),
+    (0.9, 1., true),
+    (0., 1., true),
+];
+
+fn at(x: f32, y: f32, z: f32) -> Vec3 {
+    Vec3::new(x, y, z)
+}
+/// Both ends on the front cap of a plate `thickness` thick.
+fn front(thickness: f32) -> impl Fn(Vec3, Vec3) -> bool + Copy {
+    move |a, b| (a.z - thickness / 2.).abs() < 1e-5 && (b.z - thickness / 2.).abs() < 1e-5
+}
+fn cube() -> EditableMesh {
+    primitives::generate(Primitive::Cube, 8, Parameters::default()).unwrap()
+}
+fn polygon_handle() -> EditableMesh {
+    let points: Vec<(f32, f32, bool)> = POLY_C.iter().map(|&(x, y)| (x, y, true)).collect();
+    plate(&points, 3, 0.1)
+}
+/// The unit square, 0.2 thick, with its top edge split at (0.5; 1 + d), where the outline
+/// turns 0.4°: convex (d > 0) or concave (d < 0).
+fn nearly_flat(convex: bool) -> (EditableMesh, f32) {
+    let sign = if convex { 1. } else { -1. };
+    let d = sign * 0.5 * 0.2f32.to_radians().tan();
+    let points = [
+        (0., 0., true),
+        (1., 0., true),
+        (1., 1., true),
+        (0.5, 1. + d, true),
+        (0., 1., true),
+    ];
+    (plate(&points, 1, 0.2), d)
+}
+/// A unit cube with a block half as wide risen 0.25 from the middle of its top.
+fn risen_block() -> EditableMesh {
+    let mesh = cube();
+    let top = mesh
+        .data()
+        .faces
+        .iter()
+        .find(|f| {
+            f.corners
+                .iter()
+                .all(|c| mesh.position(c.vertex).unwrap().y == 0.5)
+        })
+        .unwrap()
+        .id;
+    inset::apply(
+        &mesh,
+        &selection(Mode::Face, vec![top]),
+        50.,
+        Vec3::new(0., 0.25, 0.),
+        false,
+    )
+    .unwrap()
+    .mesh
+}
+/// A cube whose top was cut twice each way, its middle square extruded 0.25.
+fn floor_of_squares() -> EditableMesh {
+    let mut mesh = cube();
+    for axis in [0, 2] {
+        let across = edges_where(&mesh, |a, b| {
+            a.y == 0.5 && b.y == 0.5 && (a[axis] - b[axis]).abs() > 0.9
+        })[0];
+        mesh = cuts::loop_cut(&mesh, across, 2, 0.).unwrap().output.mesh;
+    }
+    let middle = mesh
+        .data()
+        .faces
+        .iter()
+        .find(|f| {
+            f.corners.iter().all(|c| {
+                let p = mesh.position(c.vertex).unwrap();
+                p.y == 0.5 && p.x.abs() < 0.2 && p.z.abs() < 0.2
+            })
+        })
+        .unwrap()
+        .id;
+    operations::extrude(
+        &mesh,
+        &selection(Mode::Face, vec![middle]),
+        Vec3::new(0., 0.25, 0.),
+        false,
+    )
+    .unwrap()
+    .mesh
+}
+/// Edges of a block on the cube by the heights of their two ends.
+fn block_edges(mesh: &EditableMesh, low: f32, high: f32) -> Vec<u32> {
+    edges_where(mesh, |a, b| {
+        let (l, h) = (a.y.min(b.y), a.y.max(b.y));
+        (l - low).abs() < 1e-5 && (h - high).abs() < 1e-5 && a.x.abs() < 0.3 && b.x.abs() < 0.3
+    })
+}
+/// The tube of mesh_integration: cut once around, a face of its outer wall extruded, and the
+/// edge of the extrusion's cap that is on top.
+fn extruded_tube() -> (EditableMesh, u32) {
+    let tube = primitives::generate(Primitive::Tube, 8, Parameters::default()).unwrap();
+    let edge = edges_where(&tube, |a, b| {
+        (a.y - b.y).abs() > 0.9 && a.x.hypot(a.z) > 0.49
+    })[0];
+    let cut = cuts::loop_cut(&tube, edge, 1, 0.).unwrap().output.mesh;
+    let (fi, face) = cut
+        .data()
+        .faces
+        .iter()
+        .enumerate()
+        .find(|(i, f)| {
+            cut.prepared().face_normals[*i].z > 0.8
+                && f.corners
+                    .iter()
+                    .all(|c| cut.position(c.vertex).unwrap().y >= -1e-5)
+        })
+        .unwrap();
+    let extruded = operations::extrude(
+        &cut,
+        &selection(Mode::Face, vec![face.id]),
+        cut.prepared().face_normals[fi] * 0.15,
+        false,
+    )
+    .unwrap();
+    let mapped = atlas::allocate(&extruded.mesh, &extruded.new_faces, [512; 2], 2)
+        .unwrap()
+        .mesh;
+    let cap = mapped.face(extruded.selection.ids[0]).unwrap();
+    let ends = (0..cap.corners.len())
+        .map(|i| {
+            [
+                cap.corners[i].vertex,
+                cap.corners[(i + 1) % cap.corners.len()].vertex,
+            ]
+        })
+        .find(|ends| ends.iter().all(|&v| mapped.position(v).unwrap().y > 0.49))
+        .unwrap();
+    let cap_edge = edge_at(
+        &mapped,
+        mapped.position(ends[0]).unwrap(),
+        mapped.position(ends[1]).unwrap(),
+    );
+    (mapped, cap_edge)
+}
+fn rounds(mesh: &EditableMesh, mode: Mode, ids: &[u32], width: f32, segments: u32) -> Output {
+    bevel::apply_detailed(mesh, &selection(mode, ids.to_vec()), width, segments, None)
+        .unwrap_or_else(|r| panic!("{} ids at {width}/{segments}: {}", ids.len(), r.message))
+}
+/// Rounds `ids` clean, adding `added` (vertices, faces), and takes volume away.
+fn rounds_to(
+    mesh: &EditableMesh,
+    ids: &[u32],
+    width: f32,
+    segments: u32,
+    added: (isize, isize),
+) -> Output {
+    let out = rounds(mesh, Mode::Edge, ids, width, segments);
+    clean(&out.mesh);
+    assert_eq!(
+        delta(mesh, &out.mesh),
+        added,
+        "{} edges at {width}/{segments}",
+        ids.len()
+    );
+    assert!(volume(&out.mesh) < volume(mesh));
+    out
+}
+fn refused(mesh: &EditableMesh, mode: Mode, ids: &[u32], width: f32, segments: u32) -> Refusal {
+    let before = serde_json::to_vec(mesh).unwrap();
+    let refusal =
+        bevel::apply_detailed(mesh, &selection(mode, ids.to_vec()), width, segments, None)
+            .err()
+            .unwrap_or_else(|| panic!("{} ids at {width}/{segments} rounded", ids.len()));
+    assert_eq!(serde_json::to_vec(mesh).unwrap(), before);
+    refusal
+}
+/// Within `relative` of `expected`, or 1e-8 of it: what f32 keeps of a volume difference.
+fn close(value: f32, expected: f32, relative: f32) -> bool {
+    (value - expected).abs() <= relative * expected.abs() + 1e-8
+}
+/// The width a refusal offers, from `clears` or from "use no máximo …".
+fn offered(refusal: &Refusal) -> Option<f32> {
+    refusal
+        .clears
+        .as_deref()
+        .or_else(|| {
+            refusal
+                .message
+                .split("use no máximo ")
+                .nth(1)
+                .and_then(|rest| rest.split(' ').next())
+        })
+        .map(|number| number.parse().unwrap())
+}
+/// A cut of `face` from the vertex at `from` to the one at `to`, each the end of an edge of it.
+fn knife_between(mesh: &EditableMesh, face: u32, from: Vec3, to: Vec3) -> EditableMesh {
+    let point = |p: Vec3| {
+        let v = vertex_at(mesh, p);
+        let f = mesh.face(face).unwrap();
+        let k = f.corners.iter().position(|c| c.vertex == v).unwrap();
+        let next = f.corners[(k + 1) % f.corners.len()].vertex;
+        let edge = edge_at(mesh, p, mesh.position(next).unwrap());
+        let factor = if mesh.edge(edge).unwrap().vertices[0] == v {
+            0.
+        } else {
+            1.
+        };
+        Point { edge, factor }
+    };
+    cuts::knife(
+        mesh,
+        &[Segment {
+            face,
+            from: point(from),
+            to: point(to),
+        }],
+    )
+    .unwrap()
+    .output
+    .mesh
+}
+
+// Stage 0: regressions the clip of today already passes.
+
+#[test]
+fn polygon_handle_outer_arc_stays_as_it_was() {
+    // C2a: eight edges, convex turns of 17° to 35°, T at the tips.
+    let handle = polygon_handle();
+    let outer = edges_where(&handle, |a, b| {
+        front(0.1)(a, b) && r_c(a) > 0.24 && r_c(b) > 0.24
+    });
+    assert_eq!(outer.len(), 8);
+    for (width, segments, removed) in [
+        (0.02, 2, 1.129e-4),
+        (0.01, 1, 4.851e-5),
+        (0.002, 1, 1.955e-6),
+    ] {
+        let out = rounds_to(
+            &handle,
+            &outer,
+            width,
+            segments,
+            (9 * segments as isize, 8 * segments as isize),
+        );
+        let lost = volume(&handle) - volume(&out.mesh);
+        assert!(close(lost, removed, 2e-3), "{width}/{segments}: {lost}");
+    }
+}
+#[test]
+fn the_outer_edge_of_an_l_and_its_concave_upright() {
+    let l = plate(&L_PLATE, 1, 0.1);
+    // C4r: a straight edge between two convex corners takes A_s · w² · L away.
+    let outer = edge_at(&l, at(0., 0., 0.05), at(0.6, 0., 0.05));
+    for (width, segments, area) in [(0.02, 1, 0.5), (0.02, 3, 0.25), (0.001, 1, 0.5)] {
+        let out = rounds_to(
+            &l,
+            &[outer],
+            width,
+            segments,
+            (2 * segments as isize, segments as isize),
+        );
+        let lost = volume(&l) - volume(&out.mesh);
+        assert!(
+            close(lost, area * width * width * 0.6, 1e-3),
+            "{width}/{segments}: {lost}"
+        );
+    }
+    // C4c: the upright in the concave corner points into the piece.
+    let upright = edge_at(&l, at(0.2, 0.2, 0.05), at(0.2, 0.2, -0.05));
+    let refusal = refused(&l, Mode::Edge, &[upright], 0.02, 2);
+    assert_eq!(refusal.message, CONCAVE);
+    assert_eq!(refusal.component, None);
+}
+#[test]
+fn cube_edges_and_corners_stay_as_they_were() {
+    let cube = cube();
+    // C5a: the profile on the circle of radius 0.15 around (0.35, y, 0.35).
+    let edge = edges_where(&cube, |a, b| {
+        a.x == 0.5 && a.z == 0.5 && b.x == 0.5 && b.z == 0.5
+    });
+    for (segments, area) in [(1, 0.5), (4, 0.234_633)] {
+        let out = rounds_to(
+            &cube,
+            &edge,
+            0.15,
+            segments,
+            (2 * segments as isize, segments as isize),
+        );
+        let lost = volume(&cube) - volume(&out.mesh);
+        assert!(close(lost, area * 0.15 * 0.15, 1e-3), "{segments}: {lost}");
+        let off = profile_on_circle(
+            new_vertices(&cube, &out.mesh),
+            at(0.35, 0., 0.35),
+            Vec3::Y,
+            0.15,
+        );
+        assert!(off < 2e-5, "{segments}: {off}");
+    }
+    // C5b: the corner (0.5; 0.5; 0.5), cut off flat with one segment.
+    let corner = vertex_at(&cube, Vec3::splat(0.5));
+    for (segments, added) in [(1, (2, 1)), (4, (23, 16))] {
+        let out = rounds(&cube, Mode::Vertex, &[corner], 0.2, segments);
+        clean(&out.mesh);
+        assert_eq!(delta(&cube, &out.mesh), added, "{segments}");
+        if segments == 1 {
+            let lost = volume(&cube) - volume(&out.mesh);
+            assert!(close(lost, 0.2f32.powi(3) / 6., 1e-3), "{lost}");
+        }
+    }
+    // C5c and C5d: the three edges of that corner, and all twelve.
+    let three = edges_where(&cube, |a, b| a == Vec3::splat(0.5) || b == Vec3::splat(0.5));
+    let every: Vec<u32> = cube.data().edges.iter().map(|e| e.id).collect();
+    for (ids, added, removed) in [(three, (15, 9), 7.204e-3), (every, (48, 36), 2.763e-2)] {
+        let out = rounds_to(&cube, &ids, 0.1, 3, added);
+        let lost = volume(&cube) - volume(&out.mesh);
+        assert!(close(lost, removed, 1e-3), "{} edges: {lost}", ids.len());
+    }
+}
+#[test]
+fn risen_block_top_stays_as_it_was() {
+    // C7: the four edges around the top of the block, a loop of four convex corners.
+    let block = risen_block();
+    let top = block_edges(&block, 0.75, 0.75);
+    assert_eq!(top.len(), 4);
+    let width = 0.05f32;
+    let out = rounds_to(&block, &top, width, 1, (4, 4));
+    let removed = 2. * width * width * 0.5 - 4. * width.powi(3) / 3.;
+    let lost = volume(&block) - volume(&out.mesh);
+    assert!((lost - removed).abs() < 1e-5, "{lost} {removed}");
+    rounds_to(&block, &top, width, 3, (12, 12));
+}
+#[test]
+fn the_upright_of_a_nearly_flat_turn() {
+    // C8e: the wall edge where the outline turns 0.4°. Convex, its radius is 5.7 and almost
+    // nothing comes off; concave, it points into the piece.
+    let (convex, d) = nearly_flat(true);
+    let wall = edge_at(&convex, at(0.5, 1. + d, 0.1), at(0.5, 1. + d, -0.1));
+    let out = rounds_to(&convex, &[wall], 0.02, 2, (4, 2));
+    let lost = volume(&convex) - volume(&out.mesh);
+    assert!(lost > 0. && lost < 1e-6, "{lost}");
+    let (concave, d) = nearly_flat(false);
+    let wall = edge_at(&concave, at(0.5, 1. + d, 0.1), at(0.5, 1. + d, -0.1));
+    assert_eq!(
+        refused(&concave, Mode::Edge, &[wall], 0.02, 2).message,
+        CONCAVE
+    );
+}
+#[test]
+fn tube_and_floor_ends_keep_their_counts() {
+    // G5: an outer upright of the tube; its ends meet the end rings, made of quads.
+    let tube = primitives::generate(Primitive::Tube, 8, Parameters::default()).unwrap();
+    let upright = edges_where(&tube, |a, b| {
+        (a.y - b.y).abs() > 0.9 && a.x * a.x + a.z * a.z > 0.24
+    })[0];
+    let out = rounds(&tube, Mode::Edge, &[upright], 0.02, 4);
+    clean_with_euler(&out.mesh, 0);
+    assert_eq!(delta(&tube, &out.mesh), (8, 4));
+    let lost = volume(&tube) - volume(&out.mesh);
+    assert!(close(lost, 5.6088e-5, 1e-3), "{lost}");
+    let m = &out.mesh;
+    let down = m
+        .prepared()
+        .acceleration
+        .hit(Vec3::new(0., 2., 0.), -Vec3::Y, |i| {
+            m.triangle_points(&m.prepared().triangles[i])
+        });
+    assert!(down.is_none(), "the hole stays open");
+    // G7: an upright of the risen block ends on the floor around it, which keeps its size.
+    // From two segments on, the clip fills that floor with a face a plane, and the second
+    // one keeps a vertex of valence 2 on the side it shares with the floor: one pair of
+    // faces sharing two edges (desvios.md, etapa 0).
+    let block = risen_block();
+    let upright = block_edges(&block, 0.5, 0.75)[0];
+    let width = 0.05f32;
+    for (segments, area, added, split) in [
+        (1u32, 0.5f32, (3, 2), 0),
+        (2, 0.292_893, (7, 4), 1),
+        (4, 0.234_633, (15, 8), 1),
+    ] {
+        let out = rounds(&block, Mode::Edge, &[upright], width, segments);
+        assert_eq!(clean_but_split(&out.mesh, 2), split, "{segments}");
+        assert_eq!(delta(&block, &out.mesh), added, "{segments}");
+        let lost = volume(&block) - volume(&out.mesh);
+        let removed = area * width * width * 0.25;
+        assert!(
+            (lost - removed).abs() < 2e-6,
+            "{segments}: {lost} {removed}"
+        );
+    }
+    // G9: the four uprights of a block extruded from a floor of squares, one split each.
+    let floor = floor_of_squares();
+    let uprights = block_edges(&floor, 0.5, 0.75);
+    assert_eq!(uprights.len(), 4);
+    for (segments, area, added, split) in [
+        (1u32, 0.5f32, (12, 8), 0),
+        (2, 0.292_893, (28, 16), 4),
+        (4, 0.234_633, (60, 32), 4),
+    ] {
+        let out = rounds(&floor, Mode::Edge, &uprights, width, segments);
+        assert_eq!(clean_but_split(&out.mesh, 2), split, "{segments}");
+        assert_eq!(delta(&floor, &out.mesh), added, "{segments}");
+        let lost = volume(&floor) - volume(&out.mesh);
+        let removed = 4. * area * width * width * 0.25;
+        assert!(
+            (lost - removed).abs() < 4e-6,
+            "{segments}: {lost} {removed}"
+        );
+    }
+    // G11: the top edge of a cap extruded from the tube's wall; genus 1 stays genus 1.
+    let (extruded, cap_edge) = extruded_tube();
+    let out = rounds(&extruded, Mode::Edge, &[cap_edge], 0.02, 2);
+    clean_with_euler(&out.mesh, 0);
+    assert_eq!(delta(&extruded, &out.mesh), (4, 2));
+    let lost = volume(&extruded) - volume(&out.mesh);
+    assert!(close(lost, 4.4882e-5, 1e-3), "{lost}");
+}
+
+// Stage 3: the strips, for chains whose ends have no flat edge around them.
+
+#[test]
+#[ignore = "arredondar: etapa 3"]
+fn smooth_handle_cap_loops_round_at_any_width() {
+    for segments_a_span in [3, 2] {
+        let handle = plate(&SMOOTH_C, segments_a_span, 0.1);
+        // C1a: the front cap's outline, a loop of 32 (or 22) edges.
+        let all = edges_where(&handle, front(0.1));
+        let n = all.len() as isize;
+        assert_eq!(n, if segments_a_span == 3 { 32 } else { 22 });
+        for (width, segments) in [(0.01, 1), (0.01, 3), (0.02, 2), (0.002, 1), (0.0005, 1)] {
+            let s = segments as isize;
+            rounds_to(&handle, &all, width, segments, (n * s, n * s));
+        }
+        // C1a′: both caps, in one operation and within the preview's time.
+        let both = edges_where(&handle, |a, b| {
+            (a.z - b.z).abs() < 1e-5 && (a.z.abs() - 0.05).abs() < 1e-5
+        });
+        assert_eq!(both.len() as isize, 2 * n);
+        let start = Instant::now();
+        let out = bevel::apply_within(
+            &handle,
+            &selection(Mode::Edge, both.clone()),
+            0.01,
+            2,
+            Some(bevel::PREVIEW_LIMIT),
+        )
+        .unwrap();
+        assert!(start.elapsed() < bevel::PREVIEW_LIMIT);
+        clean(&out.mesh);
+        assert_eq!(delta(&handle, &out.mesh), (4 * n, 4 * n));
+    }
+}
+#[test]
+#[ignore = "arredondar: etapa 3"]
+fn smooth_handle_arcs_end_on_the_tips() {
+    // C1b and C1c: each arc ends on the tips with T, its inner corners weld (two of the
+    // outer arc's are concave, −0.463°): ΔV = (n + 1)·s, ΔF = n·s.
+    for segments_a_span in [3, 2] {
+        let (handle, outline) = plate_and_outline(&SMOOTH_C, segments_a_span, 0.1);
+        // With 3 segments a span (as create_curve draws), the outer arc turns in by 0.463°
+        // right after each tip.
+        let ripples = turns(&outline)
+            .into_iter()
+            .filter(|&(_, turn)| (turn + 0.463).abs() < 5e-3)
+            .count();
+        assert_eq!(ripples, if segments_a_span == 3 { 2 } else { 0 });
+        let outer = edges_where(&handle, |a, b| {
+            front(0.1)(a, b) && r_c(a) > 0.24 && r_c(b) > 0.24
+        });
+        let inner = edges_where(&handle, |a, b| {
+            front(0.1)(a, b) && r_c(a) < 0.24 && r_c(b) < 0.24
+        });
+        let arcs = if segments_a_span == 3 { 15 } else { 10 };
+        assert_eq!((outer.len(), inner.len()), (arcs, arcs));
+        for arc in [&outer, &inner] {
+            let n = arc.len() as isize;
+            for (width, segments) in [(0.01, 1), (0.01, 3), (0.02, 2), (0.002, 1), (0.0005, 1)] {
+                let s = segments as isize;
+                rounds_to(&handle, arc, width, segments, ((n + 1) * s, n * s));
+            }
+        }
+    }
+}
+#[test]
+#[ignore = "arredondar: etapa 3"]
+fn a_lone_cap_edge_slides_or_steps() {
+    let tip = at(0.37, 0.2, 0.05);
+    for segments_a_span in [3, 2] {
+        let handle = plate(&SMOOTH_C, segments_a_span, 0.1);
+        // C1d: from the bottom tip to the next sample of the outer arc. The tip slides (T).
+        // With 3 segments a span, the other end turns −0.463° and steps (P); with 2 it turns
+        // +11.5° and slides while 5.0·w fits on the neighbour (0.09 long).
+        let one = edges_where(&handle, |a, b| {
+            front(0.1)(a, b)
+                && ((a.distance(tip) < 1e-4 && r_c(b) > 0.24)
+                    || (b.distance(tip) < 1e-4 && r_c(a) > 0.24))
+        });
+        assert_eq!(one.len(), 1);
+        for width in [0.02, 0.018, 0.005] {
+            let steps = segments_a_span == 3 || width == 0.02;
+            let added = if steps { (3, 2) } else { (2, 1) };
+            let out = rounds_to(&handle, &one, width, 1, added);
+            // The tip's legs slide along its two other edges.
+            let legs = legs(&handle, &out.mesh, vertex_at(&handle, tip));
+            assert_eq!(legs.len(), 2, "{segments_a_span} at {width}: {legs:?}");
+        }
+    }
+    // C1e: the middle edge of the outer arc, between turns of 9.14°: T T while the slides fit
+    // (0.0739 · sen 9.14° = 0.0117), P P past that.
+    let handle = plate(&SMOOTH_C, 3, 0.1);
+    let middle = edges_where(&handle, |a, b| {
+        front(0.1)(a, b)
+            && r_c(a) > 0.24
+            && r_c(b) > 0.24
+            && a.x > 0.645
+            && b.x > 0.645
+            && (a.y - 0.51) * (b.y - 0.51) <= 0.
+    });
+    assert_eq!(middle.len(), 1);
+    rounds_to(&handle, &middle, 0.02, 2, (6, 4));
+    for width in [0.005, 0.001, 0.0002] {
+        rounds_to(&handle, &middle, width, 2, (4, 2));
+    }
+}
+#[test]
+#[ignore = "arredondar: etapa 3"]
+fn polygon_handle_inner_chains_and_loop_weld() {
+    let handle = polygon_handle();
+    // C2b: the inner chain, seven concave corners welded, T at the tips (90°).
+    let inner = edges_where(&handle, |a, b| {
+        front(0.1)(a, b) && r_c(a) < 0.24 && r_c(b) < 0.24
+    });
+    assert_eq!(inner.len(), 8);
+    // C2c: the whole front outline, a loop.
+    let all = edges_where(&handle, front(0.1));
+    assert_eq!(all.len(), 18);
+    for (width, segments) in [(0.02, 2), (0.01, 1), (0.002, 1)] {
+        let s = segments as isize;
+        rounds_to(&handle, &inner, width, segments, (9 * s, 8 * s));
+        rounds_to(&handle, &all, width, segments, (18 * s, 18 * s));
+    }
+}
+#[test]
+#[ignore = "arredondar: etapa 3"]
+fn inner_edges_step_on_concave_corners() {
+    let handle = polygon_handle();
+    // C2d: the first N inner edges from the bottom tip. T at the tip, P on the concave
+    // corner: ΔV = (N + 1)·s + 1, ΔF = N·s + 1.
+    let mut chain = edges_where(&handle, |a, b| {
+        front(0.1)(a, b) && r_c(a) < 0.24 && r_c(b) < 0.24
+    });
+    let top = |id: &u32| {
+        let e = handle.edge(*id).unwrap();
+        e.vertices
+            .map(|v| handle.position(v).unwrap().y)
+            .into_iter()
+            .fold(f32::MIN, f32::max)
+    };
+    chain.sort_by(|a, b| top(a).total_cmp(&top(b)));
+    for n in 1..=4isize {
+        rounds_to(&handle, &chain[..n as usize], 0.01, 1, (n + 2, n + 1));
+    }
+    // C2e: one inner edge with two concave ends, P P.
+    let both = edge_at(&handle, at(0.529, 0.415, 0.05), at(0.54, 0.51, 0.05));
+    rounds_to(&handle, &[both], 0.01, 1, (4, 3));
+    rounds_to(&handle, &[both], 0.002, 2, (6, 4));
+}
+#[test]
+#[ignore = "arredondar: etapa 3"]
+fn an_l_plate_rounds_its_inner_arm() {
+    // C3: T on (0.6; 0.2), P in the concave corner, whose closing face lies in the plane
+    // x = 0.2 of the wall beside it and stays a face of its own.
+    let l = plate(&L_PLATE, 1, 0.1);
+    let arm = edge_at(&l, at(0.6, 0.2, 0.05), at(0.2, 0.2, 0.05));
+    for (width, segments, added, area) in [
+        (0.02, 1, (3, 2), 0.5),
+        (0.02, 3, (7, 4), 0.25),
+        (0.001, 1, (3, 2), 0.5),
+    ] {
+        let out = rounds_to(&l, &[arm], width, segments, added);
+        let lost = volume(&l) - volume(&out.mesh);
+        assert!(
+            close(lost, area * width * width * 0.4, 1e-3),
+            "{width}/{segments}: {lost}"
+        );
+        let closing = out.new_faces.iter().filter(|&&f| {
+            let face = out.mesh.face(f).unwrap();
+            face.corners
+                .iter()
+                .all(|c| (out.mesh.position(c.vertex).unwrap().x - 0.2).abs() < 1e-5)
+        });
+        assert_eq!(closing.count(), 1, "{width}/{segments}");
+        // The corner stays, with the cap's leg w into the cap and the wall's w down the
+        // concave upright.
+        let corner = vertex_at(&l, at(0.2, 0.2, 0.05));
+        assert!(out.mesh.position(corner).is_some());
+        vertex_at(&out.mesh, at(0.2, 0.2 - width, 0.05));
+        vertex_at(&out.mesh, at(0.2, 0.2, 0.05 - width));
+    }
+}
+#[test]
+#[ignore = "arredondar: etapa 3"]
+fn the_two_inner_arms_of_an_l_weld() {
+    // C4: the two inner arms meet in the concave corner, welded on the plane x = y.
+    let l = plate(&L_PLATE, 1, 0.1);
+    let arms = [
+        edge_at(&l, at(0.6, 0.2, 0.05), at(0.2, 0.2, 0.05)),
+        edge_at(&l, at(0.2, 0.2, 0.05), at(0.2, 0.6, 0.05)),
+    ];
+    for (width, segments, added) in [(0.02, 1, (3, 2)), (0.02, 3, (9, 6)), (0.001, 1, (3, 2))] {
+        let out = rounds_to(&l, &arms, width, segments, added);
+        vertex_at(&out.mesh, at(0.2 - width, 0.2 - width, 0.05));
+        vertex_at(&out.mesh, at(0.2, 0.2, 0.05 - width));
+        for p in new_vertices(&l, &out.mesh) {
+            if Vec2::new(p.x - 0.2, p.y - 0.2).length() < 0.1 {
+                assert!((p.x - p.y).abs() < 1e-5, "{width}/{segments}: {p}");
+            }
+        }
+        assert!(
+            out.mesh
+                .position(vertex_at(&l, at(0.2, 0.2, 0.05)))
+                .is_none(),
+            "the corner goes"
+        );
+    }
+    // C4b: the whole front outline.
+    let all = edges_where(&l, front(0.1));
+    rounds_to(&l, &all, 0.02, 2, (12, 12));
+}
+#[test]
+#[ignore = "arredondar: etapa 3"]
+fn cylinder_rims_round_whole() {
+    // C6a: the rim of a cylinder, a loop of n edges turning 360°/n. In the radial plane of
+    // each vertex, with c = cos(π/n): (ρ·c − (0.5·c − w))² + (y − 0.5 + w)² = w².
+    for sides in [32u32, 128, 256] {
+        let cylinder =
+            primitives::generate(Primitive::Cylinder, sides, Parameters::default()).unwrap();
+        let rim = edges_where(&cylinder, |a, b| {
+            (a.y - 0.5).abs() < 1e-5
+                && (b.y - 0.5).abs() < 1e-5
+                && Vec2::new(a.x, a.z).length() > 0.499
+                && Vec2::new(b.x, b.z).length() > 0.499
+        });
+        assert_eq!(rim.len(), sides as usize);
+        let n = sides as isize;
+        let mut cases = vec![(0.05, 1), (0.05, 3)];
+        if sides == 32 {
+            cases.extend([(0.0393, 1), (0.0393, 3)]);
+        }
+        let c = (std::f32::consts::PI / sides as f32).cos();
+        for (width, segments) in cases {
+            let s = segments as isize;
+            let out = rounds_to(&cylinder, &rim, width, segments, (n * s, n * s));
+            for p in new_vertices(&cylinder, &out.mesh) {
+                let rho = Vec2::new(p.x, p.z).length();
+                let off = ((rho * c - (0.5 * c - width)).powi(2) + (p.y - 0.5 + width).powi(2))
+                    .sqrt()
+                    - width;
+                assert!(off.abs() < 2e-5, "{sides} at {width}/{segments}: {p} {off}");
+            }
+        }
+    }
+}
+#[test]
+#[ignore = "arredondar: etapa 3"]
+fn one_rim_edge_slides_or_steps() {
+    // C6b: one edge of the rim. With 32 sides at 0.002 both ends slide (5.13·w < 0.098); at
+    // 0.05, with 128 sides (20.4·w > 0.0245) and with 256 (1.41° < 2°) both step.
+    for (sides, width, added) in [
+        (32u32, 0.002, (4, 2)),
+        (32, 0.05, (6, 4)),
+        (128, 0.002, (6, 4)),
+        (256, 0.002, (6, 4)),
+    ] {
+        let cylinder =
+            primitives::generate(Primitive::Cylinder, sides, Parameters::default()).unwrap();
+        let rim = edges_where(&cylinder, |a, b| {
+            (a.y - 0.5).abs() < 1e-5
+                && (b.y - 0.5).abs() < 1e-5
+                && Vec2::new(a.x, a.z).length() > 0.499
+                && Vec2::new(b.x, b.z).length() > 0.499
+        });
+        rounds_to(&cylinder, &rim[..1], width, 2, added);
+    }
+}
+#[test]
+#[ignore = "arredondar: etapa 3"]
+fn a_nearly_flat_neighbour_ends_in_a_step() {
+    // C8a and C8c: T on (1; 1), P where the outline turns 0.4°, convex or concave.
+    for convex in [true, false] {
+        let (square, d) = nearly_flat(convex);
+        let edge = edge_at(&square, at(1., 1., 0.1), at(0.5, 1. + d, 0.1));
+        for width in [0.02, 0.0035, 0.003] {
+            let out = rounds_to(&square, &[edge], width, 2, (5, 3));
+            let middle = vertex_at(&square, at(0.5, 1. + d, 0.1));
+            assert!(out.mesh.position(middle).is_some(), "{convex} at {width}");
+            // Nothing slides along the far half of the top.
+            let far = edge_at(&square, at(0.5, 1. + d, 0.1), at(0., 1., 0.1));
+            assert!(
+                legs(&square, &out.mesh, middle)
+                    .iter()
+                    .all(|&(e, _)| e != far),
+                "{convex} at {width}"
+            );
+        }
+    }
+}
+#[test]
+#[ignore = "arredondar: etapa 3"]
+fn two_halves_of_a_nearly_flat_edge_weld() {
+    // C8b and C8d: both halves of the top, welded at the 0.4° turn.
+    for convex in [true, false] {
+        let (square, d) = nearly_flat(convex);
+        let halves = [
+            edge_at(&square, at(1., 1., 0.1), at(0.5, 1. + d, 0.1)),
+            edge_at(&square, at(0.5, 1. + d, 0.1), at(0., 1., 0.1)),
+        ];
+        rounds_to(&square, &halves, 0.02, 2, (6, 4));
+    }
+}
+#[test]
+#[ignore = "arredondar: etapa 3"]
+fn a_slide_onto_a_short_neighbour() {
+    // C9a: the top edge slides w / sen 45° along the short edge, 0.1414 long, while it fits;
+    // past that its end on (0.9; 1) steps, with the cap's leg at (0.9; 1 − w).
+    let plate = plate(&CHAMFERED, 1, 0.2);
+    let top = edge_at(&plate, at(0.9, 1., 0.1), at(0., 1., 0.1));
+    let short = edge_at(&plate, at(1., 0.9, 0.1), at(0.9, 1., 0.1));
+    let corner = vertex_at(&plate, at(0.9, 1., 0.1));
+    for width in [0.05, 0.063, 0.064, 0.07, 0.09, 0.095] {
+        let out = rounds_to(&plate, &[top], width, 2, (4, 2));
+        let slide = legs(&plate, &out.mesh, corner)
+            .into_iter()
+            .find(|&(e, _)| e == short)
+            .unwrap();
+        assert!(
+            (slide.1 - width * std::f32::consts::SQRT_2).abs() < 1e-5,
+            "{width}"
+        );
+    }
+    for width in [0.101, 0.12] {
+        let out = rounds_to(&plate, &[top], width, 2, (5, 3));
+        vertex_at(&out.mesh, at(0.9, 1. - width, 0.1));
+    }
+}
+#[test]
+#[ignore = "arredondar: etapa 3"]
+fn two_slides_onto_one_short_edge() {
+    // C9b: the top and the right edge both slide onto the short edge while the slides fit
+    // side by side (2 · 1.414·w < 0.1414); past that both its ends step and it stays whole.
+    let plate = plate(&CHAMFERED, 1, 0.2);
+    let pair = [
+        edge_at(&plate, at(0.9, 1., 0.1), at(0., 1., 0.1)),
+        edge_at(&plate, at(1., 0.9, 0.1), at(1., 0., 0.1)),
+    ];
+    for width in [0.03, 0.04] {
+        rounds_to(&plate, &pair, width, 2, (8, 4));
+    }
+    for width in [0.05, 0.063, 0.07] {
+        let out = rounds_to(&plate, &pair, width, 2, (10, 6));
+        edge_at(&out.mesh, at(1., 0.9, 0.1), at(0.9, 1., 0.1));
+    }
+}
+#[test]
+#[ignore = "arredondar: etapa 3"]
+fn a_knot_with_a_concave_end_says_to_split() {
+    // The whole front cap of the polygonal handle and the four uprights of its tips: three
+    // edges meet at each tip (the clip's work), and the inner arc's concave corners are the
+    // strips'. The clip refuses, and the message says to split the selection.
+    let handle = polygon_handle();
+    let mut ids = edges_where(&handle, front(0.1));
+    for (x, y) in [(0.37, 0.82), (0.37, 0.2), (0.37, 0.32), (0.37, 0.7)] {
+        ids.push(edge_at(&handle, at(x, y, 0.05), at(x, y, -0.05)));
+    }
+    let refusal = refused(&handle, Mode::Edge, &ids, 0.01, 2);
+    assert_eq!(refusal.message, MIXED);
+    let inner = edges_where(&handle, |a, b| {
+        front(0.1)(a, b) && r_c(a) < 0.24 && r_c(b) < 0.24
+    });
+    assert!(
+        refusal.component.is_some_and(|c| inner.contains(&c)),
+        "{:?}",
+        refusal.component
+    );
+    assert_eq!((refusal.reached, refusal.clears), (None, None));
+}
+#[test]
+#[ignore = "arredondar: etapa 3"]
+fn every_offered_width_passes() {
+    // Each refusal for width offers one that rounds, or is refused for something else.
+    let handle = plate(&SMOOTH_C, 3, 0.1);
+    let polygon = polygon_handle();
+    let l = plate(&L_PLATE, 1, 0.1);
+    let chamfered = plate(&CHAMFERED, 1, 0.2);
+    let cube = cube();
+    let cylinder = primitives::generate(Primitive::Cylinder, 32, Parameters::default()).unwrap();
+    let rim = edges_where(&cylinder, |a, b| {
+        (a.y - 0.5).abs() < 1e-5
+            && (b.y - 0.5).abs() < 1e-5
+            && Vec2::new(a.x, a.z).length() > 0.499
+            && Vec2::new(b.x, b.z).length() > 0.499
+    });
+    let top_of_cube = |z: f32| edge_at(&cube, at(-0.5, 0.5, z), at(0.5, 0.5, z));
+    let cases: Vec<(&EditableMesh, Vec<u32>, f32, u32)> = vec![
+        (&handle, edges_where(&handle, front(0.1)), 0.1, 1),
+        (
+            &handle,
+            edges_where(&handle, |a, b| {
+                front(0.1)(a, b) && r_c(a) > 0.24 && r_c(b) > 0.24
+            }),
+            0.08,
+            2,
+        ),
+        (
+            &polygon,
+            edges_where(&polygon, |a, b| {
+                front(0.1)(a, b) && r_c(a) < 0.24 && r_c(b) < 0.24
+            }),
+            0.08,
+            1,
+        ),
+        (
+            &l,
+            vec![edge_at(&l, at(0.6, 0.2, 0.05), at(0.2, 0.2, 0.05))],
+            0.25,
+            1,
+        ),
+        (
+            &chamfered,
+            vec![edge_at(&chamfered, at(0.9, 1., 0.1), at(0., 1., 0.1))],
+            0.25,
+            2,
+        ),
+        (&cube, vec![top_of_cube(0.5), top_of_cube(-0.5)], 0.5, 2),
+        (&cylinder, rim.clone(), 0.3, 1),
+        (&cylinder, rim[..1].to_vec(), 0.2, 2),
+    ];
+    let mut offers = 0;
+    for (mesh, ids, width, segments) in cases {
+        let Err(refusal) = bevel::apply_detailed(
+            mesh,
+            &selection(Mode::Edge, ids.clone()),
+            width,
+            segments,
+            None,
+        ) else {
+            continue;
+        };
+        let Some(fits) = offered(&refusal) else {
+            continue;
+        };
+        offers += 1;
+        assert!(fits < width, "{}: {fits}", refusal.message);
+        if let Err(again) = bevel::apply(mesh, &selection(Mode::Edge, ids), fits, segments) {
+            assert!(
+                !again.starts_with("Largura excessiva") && again != REACH,
+                "{} → {fits}: {again}",
+                refusal.message
+            );
+        }
+    }
+    assert!(offers > 0);
+}
+#[test]
+#[ignore = "arredondar: etapa 3"]
+fn tiny_end_faces_stay_flat() {
+    // Ends a few ten-thousandths wide near coordinates of 0.5 to 1: their faces are flat for
+    // the piece, and none is taken as folded by the triangulation (desenho.md, V4).
+    let l = plate(&L_PLATE, 1, 0.1);
+    let arm = edge_at(&l, at(0.6, 0.2, 0.05), at(0.2, 0.2, 0.05));
+    let (square, d) = nearly_flat(true);
+    let edge = edge_at(&square, at(1., 1., 0.1), at(0.5, 1. + d, 0.1));
+    for (mesh, ids) in [(&l, [arm]), (&square, [edge])] {
+        let out = rounds(mesh, Mode::Edge, &ids, 0.0005, 3);
+        clean(&out.mesh);
+        for face in &out.new_faces {
+            assert!(!out.mesh.prepared().folded.contains(face));
+        }
+    }
+}
+#[test]
+#[ignore = "arredondar: etapa 3"]
+fn ids_selection_and_through() {
+    let cube = cube();
+    let edge = edges_where(&cube, |a, b| {
+        a.x == 0.5 && a.z == 0.5 && b.x == 0.5 && b.z == 0.5
+    })[0];
+    let l = plate(&L_PLATE, 1, 0.1);
+    let arm = edge_at(&l, at(0.6, 0.2, 0.05), at(0.2, 0.2, 0.05));
+    for (mesh, id, width) in [(&cube, edge, 0.05), (&l, arm, 0.02)] {
+        let mut through = selection(Mode::Edge, vec![id]);
+        through.through = true;
+        let out = bevel::apply(mesh, &through, width, 3).unwrap();
+        // I10: the new faces come out selected, and `through` stays.
+        assert_eq!(
+            out.selection,
+            Selection {
+                mode: Mode::Face,
+                ids: out.new_faces.clone(),
+                through: true,
+            }
+        );
+        // I4: every old face keeps its id and its place; the new ones have fresh ids.
+        let old = mesh.data();
+        let new = out.mesh.data();
+        for (i, face) in old.faces.iter().enumerate() {
+            assert_eq!(new.faces[i].id, face.id);
+        }
+        let added: Vec<u32> = new.faces[old.faces.len()..].iter().map(|f| f.id).collect();
+        let mut sorted = out.new_faces.clone();
+        sorted.sort_unstable();
+        let mut fresh = added.clone();
+        fresh.sort_unstable();
+        assert_eq!(sorted, fresh);
+        let highest = old
+            .vertices
+            .iter()
+            .map(|v| v.id)
+            .chain(old.edges.iter().map(|e| e.id))
+            .chain(old.faces.iter().map(|f| f.id))
+            .max()
+            .unwrap();
+        assert!(added.iter().all(|&f| f > highest));
+        assert!(
+            new.vertices
+                .iter()
+                .filter(|v| mesh.position(v.id).is_none())
+                .all(|v| v.id > highest)
+        );
+        // An edge whose two vertices stay, still a side of a face, keeps its id.
+        for e in &new.edges {
+            if let Some(before) = old
+                .edges
+                .iter()
+                .find(|b| pair(b.vertices) == pair(e.vertices))
+            {
+                assert_eq!(e.id, before.id);
+            }
+        }
+    }
+    // G13: the segments go from 1 to 16.
+    for segments in [0, 17] {
+        let refusal = refused(&cube, Mode::Edge, &[edge], 0.05, segments);
+        assert_eq!(
+            refusal.message,
+            "Use largura positiva e de 1 a 16 segmentos."
+        );
+    }
+}
+#[test]
+#[ignore = "arredondar: etapa 3"]
+fn the_same_bevel_twice_is_byte_equal() {
+    let handle = polygon_handle();
+    let all = edges_where(&handle, front(0.1));
+    let cylinder = primitives::generate(Primitive::Cylinder, 32, Parameters::default()).unwrap();
+    let rim = edges_where(&cylinder, |a, b| {
+        (a.y - 0.5).abs() < 1e-5
+            && (b.y - 0.5).abs() < 1e-5
+            && Vec2::new(a.x, a.z).length() > 0.499
+            && Vec2::new(b.x, b.z).length() > 0.499
+    });
+    for (mesh, ids, width, segments) in [(&handle, all, 0.02, 2), (&cylinder, rim, 0.05, 3)] {
+        let first = rounds(mesh, Mode::Edge, &ids, width, segments);
+        let second = rounds(mesh, Mode::Edge, &ids, width, segments);
+        assert_eq!(
+            serde_json::to_vec(&first.mesh).unwrap(),
+            serde_json::to_vec(&second.mesh).unwrap()
+        );
+        assert_eq!(first.new_faces, second.new_faces);
+    }
+}
+
+// Stage 4: sectors, for ends whose fan has a flat edge.
+
+#[test]
+#[ignore = "arredondar: etapa 4"]
+fn knife_split_caps_round_like_whole_caps() {
+    // The polygonal handle with its front cap cut in two from (0.65; 0.51) to (0.529; 0.415),
+    // off the bisector of either corner: the counts of C2a, C2b and C2c, plus one vertex
+    // where the new border crosses that cut at each of its ends the selection welds. (A cut
+    // along the bisector would end on the cap's leg itself, and add nothing.)
+    let whole = polygon_handle();
+    let cap = whole
+        .data()
+        .faces
+        .iter()
+        .find(|f| {
+            f.corners
+                .iter()
+                .all(|c| (whole.position(c.vertex).unwrap().z - 0.05).abs() < 1e-5)
+        })
+        .unwrap()
+        .id;
+    let handle = knife_between(&whole, cap, at(0.65, 0.51, 0.05), at(0.529, 0.415, 0.05));
+    assert_eq!(delta(&whole, &handle), (0, 1));
+    // The cut itself is an edge of the cap, not of the outline.
+    let cut = edge_at(&handle, at(0.65, 0.51, 0.05), at(0.529, 0.415, 0.05));
+    let outline = |rule: &dyn Fn(Vec3, Vec3) -> bool| -> Vec<u32> {
+        edges_where(&handle, |a, b| front(0.1)(a, b) && rule(a, b))
+            .into_iter()
+            .filter(|&e| e != cut)
+            .collect()
+    };
+    let outer = outline(&|a, b| r_c(a) > 0.24 && r_c(b) > 0.24);
+    let inner = outline(&|a, b| r_c(a) < 0.24 && r_c(b) < 0.24);
+    let all = outline(&|_, _| true);
+    assert_eq!((outer.len(), inner.len(), all.len()), (8, 8, 18));
+    for (width, segments) in [(0.02, 2), (0.01, 1), (0.002, 1)] {
+        let s = segments as isize;
+        rounds_to(&handle, &outer, width, segments, (9 * s + 1, 8 * s));
+        rounds_to(&handle, &inner, width, segments, (9 * s + 1, 8 * s));
+        rounds_to(&handle, &all, width, segments, (18 * s + 2, 18 * s));
+    }
+}
+
+// Stage 5: the plan for the card and the agents.
+
+/// C1d with 2 segments a span: `plan()` reports the step at 0.02 (the slide passes the end
+/// of the neighbour) and none at 0.018; the `max_width` of C9a and of C6a (32 sides) rounds,
+/// and a little above it does not.
+#[test]
+#[ignore = "arredondar: etapa 5"]
+fn plan_reports_steps_and_the_widest_width() {
+    unimplemented!("bevel::plan arrives in stage 5");
+}
+/// On the smooth handle, `selection::along_curve(.., 30.)` from one edge of the outer arc
+/// takes the whole arc and stops at the tips; on the L it stops at the 90° corners.
+#[test]
+#[ignore = "arredondar: etapa 5"]
+fn along_curve_takes_the_whole_arc() {
+    unimplemented!("selection::along_curve arrives in stage 5");
+}
