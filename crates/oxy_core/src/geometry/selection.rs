@@ -136,6 +136,69 @@ pub fn linked(mesh: &EditableMesh, mode: Mode, seeds: &[ComponentId]) -> Vec<Com
     selection.ids
 }
 
+/// `selection` with the edges that go on from the ends of its chains along the curves they
+/// round, for a bevel that ends nowhere in a step: from each end, the next edge of one of the
+/// two runs of coplanar faces beside it, while the outline turns less than `max_turn_degrees`
+/// there, the edge is convex and its fold stays within 10° of the fold before it. It stops at
+/// a real corner, where a chain closes into a loop or meets another, and before any vertex
+/// would join three selected edges. The edges added follow the selection, end by end, in order
+/// along the curve. Other modes are left as they are.
+pub fn along_curve(mesh: &EditableMesh, selection: &Selection, max_turn_degrees: f32) -> Selection {
+    let mut result = selection.clone();
+    if selection.mode != Mode::Edge {
+        return result;
+    }
+    result.sanitize(mesh);
+    let prepared = mesh.prepared();
+    let edges = &mesh.data().edges;
+    let mut around = HashMap::<ComponentId, Vec<usize>>::new();
+    for (i, e) in edges.iter().enumerate() {
+        for vertex in e.vertices {
+            around.entry(vertex).or_default().push(i);
+        }
+    }
+    let mut taken = HashSet::new();
+    let mut degree = HashMap::<ComponentId, usize>::new();
+    for id in &result.ids {
+        let index = prepared.edges[id];
+        taken.insert(index);
+        for vertex in edges[index].vertices {
+            *degree.entry(vertex).or_default() += 1;
+        }
+    }
+    let starts: Vec<(usize, ComponentId)> = result
+        .ids
+        .iter()
+        .flat_map(|id| {
+            let index = prepared.edges[id];
+            edges[index].vertices.map(|vertex| (index, vertex))
+        })
+        .filter(|(_, vertex)| degree[vertex] == 1)
+        .collect();
+    let max_turn = f64::from(max_turn_degrees).to_radians();
+    for (mut edge, mut vertex) in starts {
+        // Another walk may have reached this end since.
+        while degree[&vertex] == 1 {
+            let Some(next) =
+                super::bevel::continues(mesh, &around[&vertex], edge, vertex, max_turn)
+            else {
+                break;
+            };
+            let [a, b] = edges[next].vertices;
+            let far = if a == vertex { b } else { a };
+            if taken.contains(&next) || degree.get(&far).copied().unwrap_or(0) >= 2 {
+                break;
+            }
+            taken.insert(next);
+            *degree.entry(vertex).or_default() += 1;
+            *degree.entry(far).or_default() += 1;
+            result.ids.push(edges[next].id);
+            (edge, vertex) = (next, far);
+        }
+    }
+    result
+}
+
 fn faces_of(mesh: &EditableMesh, edge: usize) -> &[(usize, usize)] {
     &mesh.prepared().incident_faces[edge]
 }

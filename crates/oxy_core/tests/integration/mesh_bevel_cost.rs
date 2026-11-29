@@ -142,6 +142,31 @@ fn row(name: &str, mesh: &EditableMesh, mode: Mode, ids: &[u32], segments: u32, 
     );
 }
 
+/// Median milliseconds of `bevel::plan` for `ids`, as the card would ask for it.
+fn plan_row(name: &str, mesh: &EditableMesh, ids: &[u32], segments: u32, width: f32) {
+    let selection = Selection {
+        mode: Mode::Edge,
+        ids: ids.to_vec(),
+        through: false,
+    };
+    let mut samples = Vec::new();
+    let mut widest = None;
+    for _ in 0..3 {
+        let start = Instant::now();
+        widest = bevel::plan(mesh, &selection, width, segments)
+            .ok()
+            .and_then(|p| p.max_width);
+        samples.push(start.elapsed().as_secs_f64() * 1000.);
+    }
+    samples.sort_by(f64::total_cmp);
+    println!(
+        "{name} (plano, máx. {widest:?}) | Edge | {} | {segments} | - | {} | - | {:8.2} ms",
+        ids.len(),
+        mesh.data().faces.len(),
+        samples[1]
+    );
+}
+
 /// A rim band narrow enough not to reach the next rim vertex (the rim turns 360/sides there).
 fn rim_width(sides: u32) -> f32 {
     let turn = 2. * std::f32::consts::PI / sides as f32;
@@ -234,12 +259,54 @@ fn a_preview_past_its_limit_stops_with_a_refusal() {
 #[test]
 #[ignore = "calibration: prints timings, run by hand"]
 fn bevel_cost_table() {
+    use crate::bevel_checks::{edges_where, plate};
     println!("peça | modo | seleção | segmentos | planos | faces | trabalho | tempo");
     let cube = primitives::generate(Primitive::Cube, 8, Parameters::default()).unwrap();
+    // The 12 edges meet three at each corner: knots, the clip's.
     let edges: Vec<u32> = cube.data().edges.iter().map(|e| e.id).collect();
-    for segments in [1, 4, 16] {
+    for segments in [1, 3, 4, 16] {
         row("cubo", &cube, Mode::Edge, &edges, segments, 0.1);
     }
+    // By strips: both caps of the smooth handle (C1a′), the rim of a cylinder of 256 sides
+    // (C6a), plain and dense, and the time the plan of each takes.
+    let handle = plate(&crate::mesh_bevel_ends::SMOOTH_C, 3, 0.1);
+    let caps = edges_where(&handle, |a, b| {
+        (a.z - b.z).abs() < 1e-5 && (a.z.abs() - 0.05).abs() < 1e-5
+    });
+    let rim = top_rim(&cylinder(256, 1));
+    let dense = cylinder(256, 128);
+    let dense_rim = top_rim(&dense);
+    for (name, mesh, ids, width) in [
+        ("asa suave, duas tampas", &handle, &caps, 0.01),
+        ("cilindro 256x1, borda", &cylinder(256, 1), &rim, 0.05),
+        ("cilindro 256x128, borda", &dense, &dense_rim, 0.005),
+    ] {
+        for segments in [1, 3] {
+            row(name, mesh, Mode::Edge, ids, segments, width);
+            plan_row(name, mesh, ids, segments, width);
+        }
+    }
+    // The clip refuses the whole front cap of the polygonal handle and the uprights of its
+    // tips, and the refusal says to split it.
+    let polygon = crate::mesh_bevel_ends::polygon_handle();
+    let mut knot = edges_where(&polygon, |a, b| {
+        (a.z - 0.05).abs() < 1e-5 && (b.z - 0.05).abs() < 1e-5
+    });
+    for (x, y) in [(0.37, 0.82), (0.37, 0.2), (0.37, 0.32), (0.37, 0.7)] {
+        knot.push(crate::bevel_checks::edge_at(
+            &polygon,
+            Vec3::new(x, y, 0.05),
+            Vec3::new(x, y, -0.05),
+        ));
+    }
+    row(
+        "asa poligonal, recusa mista",
+        &polygon,
+        Mode::Edge,
+        &knot,
+        2,
+        0.01,
+    );
     for segments in [1, 4, 8, 12, 16] {
         row("cubo", &cube, Mode::Vertex, &corners(&cube), segments, 0.1);
     }

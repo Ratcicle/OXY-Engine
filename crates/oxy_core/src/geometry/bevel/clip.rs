@@ -99,6 +99,39 @@ impl From<&str> for Stop {
         message.to_owned().into()
     }
 }
+/// The shortest edge of the surface at any of `corners`.
+fn nearest(mesh: &EditableMesh, loose_edges: &HashSet<Id>, corners: &[Id]) -> f32 {
+    mesh.data()
+        .edges
+        .iter()
+        .filter(|e| !loose_edges.contains(&e.id))
+        .filter(|e| e.vertices.iter().any(|v| corners.contains(v)))
+        .map(|e| {
+            mesh.position(e.vertices[0])
+                .unwrap()
+                .distance(mesh.position(e.vertices[1]).unwrap())
+        })
+        .fold(f32::INFINITY, f32::min)
+}
+/// The widest width the clip's rule of 45 % of the shortest edge at each selected corner lets
+/// through, as the number its refusal shows: an estimate, since other corners may still limit.
+/// None when a selected component is missing.
+pub(super) fn widest(mesh: &EditableMesh, selection: &Selection, piece: &Piece) -> Option<f32> {
+    let mut least = f32::INFINITY;
+    for &id in &selection.ids {
+        let corners = if selection.mode == Mode::Edge {
+            mesh.edge(id)?.vertices.to_vec()
+        } else {
+            mesh.position(id)?;
+            vec![id]
+        };
+        least = least.min(nearest(mesh, &piece.loose_edges, &corners) * 0.45);
+    }
+    if !least.is_finite() {
+        return None;
+    }
+    below(least).parse().ok().filter(|w: &f32| *w > 0.)
+}
 /// Rounds every selected edge or vertex of `mesh` by clipping, in the order of the selection,
 /// and answers the clipped data before it is closed.
 pub(super) fn cut(
@@ -236,18 +269,7 @@ pub(super) fn cut(
             (created, vec![id], None, p)
         };
         // A strict neighborhood bound prevents opposite bevels consuming the intervening face.
-        let nearest = mesh
-            .data()
-            .edges
-            .iter()
-            .filter(|e| !loose_edges.contains(&e.id))
-            .filter(|e| e.vertices.iter().any(|v| corner_ids.contains(v)))
-            .map(|e| {
-                mesh.position(e.vertices[0])
-                    .unwrap()
-                    .distance(mesh.position(e.vertices[1]).unwrap())
-            })
-            .fold(f32::INFINITY, f32::min);
+        let nearest = nearest(mesh, loose_edges, &corner_ids);
         if width >= nearest * 0.45 {
             return Err(format!(
                 "Largura excessiva: use no máximo {} unidade(s) nesta seleção para evitar sobreposição; outras quinas ainda podem limitar.",

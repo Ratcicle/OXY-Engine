@@ -1622,8 +1622,9 @@ space?: local|world, per_face?}; inset {size (percent of the face kept inside), 
 individual?}; bevel {width, segments?: 1..16} (edges or vertices. Chains and loops of edges go \
 to the strips, which round on concave corners too, and there an edge whose neighbour goes on \
 nearly straight (under 2° within the face, or a face beyond under about 6° from the edge), \
-turns in or is too short for the slide ends in a flat step: select the following edges of a \
-curve too for a continuous rounding. Coplanar faces around an end (after a loop cut or knife, \
+turns in or is too short for the slide ends in a flat step, and the answer's notes tell each \
+step by its edge and vertex and why: select the following edges of a curve too for a \
+continuous rounding. Coplanar faces around an end (after a loop cut or knife, \
 a Rings fill, a tube's caps) count as one, their edges cut where the rounding passes, and an \
 edge ending on a floor (a block risen from a wider one) closes it with a face of that floor. \
 The clip of before still rounds vertices, three or more edges at a corner, and chains with an \
@@ -4084,6 +4085,7 @@ mod tests {
             "each face crossed once per command",
             "keeps the face's id",
             "the vertex it would reach",
+            "notes tell each step by its edge and vertex",
             "whole border can be seen from its centre",
             "On files no undo exists",
             "pass it as setup to oxy_screenshot ortho or orbit",
@@ -8170,6 +8172,106 @@ mod tests {
         assert_eq!(bevel["selections"]["0"]["mode"], "face", "{bevel}");
         let handle_faces = faces(&mut call, "Alça");
         assert!(handle_faces > plate_faces, "{plate_faces} {handle_faces}");
+        // The handle as it was first drawn, a C of smooth arcs (3 segments a span): its outer
+        // arc alone, and the whole outline of both caps, inner and outer arcs and the tips,
+        // round by strips at 0.02 with 2 segments, with no step to tell.
+        let smooth = |name: &str| {
+            json!({"op": "create_curve", "name": name, "plane": {"view": "front"},
+                   "closed": true, "segments": 3,
+                   "points": [{"at": [0.37, 0.82], "corner": true}, [0.55, 0.80], [0.65, 0.62],
+                       [0.65, 0.40], [0.55, 0.22], {"at": [0.37, 0.20], "corner": true},
+                       {"at": [0.37, 0.32], "corner": true}, [0.50, 0.34], [0.54, 0.45],
+                       [0.54, 0.57], [0.50, 0.68], {"at": [0.37, 0.70], "corner": true}],
+                   "shape": {"type": "plate", "thickness": 0.1}})
+        };
+        call(
+            "oxy_apply",
+            json!({"commands": [smooth("Arco"), smooth("Asa")]}),
+        )
+        .unwrap();
+        // The edges of a cap of `entity`'s outline (z = ±0.05), and whether each one is on the
+        // outer arc: both ends farther than 0.24 from the centre of the C.
+        let caps = |call: &mut dyn FnMut(&str, Json) -> Result<Json, String>, entity: &str| {
+            let read = |what: &str, call: &mut dyn FnMut(&str, Json) -> Result<Json, String>| {
+                call(
+                    "oxy_studio",
+                    json!({"what": "components", "entity": entity, "space": "world",
+                           "limit": 1000, "select": {"mode": what, "all": true}}),
+                )
+                .unwrap()
+            };
+            let vertices = read("vertex", call);
+            let at: HashMap<u64, [f64; 3]> = vertices["vertices"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| {
+                    let p = &v["position"];
+                    (
+                        v["id"].as_u64().unwrap(),
+                        [0, 1, 2].map(|i| p[i].as_f64().unwrap()),
+                    )
+                })
+                .collect();
+            let edges = read("edge", call);
+            edges["edges"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|edge| {
+                    let [a, b] = [0, 1].map(|i| at[&edge["vertices"][i].as_u64().unwrap()]);
+                    let cap = (a[2] - b[2]).abs() < 1e-5 && (a[2].abs() - 0.05).abs() < 1e-5;
+                    let r = |p: [f64; 3]| (p[0] - 0.37).hypot(p[1] - 0.51);
+                    cap.then(|| {
+                        (
+                            edge["id"].as_u64().unwrap(),
+                            a[2] > 0.,
+                            r(a) > 0.24 && r(b) > 0.24,
+                        )
+                    })
+                })
+                .collect::<Vec<_>>()
+        };
+        let counts = |call: &mut dyn FnMut(&str, Json) -> Result<Json, String>, entity: &str| {
+            let read = call("oxy_studio", json!({"what": "mesh", "entity": entity})).unwrap();
+            ["vertices", "faces"].map(|what| read["counts"][what].as_u64().unwrap())
+        };
+        let arc: Vec<u64> = caps(&mut call, "Arco")
+            .into_iter()
+            .filter(|&(_, front, outer)| front && outer)
+            .map(|(id, _, _)| id)
+            .collect();
+        assert_eq!(arc.len(), 15);
+        let outline: Vec<u64> = caps(&mut call, "Asa")
+            .into_iter()
+            .map(|(id, _, _)| id)
+            .collect();
+        assert_eq!(outline.len(), 64);
+        let before = [counts(&mut call, "Arco"), counts(&mut call, "Asa")];
+        let rounded = call(
+            "oxy_apply",
+            json!({"commands": [
+                {"op": "mesh_edit", "entity": "Arco", "select": {"mode": "edge", "ids": arc},
+                 "edit": {"type": "bevel", "width": 0.02, "segments": 2}},
+                {"op": "mesh_edit", "entity": "Asa", "select": {"mode": "edge", "ids": outline},
+                 "edit": {"type": "bevel", "width": 0.02, "segments": 2}}]}),
+        )
+        .unwrap();
+        assert!(rounded.get("notes").is_none(), "{rounded}");
+        // The arc: T on the tips, its samples welded, (15 + 1)·2 points and 15·2 strips; the
+        // outline: a loop of 32 on each cap, 32·2 points and strips each.
+        let after = [counts(&mut call, "Arco"), counts(&mut call, "Asa")];
+        assert_eq!(after[0], [before[0][0] + 32, before[0][1] + 30]);
+        assert_eq!(after[1], [before[1][0] + 128, before[1][1] + 128]);
+        assert_eq!(
+            rounded["selections"]["1"]["ids"].as_array().unwrap().len(),
+            128,
+            "{rounded}"
+        );
+        for entity in ["Arco", "Asa"] {
+            let read = call("oxy_studio", json!({"what": "mesh", "entity": entity})).unwrap();
+            assert_eq!(read["counts"]["folded_faces"], 0, "{read}");
+        }
         let stripe = json!({"mode": "face", "where": {"space": "world",
             "box": {"min": [-0.5, 0.45, -0.5], "max": [0.42, 0.55, 0.5]}}});
         let handle = json!({"mode": "face", "where": {"space": "world",

@@ -262,13 +262,15 @@ fn inset_bevel_and_cuts_are_the_core_calls() {
     let mut project = with_shape("Cube", "Caixa");
     let (mesh, _) = source(&project, "Caixa", None);
     let edge = mesh.data().edges[0].id;
-    same_as_core(
+    let report = same_as_core(
         &mut project,
         "Caixa",
         Some(json!({"mode": "edge", "ids": [edge]})),
         json!({"type": "bevel", "width": 0.1, "segments": 3}),
         |mesh, s| bevel::apply(mesh, s.unwrap(), 0.1, 3).unwrap(),
     );
+    // Both ends slide: nothing to tell.
+    assert!(report.get("notes").is_none(), "{report}");
     // The inner arm of an L drawn as a plate: it slides on its convex end and steps on the
     // concave one, by strips.
     let mut project = editing::blank_project("Estúdio", SceneKind::ThreeD).unwrap();
@@ -304,6 +306,42 @@ fn inset_bevel_and_cuts_are_the_core_calls() {
         |mesh, s| bevel::apply(mesh, s.unwrap(), 0.02, 2).unwrap(),
     );
     assert_eq!(report["selections"]["0"]["mode"], "face", "{report}");
+    // The step on the concave corner is told, by the edge and the vertex as the mesh numbers
+    // them, as the plan of the core tells it.
+    let corner = mesh
+        .data()
+        .vertices
+        .iter()
+        .find(|v| near(v.id, at(0.2, 0.2)))
+        .unwrap()
+        .id;
+    let arm_only = Selection {
+        mode: Mode::Edge,
+        ids: vec![arm],
+        through: false,
+    };
+    let plan = bevel::plan(&mesh, &arm_only, 0.02, 2).unwrap();
+    assert_eq!(
+        plan.steps,
+        vec![bevel::Step {
+            edge: arm,
+            vertex: corner,
+            why: bevel::StepWhy::TurnsIn,
+        }]
+    );
+    assert_eq!(
+        report["notes"]["0"],
+        json!([format!(
+            "A aresta {arm} termina em degrau no vértice {corner}, porque a vizinha volta para \
+             dentro; para um arredondamento contínuo, selecione também as arestas seguintes da \
+             curva."
+        )]),
+        "{report}"
+    );
+    assert_eq!(
+        studio_mesh::step_note(&plan.steps[0]),
+        report["notes"]["0"][0]
+    );
     let mut project = with_shape("Cube", "Caixa");
     let mut notes = Vec::new();
     let report = same_as_core(

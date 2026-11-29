@@ -282,6 +282,21 @@ pub fn located_bevel(refusal: bevel::Refusal, mode: Mode) -> String {
     text
 }
 
+/// The note an agent reads for a rounded edge that ends in a step, from [`bevel::plan`]: which
+/// edge, at which vertex, why, and what makes the rounding go on.
+pub fn step_note(step: &bevel::Step) -> String {
+    let why = match step.why {
+        bevel::StepWhy::NearlyStraight => "a vizinha segue quase reta".to_owned(),
+        bevel::StepWhy::TurnsIn => "a vizinha volta para dentro".to_owned(),
+        bevel::StepWhy::SlideTooLong(edge) => format!("o deslize não cabe na aresta {edge}"),
+    };
+    format!(
+        "A aresta {} termina em degrau no vértice {}, porque {why}; para um arredondamento \
+         contínuo, selecione também as arestas seguintes da curva.",
+        step.edge, step.vertex
+    )
+}
+
 // ---------------------------------------------------------------------------------------------
 // The edits as an agent names them.
 
@@ -921,8 +936,14 @@ pub fn edit(
             }
         }
         MeshEdit::Bevel { width, segments } => {
-            bevel::apply_detailed(mesh, &selection, *width, *segments, Some(BEVEL_LIMIT))
-                .map_err(|refusal| located_bevel(refusal, selection.mode))?
+            let output =
+                bevel::apply_detailed(mesh, &selection, *width, *segments, Some(BEVEL_LIMIT))
+                    .map_err(|refusal| located_bevel(refusal, selection.mode))?;
+            // The plan of a bevel that rounded refuses nothing the bevel did not.
+            if let Ok(plan) = bevel::plan(mesh, &selection, *width, *segments) {
+                notes.extend(plan.steps.iter().map(step_note));
+            }
+            output
         }
         MeshEdit::LoopCut { edge, count, slide } => {
             let cut = cuts::loop_cut(mesh, *edge, *count, *slide)?;

@@ -28,9 +28,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{PI, TAU};
 
 /// The inner angles of a face at the end within which a side slides onto the edge beside it:
-/// 2° from straight, as Blender's `BEVEL_EPSILON_ANG`, on both sides.
-const SLIDE_MIN: f64 = 2. * PI / 180.;
-const SLIDE_MAX: f64 = 178. * PI / 180.;
+/// [`super::STRAIGHT_DEGREES`] from straight, as Blender's `BEVEL_EPSILON_ANG`, on both sides.
+const SLIDE_MIN: f64 = super::STRAIGHT_DEGREES * PI / 180.;
+const SLIDE_MAX: f64 = PI - SLIDE_MIN;
 /// The least a rounded edge may cross the plane its end lies in (|m·d|): below it the section
 /// carried along the edge onto the plane runs off far away.
 const CROSSING: f64 = 0.1;
@@ -235,9 +235,9 @@ pub(super) enum Kind {
     Step,
 }
 
-/// Why an end steps, for the notes to agents.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum StepWhy {
+/// Why an end steps, for the card and the notes to agents.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StepWhy {
     /// The edge beside it goes on nearly straight.
     NearlyStraight,
     /// The edge beside it turns in.
@@ -743,8 +743,7 @@ impl Analysis {
     /// adds the points of its section, less the vertex when it goes, and a point on each flat
     /// edge it cuts off a point of its own, and each strip adds its faces, one per segment, and
     /// each step or floor its closing face.
-    // The plan for the card and the agents (stage 5) reports these; the tests check them now.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(super) fn counts(&self, plan: &Plan) -> (isize, isize) {
         let s = self.segments as isize;
         let steps = plan.ends.iter().filter(|e| e.keeps_vertex()).count() as isize;

@@ -25,13 +25,21 @@ mod fan;
 mod sectors;
 mod strips;
 
-/// How long the editor's preview may take before it stops and refuses. The cost is the number
-/// of profile planes times the size of the piece, at a per-face price that changes tenfold
-/// between a small piece and a dense one, so no count of components or planes predicts it:
-/// time does. 0.2 s keeps eight cube corners at 12 segments (0.13 s) and stops them at 16
-/// (0.27 s) or a 256 x 128 cylinder rim (0.8 s for 16 edges). Measured by the ignored test
-/// `mesh_bevel_cost::bevel_cost_table`.
+pub use ends::StepWhy;
+
+/// How long the editor's preview may take before it stops and refuses. By the clip (vertices
+/// and knots of three or more edges) the cost is the number of profile planes times the size
+/// of the piece, at a per-face price that changes tenfold between a small piece and a dense
+/// one, so no count of components or planes predicts it: time does. 0.2 s keeps eight cube
+/// corners at 12 segments (0.13 s) and stops them at 16 (0.27 s). By the strips (chains and
+/// loops) the segments and the selection hardly count, and writing and checking the piece is
+/// most of it: both caps of the smooth handle take 0.002 s, a 256-sided rim 0.02 s to 0.05 s
+/// with 1 to 16 segments on a cylinder of 258 faces, and 0.17 s to 0.2 s on one of 32770
+/// faces (256 x 128). Measured by the ignored test `mesh_bevel_cost::bevel_cost_table`.
 pub const PREVIEW_LIMIT: Duration = Duration::from_millis(200);
+/// How near straight, in degrees, the outline beside the end of a rounded edge may go on for
+/// the strips to end it in a step rather than slide onto the edge beside it.
+pub const STRAIGHT_DEGREES: f64 = 2.;
 /// How many segments a bevel takes.
 pub const SEGMENTS: std::ops::RangeInclusive<u32> = 1..=16;
 const REACH: &str = "O arredondamento alcançaria outro vértice. Reduza a largura.";
@@ -151,6 +159,43 @@ pub fn apply_detailed(
         start: Instant::now(),
         limit,
     };
+    let (piece, surface) = prepare(mesh, selection, width, segments)?;
+    let analysis = ends::Analysis::new(mesh, selection, segments)?;
+    if analysis.route == ends::Route::Strips {
+        let strips = Strips::new(mesh, selection, &analysis, &piece, &surface, clock);
+        return strips.round(width);
+    }
+    let tolerance = piece.tolerance;
+    // When the clip refuses a selection with a knot that also has an end only the strips round,
+    // the refusal says to split the selection (desenho.md 2.3): nothing the clip accepts changes.
+    let mixed = |refusal: Refusal| {
+        let timed = refusal.message == too_slow(clock.limit.unwrap_or_default());
+        if timed || refusal.message.starts_with("Largura excessiva") || !analysis.has_knot() {
+            return refusal;
+        }
+        match analysis
+            .at(mesh, f64::from(width), f64::from(tolerance))
+            .strips_only
+        {
+            Some(edge) => {
+                let mut refusal = Refusal::from(MIXED);
+                refusal.component = Some(edge);
+                refusal
+            }
+            None => refusal,
+        }
+    };
+    let data = clip::cut(mesh, selection, width, segments, &piece, &clock).map_err(mixed)?;
+    close(mesh, selection, data, &piece, &BTreeMap::new()).map_err(mixed)
+}
+/// The preconditions every bevel checks first, in this order, and what they found about the
+/// piece: the rest of [`Piece`] and the surface (the vertices some face uses).
+fn prepare(
+    mesh: &EditableMesh,
+    selection: &Selection,
+    width: f32,
+    segments: u32,
+) -> Result<(Piece, HashSet<Id>), Refusal> {
     if !matches!(selection.mode, Mode::Edge | Mode::Vertex) || selection.ids.is_empty() {
         return Err("Arredondar aceita arestas ou vértices convexos selecionados.".into());
     }
@@ -209,103 +254,276 @@ pub fn apply_detailed(
         )
         .collect();
     let scale = relative_scale(mesh, &surface);
-    let tolerance = scale * 1e-5;
     let piece = Piece {
         loose_edges,
         protected_vertices,
-        tolerance,
+        tolerance: scale * 1e-5,
+        scale,
     };
-    let analysis = ends::Analysis::new(mesh, selection, segments)?;
-    if analysis.route == ends::Route::Strips {
-        return by_strips(mesh, selection, &analysis, width, &piece, &surface, &clock);
-    }
-    // When the clip refuses a selection with a knot that also has an end only the strips round,
-    // the refusal says to split the selection (desenho.md 2.3): nothing the clip accepts changes.
-    let mixed = |refusal: Refusal| {
-        let timed = refusal.message == too_slow(clock.limit.unwrap_or_default());
-        if timed || refusal.message.starts_with("Largura excessiva") || !analysis.has_knot() {
-            return refusal;
-        }
-        match analysis
-            .at(mesh, f64::from(width), f64::from(tolerance))
-            .strips_only
-        {
-            Some(edge) => {
-                let mut refusal = Refusal::from(MIXED);
-                refusal.component = Some(edge);
-                refusal
-            }
-            None => refusal,
-        }
-    };
-    let data = clip::cut(mesh, selection, width, segments, &piece, &clock).map_err(mixed)?;
-    close(mesh, selection, data, &piece, &BTreeMap::new()).map_err(mixed)
+    Ok((piece, surface))
 }
-/// Rounds by strips: the analysis at `width`, the construction, the checks and the closing;
-/// when they stop, the refusal of the first thing that stopped them, with the widest width
-/// checked to pass, closing included.
-fn by_strips(
+/// Which path a bevel takes ([`plan`]). It depends on the selection and the shape of the piece,
+/// never on the width.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Route {
+    /// Strips along each rounded edge: chains and loops of edges whose ends they finish.
+    Strips,
+    /// The clip: vertices, three or more edges at a corner, and the ends only it takes.
+    Cuts,
+}
+/// A rounded edge that ends in a step: a flat face closes it at `vertex`, which stays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Step {
+    /// The selected edge.
+    pub edge: Id,
+    /// Its end that steps.
+    pub vertex: Id,
+    pub why: StepWhy,
+}
+/// What a bevel would do, found without building it at the width asked: for the Estúdio's card
+/// and the notes to agents.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Plan {
+    pub route: Route,
+    /// The ends that step at the width asked, in the order the selection first reaches them;
+    /// the clip makes none.
+    pub steps: Vec<Step>,
+    /// The widest width the bevel takes, the same whatever width is asked. By the strips it is
+    /// checked to round; by the clip it is the estimate of its rule of 45 % of the shortest
+    /// edge at each corner, which other corners may still limit. None when no width rounds.
+    pub max_width: Option<f32>,
+}
+/// The plan of rounding `selection` at `width` with `segments`: the route, the ends that step
+/// and the widest width. Refused as the bevel is when no width changes the refusal: the
+/// preconditions, and a junction the strips cannot close. A width past the room is no refusal
+/// here, since the plan tells the widest one. It costs the analysis and, by the strips, the
+/// search of the widest width, which builds the bevel once or a few times: the card asks for it
+/// when the selection or the segments change, not on every frame.
+pub fn plan(
     mesh: &EditableMesh,
     selection: &Selection,
-    analysis: &ends::Analysis,
     width: f32,
-    piece: &Piece,
-    surface: &HashSet<Id>,
-    clock: &Clock,
-) -> Result<Output, Refusal> {
-    let tolerance = f64::from(piece.tolerance);
-    let lattice = checks::Lattice::new(mesh, surface);
-    let attempt = |width: f32| -> Result<Output, Failure> {
-        clock.check().map_err(Failure::Slow)?;
-        let plan = analysis.at(mesh, f64::from(width), tolerance);
+    segments: u32,
+) -> Result<Plan, Refusal> {
+    let (piece, surface) = prepare(mesh, selection, width, segments)?;
+    let analysis = ends::Analysis::new(mesh, selection, segments)?;
+    if analysis.route != ends::Route::Strips {
+        return Ok(Plan {
+            route: Route::Cuts,
+            steps: Vec::new(),
+            max_width: clip::widest(mesh, selection, &piece),
+        });
+    }
+    let at = analysis.at(mesh, f64::from(width), f64::from(piece.tolerance));
+    let steps = at
+        .ends
+        .iter()
+        .filter(|end| end.kind == ends::Kind::Step)
+        .filter_map(|end| {
+            Some(Step {
+                edge: analysis.frames[end.frames[0]].id,
+                vertex: end.vertex,
+                why: end.why?,
+            })
+        })
+        .collect();
+    let clock = Clock {
+        start: Instant::now(),
+        limit: None,
+    };
+    let strips = Strips::new(mesh, selection, &analysis, &piece, &surface, clock);
+    Ok(Plan {
+        route: Route::Strips,
+        steps,
+        max_width: strips.widest(),
+    })
+}
+/// How far, in radians, the fold of an edge that goes on along a curve may differ from the
+/// fold of the edge before it.
+const CURVE_FOLD: f64 = 10. * std::f64::consts::PI / 180.;
+/// The edge that goes on from `edge` (an index) past its end `vertex` along the curve it
+/// rounds, for [`super::selection::along_curve`]: the next edge of one of its two sectors
+/// (runs of coplanar faces) at the vertex, where the outline turns less than `max_turn`
+/// radians either way, convex, with a fold within [`CURVE_FOLD`] of the fold of `edge`. None
+/// where no edge or more than one goes on. `edges` are the edges at the vertex.
+pub(super) fn continues(
+    mesh: &EditableMesh,
+    edges: &[usize],
+    edge: usize,
+    vertex: Id,
+    max_turn: f64,
+) -> Option<usize> {
+    let fan = fan::around(mesh, vertex, edges)?.merged();
+    let count = fan.spokes.len();
+    let at = fan.spokes.iter().position(|s| s.edge == edge)?;
+    let before = |i: usize| (i + count - 1) % count;
+    let fold = |i: usize| {
+        fan.spokes[before(i)]
+            .normal
+            .dot(fan.spokes[i].normal)
+            .clamp(-1., 1.)
+            .acos()
+    };
+    let own = fold(at);
+    // The sector after the edge leads to the next spoke's edge, the one before it to the
+    // previous spoke's.
+    let mut found = [(at, fan.next(at)), (before(at), before(at))]
+        .into_iter()
+        .filter(|&(sector, next)| {
+            let spoke = &fan.spokes[next];
+            next != at
+                && (std::f64::consts::PI - fan.spokes[sector].angle).abs() < max_turn
+                && spoke.convex
+                && !spoke.flat
+                && (fold(next) - own).abs() < CURVE_FOLD
+        })
+        .map(|(_, next)| fan.spokes[next].edge);
+    let first = found.next()?;
+    found.all(|other| other == first).then_some(first)
+}
+/// A bevel by strips, at any width.
+struct Strips<'a> {
+    mesh: &'a EditableMesh,
+    selection: &'a Selection,
+    analysis: &'a ends::Analysis,
+    piece: &'a Piece,
+    lattice: checks::Lattice,
+    clock: Clock,
+}
+impl<'a> Strips<'a> {
+    fn new(
+        mesh: &'a EditableMesh,
+        selection: &'a Selection,
+        analysis: &'a ends::Analysis,
+        piece: &'a Piece,
+        surface: &HashSet<Id>,
+        clock: Clock,
+    ) -> Self {
+        Self {
+            mesh,
+            selection,
+            analysis,
+            piece,
+            lattice: checks::Lattice::new(mesh, surface),
+            clock,
+        }
+    }
+    /// The construction at `width`: the analysis, the slices and the polygons, everything that
+    /// tells a width apart before the bevel is written.
+    fn built(&self, width: f32) -> Result<strips::Built, Failure> {
+        self.clock.check().map_err(Failure::Slow)?;
+        let tolerance = f64::from(self.piece.tolerance);
+        let plan = self.analysis.at(self.mesh, f64::from(width), tolerance);
         if !plan.limits.is_empty() {
             return Err(Failure::Limits(plan.limits));
         }
-        let limits = checks::slices(analysis, &plan, &lattice, tolerance);
+        let limits = checks::slices(self.analysis, &plan, &self.lattice, tolerance);
         if !limits.is_empty() {
             return Err(Failure::Limits(limits));
         }
-        let built = strips::build(mesh, analysis, &plan)?;
-        if let Some(limit) = checks::simple(mesh, &built, 10. * tolerance) {
+        let built = strips::build(self.mesh, self.analysis, &plan)?;
+        if let Some(limit) = checks::simple(self.mesh, &built, 10. * tolerance) {
             return Err(Failure::Limits(vec![limit]));
         }
+        Ok(built)
+    }
+    /// The whole bevel at `width`.
+    fn attempt(&self, width: f32) -> Result<Output, Failure> {
+        let built = self.built(width)?;
         // A width offered is one the whole bevel takes: the triangulation and the safety net
         // of the closing refuse some that pass the checks above.
         let (data, owners) =
-            strips::assemble(mesh, &built).map_err(|m| Failure::Refused(m.into()))?;
-        close(mesh, selection, data, piece, &owners).map_err(Failure::Refused)
-    };
-    let limits = match attempt(width) {
-        Ok(output) => return Ok(output),
-        Err(Failure::Slow(refusal) | Failure::Refused(refusal)) => return Err(refusal),
-        Err(Failure::Limits(limits)) => limits,
-    };
-    let offer = offer(&attempt, width, &limits)?;
-    let first = &limits[0];
-    let mut refusal = Refusal::from(REACH);
-    refusal.component = Some(first.component);
-    match (first.kind, offer) {
-        (ends::LimitKind::Overlap, Some((fits, text))) => {
-            refusal.message = overlap(&text);
-            refusal.reached_from = first.others.clone();
-            refusal.fits = Some(fits);
-        }
-        // No width passes: nothing to offer, and no number to write.
-        (ends::LimitKind::Overlap, None) => refusal.reached_from = first.others.clone(),
-        (ends::LimitKind::Reach, offer) => {
-            refusal.reached = first.reached;
-            match offer {
-                Some((fits, text)) => {
-                    refusal.fits = Some(fits);
-                    refusal.clears = Some(text);
+            strips::assemble(self.mesh, &built).map_err(|m| Failure::Refused(m.into()))?;
+        close(self.mesh, self.selection, data, self.piece, &owners).map_err(Failure::Refused)
+    }
+    /// Rounds at `width`; when the bevel stops, the refusal of the first thing that stopped
+    /// it, with the widest width checked to pass, closing included.
+    fn round(&self, width: f32) -> Result<Output, Refusal> {
+        let limits = match self.attempt(width) {
+            Ok(output) => return Ok(output),
+            Err(Failure::Slow(refusal) | Failure::Refused(refusal)) => return Err(refusal),
+            Err(Failure::Limits(limits)) => limits,
+        };
+        let offer = offer(&|w| self.attempt(w), width, &limits)?;
+        let first = &limits[0];
+        let mut refusal = Refusal::from(REACH);
+        refusal.component = Some(first.component);
+        match (first.kind, offer) {
+            (ends::LimitKind::Overlap, Some((fits, text))) => {
+                refusal.message = overlap(&text);
+                refusal.reached_from = first.others.clone();
+                refusal.fits = Some(fits);
+            }
+            // No width passes: nothing to offer, and no number to write.
+            (ends::LimitKind::Overlap, None) => refusal.reached_from = first.others.clone(),
+            (ends::LimitKind::Reach, offer) => {
+                refusal.reached = first.reached;
+                match offer {
+                    Some((fits, text)) => {
+                        refusal.fits = Some(fits);
+                        refusal.clears = Some(text);
+                    }
+                    // Reducing the width would not help: the end fails at every width below
+                    // this one, or this one is already under the least distance the bevel
+                    // keeps.
+                    None => {
+                        refusal.message = no_width(width, 10. * f64::from(self.piece.tolerance))
+                    }
                 }
-                // Reducing the width would not help: the end fails at every width below this
-                // one, or this one is already under the least distance the bevel keeps.
-                None => refusal.message = no_width(width, 10. * tolerance),
             }
         }
+        Err(refusal)
     }
-    Err(refusal)
+    /// The widest width the whole bevel takes, as [`below`] writes it. All on the construction
+    /// alone: first one width that passes, found below twice the size of the piece as a
+    /// refusal finds what it offers. A slide that no longer fits turns its end into a step that
+    /// may take wider widths: when the next number up passes too, a bisection goes up from
+    /// there. The whole bevel checks the widest one found and, when it refuses that, the first
+    /// one, and searches below it as a refusal does when it refuses both. None when no width
+    /// rounds.
+    fn widest(&self) -> Option<f32> {
+        let top = 2. * self.piece.scale;
+        let limits = match self.built(top) {
+            Ok(_) if self.attempt(top).is_ok() => return Some(top),
+            Err(Failure::Limits(limits)) => limits,
+            _ => Vec::new(),
+        };
+        let (first, text) = offer(&|w| self.built(w), top, &limits).ok()??;
+        // One more in the last decimal the number shows.
+        let decimals = text.split('.').nth(1).map_or(0, str::len);
+        let unit = 10f64.powi(-(decimals as i32));
+        let next: f32 = format!("{:.*}", decimals, f64::from(first) + unit)
+            .parse()
+            .unwrap_or(top);
+        let mut low = first;
+        if next < top && self.built(next).is_ok() {
+            low = next;
+            let mut high = top;
+            for _ in 0..24 {
+                let middle = (f64::from(low) + f64::from(high)) * 0.5;
+                let candidate: f32 = below(middle as f32).parse().unwrap_or(0.);
+                if candidate <= low {
+                    break;
+                }
+                match self.built(candidate) {
+                    Ok(_) => low = candidate,
+                    Err(Failure::Slow(_)) => break,
+                    Err(_) => high = middle as f32,
+                }
+            }
+        }
+        if low > first && self.attempt(low).is_ok() {
+            return Some(low);
+        }
+        let more = match self.attempt(first) {
+            Ok(_) => return Some(first),
+            Err(Failure::Limits(more)) => more,
+            Err(_) => Vec::new(),
+        };
+        offer(&|w| self.attempt(w), first, &more)
+            .ok()?
+            .map(|(w, _)| w)
+    }
 }
 /// The refusal of a selection that reaches a vertex at `width` and at every width below it:
 /// past `gap` (the least distance the bevel keeps between points), an end that closes at none,
@@ -330,8 +548,8 @@ enum Failure {
 /// number: first the least width the `limits` let through, then, while another cause stops it,
 /// the lesser of the two, up to four times; then a bisection, because a slide that no longer
 /// fits turns its end into a step and the limits are not monotonic. None when no width passes.
-fn offer(
-    attempt: &impl Fn(f32) -> Result<Output, Failure>,
+fn offer<T>(
+    attempt: &impl Fn(f32) -> Result<T, Failure>,
     width: f32,
     limits: &[ends::Limit],
 ) -> Result<Option<(f32, String)>, Refusal> {
@@ -402,6 +620,7 @@ fn close(
         loose_edges,
         protected_vertices,
         tolerance,
+        ..
     } = piece;
     let old_faces = mesh
         .data()
@@ -472,6 +691,8 @@ struct Piece {
     /// The distance below which two points count as one: 1e-5 of the diagonal of the box
     /// around the surface.
     tolerance: f32,
+    /// The diagonal of that box.
+    scale: f32,
 }
 /// The time a bevel may run, checked before each step whose cost grows with the piece.
 struct Clock {

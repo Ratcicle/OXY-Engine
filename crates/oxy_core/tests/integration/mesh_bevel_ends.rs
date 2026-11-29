@@ -25,7 +25,7 @@ const SMALL: &str = "A largura é pequena demais para esta peça: o arredondamen
 const MIXED: &str = "Esta seleção junta três ou mais arestas num canto e também passa por uma quina côncava ou por uma borda que continua quase reta. Arredonde primeiro as arestas do contorno, sem as que se cruzam nos cantos, e depois as outras, em outra operação.";
 
 /// The handle of the mug as it was drawn (07-asa.json): a C of smooth arcs, 0.1 thick.
-const SMOOTH_C: [(f32, f32, bool); 12] = [
+pub(crate) const SMOOTH_C: [(f32, f32, bool); 12] = [
     (0.37, 0.82, true),
     (0.55, 0.80, false),
     (0.65, 0.62, false),
@@ -88,7 +88,7 @@ fn front(thickness: f32) -> impl Fn(Vec3, Vec3) -> bool + Copy {
 fn cube() -> EditableMesh {
     primitives::generate(Primitive::Cube, 8, Parameters::default()).unwrap()
 }
-fn polygon_handle() -> EditableMesh {
+pub(crate) fn polygon_handle() -> EditableMesh {
     let points: Vec<(f32, f32, bool)> = POLY_C.iter().map(|&(x, y)| (x, y, true)).collect();
     plate(&points, 3, 0.1)
 }
@@ -1586,18 +1586,183 @@ fn an_edge_a_loop_cut_split_rounds_whole() {
 
 // Stage 5: the plan for the card and the agents.
 
+fn plan(mesh: &EditableMesh, ids: &[u32], width: f32, segments: u32) -> bevel::Plan {
+    bevel::plan(mesh, &selection(Mode::Edge, ids.to_vec()), width, segments)
+        .unwrap_or_else(|r| panic!("{} ids at {width}/{segments}: {}", ids.len(), r.message))
+}
+/// Whether `ids` round at `width`.
+fn takes(mesh: &EditableMesh, ids: &[u32], width: f32, segments: u32) -> bool {
+    bevel::apply_detailed(
+        mesh,
+        &selection(Mode::Edge, ids.to_vec()),
+        width,
+        segments,
+        None,
+    )
+    .is_ok()
+}
+
 /// C1d with 2 segments a span: `plan()` reports the step at 0.02 (the slide passes the end
 /// of the neighbour) and none at 0.018; the `max_width` of C9a and of C6a (32 sides) rounds,
 /// and a little above it does not.
 #[test]
-#[ignore = "arredondar: etapa 5"]
 fn plan_reports_steps_and_the_widest_width() {
-    unimplemented!("bevel::plan arrives in stage 5");
+    let handle = plate(&SMOOTH_C, 2, 0.1);
+    let tip = at(0.37, 0.2, 0.05);
+    let one = edges_where(&handle, |a, b| {
+        front(0.1)(a, b)
+            && ((a.distance(tip) < 1e-4 && r_c(b) > 0.24)
+                || (b.distance(tip) < 1e-4 && r_c(a) > 0.24))
+    });
+    let [a, b] = handle.edge(one[0]).unwrap().vertices;
+    let far = if handle.position(a).unwrap().distance(tip) < 1e-4 {
+        b
+    } else {
+        a
+    };
+    let beyond = handle.position(far).unwrap();
+    let neighbour = edges_where(&handle, |a, b| {
+        front(0.1)(a, b) && (a.distance(beyond) < 1e-6 || b.distance(beyond) < 1e-6)
+    })
+    .into_iter()
+    .find(|&e| e != one[0])
+    .unwrap();
+    let stepped = plan(&handle, &one, 0.02, 1);
+    assert_eq!(stepped.route, bevel::Route::Strips);
+    assert_eq!(
+        stepped.steps,
+        vec![bevel::Step {
+            edge: one[0],
+            vertex: far,
+            why: bevel::StepWhy::SlideTooLong(neighbour),
+        }]
+    );
+    rounds_to(&handle, &one, 0.02, 1, (3, 2));
+    let slid = plan(&handle, &one, 0.018, 1);
+    assert!(slid.steps.is_empty(), "{slid:?}");
+    rounds_to(&handle, &one, 0.018, 1, (2, 1));
+    // The widest width is the same whatever width is asked, past it too.
+    assert_eq!(slid.max_width, stepped.max_width);
+    assert_eq!(plan(&handle, &one, 0.5, 1).max_width, stepped.max_width);
+    // A step for a neighbour that goes on nearly straight (C8a) and for one that turns in (C3).
+    let (square, d) = nearly_flat(true);
+    let half = edge_at(&square, at(1., 1., 0.1), at(0.5, 1. + d, 0.1));
+    assert_eq!(
+        plan(&square, &[half], 0.02, 2).steps,
+        vec![bevel::Step {
+            edge: half,
+            vertex: vertex_at(&square, at(0.5, 1. + d, 0.1)),
+            why: bevel::StepWhy::NearlyStraight,
+        }]
+    );
+    let l = plate(&L_PLATE, 1, 0.1);
+    let arm = edge_at(&l, at(0.6, 0.2, 0.05), at(0.2, 0.2, 0.05));
+    assert_eq!(
+        plan(&l, &[arm], 0.02, 1).steps,
+        vec![bevel::Step {
+            edge: arm,
+            vertex: vertex_at(&l, at(0.2, 0.2, 0.05)),
+            why: bevel::StepWhy::TurnsIn,
+        }]
+    );
+    // The widest width rounds clean, and one more in its last decimal does not: C9a (a step
+    // past 0.1, up to the thickness), C6a and C1d (a step past 0.018, up to the thickness).
+    let chamfered = plate(&CHAMFERED, 1, 0.2);
+    let top = edge_at(&chamfered, at(0.9, 1., 0.1), at(0., 1., 0.1));
+    let cylinder = primitives::generate(Primitive::Cylinder, 32, Parameters::default()).unwrap();
+    let rim = rim_of(&cylinder);
+    for (mesh, ids, segments, expected) in [
+        (&chamfered, vec![top], 2, 0.1998),
+        (&cylinder, rim.clone(), 1, 0.4967),
+        (&cylinder, rim, 3, 0.4967),
+        (&handle, one, 1, 0.0999),
+    ] {
+        let widest = plan(mesh, &ids, 0.05, segments).max_width.unwrap();
+        assert_eq!(widest, expected, "{} edges/{segments}", ids.len());
+        clean(&rounds(mesh, Mode::Edge, &ids, widest, segments).mesh);
+        assert!(!takes(mesh, &ids, widest + 1e-4, segments), "{widest}");
+    }
+    // By the clip, the estimate of its rule of 45 %, as its refusal shows it.
+    let cube = cube();
+    let corner = vertex_at(&cube, Vec3::splat(0.5));
+    let clipped = bevel::plan(&cube, &selection(Mode::Vertex, vec![corner]), 0.1, 2).unwrap();
+    assert_eq!(clipped.route, bevel::Route::Cuts);
+    assert!(clipped.steps.is_empty());
+    assert_eq!(clipped.max_width, Some(0.4499));
+    // The plan refuses what no width changes, as the bevel does.
+    let refusal = bevel::plan(&cube, &selection(Mode::Vertex, vec![corner]), 0., 2).unwrap_err();
+    assert_eq!(
+        refusal.message,
+        "Use largura positiva e de 1 a 16 segmentos."
+    );
 }
-/// On the smooth handle, `selection::along_curve(.., 30.)` from one edge of the outer arc
-/// takes the whole arc and stops at the tips; on the L it stops at the 90° corners.
+/// The edges of the top rim of a cylinder.
+fn rim_of(cylinder: &EditableMesh) -> Vec<u32> {
+    edges_where(cylinder, |a, b| {
+        (a.y - 0.5).abs() < 1e-5
+            && (b.y - 0.5).abs() < 1e-5
+            && Vec2::new(a.x, a.z).length() > 0.499
+            && Vec2::new(b.x, b.z).length() > 0.499
+    })
+}
+/// On the smooth handle, `selection::along_curve` from one edge of the outer arc takes the
+/// whole arc and stops at the tips; on the L it stops at the 90° corners. The arcs of the
+/// smooth handle turn up to 30.4° outside and 36.6° inside at a sample with 3 segments a span,
+/// 39.7° and 46.8° with 2, and its tips 86.2° to 91.3°: 30° stops short of the tips, 60° at
+/// them.
 #[test]
-#[ignore = "arredondar: etapa 5"]
 fn along_curve_takes_the_whole_arc() {
-    unimplemented!("selection::along_curve arrives in stage 5");
+    let sorted = |mut ids: Vec<u32>| {
+        ids.sort_unstable();
+        ids
+    };
+    let grow = |mesh: &EditableMesh, ids: &[u32], turn: f32| {
+        selection::along_curve(mesh, &selection(Mode::Edge, ids.to_vec()), turn)
+    };
+    for segments_a_span in [3, 2] {
+        let handle = plate(&SMOOTH_C, segments_a_span, 0.1);
+        let outer = edges_where(&handle, |a, b| {
+            front(0.1)(a, b) && r_c(a) > 0.24 && r_c(b) > 0.24
+        });
+        let inner = edges_where(&handle, |a, b| {
+            front(0.1)(a, b) && r_c(a) < 0.24 && r_c(b) < 0.24
+        });
+        for arc in [&outer, &inner] {
+            for seed in [arc[0], arc[arc.len() / 2], arc[arc.len() - 1]] {
+                let grown = grow(&handle, &[seed], 60.);
+                assert_eq!(grown.mode, Mode::Edge);
+                assert_eq!(grown.ids[0], seed);
+                assert_eq!(sorted(grown.ids), sorted(arc.clone()), "{seed}");
+                assert!(grow(&handle, &[seed], 30.).ids.len() < arc.len(), "{seed}");
+            }
+            // The whole arc rounds by strips, with no step.
+            let n = arc.len() as isize;
+            assert!(plan(&handle, arc, 0.02, 2).steps.is_empty());
+            rounds_to(&handle, arc, 0.02, 2, ((n + 1) * 2, n * 2));
+        }
+    }
+    // On the L, each edge of the outline is a curve of its own; the rim of a cylinder closes.
+    let l = plate(&L_PLATE, 1, 0.1);
+    for edge in edges_where(&l, front(0.1)) {
+        assert_eq!(grow(&l, &[edge], 60.).ids, vec![edge]);
+    }
+    let cylinder = primitives::generate(Primitive::Cylinder, 32, Parameters::default()).unwrap();
+    let rim = rim_of(&cylinder);
+    assert_eq!(
+        sorted(grow(&cylinder, &[rim[5]], 30.).ids),
+        sorted(rim.clone())
+    );
+    // Never into a knot: the rim but one edge, with an upright edge at one end of the gap, does
+    // not take the edge of the gap.
+    let gap = cylinder.edge(rim[0]).unwrap().vertices;
+    let upright = edges_where(&cylinder, |a, b| {
+        (a.y - b.y).abs() > 0.9 && b.max(a).distance(cylinder.position(gap[0]).unwrap()) < 1e-6
+    });
+    assert_eq!(upright.len(), 1);
+    let mut ids = rim[1..].to_vec();
+    ids.extend(&upright);
+    assert_eq!(grow(&cylinder, &ids, 30.).ids, ids);
+    // Faces are left as they are.
+    let faces = selection(Mode::Face, vec![cylinder.data().faces[0].id]);
+    assert_eq!(selection::along_curve(&cylinder, &faces, 30.), faces);
 }

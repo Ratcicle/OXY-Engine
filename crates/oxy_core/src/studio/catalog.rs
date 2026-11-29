@@ -70,6 +70,7 @@ pub fn section() -> Json {
             "types": variants::<mesh::MeshEdit>(),
             "bevel_segments": range(&bevel::SEGMENTS),
             "bevel_seconds_max": mesh::BEVEL_LIMIT.as_secs_f32(),
+            "bevel_straight_degrees": bevel::STRAIGHT_DEGREES,
             "loop_cut_count": range(&cuts::LOOP_CUTS),
             "loop_cut_slide": [-1, 1],
             "knife_segments_max": mesh::MAX_KNIFE_SEGMENTS,
@@ -200,6 +201,7 @@ mod tests {
             }
         }
         assert_eq!(studio["mesh_edit"]["bevel_segments"], json!([1, 16]));
+        assert_eq!(studio["mesh_edit"]["bevel_straight_degrees"], json!(2.0));
         assert_eq!(studio["create_curve"]["views"].as_array().unwrap().len(), 6);
         assert_eq!(studio["texture"]["resize_side"], json!([1, 8192]));
         assert_eq!(studio["paint"]["brush_radius"], json!([0.5, 2048.0]));
