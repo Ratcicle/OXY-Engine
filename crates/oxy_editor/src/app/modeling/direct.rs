@@ -473,6 +473,10 @@ impl Editor {
                 // the focus and find it open when it comes back. Nor is a click on "Usar".
                 candidate.numeric_edit = !candidate.waits_for_apply() && !edit.used;
             }
+            if edit.previews_only() {
+                // Neither is the field edit that the click on the card ended.
+                candidate.numeric_edit = false;
+            }
             if edit.changed {
                 self.update_mesh_preview();
             }
@@ -484,7 +488,7 @@ impl Editor {
             let (waits, ready) = self.modeling.preview.as_ref().map_or((false, false), |p| {
                 (p.waits_for_apply(), p.started && p.blocked().is_none())
             });
-            if edit.ended && !waits || enter && ready {
+            if edit.applies(waits, ready, enter) {
                 self.confirm_mesh_operation();
             }
         } else if edit.whole_curve {
@@ -847,6 +851,16 @@ impl Edit {
     fn choice(&mut self, changed: bool) {
         self.changed |= changed;
         self.ended |= changed;
+    }
+    /// "Usar" or "Selecionar a curva toda": the card asked for a preview without applying.
+    fn previews_only(&self) -> bool {
+        self.used || self.whole_curve
+    }
+    /// Whether this frame applies a card in preview. A field that lost the focus to the click
+    /// on "Usar" or "Selecionar a curva toda" ends its edit in the same frame, and the card's
+    /// choice wins: the preview stays until Aplicar or Enter.
+    fn applies(&self, waits: bool, ready: bool, enter: bool) -> bool {
+        self.ended && !waits && !self.previews_only() || enter && ready
     }
 }
 /// Field IDs independent of what comes before them. The hint above the fields disappears
@@ -1860,6 +1874,7 @@ mod tests {
         );
         let (mut edit, action, _) = refusal_card(ctx, p, controls, vec![button(false)]);
         edit.changed |= first.changed;
+        edit.ended |= first.ended;
         edit.used |= first.used;
         edit.whole_curve |= first.whole_curve;
         (edit, action.or(act))
@@ -2000,6 +2015,79 @@ mod tests {
         let apply = texts.iter().find(|(t, _)| t == "Aplicar").unwrap().1;
         let (_, action) = press_and_release(&ctx, &p, &mut controls, apply);
         assert_eq!(action, Some(true));
+    }
+
+    /// Clicks the field that shows `value` on the card, which takes the keyboard focus, as
+    /// when the person types a width without pressing Enter.
+    fn focus_field(ctx: &egui::Context, p: &Preview, controls: &mut Controls, value: &str) {
+        refusal_card(ctx, p, controls, vec![]);
+        let (_, _, output) = refusal_card(ctx, p, controls, vec![]);
+        let texts = painted(&output);
+        let field = texts
+            .iter()
+            .find(|(t, _)| t == value)
+            .unwrap_or_else(|| panic!("{value}: {texts:?}"))
+            .1;
+        let (edit, action) = press_and_release(ctx, p, controls, field);
+        assert!(action.is_none() && !edit.ended);
+        refusal_card(ctx, p, controls, vec![]);
+        assert!(
+            ctx.memory(|m| m.focused()).is_some(),
+            "{value} has the focus"
+        );
+    }
+
+    #[test]
+    fn a_click_on_the_card_that_takes_the_focus_of_largura_previews_without_applying() {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        // An edit that ends on its own still applies the card in preview.
+        let ended = Edit {
+            ended: true,
+            ..Default::default()
+        };
+        assert!(ended.applies(false, true, false));
+        assert!(!ended.applies(true, true, false));
+        // "Selecionar a curva toda" while Largura has the focus: the field ends its edit in the
+        // same frame, and the card stays in preview.
+        let p = super::super::rounding::tests::inner_arm();
+        let mut controls = Controls::from(&p);
+        let width = super::super::rounding::written(p.values[0], p.width_step());
+        focus_field(&ctx, &p, &mut controls, &width);
+        let (_, _, output) = refusal_card(&ctx, &p, &mut controls, vec![]);
+        let button = painted(&output)
+            .into_iter()
+            .find(|(t, _)| t == "Selecionar a curva toda")
+            .expect("the step note has its button")
+            .1;
+        let (edit, action) = press_and_release(&ctx, &p, &mut controls, button);
+        assert_eq!(action, None);
+        assert!(edit.whole_curve && edit.ended, "the field lost the focus");
+        assert!(!edit.applies(false, true, false));
+        assert!(edit.applies(false, true, true), "Enter still applies");
+        // "Usar" on a refused width that is still being typed: the same.
+        let mut p = super::super::rounding::tests::small_plate();
+        let max = p.bevel_max().unwrap();
+        let shown = super::super::rounding::written(max, p.width_step());
+        p.values[0] = 0.15;
+        p.error = p.bevel().err();
+        assert!(p.keep_refusal());
+        let mut controls = Controls::from(&p);
+        focus_field(&ctx, &p, &mut controls, "0,150");
+        let (_, _, output) = refusal_card(&ctx, &p, &mut controls, vec![]);
+        let usar = painted(&output)
+            .into_iter()
+            .find(|(t, _)| *t == format!("Usar {shown}"))
+            .expect("a width passes")
+            .1;
+        let (edit, action) = press_and_release(&ctx, &p, &mut controls, usar);
+        assert_eq!(action, None);
+        assert!(
+            edit.used && edit.changed && edit.ended,
+            "the field lost the focus"
+        );
+        assert_eq!(controls.values[0], max);
+        assert!(!edit.applies(false, true, false));
     }
 
     #[test]
