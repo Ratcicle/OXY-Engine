@@ -518,6 +518,128 @@ fn an_image_whose_file_the_next_save_makes_moves_and_is_renamed_by_its_path() {
 }
 
 #[test]
+fn a_texture_is_made_with_the_name_and_in_the_folder_given() {
+    // The pistol's textures came out as "Pintura 512 · Ferrolho.png" at the root, and putting
+    // them away took two batches (rename_asset, then move, which needs the new name).
+    let fixture = Fixture::new("textura");
+    let root = &fixture.root;
+    let mut session = Session::open(root);
+    let made = |answer: &Json| answer["created"]["0"][0]["id"].as_str().unwrap().to_owned();
+    let answer = session
+        .run(
+            json!([{"op": "texture", "entity": "Caixa", "edit": {"type": "create",
+                     "size": [8, 4], "color": "#2B3038", "name": "Pistola - ferrolho",
+                     "folder": "Pistola/Texturas"}}]),
+        )
+        .unwrap();
+    let id = made(&answer);
+    let asset = session.project.asset(&id).unwrap().clone();
+    assert_eq!(
+        (asset.name.as_str(), asset.path.as_str()),
+        (
+            "Pistola - ferrolho",
+            "Pistola/Texturas/Pistola - ferrolho.png"
+        )
+    );
+    assert!(
+        root.join("Pistola/Texturas").is_dir(),
+        "the folder is made at once"
+    );
+    assert_eq!(
+        answer["notes"]["0"][0],
+        "Caixa passou a mostrar a textura nova Pistola - ferrolho (8×4, no arquivo \
+         Pistola/Texturas/Pistola - ferrolho.png), sob o material branco"
+    );
+    persistence::save_cached_bundle_with(
+        root,
+        &session.project,
+        &mut session.images,
+        &mut session.known,
+    )
+    .unwrap();
+    session.history.mark_saved();
+    let saved = PaintImage::from_png(&fs::read(root.join(&asset.path)).unwrap()).unwrap();
+    assert_eq!((saved.width, saved.height), (8, 4));
+    // A folder that is there takes it in the disk's case; the name alone keeps the root.
+    let answer = session
+        .run(json!([
+            {"op": "texture", "entity": "Porta", "edit": {"type": "create", "size": [4, 4],
+             "folder": "pistola"}},
+            {"op": "texture", "entity": "Porta", "edit": {"type": "create", "size": [4, 4],
+             "name": "Porta pintada"}},
+        ]))
+        .unwrap();
+    let path = |n: &str| {
+        let id = answer["created"][n][0]["id"].as_str().unwrap();
+        session.project.asset(id).unwrap().path.clone()
+    };
+    assert_eq!(path("0"), "Pistola/Pintura 4 · Porta.png");
+    assert_eq!(path("1"), "Porta pintada.png");
+    // A name taken is refused with a free one, and nothing changes: the folder is not made.
+    let before = (session.project.clone(), files(root));
+    for (edit, refusal) in [
+        (
+            json!({"type": "create", "size": [4, 4], "name": "pistola - FERROLHO"}),
+            "Já existe uma textura chamada \"Pistola - ferrolho\"; escolha outro nome com name \
+             (\"pistola - FERROLHO 2\" está livre)",
+        ),
+        (
+            json!({"type": "create", "size": [4, 4], "name": "notas", "folder": "Menu"}),
+            "",
+        ),
+        (
+            json!({"type": "create", "size": [4, 4], "name": "Pedra", "folder": "Novas"}),
+            "Já existe uma textura chamada \"Pedra\"",
+        ),
+        (
+            json!({"type": "create", "size": [4, 4], "name": "a/b"}),
+            "Nome de textura inválido",
+        ),
+        (
+            json!({"type": "create", "size": [4, 4], "folder": "notas.txt"}),
+            "notas.txt não é uma pasta do projeto",
+        ),
+    ] {
+        let result = session.run(json!([{"op": "texture", "entity": "Caixa", "edit": edit}]));
+        if refusal.is_empty() {
+            // A file of another kind does not take the image's name.
+            result.unwrap();
+            session.undo().unwrap();
+            continue;
+        }
+        let error = result.unwrap_err();
+        assert!(error.contains(refusal), "{error}");
+        assert_eq!((session.project.clone(), files(root)), before, "{error}");
+    }
+    // A file taken in the folder is refused with a free name there.
+    put(root, "Pistola/Livre.png", &png(9));
+    let error = session
+        .run(
+            json!([{"op": "texture", "entity": "Caixa", "edit": {"type": "create",
+                     "size": [4, 4], "name": "Livre", "folder": "Pistola"}}]),
+        )
+        .unwrap_err();
+    assert!(
+        error.contains(
+            "Já existe Livre.png em Pistola; a OXY não grava por cima: escolha outro \
+                        nome com name (Livre 2 está livre lá)"
+        ),
+        "{error}"
+    );
+    // Undone, the folder made goes with the texture.
+    fs::remove_file(root.join("Pistola/Livre.png")).unwrap();
+    session
+        .run(
+            json!([{"op": "texture", "entity": "Caixa", "edit": {"type": "create",
+                     "size": [4, 4], "folder": "Outra pasta"}}]),
+        )
+        .unwrap();
+    assert!(root.join("Outra pasta").is_dir());
+    session.undo().unwrap();
+    assert!(!root.join("Outra pasta").exists());
+}
+
+#[test]
 fn a_step_of_files_is_never_adjusted_live() {
     let fixture = Fixture::new("ajuste");
     let mut session = Session::open(&fixture.root);

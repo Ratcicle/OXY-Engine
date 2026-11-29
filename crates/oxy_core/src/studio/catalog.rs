@@ -76,6 +76,10 @@ pub fn section() -> Json {
             "bevel_crossing_degrees": bevel::crossing_degrees(),
             "loop_cut_count": range(&cuts::LOOP_CUTS),
             "loop_cut_slide": [-1, 1],
+            "loop_cut_slide_reach": cuts::LOOP_SLIDE_REACH,
+            "loop_cut_position": "cut i (0 to count - 1) crosses the edge at (i + 1 + \
+                loop_cut_slide_reach x slide) / (count + 1) of it, from its first vertex (as \
+                oxy_studio lists it) toward its second",
             "knife_segments_max": mesh::MAX_KNIFE_SEGMENTS,
             "merge_at": variants::<mesh::MergeAt>(),
             "axes": variants::<mesh::AxisName>(),
@@ -93,6 +97,7 @@ pub fn section() -> Json {
         "separate_piece": {"place": variants::<mesh::PiecePlace>()},
         "create_curve": {
             "views": views,
+            "plane_spaces": variants::<curve::PlaneSpace>(),
             "points_max": curves::MAX_POINTS,
             "segments": [1, curves::MAX_SEGMENTS],
             "segments_default": curve::DEFAULT_SEGMENTS,
@@ -121,6 +126,8 @@ pub fn section() -> Json {
         "texture": {
             "types": variants::<texture::TextureEdit>(),
             "create_side": [1, texture::MAX_NEW_SIDE],
+            "create_fields": texture::CREATE_FIELDS,
+            "create_name_default": "Pintura <side> · <piece> (<w>×<h> when not square)",
             "resize_side": [1, resize::MAX_SIDE],
             "resize_modes": variants::<texture::ResizeMode>(),
             "anchors": variants::<texture::AnchorName>(),
@@ -212,6 +219,27 @@ mod tests {
             .unwrap();
         assert!((crossing - 5.739).abs() < 1e-3, "{crossing}");
         assert_eq!(studio["create_curve"]["views"].as_array().unwrap().len(), 6);
+        assert_eq!(
+            studio["create_curve"]["plane_spaces"],
+            json!(["world", "parent"])
+        );
+        // Each field a texture create lists is one it takes, and no other is.
+        let mut create = json!({"type": "create"});
+        for field in studio["texture"]["create_fields"].as_array().unwrap() {
+            let value = match field.as_str().unwrap() {
+                "size" => json!([4, 4]),
+                "color" => json!("#FFFFFF"),
+                other => json!(other),
+            };
+            create[field.as_str().unwrap()] = value;
+        }
+        assert!(serde_json::from_value::<texture::TextureEdit>(create.clone()).is_ok());
+        create["other"] = json!(1);
+        assert!(serde_json::from_value::<texture::TextureEdit>(create).is_err());
+        let reach = studio["mesh_edit"]["loop_cut_slide_reach"]
+            .as_f64()
+            .unwrap();
+        assert!((reach - 0.95).abs() < 1e-6);
         assert_eq!(studio["texture"]["resize_side"], json!([1, 8192]));
         assert_eq!(studio["paint"]["brush_radius"], json!([0.5, 2048.0]));
         assert_eq!(studio["batch_commands_max"], json!(500));

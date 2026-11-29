@@ -316,6 +316,46 @@ fn significant(length: f32) -> String {
     format!("{length:.decimals$}")
 }
 
+/// How many cuts of a loop cut its note gives one by one; more are told by the first, the last
+/// and the step between them.
+const LISTED_CUTS: u32 = 8;
+
+/// Where the cuts of a loop cut from `edge` of `mesh` cross it, as an agent reads it: a part of
+/// the edge from its first vertex to its second (as oxy_studio lists them), by
+/// [`cuts::loop_cut_factor`]. None when the edge is not there.
+pub fn loop_cut_note(
+    mesh: &EditableMesh,
+    edge: ComponentId,
+    count: u32,
+    slide: f32,
+) -> Option<String> {
+    let [from, to] = mesh.edge(edge)?.vertices;
+    let percent = |part: f32| {
+        let text = format!("{:.2}", part * 100.);
+        let text = text.trim_end_matches('0').trim_end_matches('.');
+        format!("{}%", text.replace('.', ","))
+    };
+    let at = |i: u32| percent(cuts::loop_cut_factor(i, count, slide));
+    let path = format!("do caminho do vértice {from} ao vértice {to}");
+    Some(match count {
+        1 => format!("O corte cruza a aresta {edge} a {} {path}", at(0)),
+        _ if count <= LISTED_CUTS => {
+            let all: Vec<String> = (0..count).map(at).collect();
+            let (last, first) = all.split_last().expect("two cuts or more");
+            format!(
+                "Os {count} cortes cruzam a aresta {edge} a {} e {last} {path}",
+                first.join(", ")
+            )
+        }
+        _ => format!(
+            "Os {count} cortes cruzam a aresta {edge} de {} a {} {path}, um a cada {}",
+            at(0),
+            at(count - 1),
+            percent(1. / (count + 1) as f32)
+        ),
+    })
+}
+
 /// The note an agent reads for a rounded edge that ends in a step, from
 /// [`bevel::apply_with_steps`] (the same steps as [`bevel::plan`]): which
 /// edge, at which vertex, why, and what makes the rounding go on.
@@ -982,6 +1022,7 @@ pub fn edit(
         MeshEdit::LoopCut { edge, count, slide } => {
             let cut = cuts::loop_cut(mesh, *edge, *count, *slide)?;
             notes = cut.notes;
+            notes.extend(loop_cut_note(mesh, *edge, *count, *slide));
             cut.output
         }
         MeshEdit::Knife { segments } => {

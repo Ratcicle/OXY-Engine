@@ -1663,8 +1663,11 @@ the most that fits, rounded down: checked to pass by the strips, an estimate by 
 of the shortest edge at a selected corner, for the whole selection: the refusal names the \
 selected edge or vertex at that corner and the shortest edge, with its length), which other corners may \
 still limit; an end the strips close at no smaller width says so instead); \
-loop_cut {edge, count?, slide?: -1..1} and knife {segments: [{face, \
-from: {edge, factor}, to: {edge, factor}}]} (no select): one path, each segment across its \
+loop_cut {edge, count?, slide?: -1..1} (cut i, 0 to count - 1, crosses edge at (i + 1 + 0.95 \
+x slide) / (count + 1) of it from its first vertex toward its second, as oxy_studio lists them, \
+and the ring alike: one cut and slide 0.5 is at 0.7375, not halfway to the end; the notes say \
+where) and knife {segments: [{face, \
+from: {edge, factor}, to: {edge, factor}}]} (no select): the knife is one path, each segment across its \
 face from where the last one ended, on an adjacent face, and each face crossed once per \
 command; separate cuts are separate mesh_edit commands, in one batch if you like (read the new \
 ids with {from: N} or oxy_studio). Of a face cut in two, the part from the cut point that \
@@ -1690,11 +1693,13 @@ oxy_simulate), which changes only an in-memory copy and answers the same refusal
 scene (created: the shared texture when one was made); 3D scenes only. Notes tell welds, cuts, \
 grown textures and joins.
 - create_curve {parent?, loose?, name?, plane: {view: front|back|left|right|top|bottom, origin?: \
-[x, y, z]}, points: [[x, y] | {at: [x, y], corner: true}], closed?, segments?: 1..16 (3), \
+[x, y, z], space?: world|parent}, points: [[x, y] | {at: [x, y], corner: true}], closed?, segments?: 1..16 (3), \
 mirror?: vertical|horizontal, shape}: the Estúdio's Desenhar curva, the points given instead of \
 clicked, making the very piece its Aplicar makes. points are metres on the plane facing that \
-ready view through origin (world, default [0, 0, 0]): x along the view's right, y along its up \
-(top: x and -z; right: -z and y); the line passes through every point, a corner breaks it there \
+ready view through origin (default [0, 0, 0]): x along the view's right, y along its up \
+(top: x and -z; right: -z and y); space world (default) puts the view, origin and metres in the \
+scene, parent in the space of the object the piece goes into (parent, or with loose its parent: \
+its position, rotation and scale, as its children's positions; the world at the root); the line passes through every point, a corner breaks it there \
 (a span between two corners is straight), at most 256 points. shape {type: plate, thickness? \
 (0..100 m; a fifth of the outline's smaller side by default), side?: back|center|front, \
 smooth_walls?: true, rings? (1..8 rings inside the caps, else one face; rings need an outline \
@@ -1705,8 +1710,10 @@ axis_offset? (m along right or up from origin), sides?: 3..64 (8), cap_low?, cap
 lower or left end and the upper or right end, by where they are, when off the axis), smooth?: \
 true} turns an open profile drawn on one side of the axis (an end on it closes by itself) or a \
 closed outline beside it; no mirror. The new mesh piece goes inside parent, with loose: true \
-beside it (under parent's parent), else at the root of the scene, lying where it was drawn in the \
-world, pivot at the plate's middle (on the middle line) or on the lathe's axis at its lower end; \
+beside it (under parent's parent), else at the root of the scene, lying where it was drawn, with \
+no rotation of its own (under a turned parent a plane of the world leaves it tilted in the parent, \
+which set_transform cannot undo: the notes say so, and space parent draws along the parent), \
+pivot at the plate's middle (on the middle line) or on the lathe's axis at its lower end; \
 a piece inside a piece of a model joins that model. created: the piece, named Placa or Torneado \
 unless name; notes: its faces and size. Only in 3D scenes.
 - uv_edit {entity, select? (faces; every face without it), islands?: false, edit, carry_paint?: \
@@ -1726,8 +1733,11 @@ mesh. The faces it took (every face without select) are its selection ({from: N}
 that moves no UV changes nothing. Only in 3D scenes; live in the editor, auto and \
 separate_overlaps are refused on a texture over 2048 pixels a side.
 - texture {entity, edit}: the Estúdio's Textura menu. edit: create {size: [w, h] (1..4096), \
-color?: #RRGGBB(AA)} (a new image the entity shows under a white material; created: it, named \
-\"Pintura <w>×<h> · <entity>\", or \"Pintura <side> · <entity>\" when square); copy (the entity shows \
+color?: #RRGGBB(AA), name?, folder?} (a new image the entity shows under a white material; \
+created: it, named name or else \"Pintura <w>×<h> · <entity>\", or \"Pintura <side> · \
+<entity>\" when square; in a project in folders its file is <folder>/<name>.png (folder: a path, \
+made when missing, as save_model's; default the root), written when the project is saved; a \
+name another texture has (any case) or whose file is taken is refused with a free one); copy (the entity shows \
 an independent copy of its texture; created: it); resize {size: [w, h] (1..8192), mode?: \
 stretch|canvas, anchor?: top_left|top|top_right|left|center|right|bottom_left|bottom|\
 bottom_right, allow_loss?: false} (stretch keeps every UV; canvas keeps the pixels where they are \
@@ -8213,6 +8223,59 @@ mod tests {
             assert_eq!(summary["assets"][0]["path"], "Pista/Pedra.png");
             assert!(summary.get("open_warnings").is_none(), "{summary}");
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn files_a_new_texture_goes_where_and_by_the_name_the_agent_says() {
+        // The pistol's textures came out as "Pintura 512 · Ferrolho.png" at the root, and took
+        // two batches more to rename and put away. An old project is organized first.
+        use oxy_core::painting::PaintImage;
+        let dir = std::env::temp_dir().join(format!("oxy-mcp-textura-nova-{}", new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut project = editing::blank_project("Pistola", SceneKind::ThreeD).unwrap();
+        for name in ["Ferrolho", "Cano"] {
+            project.scenes[0]
+                .entities
+                .push(Entity::new(name, Some(Primitive::Cube)));
+        }
+        let file = dir.join(persistence::PROJECT_FILE);
+        persistence::save_project(&file, &project).unwrap();
+        let project_arg = dir.display().to_string();
+        let mut tools = Tools::default();
+        let report = on_files(
+            &mut tools,
+            &project_arg,
+            "oxy_apply",
+            json!({"commands": [
+                {"op": "texture", "entity": "Ferrolho", "edit": {"type": "create",
+                 "size": [16, 16], "color": "#2B3038", "name": "Pistola - ferrolho",
+                 "folder": "Pistola"}},
+                {"op": "uv_edit", "entity": "Ferrolho", "edit": {"type": "auto"}},
+                {"op": "texture", "entity": "Cano", "edit": {"type": "create",
+                 "size": [8, 8], "color": "#9EA3A8", "name": "Pistola - cano",
+                 "folder": "Pistola"}},
+            ]}),
+        )
+        .unwrap();
+        assert!(report.get("converted").is_some(), "{report}");
+        let (saved, _) = open_file(&file).unwrap();
+        assert_eq!(saved.layout, Layout::Tree);
+        for (index, name, side) in [("0", "Pistola - ferrolho", 16), ("2", "Pistola - cano", 8)] {
+            assert_eq!(report["created"][index][0]["name"], name, "{report}");
+            let id = report["created"][index][0]["id"].as_str().unwrap();
+            let asset = saved.asset(id).unwrap();
+            assert_eq!(asset.path, format!("Pistola/{name}.png"));
+            let image = PaintImage::load(&dir.join(&asset.path)).unwrap();
+            assert_eq!([image.width, image.height], [side, side]);
+        }
+        // The description and the catalog tell the fields.
+        assert!(APPLY_DESCRIPTION.contains("color?: #RRGGBB(AA), name?, folder?"));
+        let catalog = oxy_core::studio::catalog::section();
+        assert_eq!(
+            catalog["texture"]["create_fields"],
+            json!(["size", "color", "name", "folder"])
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 

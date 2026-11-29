@@ -1341,6 +1341,15 @@ fn plan(
             ) if draft.layout == Layout::Tree => {
                 return Err(fail(tree::NO_FOLDER.into()));
             }
+            // So is a texture made in a folder.
+            (command, Some(view)) if tree::new_texture_folder(command).is_some() => {
+                tree::texture_in(&draft, command, view).map_err(fail)?
+            }
+            (command, None)
+                if tree::new_texture_folder(command).is_some() && draft.layout == Layout::Tree =>
+            {
+                return Err(fail(tree::NO_FOLDER.into()));
+            }
             _ => command,
         };
         let mut raised = Vec::new();
@@ -2788,7 +2797,7 @@ pub fn batch_warnings(project: &Project) -> Vec<Warning> {
 }
 
 /// A command's folder, none for the project's root ("" or "/"), where it goes without one.
-fn folder_or_root<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+pub(crate) fn folder_or_root<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {

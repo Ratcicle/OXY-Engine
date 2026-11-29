@@ -74,16 +74,18 @@ fn link(entity: &mut Entity, id: &Id) {
     }
 }
 
-/// Adds `image` to `project` and `images` as a new texture `id` named `name`.
+/// Adds `image` to `project` and `images` as a new texture `id` named `name`, its file in the
+/// folder `folder` of the tree layout ("" is the root).
 fn adopt(
     project: &mut Project,
     images: &mut TextureCache,
     root: Option<&Path>,
     id: &Id,
-    name: &str,
+    (name, folder): (&str, &str),
     image: PaintImage,
 ) {
-    let (name, path) = new_texture_file(project, root, id, name);
+    let (name, path) =
+        persistence::new_asset_file_in(project, root, id, name, AssetKind::Texture, folder);
     project.assets.push(Asset {
         id: id.clone(),
         name,
@@ -106,6 +108,49 @@ pub fn create_texture(
     size: [u32; 2],
     color: [u8; 4],
 ) -> Result<Id, String> {
+    create_texture_as(
+        project,
+        images,
+        root,
+        scene,
+        entity,
+        &NewTexture {
+            size,
+            color,
+            name: None,
+            folder: "",
+        },
+    )
+}
+
+/// What a new texture is: its size and colour and, as an agent may give them, its name and the
+/// folder of the tree layout its file goes in.
+#[derive(Clone, Copy, Debug)]
+pub struct NewTexture<'a> {
+    pub size: [u32; 2],
+    pub color: [u8; 4],
+    /// None: "Pintura <side> · <piece>", numbered when taken.
+    pub name: Option<&'a str>,
+    /// A folder of the project in the disk's case, there already; "" is the root.
+    pub folder: &'a str,
+}
+
+/// [`create_texture`] as `new` says. A name given is refused when it is no valid file name, when
+/// another texture has it (in any case) or when its file is taken, with a free one suggested.
+pub fn create_texture_as(
+    project: &mut Project,
+    images: &mut TextureCache,
+    root: Option<&Path>,
+    scene: &str,
+    entity: &str,
+    new: &NewTexture,
+) -> Result<Id, String> {
+    let NewTexture {
+        size,
+        color,
+        name: given,
+        folder,
+    } = *new;
     if size.iter().any(|side| !(1..=MAX_NEW_SIDE).contains(side)) {
         return Err(format!(
             "Uma textura nova tem de 1 a {MAX_NEW_SIDE} pixels de largura e de altura; \
@@ -123,9 +168,12 @@ pub fn create_texture(
     } else {
         format!("{}×{}", size[0], size[1])
     };
-    let name = format!("Pintura {side} · {}", piece.name);
+    let name = match given {
+        Some(given) => given_name(project, root, &id, given, folder)?,
+        None => format!("Pintura {side} · {}", piece.name),
+    };
     let image = PaintImage::new(size[0], size[1], color)?;
-    adopt(project, images, root, &id, &name, image);
+    adopt(project, images, root, &id, (&name, folder), image);
     let piece = project
         .scene_mut(scene)
         .and_then(|s| s.entity_mut(entity))
@@ -133,6 +181,56 @@ pub fn create_texture(
     link(piece, &id);
     piece.material.color = [1.; 4];
     Ok(id)
+}
+
+/// Whether a texture of `project` is called `name`, in any case.
+fn texture_named<'a>(project: &'a Project, name: &str) -> Option<&'a Asset> {
+    project.assets.iter().find(|asset| {
+        asset.kind == AssetKind::Texture && asset.name.trim().to_lowercase() == name.to_lowercase()
+    })
+}
+
+/// The name `given` for the new texture `id` checked: a valid file name that no other texture
+/// has and whose file in `folder` is free; else why not, with a free name suggested.
+fn given_name(
+    project: &Project,
+    root: Option<&Path>,
+    id: &str,
+    given: &str,
+    folder: &str,
+) -> Result<String, String> {
+    let invalid = |why: String| format!("Nome de textura inválido: {why}");
+    let name = crate::names::check_name(given).map_err(invalid)?;
+    // The name the file would take, numbered when it is taken.
+    let file = |name: &str| {
+        persistence::new_asset_file_in(project, root, id, name, AssetKind::Texture, folder)
+    };
+    let (fitted, path) = file(&name);
+    if project.layout == crate::document::Layout::Tree {
+        crate::names::check_path(&path).map_err(invalid)?;
+    }
+    let other = texture_named(project, &name);
+    if other.is_none() && fitted == name {
+        return Ok(name);
+    }
+    let suggested = (2..)
+        .map(|n: usize| format!("{name} {n}"))
+        .find(|candidate| {
+            file(candidate).0 == *candidate && texture_named(project, candidate).is_none()
+        })
+        .expect("a free name");
+    Err(match other {
+        Some(other) => format!(
+            "Já existe uma textura chamada \"{}\"; escolha outro nome com name (\"{suggested}\" \
+             está livre)",
+            other.name
+        ),
+        None => format!(
+            "Já existe o arquivo {}; a OXY não grava por cima: escolha outro nome com name \
+             (\"{suggested}\" está livre)",
+            crate::journal::join(folder, &format!("{name}.png"))
+        ),
+    })
 }
 
 /// Criar cópia independente: `entity` of the scene `scene` shows from now on a copy of the
@@ -156,7 +254,7 @@ pub fn copy_texture(
         .and_then(|s| s.entity(entity))
         .ok_or("Peça não encontrada.")?;
     let copy = new_id();
-    adopt(project, images, root, &copy, &name, image);
+    adopt(project, images, root, &copy, (&name, ""), image);
     let piece = project
         .scene_mut(scene)
         .and_then(|s| s.entity_mut(entity))
@@ -225,6 +323,9 @@ impl AnchorName {
     }
 }
 
+/// The fields of a texture create, as the catalog lists them.
+pub const CREATE_FIELDS: [&str; 4] = ["size", "color", "name", "folder"];
+
 /// One change of a piece's texture, as the `texture` command takes it (`type` tells which).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -235,6 +336,17 @@ pub enum TextureEdit {
         size: [u32; 2],
         #[serde(default, skip_serializing_if = "Option::is_none")]
         color: Option<String>,
+        /// The texture's name (its file's too, in the tree layout); "Pintura <side> · <piece>"
+        /// by default.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// The folder of the project its file goes in, made when missing; the root by default.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::command::folder_or_root"
+        )]
+        folder: Option<String>,
     },
     /// Criar cópia independente: the piece shows a copy of its texture from now on.
     Copy,
