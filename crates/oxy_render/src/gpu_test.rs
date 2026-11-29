@@ -1,6 +1,7 @@
 //! Opt-in tests really submit triangles and read GPU pixels back; no screenshots are faked.
 use super::*;
 mod components;
+mod display;
 use std::{sync::Arc, time::Duration};
 
 use crate::offscreen::block_on;
@@ -672,8 +673,11 @@ fn native_gpu_capture_collider_view_and_free_cameras() {
             Path::new(""),
             [320, 240],
             view,
-            interface,
-            colliders,
+            &crate::offscreen::ShotOptions {
+                interface,
+                colliders,
+                ..Default::default()
+            },
         )
         .unwrap();
         (decode(&png), camera)
@@ -785,6 +789,7 @@ fn background_shot(
             crate::offscreen::Overlays {
                 interface: false,
                 colliders: None,
+                components: None,
                 pixels_per_point: 1.,
             },
         )
@@ -895,8 +900,7 @@ fn native_gpu_scene_backgrounds() {
         Path::new(""),
         [320, 240],
         &ShotView::Top(bounds),
-        false,
-        false,
+        &Default::default(),
     )
     .unwrap();
     assert_eq!(camera.kind, SceneKind::TwoD);

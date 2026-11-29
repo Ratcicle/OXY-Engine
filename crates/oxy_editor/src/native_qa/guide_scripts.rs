@@ -154,7 +154,7 @@ impl NativeQa {
             }
             "gs7_card" => {
                 if !visible("area_da_porta.luau") {
-                    return Err("O cartão Scripts não mostra area_da_porta.luau".into());
+                    return Err("As Propriedades não mostram a linha de area_da_porta.luau".into());
                 }
             }
             _ => return Err(format!("Verificação do Guia desconhecida: {label}")),
@@ -231,7 +231,7 @@ fn native_guide_scripts() {
                 Action::Click("Abrir cópia da receita: porta com chave"),
                 Action::Wait(30),
                 Action::Check("gs7_copy"),
-                // The Scripts card comes after the components: the panel scrolls to it.
+                // The script's line comes after the components: the panel scrolls to it.
                 Action::Scroll("Transformação", -3000.),
                 Action::Wait(20),
                 Action::Check("gs7_card"),

@@ -28,12 +28,59 @@ pub const ERROR: Color32 = Color32::from_rgb(232, 112, 112);
 pub const SUCCESS: Color32 = Color32::from_rgb(122, 196, 140);
 /// Hovered or active handle, marker or edge. Distinct from selection.
 pub const HIGHLIGHT: Color32 = Color32::from_rgb(240, 196, 92);
+/// Dashed fold of a selected face, a shade lighter so it reads over the selection tint.
+pub const FOLD_LINE: Color32 = Color32::from_rgb(255, 210, 122);
 
 // Spatial axes: X red, Y green, Z blue.
 pub const AXIS_X: Color32 = Color32::from_rgb(232, 104, 108);
 pub const AXIS_Y: Color32 = Color32::from_rgb(124, 206, 144);
 pub const AXIS_Z: Color32 = Color32::from_rgb(110, 156, 236);
 pub const AXES: [Color32; 3] = [AXIS_X, AXIS_Y, AXIS_Z];
+
+/// The Studio's neutral stage and its grid.
+pub const STUDIO_STAGE: Color32 = Color32::from_rgb(46, 46, 50);
+pub const STUDIO_GRID: Color32 = Color32::from_rgb(68, 68, 74);
+/// Grid of the Studio over the scene's own background, which may be bright: see-through.
+pub const STUDIO_SKY_GRID: Color32 = Color32::from_rgba_unmultiplied_const(30, 30, 40, 140);
+/// Every piece in the Studio's Sólido, before the usual shading: the form without the painting.
+pub const STUDIO_SOLID: Color32 = Color32::from_rgb(194, 199, 196);
+/// Edges drawn over the pieces in the Studio: dark, to read on a painting and on Sólido.
+pub const STUDIO_EDGE: Color32 = Color32::from_rgb(42, 45, 43);
+/// Edges of the Studio's Aramado, alone on the stage.
+pub const STUDIO_WIRE: Color32 = Color32::from_rgb(230, 230, 234);
+/// Orientation disc in the corner of the Studio's view.
+pub const ORIENTATION_DISC: Color32 = Color32::from_rgba_unmultiplied_const(20, 20, 22, 140);
+pub const ORIENTATION_X: Color32 = Color32::from_rgb(224, 102, 102);
+pub const ORIENTATION_Y: Color32 = Color32::from_rgb(124, 192, 124);
+pub const ORIENTATION_Z: Color32 = Color32::from_rgb(111, 159, 224);
+pub const ORIENTATION_INK: Color32 = Color32::from_rgb(20, 20, 22);
+/// The ready-made view the camera is in, in the view menu.
+pub const VIEW_ACTIVE: Color32 = Color32::from_rgb(47, 91, 140);
+/// Track behind the two-way choices of the view menu.
+pub const VIEW_TRACK: Color32 = Color32::from_rgb(30, 30, 32);
+pub const VIEW_SHORTCUT: Color32 = Color32::from_rgb(180, 180, 186);
+/// Note under the paint palette: it warns of a consequence, so it reads above the muted hints.
+pub const PALETTE_NOTE: Color32 = Color32::from_rgb(196, 196, 202);
+/// The Animação tab's onion skin: warm before the cursor, blue after it.
+pub const GHOST_BEFORE: Color32 = Color32::from_rgb(224, 112, 90);
+pub const GHOST_AFTER: Color32 = Color32::from_rgb(111, 160, 224);
+/// The path a piece travels (Rastro) and its dots.
+pub const TRAIL: Color32 = Color32::from_rgb(242, 210, 122);
+/// Desenhar curva: the drawn line, its points and samples.
+pub const CURVE: Color32 = Color32::from_rgb(242, 210, 122);
+/// The middle of a clicked point, inside its ring.
+pub const CURVE_POINT: Color32 = Color32::from_rgb(20, 20, 22);
+/// The middle line or the axis of a curve, and the tab it is moved by.
+pub const CURVE_LINE: Color32 = Color32::from_rgb(185, 198, 216);
+pub const CURVE_TAB: Color32 = Color32::from_rgb(58, 74, 96);
+/// What the curve cannot be built with: spans that cross, samples past the axis.
+pub const CURVE_ERROR: Color32 = Color32::from_rgb(229, 83, 75);
+/// Gravar ao mover while it is on: its button and the dot of the status line.
+pub const RECORD: Color32 = Color32::from_rgb(224, 112, 90);
+pub const RECORD_FILL: Color32 = Color32::from_rgb(74, 42, 38);
+pub const RECORD_BORDER: Color32 = Color32::from_rgb(140, 74, 62);
+/// The span of the selected keys on the ruler, with a handle at each end.
+pub const KEY_SPAN: Color32 = Color32::from_rgb(224, 184, 104);
 
 /// Collapsible blocks in the inspector.
 pub const CARD_FILL: Color32 = Color32::from_rgb(42, 42, 45);

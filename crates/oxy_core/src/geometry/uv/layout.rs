@@ -1,0 +1,360 @@
+//! Automatic UVs: faces laid flat on the image at their real size, in the room that is free.
+use super::{MIN_FACE_AREA, face_triangles, image_area, pixel, pixels, project::chosen, replaced};
+use crate::{
+    geometry::{ComponentId, EditableMesh, Triangle, atlas},
+    painting::mask::face_runs,
+};
+use glam::{DVec2, DVec3};
+use std::collections::HashSet;
+
+/// How alike the directions two faces look in must be for them to lie on one plane: the cosine
+/// of under a degree, the same that giving thickness uses to tell one plane from two.
+const SAME_PLANE: f64 = 0.9999;
+
+/// How close to straight up or down a plane must look to be laid out as seen from above, with
+/// the X of the piece across the image; any other is laid out upright, as seen from its front.
+const LYING: f64 = 0.999;
+
+/// How much the density shrinks at each try when the islands do not fit at the density aimed
+/// at, and how many tries it gets: down to about a thousandth of that density.
+const FIT_STEP: f64 = 0.9;
+const FIT_TRIES: i32 = 64;
+
+/// The real area, in square units of the piece, under which a face has no size to measure a
+/// density by.
+const NO_REAL_AREA: f64 = 1e-12;
+
+/// How far past a whole pixel, in pixels, an island may end and still not need the next one:
+/// the rounding of its size times the density.
+const PIXEL_ROUNDING: f64 = 1e-6;
+
+const NO_ROOM: &str = "Não há espaço livre na textura para essas faces. Aumente o tamanho da \
+    textura ou escolha menos faces.";
+
+/// A piece with new UVs for some faces, and the density they were laid out at.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AutoLayout {
+    pub mesh: EditableMesh,
+    /// Pixels of the image for each unit of the piece.
+    pub density: f32,
+    /// The density aimed at: the one asked for or, without one, the median of the faces left
+    /// out. Larger than `density` when the faces only fitted smaller than the rest of the
+    /// piece; none when there was no other face to match.
+    pub wanted: Option<f32>,
+}
+
+/// The real area of a face, in square units of the piece.
+fn real_area(mesh: &EditableMesh, triangles: &[Triangle]) -> f64 {
+    triangles
+        .iter()
+        .map(|triangle| {
+            let [a, b, c] = mesh.triangle_points(triangle).map(|point| point.as_dvec3());
+            (b - a).cross(c - a).length() * 0.5
+        })
+        .sum()
+}
+
+/// The texel density of `faces` on an image of `image_size`: how many pixels of the image one
+/// unit of the piece takes, as the square root of the area on the image over the real area.
+/// Of several faces, the median, so a few odd ones do not pull it; with an even number, the
+/// mean of the two in the middle. Faces without area on the image or on the piece do not
+/// count, and none is the answer when no face is left.
+pub fn texel_density(
+    mesh: &EditableMesh,
+    faces: &[ComponentId],
+    image_size: [u32; 2],
+) -> Option<f32> {
+    let size = pixels(image_size).ok()?;
+    let wanted: HashSet<ComponentId> = faces.iter().copied().collect();
+    let triangles = face_triangles(mesh);
+    let mut densities: Vec<f64> = mesh
+        .data()
+        .faces
+        .iter()
+        .enumerate()
+        .filter(|(_, face)| wanted.contains(&face.id))
+        .filter_map(|(index, face)| {
+            let shown = image_area(triangles[index], |corner| {
+                pixel(&face.corners[corner], size)
+            });
+            let real = real_area(mesh, triangles[index]);
+            (shown >= MIN_FACE_AREA && real > NO_REAL_AREA).then(|| (shown / real).sqrt())
+        })
+        .collect();
+    densities.sort_by(f64::total_cmp);
+    let middle = densities.len() / 2;
+    match densities.len() {
+        0 => None,
+        count if count % 2 == 1 => Some(densities[middle] as f32),
+        _ => Some(((densities[middle - 1] + densities[middle]) * 0.5) as f32),
+    }
+}
+
+/// Faces laid out together: a face, or neighbours on one plane.
+struct Group {
+    /// The faces, as places in the piece, and each of their corners on the plane of the group,
+    /// in units of the piece from the top-left corner of the group.
+    faces: Vec<(usize, Vec<DVec2>)>,
+    /// How far the group goes across and down, in units of the piece.
+    extent: DVec2,
+}
+
+/// The groups `places` fall into, in the order of the first face of each: faces joined by
+/// edges that lie on the plane of the first of them go together, and every other face goes
+/// alone.
+fn groups(mesh: &EditableMesh, places: &[usize]) -> Vec<Group> {
+    let prepared = mesh.prepared();
+    let data = mesh.data();
+    let mut position = vec![usize::MAX; data.faces.len()];
+    for (index, face) in places.iter().enumerate() {
+        position[*face] = index;
+    }
+    // A folded face has no plane of its own to share.
+    let flat = |face: usize| !prepared.folded.contains(&data.faces[face].id);
+    let mut beside: Vec<Vec<usize>> = vec![Vec::new(); places.len()];
+    for uses in &prepared.incident_faces {
+        let &[(first, _), (second, _)] = uses.as_slice() else {
+            continue;
+        };
+        let (a, b) = (position[first], position[second]);
+        if a != usize::MAX && b != usize::MAX && flat(first) && flat(second) {
+            beside[a].push(b);
+            beside[b].push(a);
+        }
+    }
+    // Each group grows from its first face, and every face of it looks the way that one does:
+    // faces that turn a little at each edge, as around a cylinder, do not add up to one plane.
+    let mut grouped = vec![false; places.len()];
+    let mut members: Vec<Vec<usize>> = Vec::new();
+    for first in 0..places.len() {
+        if grouped[first] {
+            continue;
+        }
+        grouped[first] = true;
+        let looks = prepared.face_normals[places[first]];
+        let mut group = vec![first];
+        let mut next = 0;
+        while let Some(&at) = group.get(next) {
+            next += 1;
+            for &other in &beside[at] {
+                let alike = f64::from(looks.dot(prepared.face_normals[places[other]]));
+                if !grouped[other] && alike > SAME_PLANE {
+                    grouped[other] = true;
+                    group.push(other);
+                }
+            }
+        }
+        group.sort_unstable();
+        members.push(group.into_iter().map(|at| places[at]).collect());
+    }
+    members
+        .into_iter()
+        .map(|faces| {
+            let normal = faces
+                .iter()
+                .map(|face| prepared.face_normals[*face].as_dvec3())
+                .sum::<DVec3>()
+                .normalize_or(DVec3::Y);
+            // Upright as seen from the front of the plane: across is level, and up on the piece
+            // is up on the image. A plane lying down is seen from above or from below.
+            let level = if normal.y.abs() > LYING {
+                DVec3::X
+            } else {
+                DVec3::Y.cross(normal)
+            };
+            let across = (level - normal * normal.dot(level)).normalize_or(DVec3::X);
+            let up = normal.cross(across);
+            let mut laid: Vec<(usize, Vec<DVec2>)> = faces
+                .into_iter()
+                .map(|face| {
+                    let corners = data.faces[face]
+                        .corners
+                        .iter()
+                        .map(|corner| {
+                            let at = mesh
+                                .position(corner.vertex)
+                                .expect("Validated vertex")
+                                .as_dvec3();
+                            DVec2::new(at.dot(across), -at.dot(up))
+                        })
+                        .collect();
+                    (face, corners)
+                })
+                .collect();
+            let (min, max) = laid
+                .iter()
+                .flat_map(|(_, corners)| corners)
+                .fold((DVec2::INFINITY, DVec2::NEG_INFINITY), |(min, max), at| {
+                    (min.min(*at), max.max(*at))
+                });
+            for at in laid.iter_mut().flat_map(|(_, corners)| corners) {
+                *at -= min;
+            }
+            Group {
+                faces: laid,
+                extent: max - min,
+            }
+        })
+        .collect()
+}
+
+/// The whole pixels each group needs at `density`, or nothing when one is larger than the image.
+fn cells(groups: &[Group], density: f64, image_size: [u32; 2]) -> Option<Vec<[u32; 2]>> {
+    groups
+        .iter()
+        .map(|group| {
+            // A group that ends a hair past a pixel does not take the next one.
+            let need = (group.extent * density - PIXEL_ROUNDING)
+                .ceil()
+                .max(DVec2::ONE);
+            (need.x <= f64::from(image_size[0]) && need.y <= f64::from(image_size[1]))
+                .then_some([need.x as u32, need.y as u32])
+        })
+        .collect()
+}
+
+/// Gives `faces` new UVs, flat and at their real size. Faces joined by edges that lie on one
+/// plane (each looking, within under a degree, the way the first of them does) are laid out
+/// together, joined, as one island; every other face is an island of its own, and a face that
+/// bends is laid on the plane it is closest to. Each island keeps on the image the shape it
+/// has on the piece, at `density` pixels of an image of `image_size` for each unit of the
+/// piece, upright: a wall with its top to the top of the image, a floor as seen from above.
+///
+/// With a `density`, the islands take exactly that one, or the layout is refused. Without it
+/// they take the median density of the faces left out ([`texel_density`]), so the new layout
+/// matches the rest of the piece; where that does not fit, as on an atlas that is full, they
+/// come out smaller: a tenth less at each try, until they fit. When no face is left out, or
+/// none of them has area on the image, the tries start from the density that would fill every
+/// free pixel. [`AutoLayout::wanted`] tells the density aimed at, for the caller to say when
+/// the faces came out smaller than the rest.
+///
+/// The islands are placed by [`atlas::place`] on whole pixels: none crosses another nor the
+/// pixels the faces left out show ([`crate::painting::mask`]), and [`atlas::SHEET_GUTTER`]
+/// pixels stay free between them. The pixels `faces` show now are free to be used again.
+/// Refused when there is no room at the density asked for, or at none of the densities tried,
+/// down to islands of one pixel.
+///
+/// The cost is that of [`atlas::place`] for each density tried that the free pixels could
+/// hold: a fraction of a second for thousands of faces on an image of 1024 pixels, a few
+/// seconds on one of 4096 when several densities are tried.
+pub fn auto_layout(
+    mesh: &EditableMesh,
+    faces: &[ComponentId],
+    image_size: [u32; 2],
+    density: Option<f32>,
+) -> Result<AutoLayout, String> {
+    let size = pixels(image_size)?;
+    let places = chosen(mesh, faces)?;
+    if density.is_some_and(|density| !(density.is_finite() && density > 0.)) {
+        return Err(
+            "A densidade precisa ser um número maior que zero, em pixels por unidade da peça."
+                .into(),
+        );
+    }
+    let data = mesh.data();
+    let laid_out: HashSet<ComponentId> = places.iter().map(|face| data.faces[*face].id).collect();
+    let width = image_size[0] as usize;
+    let mut taken = vec![false; width * image_size[1] as usize];
+    for (face, runs) in face_runs(mesh, image_size)? {
+        if !laid_out.contains(&face) {
+            for run in runs {
+                let row = run.y as usize * width;
+                taken[row + run.first as usize..=row + run.last as usize].fill(true);
+            }
+        }
+    }
+    let groups = groups(mesh, &places);
+    let free = taken.iter().filter(|taken| !**taken).count() as u64;
+    let place = |density: f64| {
+        let cells = cells(&groups, density, image_size)?;
+        // More pixels than there are free never fit: not worth looking for their places.
+        let needed: u64 = cells
+            .iter()
+            .map(|[wide, tall]| u64::from(*wide) * u64::from(*tall))
+            .sum();
+        if needed > free {
+            return None;
+        }
+        atlas::place(image_size, &taken, &cells, atlas::SHEET_GUTTER)
+    };
+    // `from` and then smaller and smaller densities, until one fits.
+    let fit = |from: f64| {
+        let mut density = from;
+        for _ in 0..FIT_TRIES {
+            if let Some(corners) = place(density) {
+                return Some((density, corners));
+            }
+            // With every island down to one pixel, a smaller density asks for the same room.
+            if groups
+                .iter()
+                .all(|group| (group.extent * density).max_element() <= 1.)
+            {
+                break;
+            }
+            density *= FIT_STEP;
+        }
+        None
+    };
+    let rest: Vec<ComponentId> = data
+        .faces
+        .iter()
+        .map(|face| face.id)
+        .filter(|face| !laid_out.contains(face))
+        .collect();
+    let (wanted, found) = match density {
+        Some(density) => {
+            let exact = f64::from(density);
+            (Some(density), place(exact).map(|corners| (exact, corners)))
+        }
+        None => match texel_density(mesh, &rest, image_size) {
+            Some(around) => (Some(around), fit(f64::from(around))),
+            None => {
+                // No more than what would fill every free pixel.
+                let needed: f64 = groups
+                    .iter()
+                    .map(|group| group.extent.x * group.extent.y)
+                    .sum();
+                (None, fit((free as f64 / needed.max(NO_REAL_AREA)).sqrt()))
+            }
+        },
+    };
+    let (density, corners) = found.ok_or(NO_ROOM)?;
+    let moved: Vec<(usize, usize, DVec2)> = groups
+        .iter()
+        .zip(&corners)
+        .flat_map(|(group, corner)| {
+            let origin = DVec2::new(f64::from(corner[0]), f64::from(corner[1]));
+            group.faces.iter().flat_map(move |(face, laid)| {
+                laid.iter()
+                    .enumerate()
+                    .map(move |(index, at)| (*face, index, origin + *at * density))
+            })
+        })
+        .collect();
+    Ok(AutoLayout {
+        mesh: replaced(mesh, size, &moved)?,
+        density: density as f32,
+        wanted,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_group_needs_whole_pixels_and_at_least_one() {
+        let group = |across: f64, down: f64| Group {
+            faces: Vec::new(),
+            extent: DVec2::new(across, down),
+        };
+        let groups = [group(1., 0.5), group(0.3, 0.01)];
+        assert_eq!(cells(&groups, 16., [64, 64]), Some(vec![[16, 8], [5, 1]]));
+        // 16 pixels and a rounding do not ask for 17.
+        assert_eq!(
+            cells(&groups[..1], 16.000_000_01, [64, 64]),
+            Some(vec![[16, 8]])
+        );
+        assert_eq!(cells(&groups, 65., [64, 64]), None);
+    }
+}

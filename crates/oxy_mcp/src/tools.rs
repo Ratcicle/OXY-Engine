@@ -3,6 +3,7 @@
 //! project open, the project files.
 use crate::editors::{self, LiveEditor};
 use glam::Vec3;
+use oxy_core::studio::shot::{Highlight, Highlighted};
 use oxy_core::{
     asset_import::{self, ImportBatch},
     command::{self, Applied},
@@ -19,14 +20,54 @@ use oxy_core::{
     runtime::Runtime,
     script::{self, ScriptSources},
     script_files,
+    texture_cache::TextureCache,
 };
-use oxy_render::{CameraState, offscreen::ShotView};
+use oxy_render::{
+    CameraState, CameraView,
+    offscreen::{ShotOptions, ShotView},
+};
 use serde_json::{Value as Json, json};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
 };
+
+/// The images of `project`, kept in the folder `root`, that a run's `setup` measures by: read
+/// from their PNGs only when a setup command needs them (a mesh or UV edit of the Estúdio).
+/// Live, they are the saved PNGs, without the paint the person has not saved yet.
+fn setup_images(
+    project: &Project,
+    root: Option<&Path>,
+    setup: &[command::Command],
+) -> TextureCache {
+    let mut images = TextureCache::default();
+    if let Some(root) = root
+        && command::needs_images(setup)
+    {
+        images.configure(root, project);
+    }
+    images
+}
+
+/// The run of `project`, kept in the folder `root`, that a capture draws, with the images to
+/// draw it with: the setup's images (see [`setup_images`]) under the unsaved pixels `live`
+/// brings, as the setup left them, so the textures it made (an atlas grown for new faces, a
+/// separated piece's copy) show in the capture with the pixels they were given.
+fn run_for_capture(
+    project: &Project,
+    root: Option<&Path>,
+    live: impl IntoIterator<Item = (Id, oxy_core::painting::PaintImage)>,
+    request: &headless::SimulationRequest,
+) -> Result<(headless::SimulationReport, Runtime, TextureCache), String> {
+    let scripts = run_scripts(project, root, &request.setup)?;
+    let mut images = setup_images(project, root, &request.setup);
+    for (id, image) in live {
+        images.insert(id, image);
+    }
+    let (report, runtime) = headless::run_with_images(project, scripts, &mut images, request)?;
+    Ok((report, runtime, images))
+}
 
 /// The scripts a run of `project`, kept in the folder `root`, needs: those of its tree when its
 /// objects attach one, as the editor's test reads them (a file an object attaches that the tree
@@ -67,15 +108,23 @@ fn open_file(file: &Path) -> Result<(Project, OpenReport), String> {
 /// models' files: a project of the old layout is organized in folders on the way (an agent may
 /// do it by itself; see `conversion::convert`), and `project` becomes the one saved. Answers what
 /// the save tells and, when it organized the project, what changed; one that cannot be organized
-/// now is saved in the old layout, the reason first among the lines.
+/// now is saved in the old layout, the reason first among the lines. The pixels the batch
+/// painted in `images` are written to their PNGs in the same save.
 fn save_on_files(
     file: &Path,
     project: &mut Project,
+    images: &mut TextureCache,
     known: &mut persistence::KnownFiles,
 ) -> Result<(Vec<String>, Option<Json>), String> {
     use conversion::ConversionError::{Busy, Failed, Kept, Refused};
     if project.layout == Layout::Legacy && file.is_file() {
-        let why = match conversion::convert(file, project, None, known, conversion::Who::Agent) {
+        let why = match conversion::convert(
+            file,
+            project,
+            Some(&mut *images),
+            known,
+            conversion::Who::Agent,
+        ) {
             Ok(done) => {
                 let converted = done.json();
                 let told = done.warnings;
@@ -85,17 +134,27 @@ fn save_on_files(
             Err(Kept(why) | Busy(why)) => return Err(why),
             Err(Refused(why) | Failed(why)) => why,
         };
-        let mut told =
-            persistence::save_project_with(file, project, known).map_err(|e| e.to_string())?;
+        let mut told = persistence::save_cached_bundle_with(file, project, images, known)
+            .map_err(|e| e.to_string())?;
         told.insert(
             0,
             format!("O projeto continua no formato antigo, sem organizar em pastas: {why}."),
         );
         return Ok((told, None));
     }
-    persistence::save_project_with(file, project, known)
+    persistence::save_cached_bundle_with(file, project, images, known)
         .map(|told| (told, None))
         .map_err(|e| e.to_string())
+}
+
+/// The copies an agent's write on files keeps before it saves (see `Tools::keep_copies`).
+struct KeptCopies {
+    /// The project file's copy, in full.
+    project: PathBuf,
+    /// The models' copies, from the project's folder.
+    models: Vec<String>,
+    /// The copies of the PNGs the save writes over, from the project's folder.
+    textures: Vec<String>,
 }
 
 /// What a write on files that failed after its batch moved files says, once the files went back
@@ -181,15 +240,24 @@ impl Output {
     /// takes the agent's context.
     fn json(value: Json) -> Self {
         let mut text = String::new();
-        compact(&rounded(value), &mut text);
+        compact(&rounded(value), &mut text, false);
+        Self { text, image: None }
+    }
+
+    /// Compact JSON with every float as it is: no rounding, and a value an f32 holds exactly
+    /// written as the shortest decimal that reads back as that f32 (0.1, not
+    /// 0.10000000149011612), so an agent can write a read position back unchanged.
+    fn exact(value: Json) -> Self {
+        let mut text = String::new();
+        compact(&value, &mut text, true);
         Self { text, image: None }
     }
 }
 
 /// `value` as compact JSON text, as serde_json writes it, but for objects whose keys are all
 /// whole numbers, such as created: those go in numeric order ("2" before "10"), not in text
-/// order.
-fn compact(value: &Json, out: &mut String) {
+/// order. With `exact`, floats are written by [`shortest`].
+fn compact(value: &Json, out: &mut String, exact: bool) {
     match value {
         Json::Object(map) => {
             let mut entries: Vec<(&String, &Json)> = map.iter().collect();
@@ -206,7 +274,7 @@ fn compact(value: &Json, out: &mut String) {
                 }
                 out.push_str(&Json::String(key.clone()).to_string());
                 out.push(':');
-                compact(item, out);
+                compact(item, out, exact);
             }
             out.push('}');
         }
@@ -216,11 +284,42 @@ fn compact(value: &Json, out: &mut String) {
                 if i > 0 {
                     out.push(',');
                 }
-                compact(item, out);
+                compact(item, out, exact);
             }
             out.push(']');
         }
+        Json::Number(number) if exact && number.is_f64() => {
+            out.push_str(&shortest(number.as_f64().unwrap_or_default()));
+        }
         other => out.push_str(&other.to_string()),
+    }
+}
+
+/// `value` as the shortest decimal that reads back as it: as an f32 when an f32 holds it
+/// exactly (every float of the project is one), as an f64 otherwise. Far from 1 it takes an
+/// exponent, so 1e-30 does not take thirty zeros; a whole value keeps its ".0", as serde_json
+/// writes it, and -0 reads 0.0.
+fn shortest(value: f64) -> String {
+    let single = value as f32;
+    // An f32 that came from the editor's channel was written as its f64 and read back, and
+    // serde_json's reading may miss that f64 by its last bit: a few f64 steps from an f32 is
+    // that f32, still a hundred million times closer than any other value an f32 holds.
+    let slack = value.abs() * 4. * f64::EPSILON;
+    if !single.is_finite() || (f64::from(single) - value).abs() > slack {
+        return Json::from(value).to_string();
+    }
+    if single == 0. {
+        return "0.0".into();
+    }
+    let text = if (1e-5..1e16).contains(&single.abs()) {
+        format!("{single}")
+    } else {
+        format!("{single:e}")
+    };
+    if text.contains(['.', 'e']) {
+        text
+    } else {
+        text + ".0"
     }
 }
 
@@ -433,15 +532,44 @@ that differ from the operation's defaults (see oxy_catalog), a value that names 
 its name too ({\"Object\": \"<id>\", \"name\": \"Resultado\"}), and edges are text such as \
 \"event.input(Reiniciar).exec -> character.teleport.exec\" (label.port -> label.port). Meshes \
 and convex/triangle collision geometry come as counts. graph=full and geometry=full give them as \
-stored, IDs only, the form update_entity patches. Options the tool does not know are ignored and \
+stored, IDs only, the form update_entity patches (floats rounded, as every value here: \
+oxy_studio reads meshes, their components, UVs, textures and animation keys exactly, page by \
+page). Options the tool does not know are ignored and \
 named in unknown_options, with the nearest known one.";
+const STUDIO_DESCRIPTION: &str = "Exact reads of the Estúdio's work, live (unsaved paint \
+included) or on files: floats come unrounded, each as the shortest decimal that reads back as \
+the f32 stored, so a position, UV or time read can be written back unchanged (oxy_entity rounds \
+to 4 decimals). An object still a ready-made shape answers with from_shape (its shape) and the \
+mesh convert_to_mesh (or the first mesh_edit) gives it, with the same component numbers. what: \
+mesh {entity, counts {vertices, edges, faces, corners, triangles, folded_faces, islands}, \
+next_id, shading, bounds and world_bounds {min, max}, texture {id, name, path, size} | null}; \
+components: the components select names (default every face), paged: faces [{id, vertices, \
+edges, normal, center (mean of its corners), area}], edges [{id, vertices, faces, length}] or \
+vertices [{id, position}], with mode, space, total and next_offset; limit: 0 reads the count \
+alone (total, no next_offset), in every paged read; data: true gives the mesh as stored instead; uv: texture, size (the texture's pixels, 512×512 without one), texel_density \
+(pixels per unit, median), overlaps [{faces, pixels}] (faces of different islands on one \
+another, up to 256, overlaps_total) and overlapping_faces, then islands [{faces, bounds_px {min, \
+max}, area (px²), texel_density}] paged, or with select the corners of those faces [{face, \
+island (index), corners [{vertex, uv, px}]}] paged; texture: size and what at, box, palette and \
+faces ask (the whole image's colours in image when none is asked), colours as #RRGGBB or \
+#RRGGBBAA; clip: clip {id, name, duration, looping}, keys {items [{target, name, time, \
+interpolation, position, rotation (radians), rotation_degrees, scale}], total, next_offset?} in \
+track order, events, long_turns [{target, name, turns [[start, end]]}] (Linear segments \
+turning more than half a turn, which play the short way: edit_keys split_long_turns) and, with \
+times, poses. Like those commands, mesh reads (mesh, components, uv, texture faces) refuse a \
+2D shape and an object with no shape of its own. Options of another what, and unknown ones, are \
+refused (with the nearest known one); a null option counts as left out.";
 const CATALOG_DESCRIPTION: &str = "Catalog of the Luau scripts' API and of what commands build. \
 By default: api {areas: [{area, title, names}], total, types_file}, each area of the API with \
 the names of its callbacks, functions, properties and methods, then components, shapes, \
 interface elements (ui_elements: the kinds and the fields of an object's ui, text_align and \
 text_size among them), presets [{id, description, creates, params}] (creates lists the pieces in \
 the order create_entity answers them; params are the preset's options), movement_profiles [{id, \
-label, values}] (what apply_movement_profile writes), surface presets, the keys input actions \
+label, values}] (what apply_movement_profile writes), studio (the names and ranges the Estúdio \
+commands take: mesh_edit types, bevel segments, loop cuts, falloffs, curve views and limits, UV \
+edits, texture sizes and anchors, paint steps, brush radius, stroke and step limits, key edits \
+and speeds, the selection forms, the oxy_studio limits and the document screenshots' views, \
+displays and limits; studio: true gives only it), surface presets, the keys input actions \
 can use (input_keys), the value format and legacy_nodes. Read the API you will use before \
 writing a script: api (names as scripts write them, as audio.play, obj.position, obj:after, \
 obj.character:jump or on_area_enter, or prefixes ending in '.' or ':', as audio. or obj:) or \
@@ -570,7 +698,8 @@ pub fn definitions() -> Json {
              name}] (bit: the bit of collider category and mask; the groups not listed are \
              named Grupo N, N being bit + 1) and how the exported game opens, game {title (its \
              own, else the project's name), window: [width, height], fullscreen} \
-             (set_game_settings changes it). used_by lists up to 10 objects {entity, name, \
+             (set_game_settings changes it), and palette [\"#RRGGBB\"|\"#RRGGBBAA\"], the colors \
+             kept for painting textures (set_palette sets it; [] while none). used_by lists up to 10 objects {entity, name, \
              role, model?}, role being a component (controller2d, character, camera_control, \
              collider3d), a node operation, attribute <name>, or for assets material, ui (an \
              interface element's image) or model (a model's placements, one per placed root); \
@@ -647,15 +776,78 @@ pub fn definitions() -> Json {
                         graph.edges (numbers index lists). Component names read the part that \
                         holds them: collider3d and sensor3d physics3d, character character3d, \
                         camera_control camera_rig, collider2d and sensor2d collider, \
-                        controller2d controller. A missing part is null; referenced_by comes as \
+                        controller2d controller; shape, as oxy_scene calls it, reads primitive. A missing part is null; referenced_by comes as \
                         [] when nothing names the object."},
                    "graph": {"type": "string", "enum": ["summary", "full"], "description":
                        "The logic graph: summary (default) or full, as stored (node positions, \
                         every parameter, edges by node ID)."},
                    "geometry": {"type": "string", "enum": ["summary", "full"], "description":
                        "Meshes and convex/triangle collision geometry: summary (default, counts \
-                        of vertices, edges, faces and triangles) or full."}}),
+                        of vertices, edges, faces and triangles) or full (rounded; oxy_studio \
+                        reads a mesh exactly, with normals, centers and areas)."}}),
             json!([])
+        ),
+        tool(
+            "oxy_studio",
+            STUDIO_DESCRIPTION,
+            json!({"project": project, "scene": scene,
+                   "what": {"type": "string", "enum": oxy_core::studio::read::WHATS,
+                            "description": "Which read: mesh, components, uv, texture or clip."},
+                   "entity": {"type": "string", "description":
+                       "The object read (its mesh, UVs, texture or animation), by ID or name as \
+                        oxy_entity's id."},
+                   "select": {"type": "object", "description":
+                       "Components, in oxy_apply mesh_edit's select form ({mode, ids}, {mode, \
+                        all: true}, {mode: face, where: {normal, within, box, space}}, {loop}, \
+                        {ring}, {face_loop}, {mode, linked}, {vertex_pairs}, {any}; not from). \
+                        components: which to list (default every face); uv: the faces whose \
+                        corners to list; texture: the faces of faces: true."},
+                   "space": {"type": "string", "enum": ["local", "world"], "description":
+                       "components: positions, centers, normals, areas and lengths in the mesh \
+                        (local, default) or in the scene (world)."},
+                   "data": {"type": "boolean", "description":
+                       "components: the mesh as stored instead (next_id, shading, vertices, \
+                        edges, faces with corners {vertex, uv, normal?}), each list paged by \
+                        offset and limit; totals counts them and next_offset is the next page."},
+                   "texture": {"type": "string", "description":
+                       "texture: a texture asset by ID, name or path, in place of entity."},
+                   "at": {"type": "array", "items": {"type": "array", "items": {"type":
+                       "integer", "minimum": 0}, "minItems": 2, "maxItems": 2}, "maxItems":
+                       oxy_core::studio::read::MAX_SAMPLES, "description":
+                       "texture: pixels [x, y] (from the top-left) to sample, answered in \
+                        samples [{at, color}]."},
+                   "box": {"type": "object", "description":
+                       "texture: {min: [x, y], max: [x, y]}, pixels with both corners included: \
+                        box {pixels, mean, distinct, colors [{color, pixels, coverage}]}."},
+                   "top": {"type": "integer", "minimum": 1, "maximum":
+                       oxy_core::studio::read::MAX_TOP, "description":
+                       "texture: colours listed per box, face or image (default 8)."},
+                   "palette": {"type": "integer", "minimum": 1, "maximum": 256, "description":
+                       "texture: the image's most used opaque colours, at most this many, as \
+                        the Estúdio's Tirar paleta da imagem."},
+                   "faces": {"type": "boolean", "description":
+                       "texture: the colour each face of entity shows most (select narrows the \
+                        faces), paged: faces {items [{face, color, coverage, pixels, mean, \
+                        colors}], total, next_offset?}."},
+                   "clip": {"type": "string", "description":
+                       "clip: an animation of entity, by ID or name."},
+                   "times": {"type": "array", "items": {"type": "number"}, "maxItems":
+                       oxy_core::studio::read::MAX_TIMES, "description":
+                       "clip: instants (seconds, within the clip) to pose: poses [{time, pieces \
+                        [{target, name, position, rotation, rotation_degrees, scale, \
+                        world_position?}]}], as pose_at gives them."},
+                   "targets": {"type": "array", "items": {"type": "string"}, "description":
+                       "clip: the pieces posed (\"self\", IDs or names of pieces of entity); \
+                        default every piece the clip animates."},
+                   "world": {"type": "boolean", "description":
+                       "clip: adds each posed piece's world_position (its pivot in the scene, \
+                        the whole clip posed)."},
+                   "offset": offset,
+                   "limit": {"type": "integer", "minimum": 0, "description":
+                       "Entries per page (default 100): components, data lists, uv islands or \
+                        selected faces, texture faces, clip keys. 0 counts them alone: total \
+                        comes and next_offset does not."}}),
+            json!(["what"])
         ),
         tool(
             "oxy_find",
@@ -686,6 +878,10 @@ pub fn definitions() -> Json {
                    "brief": {"type": "boolean", "description":
                        "Nodes as operation, label, category and description only. Default: true \
                         unless category or operations is given."},
+                   "studio": {"type": "boolean", "description":
+                       "Only the studio section: the names and ranges of the Estúdio commands \
+                        (mesh_edit, create_curve, uv_edit, texture, paint, edit_keys…), of the \
+                        selection specs, of oxy_studio and of the document screenshots."},
                    "offset": offset,
                    "limit": {"type": "integer", "minimum": 0, "description":
                        "Nodes, or rows of the API asked for, at most (default: all)."}}),
@@ -951,15 +1147,17 @@ pub fn definitions() -> Json {
             "oxy_screenshot",
             SCREENSHOT_DESCRIPTION,
             json!({"project": project, "scene": start_scene,
-                   "view": {"type": "string", "enum": ["editor", "game", "free", "top", "side"],
-                       "description": "editor by default live, game on files."},
+                   "view": {"type": "string", "enum": SHOT_VIEWS,
+                       "description": "editor by default live, game on files. ortho, orbit and \
+                        uv show the document as it is, with no run."},
                    "seconds": {"type": "number", "description":
                        "Simulated seconds before the capture, max 600 (default 0: the first frame). \
-                        Every view but editor."},
+                        game, free, top and side."},
                    "inputs": inputs,
                    "setup": {"type": "array", "items": {"type": "object"}, "description":
                        "As in oxy_simulate: oxy_apply commands on the in-memory copy before the \
-                        run. Every view but editor."},
+                        run (or before the capture, in ortho and orbit). Not in editor or uv; \
+                        never painting commands."},
                    "spawn": {"type": "object", "description":
                        "As in oxy_simulate: {entity, position, yaw?} on the copy before the run."},
                    "until": {"type": "object", "description":
@@ -977,16 +1175,83 @@ pub fn definitions() -> Json {
                        center of its shape, or its position without one).",
                        "anyOf": [point, {"type": "string"}]},
                    "fov": {"type": "number", "description":
-                       "view=free: vertical field of view in degrees, 10-150 (default 60)."},
+                       "view=free|orbit: vertical field of view in degrees, 10-150 (default 60 \
+                        in free, 40 in orbit)."},
                    "ids": {"type": "array", "items": {"type": "string"}, "description":
-                       "view=top|side: objects framed (by ID, name or \"$N\"), with their \
-                        children (default: every object with a shape, hidden ones too)."},
+                       "view=top|side|ortho|orbit: objects framed (by ID, name or \"$N\"), with \
+                        their children (default: every object with a shape, hidden ones too)."},
                    "ui": {"type": "boolean", "description":
                        "view=game: lists the game interface in the text as ui, like oxy_simulate \
                         (default true); false leaves the list out, e.g. for repeated captures. The \
                         image draws the interface either way."},
                    "width": {"type": "integer", "description": VIEW_WIDTH},
-                   "height": {"type": "integer", "description": VIEW_HEIGHT}}),
+                   "height": {"type": "integer", "description": VIEW_HEIGHT}})
+            .as_object()
+            .cloned()
+            .map(|mut properties| {
+                // A second object: one json! of every option passes the macro's recursion limit.
+                properties.extend(
+                    json!({
+                        "direction": {"type": "string", "enum": CameraView::ALL.map(CameraView::name),
+                            "description": "view=ortho: where the camera stands, as the Estúdio's \
+                             Frente, Trás, Direita, Esquerda, Topo and Baixo (default front). Right and \
+                             up in the image: front +X,+Y; back -X,+Y; right -Z,+Y; left +Z,+Y; top \
+                             +X,-Z; bottom +X,+Z. 2D scenes have front only."},
+                        "yaw": {"type": "number", "description":
+                            "view=orbit: degrees around +Y from the front (0 looks from +Z, 90 from \
+                             +X; default 35)."},
+                        "pitch": {"type": "number", "description":
+                            "view=orbit: degrees above the horizon, -89 to 89 (default 25)."},
+                        "display": {"type": "string", "enum": oxy_render::DISPLAY_MODES,
+                            "description": "How the pieces are drawn, as the Estúdio's display modes: \
+                             textured (as the game), solid (one grey, the form alone) or wireframe \
+                             (their edges, all in sight). Default textured; live in view=editor, the \
+                             view's own. Not in view=uv."},
+                        "edges": {"type": "boolean", "description":
+                            "The real edges of each mesh over its faces (wireframe shows them anyway). \
+                             Default false; live in view=editor, the view's own. Not in view=uv."},
+                        "highlight": {"type": "object", "description": HIGHLIGHT_DESCRIPTION},
+                        "backdrop": {"type": "string", "enum": BACKDROPS, "description":
+                            "view=ortho|orbit: what is drawn behind the pieces in 3D scenes: \
+                             neutral (the Estúdio's dark stage, the default with display solid or \
+                             wireframe) or scene (the scene's background, the default with \
+                             textured). Refused in the other views."},
+                        "entity": {"type": "string", "description":
+                            "view=uv: the piece whose UVs are drawn (ID or name). view=ortho|orbit with \
+                             clip: the animation's owner (default: the only object of the scene with \
+                             an animation of that name)."},
+                        "clip": {"type": "string", "description":
+                            "view=ortho|orbit: an animation (ID or name) posed on the document at time \
+                             or times instead of the rest pose."},
+                        "time": {"type": "number", "description":
+                            "view=ortho|orbit with clip: the instant posed, seconds from 0 to the \
+                             clip's duration."},
+                        "times": {"type": "array", "items": {"type": "number"}, "description":
+                            "view=ortho|orbit with clip: 1-9 instants, one tile each, tiled left to \
+                             right then top to bottom in a grid as square as it gets (2 → 2×1, 3-4 → \
+                             2×2, 5-6 → 3×2, 7-9 → 3×3), no labels (the text's clip.tiles gives each \
+                             tile's time, column and row); every tile has the same camera, \
+                             framing what each instant shows, and is width × height (default 512 × \
+                             512); the whole grid stays within 4096 a side."},
+                        "show": {"type": "string", "enum": oxy_core::painting::uv_sheet::SHOWS,
+                            "description": "view=uv: what lies under the faces: texture (the piece's, \
+                             unsaved paint included, over a checker that shows through transparency; \
+                             the checker without one, the default), checker or blank."},
+                        "wire": {"type": "boolean", "description":
+                            "view=uv: the edges of every face in black (default true); island outlines \
+                             are drawn either way."},
+                        "scale": {"type": "integer", "minimum": 1, "description":
+                            "view=uv: image pixels per texture pixel (default: grown to 512 a side at \
+                             least); the image stays within 2048 a side, a larger texture being \
+                             shrunk by a whole number instead."}
+                    })
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default(),
+                );
+                Json::Object(properties)
+            })
+            .unwrap_or_default(),
             json!([])
         ),
         tool(
@@ -1061,11 +1326,12 @@ const APPLY_DESCRIPTION: &str = "Edits the project with a batch of commands, all
 one fails, nothing changes and the error names it as \"Comando N (op, o Kº do lote)\", N being \
 its 0-based index, the one \"$N\" and created use (K = N + 1). Live, the batch is one undo step \
 labelled 'Agente: …' in the editor and the person saves (or oxy_save, if they allow it); on \
-files, the project file is saved (.oxy/agente/project.oxy.json.bak keeps it as it was before \
+files there is no undo: the project file is saved (.oxy/agente/project.oxy.json.bak keeps it as it was before \
 this server session first changed it: taken once per session, not on every call, and answered \
 as previous_version; each model's file the save changes gets the same in \
-.oxy/agente/<path>.bak, answered as previous_models; a project from an older OXY is saved in the \
-current format and its original is kept once: in the full copy in .oxy/backup when the write \
+.oxy/agente/<path>.bak, answered as previous_models, and so does each PNG the save writes \
+over with pixels the batch painted, answered as previous_textures; a project from an older OXY \
+is saved in the current format and its original is kept once: in the full copy in .oxy/backup when the write \
 organizes it in folders, answered as converted, else as project.oxy.json.schema-N.….backup.json; \
 a batch that needs folders organizes an old project first). The answer is {created, \
 warnings?}: created maps the index of each command that created something to [{id, name}] \
@@ -1112,9 +1378,13 @@ game opens (oxy_project game); fields left out stay. title (up to 80 characters,
 its window, folder and executable; empty, the project's name. window is the window's inside at \
 100% Windows scale, 320x240 to 7680x4320 (default [1280, 720]); fullscreen opens it in full \
 screen (default false). In the game Alt+Enter switches between window and full screen
+- set_palette {colors: [\"#RRGGBB\"|\"#RRGGBBAA\"]}: the colors the project keeps for painting \
+textures in the editor (oxy_project palette), the whole list in the person's order; up to 256, \
+each once, none fully transparent (alpha 00); [] leaves the project without a palette
 - create_entity {kind, name?, parent?, position?: [x,y,z]} where kind is {type: group} | \
-{type: shape, shape: Cube|Sphere|Cylinder|Plane|Pyramid|Cone|Tube (3D) or Rectangle|Circle|Sprite \
-(2D)} | {type: camera} | {type: ui, element: Text|Image|Button|Bar} | {type: preset, preset: \
+{type: shape, shape: Cube|Sphere|Cylinder|Plane|Pyramid|Cone|Tube|Torus|Disc|Icosphere|BeveledCube \
+(3D; oxy_catalog shapes tells the parameters of each) or Rectangle|Circle|Sprite (2D), \
+segments?, parameters? (as set_shape takes them)} | {type: camera} | {type: ui, element: Text|Image|Button|Bar} | {type: preset, preset: \
 first_person|third_person|platform, camera?: create|reuse|none (characters; default create), \
 travel?: [x,y,z] metres and period?: seconds (platform; default [4,0,0] and 4), pause_at_ends?: \
 seconds standing still at each end, within the period (less than half of it; default 0), spin?: \
@@ -1199,9 +1469,13 @@ move_tracks is true; by default when its own animations move it. set_visible {en
 set_material {entity, color?: [r,g,b,a] 0-1, texture?: asset ID, clear_texture?}
 - set_clip {entity, clip?, name, duration (s), looping?, tracks: [{target?: \"self\" (default) or \
 the ID of a piece under entity, keyframes: [{time, position?, rotation? (degrees), scale?, \
-interpolation?: linear|hold}]}], events?: [{time, name}]}: creates an animation of entity \
+interpolation?: linear|hold|smooth}]}], events?: [{time, name}]}: creates an animation of entity \
 (answers its ID) or replaces its animation `clip` (ID or name), keeping the ID logic uses. \
-Keyframes are local transforms; channels left out are the target's current ones. Play it with an \
+Keyframes are local transforms; channels left out are the target's current ones. Interpolation \
+is how a keyframe goes on to the next: linear (default; rotation takes the short way), hold \
+(keeps it until the next) or smooth (a curve through the keyframes with no corner at them; \
+rotation follows the stored degrees, so 0 to 360 is a whole turn; a project holding one does \
+not open in OXY 0.7.0). Play it with an \
 action.animation node (param clip). A clip poses its tracks while it plays and on the step it \
 ends; ended or paused, it leaves them where logic puts them (transform.write, which refuses \
 what a playing clip poses). delete_clip {entity, clip}, refused while a node plays it
@@ -1234,8 +1508,8 @@ clear_logic {entity}: takes the object's whole logic graph off (every node and \
 link), keeping its scripts, attributes and components; not one of the legacy node commands. To \
 turn an object's nodes into a script: write it (oxy_scripts write), attach_script and \
 clear_logic in one batch, then oxy_simulate to compare
-- add_component / remove_component {entity, component: character|collider3d|sensor3d|platform|\
-camera_control|collider2d|sensor2d|controller2d}. A box collider takes the shape's dimensions \
+- add_component {entity, component: character|collider3d|sensor3d|platform|\
+camera_control|collider2d|sensor2d|controller2d}; remove_component {entity, component}. A box collider takes the shape's dimensions \
 when added and follows the object's scale, not later dimension changes
 - fit_collider {entity, children?: bool (default false), margin?: metres (default 0), shape?: \
 box|sphere|capsule|convex|mesh|auto (default: the shape it has)}: fits the object's collider to \
@@ -1247,8 +1521,8 @@ largest half side; capsule: upright (Y), radius the larger of half X and half Z,
 shape; both need a uniform scale. convex and mesh: the hull or the triangles of the object's \
 own shape (the editor's Convexo / Malha estática da peça), without children or margin. auto: \
 box for Cube, Plane and with children, sphere for a round Sphere, convex for a Sphere its \
-dimensions or scale stretch and for Cylinder, Cone and Pyramid, mesh for Tube and editable \
-meshes. 3D characters (their body is the collider) are refused
+dimensions or scale stretch and for Cylinder, Cone, Pyramid, Icosphere and BeveledCube, mesh for \
+Tube, Torus, Disc and editable meshes. 3D characters (their body is the collider) are refused
 - update_entity {entity, patch}: JSON merge patch over the object's document form (oxy_entity \
 with graph and geometry full) for fields without a dedicated command, such as an interface \
 element's ui (oxy_catalog ui_elements lists its fields: {\"ui\": {\"text_align\": \"Center\", \
@@ -1265,7 +1539,7 @@ the object already has (\"$N\" too), as in links: [[\"$3\", \"exec\", \"exec\"],
 \"context\", \"target\"]]; remove_node {entity, node}; set_node_params {entity, node, params}; \
 connect {entity, from_node, from_port, to_node, to_port} or {entity, links: [[from_node, \
 from_port, to_node, to_port], …]}, many links in one command; disconnect takes the same two \
-forms, a link that is not there refused with its nodes by name. Links go in order and all or \
+forms (disconnect {entity, from_node, from_port, to_node, to_port} or {entity, links}), a link that is not there refused with its nodes by name. Links go in order and all or \
 none: a refused one fails the batch, named \"Ligação N de links (a Kª)\" (N from 0) with the \
 nodes by label and operation and the ports the node has. Building a graph in creation order, \
 add each node with links to the nodes before it, and connect links for the rest. Nodes added \
@@ -1320,6 +1594,153 @@ puts them back at their initial values and erases the progress, save.state (exis
 whether there is any; nothing is saved without save.write. The exported game keeps it in \
 %APPDATA%\\OXY Engine\\Jogos\\<project id>\\progresso.json, the editor test in memory until \
 another project opens; oxy_simulate takes and reports it (save, saves).
+- convert_to_mesh {entity}: turns a ready-made 3D shape into an editable mesh of the same look, \
+as the Estúdio's Converter em malha editável: its size goes into the mesh, dimensions become \
+[1, 1, 1] (scale it with set_transform) and its UVs and paint stay; a mesh already is left as it \
+is, with a note. The Estúdio commands below (convert_to_mesh to edit_keys) take the names and \
+ranges oxy_catalog studio lists; oxy_studio reads exactly what they leave, and oxy_screenshot \
+ortho, orbit and uv show it without running the game. A batch takes up to 500 of these Estúdio \
+commands (batch_commands_max): a longer one is refused whole, so split it into batches
+- set_shape {entity, shape?, segments?, parameters?: {latitude, height_divisions, \
+plane_divisions: [x, z], wall_fraction, tube_segments, subdivisions, bevel: [x, y, z], \
+bevel_segments}}: changes a ready-made shape (not a mesh) as the Estúdio's Ajustar forma: its \
+kind (of the scene's kind; a new kind starts from its own sides and parameters), its sides \
+(3 to 256) and the parameters given, the others kept; a field the shape does not read is \
+refused naming those it reads (oxy_catalog shapes tells the ranges). A Torus' height follows \
+its tube (dimensions y = wall_fraction × x / 2), and a shape that becomes a Torus takes its \
+width as its depth (z = x) so the ring is round. The answer's notes maps a command's index to \
+what it tells as it is (a torus' new depth and height; that a painted shape whose topology changed may \
+show its paint elsewhere, the PNG keeping its pixels).
+- mesh_edit {entity, select?, edit, grow_texture?: false}: edits the mesh as the Estúdio's tools \
+do (a ready-made shape is converted first). select names components by id as the mesh numbers \
+them (oxy_studio what: components lists them, with normals, centres and lengths), in one form: {mode: face|edge|vertex, ids} | {mode, all: true} | {mode: face, where: \
+{normal, within, box: {min, max}, space}} | {loop: edge} | {ring: edge} | {face_loop: {face, \
+edge}} | {mode, linked: [ids]} | {vertex_pairs: [[a, b]…]} | {from: N} (what command N of the \
+batch left selected on the same object, told in the answer's selections) | {any: [specs]}, each \
+with through?). edit, tagged by type: extrude {distance, direction?: normal|x|y|z|[x, y, z], \
+space?: local|world, per_face?}; inset {size (percent of the face kept inside), depth?, \
+individual?}; bevel {width, segments?: 1..16} (edges or vertices. Chains and loops of edges go \
+to the strips, which round on concave corners too, and there an edge whose neighbour goes on \
+nearly straight (under 2° within the face, or a face beyond under about 6° from the edge), \
+turns in or is too short for the slide ends in a flat step, and the answer's notes tell each \
+step by its edge and vertex and why: select the following edges of a curve too for a \
+continuous rounding. Coplanar faces around an end (after a loop cut or knife, \
+a Rings fill, a tube's caps) count as one, their edges cut where the rounding passes, and an \
+edge ending on a floor (a block risen from a wider one) closes it with a face of that floor. \
+The clip of before still rounds vertices, three or more edges at a corner, and chains with an \
+end it alone takes: a convex join between faces of different slopes, or an end among more \
+than three runs of coplanar faces (the tip of a pyramid); it rounds no concave corner. When the \
+clip refuses a selection where three or more edges meet at a corner that also has a step or \
+concave end, the refusal is replaced by one asking to round it in two operations. A refusal \
+names the selected edge or vertex that stops it, the vertex it would reach or the selected \
+edges whose rounding it would overlap and, when that vertex is one of the piece's own (not one \
+the bevel makes), about the widest width that clears it; a width over the room is answered with \
+the most that fits, rounded down: checked to pass by the strips, an estimate by the clip, which \
+other corners may still limit; an end the strips close at no smaller width says so instead); \
+loop_cut {edge, count?, slide?: -1..1} and knife {segments: [{face, \
+from: {edge, factor}, to: {edge, factor}}]} (no select): one path, each segment across its \
+face from where the last one ended, on an adjacent face, and each face crossed once per \
+command; separate cuts are separate mesh_edit commands, in one batch if you like (read the new \
+ids with {from: N} or oxy_studio). Of a face cut in two, the part from the cut point that \
+comes first along its corners (as oxy_studio lists its vertices) to the other one keeps the \
+face's id, and the other part, which wraps past the first corner, is a new face: so the part \
+without the first corner keeps the id, unless the cut passes through that corner, when the face \
+keeps the part that goes on from it in list order; merge {at?: center|first|last}; \
+merge_by_distance {distance} (whole mesh without select); \
+dissolve; duplicate; delete {keep_edges?: true}; flip; create; triangulate; swap_diagonal; mirror \
+{axis: x|y|z, weld?: true, about?: pivot|origin|number} (whole mesh, no select); solidify \
+{thickness} (whole mesh without select); transform {move?, rotate? (degrees), scale?, about?: \
+selection|pivot|origin|[x, y, z], space?, proportional?: {radius, falloff?: smooth|round|sharp, \
+connected?}} (scale, then rotate, then move); set_shading {shading: flat|smooth} (no select). New \
+faces get room in the texture's atlas; when only a copy twice as large has it the edit is refused \
+unless grow_texture: true, which makes \"<name> — atlas ampliado\" (in created) for this piece. \
+The answer's selections maps the command's index to what it left selected {mode, ids}. \
+oxy_catalog studio lists the types and their ranges. On files no undo exists: to try an edit, \
+or to see whether it is refused, pass it as setup to oxy_screenshot ortho or orbit (or \
+oxy_simulate), which changes only an in-memory copy and answers the same refusal.
+- separate_piece {entity, select (faces), place?: loose|inside}: those faces become a new piece \
+(created: the piece, then the copy of its texture when only it used one); 3D scenes only.
+- join_pieces {ids}: the others enter the mesh of the first, each where it is, and leave the \
+scene (created: the shared texture when one was made); 3D scenes only. Notes tell welds, cuts, \
+grown textures and joins.
+- create_curve {parent?, loose?, name?, plane: {view: front|back|left|right|top|bottom, origin?: \
+[x, y, z]}, points: [[x, y] | {at: [x, y], corner: true}], closed?, segments?: 1..16 (3), \
+mirror?: vertical|horizontal, shape}: the Estúdio's Desenhar curva, the points given instead of \
+clicked, making the very piece its Aplicar makes. points are metres on the plane facing that \
+ready view through origin (world, default [0, 0, 0]): x along the view's right, y along its up \
+(top: x and -z; right: -z and y); the line passes through every point, a corner breaks it there \
+(a span between two corners is straight), at most 256 points. shape {type: plate, thickness? \
+(0..100 m; a fifth of the outline's smaller side by default), side?: back|center|front, \
+smooth_walls?: true, rings? (1..8 rings inside the caps, else one face; rings need an outline \
+whose whole border can be seen from its centre, so a C or an L takes one face)} fills a closed outline \
+(closed: true) or, with mirror, a half whose first and last points lie on the middle line x = 0 \
+(vertical) or y = 0 (horizontal) through origin. shape {type: lathe, axis?: vertical|horizontal, \
+axis_offset? (m along right or up from origin), sides?: 3..64 (8), cap_low?, cap_high? (close the \
+lower or left end and the upper or right end, by where they are, when off the axis), smooth?: \
+true} turns an open profile drawn on one side of the axis (an end on it closes by itself) or a \
+closed outline beside it; no mirror. The new mesh piece goes inside parent, with loose: true \
+beside it (under parent's parent), else at the root of the scene, lying where it was drawn in the \
+world, pivot at the plate's middle (on the middle line) or on the lathe's axis at its lower end; \
+a piece inside a piece of a model joins that model. created: the piece, named Placa or Torneado \
+unless name; notes: its faces and size. Only in 3D scenes.
+- uv_edit {entity, select? (faces; every face without it), islands?: false, edit, carry_paint?: \
+true}: the Estúdio's UV tab on those faces (with islands, the whole islands they are in), in \
+pixels of the entity's texture (512×512 without one), origin at its top-left, y down. edit, tagged \
+by type: auto {density? (pixels per unit of the piece's mesh, before its scale)} (free room, \
+flat, at their real size); project {view: front|back|left|right|top|bottom | {eye: [x, y, z], \
+target: [x, y, z]} (world), target?: {min: [px, px], max: [px, px]}} (as that view sees them, into target or where they are now); move {by: \
+[px, px]}; scale {by: n | [x, y], about?: [px, px]}; rotate {degrees (clockwise on the image), \
+about?}; quarter {turns}; mirror {axis: u|v}; snap (points on pixel corners); separate_overlaps \
+(whole piece, no select). A corner leaving the image is refused. With carry_paint the paint of the \
+faces that move goes with them on the texture, in the same undo step. A ready-made shape becomes a \
+mesh. The faces it took (every face without select) are its selection ({from: N}); an edit \
+that moves no UV changes nothing. Only in 3D scenes; live in the editor, auto and \
+separate_overlaps are refused on a texture over 2048 pixels a side.
+- texture {entity, edit}: the Estúdio's Textura menu. edit: create {size: [w, h] (1..4096), \
+color?: #RRGGBB(AA)} (a new image the entity shows under a white material; created: it, named \
+\"Pintura <w>×<h> · <entity>\", or \"Pintura <side> · <entity>\" when square); copy (the entity shows \
+an independent copy of its texture; created: it); resize {size: [w, h] (1..8192), mode?: \
+stretch|canvas, anchor?: top_left|top|top_right|left|center|right|bottom_left|bottom|\
+bottom_right, allow_loss?: false} (stretch keeps every UV; canvas keeps the pixels where they are \
+and gives every piece that shows the texture the UVs that keep its look, refusing a change that \
+cuts what a face shows unless allow_loss).
+- paint {entity | texture (ID or name), only_faces? (a select of the entity's faces: only the \
+pixels they show change), steps}: the Estúdio's Pintura tab, up to 64 steps in one undo step, \
+tagged by type: stroke {points (up to 4096), space?: pixels|uv|face, face? (for space face), \
+brush: {radius (0.5..2048 px), shape?: round|square, opacity?: 0..1 (1), softness?: 0..1 (0)}, \
+color? | erase: true} (one coat along the points; pixels: [x, y] is the pixel x, y, its centre; \
+uv: 0..1 across the image; face: 0..1 across the rectangle that face takes on the image); line \
+{from: [x, y], to: [x, y], brush, color? | erase} (pixel to pixel); fill {mode?: connected|color, \
+at: [x, y], tolerance?: 0..255, color} (the joined pixels of that pixel's colour, or every pixel \
+of it); fill_faces {select | piece: true, color} (what those faces or the whole piece show); \
+pixels {at: [[x, y]…] (up to 4096), color} (set as given, alpha too). Colours are #RRGGBB or \
+#RRGGBBAA. Live in the editor, the brushes of a batch's paints may walk up to 500 million \
+pixels (each stamp walks the box around the brush, one stamp every 0.3 radius along a stroke); \
+more is refused (fewer points, a smaller brush, or paint on files). Notes tell when no pixel \
+changed and when other pieces show the same texture (texture copy gives one its own). The PNG is written when the project is saved (on files, at once, keeping \
+the old one as previous_textures). setup in oxy_simulate and oxy_screenshot does not paint: \
+texture, paint and uv_edit with carry_paint are refused there; mesh_edit and uv_edit without \
+carry_paint measure there by the texture's saved PNG.
+- edit_keys {entity (the model that owns the animation), clip (ID or name), keys?, edit, snap?: \
+false}: the Estúdio's timeline menus on that animation, times in seconds. keys: [{target, time}…] \
+(target: \"self\" for the model, or a piece under it by ID or name; each key must exist) | {all: \
+true} | {column: t} | {before: t} | {after: t} (at, up to or from t, t included; these four take \
+the markers too) | {targets: [pieces]} (every key of those pieces). Times match keys within \
+0.0001 s, so a time read rounded names its key, and record over it keeps its exact time. Times \
+outside the clip are refused. edit, tagged by type, \
+with keys: move {by} (held within the clip, told in notes; landing on a key left out is \
+refused); scale {factor, pivot? (the first key's time)}; delete; duplicate (a frame after the \
+keys end); reverse (each piece's keys one run); interpolation {value: linear|hold|smooth}. \
+speed {speed: 0.1..10 (2 plays twice as fast)}: the whole clip (its duration changes, told in \
+notes), or only keys when given, stretched from their first. Without keys: reverse_clip; record \
+{target, time, transform?: {position?, rotation? (degrees), scale?}} (the key over the one at \
+that time; what is left out is the pose the clip shows there); paste_pose {from_time, at, \
+pieces?} (the pose of pieces, or of every animated piece, at from_time written at at); \
+mirror_pose {time, axis?: x|y|z (x), pieces?} (without pieces the two sides swap, by side names \
+such as Esq/Dir or by place); mirror_clip {axis?}; split_long_turns (keys? limits it to their \
+pieces). snap: true puts moved, stretched, sped and recorded times on the 60 fps grid; paste_pose \
+and mirror_pose always write on it, as the Estúdio does. Notes tell which sides swapped and the \
+pieces without a partner.
 Project, scene, asset, input action, surface and variable commands take no `scene`; the others \
 accept it, and the tool's `scene` fills it when absent (for copy_entities, the scene copied from). \
 Wherever a command or a node takes a scene (scene, to_scene, the scene parameter of \
@@ -1528,21 +1949,97 @@ seconds rounded to 0.1 ms. Set screenshot=true to also get the game camera view 
 with the game interface drawn. Options the tool does not know are ignored and named in \
 unknown_options, with the nearest known one.";
 
+/// The views of oxy_screenshot.
+const SHOT_VIEWS: [&str; 8] = [
+    "editor", "game", "free", "top", "side", "ortho", "orbit", "uv",
+];
+
+/// oxy_catalog: the core's catalog, with what the screenshots of the document take in its
+/// studio section (the renderer's limits, which the core does not know).
+fn catalog(args: &Json) -> Result<Json, String> {
+    let mut catalog = query::catalog_query(args)?;
+    if let Some(studio) = catalog.get_mut("studio").and_then(Json::as_object_mut) {
+        studio.insert(
+            "screenshot".into(),
+            json!({
+                "views": SHOT_VIEWS,
+                "document_views": ["ortho", "orbit", "uv"],
+                "directions": CameraView::ALL.map(CameraView::name),
+                "displays": oxy_render::DISPLAY_MODES,
+                "backdrops": BACKDROPS,
+                "light": {
+                    "scenes": "3D only, every view but uv; 2D scenes and uv show colours unlit",
+                    "toward": oxy_render::LIGHT_TOWARD,
+                    "ambient": oxy_render::AMBIENT,
+                    "brightness": "ambient + (1 - ambient) × max(n·l, 0) of the colour; exact \
+                     colours in oxy_studio what: texture",
+                },
+                "orbit_pitch": [-oxy_render::offscreen::MAX_ORBIT_PITCH,
+                    oxy_render::offscreen::MAX_ORBIT_PITCH],
+                "times_max": oxy_render::offscreen::MAX_TILES,
+                "side": [oxy_render::offscreen::SHOT_SIDES.start(),
+                    oxy_render::offscreen::SHOT_SIDES.end()],
+                "uv_shows": oxy_core::painting::uv_sheet::SHOWS,
+                "uv_side_max": oxy_core::painting::uv_sheet::MAX_SIDE,
+                "uv_side_default": oxy_core::painting::uv_sheet::DEFAULT_SIDE,
+                "live_texture_bytes_max": oxy_core::studio::shot::MAX_TEXTURE_BYTES,
+            }),
+        );
+    }
+    Ok(catalog)
+}
+
+const HIGHLIGHT_DESCRIPTION: &str = "Every view but editor and uv draws components of one \
+piece as the Estúdio shows a selection, in colours that read on any material: faces filled \
+yellow inside a dark-and-light outline, edges and vertices dark with a light core. Selected \
+components behind the piece always show as a faint diagonal hatch (the far side of a loop, \
+say), not as faces of their own. {entity (ID, name or \"$N\" from setup), select (the \
+selection spec of oxy_apply's mesh_edit: ids, all, where, loop, ring, face_loop, linked, \
+vertex_pairs or any; not from), through? (true also hatches the unselected components behind \
+the piece)}. view=uv takes {select} of faces of its own entity and fills them yellow (striped \
+yellow and black where they overlap another island). The text \
+answers highlight {entity, mode, count, through}.";
+
 const SCREENSHOT_DESCRIPTION: &str = "PNG image. view=editor (live only, the default there): \
 the editor viewport as the person sees it (during a test, the game with its interface), with the \
-collider view when colliders is set. Every other view first runs the game on an in-memory copy \
-for `seconds`, with inputs (and setup, spawn, until, bot, seed and save as in oxy_simulate), then \
-captures: game (the default on files) through the game camera, with the game interface drawn as \
-the player shows it, and lists it as ui like oxy_simulate, at the same rects, with cursor_free \
-(ui: false leaves both out); free through a perspective camera at eye looking at target (3D scenes); top and \
-side through orthographic views framing ids: top straight down with -Z up and +X right, side \
-level along -Z, or along -X when the framed part is deeper (Z) than wide (X), so the long side \
-spans the image. In 2D scenes top and side both show the scene plane. An image painted in the \
-editor and not saved yet shows as saved: in view=editor on the interface only, in the other \
-views on objects too. The image is width × height pixels, by default the game window's (see \
-width). The text gives the time, the scene, view_size (the image's size) and the camera used \
-(position, forward, and fov or the visible width and height in metres), replay when \
-check_replay is set and bot with a bot.";
+collider view when colliders is set, in display and edges when given. game, free, top and side \
+first run the game on an in-memory copy for `seconds`, with inputs (and setup, spawn, until, bot, \
+seed and save as in oxy_simulate), then capture: game (the default on files) through the game \
+camera, with the game interface drawn as the player shows it, and lists it as ui like \
+oxy_simulate, at the same rects, with cursor_free (ui: false leaves both out); free through a \
+perspective camera at eye looking at target (3D scenes); top and side through orthographic \
+views framing ids: top straight down with -Z up and +X right, side level along -Z, or along -X \
+when the framed part is deeper (Z) than wide (X), so the long side spans the image. In 2D \
+scenes top and side both show the scene plane. ortho and orbit show the document as it is, \
+with no run (seconds, inputs, spawn, until, seed, check_replay, save, bot and ui are refused \
+there; setup applies, painting commands excepted): ortho frames ids orthographically from \
+direction, as the Estúdio's six views; orbit in perspective around ids at yaw and pitch, far \
+enough for them to fit; with clip and time (or times, tiled) they show the animation posed at \
+those instants. uv draws the UVs of entity on its texture (the texture grown by a whole \
+number, every face edge in black, each island outlined in a colour of its own, the pixels two \
+islands share hatched in magenta and black stripes, which no paint looks like, highlighted \
+faces in yellow, striped yellow and black where they overlap) and answers islands, overlaps \
+(pairs of \
+faces of different islands on one another), overlapping_faces, scale and size; live the editor \
+draws it, in the scene open there unless scene is given. uv takes only entity, highlight, show, \
+wire, scale and scene: setup, display, edges and every other option are refused there. display \
+(textured, solid, wireframe) and edges draw the pieces as the Estúdio's display modes, in every \
+view but uv; highlight draws components of a piece. ortho and orbit draw behind the pieces the \
+Estúdio's dark neutral stage (backdrop: neutral, the default for solid and wireframe, whose \
+light edges are made for it) or the scene's own background (backdrop: scene, the default for \
+textured); 2D scenes keep theirs. Light: in 3D scenes every view but uv lights shapes from \
+one fixed world direction, toward (0.45, 0.8, 0.55), each face showing its colour times 0.35 + \
+0.65 × max(n·l, 0), so a face turned away shows at 35% of its colour; 2D scenes and view=uv \
+show colours unlit. For exact colours read oxy_studio what: texture. Pixels painted in the editor and not \
+saved yet show on objects in every view (up to 64 MiB of them for the views but editor; the \
+rest are named in textures_omitted with a warning and show as saved); an interface image \
+painted and not saved yet shows as saved. The image is \
+width × height pixels, by default the game window's (see width). The text gives the time (in \
+the views that run), the scene, view_size (the image's size, of each tile with times) and the \
+camera used (position, forward, and fov or the visible width and height in metres), replay \
+when check_replay is set and bot with a bot; ortho and orbit add backdrop, and with clip, clip \
+{entity, clip, times, tiles [{time, column, row}] (each instant's tile, left to right then top \
+to bottom from column 0, row 0 at the top left), grid, image_size}.";
 
 /// Values of oxy_console's origin.
 const CONSOLE_ORIGINS: [&str; 4] = ["editor", "agente", "jogo", "logica"];
@@ -1581,10 +2078,11 @@ const PLAY_ACTIONS: [&str; 5] = ["start", "stop", "pause", "resume", "input"];
 
 /// Project-level commands: they take no `scene`, so the tool's default scene is not added
 /// (commands refuse unknown fields).
-const PROJECT_OPS: [&str; 23] = [
+const PROJECT_OPS: [&str; 24] = [
     "rename_project",
     "set_start_scene",
     "set_game_settings",
+    "set_palette",
     "create_scene",
     "rename_scene",
     "duplicate_scene",
@@ -1665,7 +2163,8 @@ fn short3(value: Vec3) -> [f64; 3] {
     value.to_array().map(short)
 }
 
-/// Where oxy_screenshot looks from, as asked; object IDs wait for the run.
+/// Where oxy_screenshot looks from, as asked; object IDs wait for the run (or, for the views
+/// of the document, for the setup).
 #[derive(Debug, PartialEq)]
 enum Shot {
     Game,
@@ -1676,12 +2175,42 @@ enum Shot {
     },
     Top(Vec<String>),
     Side(Vec<String>),
+    Ortho {
+        direction: CameraView,
+        ids: Vec<String>,
+    },
+    Orbit {
+        ids: Vec<String>,
+        yaw: f32,
+        pitch: f32,
+        fov: f32,
+    },
 }
 #[derive(Debug, PartialEq)]
 enum Aim {
     Point([f32; 3]),
     Object(String),
 }
+
+/// The orbit view's angles when left out, in degrees: from the front right and a little above,
+/// as the editor opens a scene.
+const ORBIT_YAW: f32 = 35.;
+const ORBIT_PITCH: f32 = 25.;
+const ORBIT_FOV: f32 = 40.;
+/// The size of each tile of a capture of several instants when width and height are left out.
+const TILE_SIZE: [u32; 2] = [512, 512];
+/// What only a run of the game takes: the views of the document refuse them.
+const RUN_OPTIONS: [&str; 9] = [
+    "seconds",
+    "inputs",
+    "spawn",
+    "until",
+    "seed",
+    "check_replay",
+    "save",
+    "bot",
+    "ui",
+];
 
 impl Shot {
     fn parse(view: &str, args: &Json) -> Result<Self, String> {
@@ -1700,6 +2229,15 @@ impl Shot {
                     .map_err(|_| "ids precisa ser uma lista de IDs".to_owned()),
             }
         };
+        let number = |key: &str, default: f32| -> Result<f32, String> {
+            match &args[key] {
+                Json::Null => Ok(default),
+                value => Ok(value
+                    .as_f64()
+                    .ok_or_else(|| format!("{key} precisa ser um número"))?
+                    as f32),
+            }
+        };
         match view {
             "game" => Ok(Self::Game),
             "free" => {
@@ -1713,27 +2251,57 @@ impl Shot {
                     }
                     _ => Aim::Point(point("target")?.unwrap_or_default()),
                 };
-                let fov = match &args["fov"] {
-                    Json::Null => 60.,
-                    value => value.as_f64().ok_or("fov precisa ser um número")? as f32,
-                };
-                Ok(Self::Free { eye, target, fov })
+                Ok(Self::Free {
+                    eye,
+                    target,
+                    fov: number("fov", 60.)?,
+                })
             }
             "top" => Ok(Self::Top(ids()?)),
             "side" => Ok(Self::Side(ids()?)),
+            "ortho" => {
+                let direction = match &args["direction"] {
+                    Json::Null => CameraView::Front,
+                    Json::String(name) => CameraView::from_name(name).ok_or_else(|| {
+                        format!(
+                            "direction não conhece {name}; use {}",
+                            CameraView::ALL.map(CameraView::name).join(", ")
+                        )
+                    })?,
+                    _ => {
+                        return Err(
+                            "direction precisa ser front, back, left, right, top ou bottom".into(),
+                        );
+                    }
+                };
+                Ok(Self::Ortho {
+                    direction,
+                    ids: ids()?,
+                })
+            }
+            "orbit" => Ok(Self::Orbit {
+                ids: ids()?,
+                yaw: number("yaw", ORBIT_YAW)?,
+                pitch: number("pitch", ORBIT_PITCH)?,
+                fov: number("fov", ORBIT_FOV)?,
+            }),
             other => Err(format!("Vista desconhecida: {other}")),
         }
     }
 
-    /// The camera of the capture, with objects (by ID, name or `"$N"` from setup) found in the
-    /// running scene.
-    fn resolve(self, runtime: &Runtime, setup: &[Applied]) -> Result<ShotView, String> {
-        let scene = runtime.scene();
+    /// Whether this view shows the document as it is, with no run.
+    fn is_modeling(&self) -> bool {
+        matches!(self, Self::Ortho { .. } | Self::Orbit { .. })
+    }
+
+    /// The camera of the capture, with objects (by ID, name or `"$N"` from setup) found in
+    /// `scene`: the running one, or the document's for the views of the document.
+    fn resolve(&self, scene: &Scene, setup: &[Applied]) -> Result<ShotView, String> {
         let object = |text: &str, what: &str| {
             let text = headless::resolve(text, setup)?;
             scene.find_entity(&text, what).map(|e| e.id.clone())
         };
-        let ids = |ids: Vec<String>| {
+        let ids = |ids: &[String]| {
             ids.iter()
                 .map(|id| object(id, "ids"))
                 .collect::<Result<Vec<_>, _>>()
@@ -1743,9 +2311,9 @@ impl Shot {
             Self::Game => ShotView::Game,
             Self::Free { eye, target, fov } => {
                 let target = match target {
-                    Aim::Point(point) => Vec3::from(point),
+                    Aim::Point(point) => Vec3::from(*point),
                     Aim::Object(text) => {
-                        let id = object(&text, "target")?;
+                        let id = object(text, "target")?;
                         match framed(vec![id.clone()]) {
                             Ok(bounds) => (bounds.min + bounds.max) * 0.5,
                             // Groups and cameras are aimed at by their position.
@@ -1754,14 +2322,229 @@ impl Shot {
                     }
                 };
                 ShotView::Free {
-                    eye: Vec3::from(eye),
+                    eye: Vec3::from(*eye),
                     target,
-                    fov,
+                    fov: *fov,
                 }
             }
             Self::Top(list) => ShotView::Top(framed(ids(list)?)?),
             Self::Side(list) => ShotView::Side(framed(ids(list)?)?),
+            Self::Ortho {
+                direction,
+                ids: list,
+            } => ShotView::Ortho {
+                direction: *direction,
+                bounds: framed(ids(list)?)?,
+            },
+            Self::Orbit {
+                ids: list,
+                yaw,
+                pitch,
+                fov,
+            } => ShotView::Orbit {
+                bounds: framed(ids(list)?)?,
+                yaw: *yaw,
+                pitch: *pitch,
+                fov: *fov,
+            },
         })
+    }
+}
+
+/// `view` framing what both it and `other` frame (views of the document only).
+fn widened(view: ShotView, other: &ShotView) -> ShotView {
+    let join =
+        |a: &oxy_core::collision::Aabb, b: &oxy_core::collision::Aabb| oxy_core::collision::Aabb {
+            min: a.min.min(b.min),
+            max: a.max.max(b.max),
+        };
+    match (view, other) {
+        (ShotView::Ortho { direction, bounds }, ShotView::Ortho { bounds: more, .. }) => {
+            ShotView::Ortho {
+                direction,
+                bounds: join(&bounds, more),
+            }
+        }
+        (
+            ShotView::Orbit {
+                bounds,
+                yaw,
+                pitch,
+                fov,
+            },
+            ShotView::Orbit { bounds: more, .. },
+        ) => ShotView::Orbit {
+            bounds: join(&bounds, more),
+            yaw,
+            pitch,
+            fov,
+        },
+        (view, _) => view,
+    }
+}
+
+/// How a capture asks the pieces to be drawn: `display` and `edges` over the game's way.
+fn display_arg(args: &Json) -> Result<oxy_render::Display, String> {
+    let mode = match &args["display"] {
+        Json::Null => None,
+        Json::String(name) => Some(name.as_str()),
+        _ => {
+            return Err(format!(
+                "display precisa ser um destes: {}",
+                oxy_render::DISPLAY_MODES.join(", ")
+            ));
+        }
+    };
+    let edges = match &args["edges"] {
+        Json::Null => None,
+        Json::Bool(edges) => Some(*edges),
+        _ => return Err("edges precisa ser true ou false".into()),
+    };
+    oxy_render::Display::asked(Default::default(), mode, edges)
+}
+
+/// What a capture of the document draws behind the pieces.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Backdrop {
+    /// The Estúdio's neutral stage, in 3D scenes.
+    Neutral,
+    /// The scene's own background.
+    Scene,
+}
+
+/// The values of `backdrop`, in the order of [`Backdrop`].
+const BACKDROPS: [&str; 2] = ["neutral", "scene"];
+
+/// `backdrop` of a capture of the document drawn in `display`: neutral by default for the
+/// solid and wireframe displays, whose grey faces and light edges are made for the Estúdio's
+/// dark stage, the scene's own for textured, as the game shows it.
+fn backdrop_arg(args: &Json, display: oxy_render::Display) -> Result<Backdrop, String> {
+    match &args["backdrop"] {
+        Json::Null if display.mode == oxy_render::DisplayMode::Textured => Ok(Backdrop::Scene),
+        Json::Null => Ok(Backdrop::Neutral),
+        Json::String(name) if name == "neutral" => Ok(Backdrop::Neutral),
+        Json::String(name) if name == "scene" => Ok(Backdrop::Scene),
+        _ => Err(format!(
+            "backdrop precisa ser um destes: {}",
+            BACKDROPS.join(", ")
+        )),
+    }
+}
+
+fn display_text(display: oxy_render::Display) -> Json {
+    json!({"mode": display.mode.name(), "edges": display.edges})
+}
+
+/// The instants of an animation a capture of the document shows: `clip` (of `entity`, or the
+/// only object of the scene with an animation of that name) at `time`, or at each of `times`.
+#[derive(Debug, PartialEq)]
+struct Poses {
+    entity: Option<String>,
+    clip: String,
+    times: Vec<f32>,
+    /// Asked by `times` (a list, even of one instant), whose tiles are [`TILE_SIZE`] by
+    /// default, rather than by `time`.
+    tiled: bool,
+}
+
+impl Poses {
+    fn parse(args: &Json) -> Result<Option<Self>, String> {
+        let tiled = !args["times"].is_null();
+        let times = match (&args["time"], &args["times"]) {
+            (Json::Null, Json::Null) => None,
+            (time, Json::Null) => Some(vec![
+                time.as_f64()
+                    .ok_or("time precisa ser um número de segundos")? as f32,
+            ]),
+            (Json::Null, Json::Array(list)) => Some(
+                list.iter()
+                    .map(|t| t.as_f64().map(|t| t as f32))
+                    .collect::<Option<Vec<f32>>>()
+                    .ok_or("times precisa ser uma lista de segundos")?,
+            ),
+            (Json::Null, _) => return Err("times precisa ser uma lista de segundos".into()),
+            _ => return Err("Informe time ou times, não os dois".into()),
+        };
+        let clip = match &args["clip"] {
+            Json::Null => None,
+            Json::String(clip) => Some(clip.clone()),
+            _ => return Err("clip precisa ser o ID ou o nome de uma animação".into()),
+        };
+        let (clip, times) = match (clip, times) {
+            (None, None) => return Ok(None),
+            (None, Some(_)) => return Err("time e times pedem clip, a animação a posar".into()),
+            (Some(_), None) => return Err("clip pede time (segundos) ou times (até 9)".into()),
+            (Some(clip), Some(times)) => (clip, times),
+        };
+        if times.is_empty() || times.len() > oxy_render::offscreen::MAX_TILES {
+            return Err(format!(
+                "times: de 1 a {} instantes por captura",
+                oxy_render::offscreen::MAX_TILES
+            ));
+        }
+        if let Some(bad) = times.iter().find(|t| !t.is_finite() || **t < 0.) {
+            return Err(format!(
+                "times: {bad} não é um número de segundos de 0 em diante"
+            ));
+        }
+        let entity = match &args["entity"] {
+            Json::Null => None,
+            Json::String(entity) => Some(entity.clone()),
+            _ => return Err("entity precisa ser o ID ou o nome do dono da animação".into()),
+        };
+        Ok(Some(Self {
+            entity,
+            clip,
+            times,
+            tiled,
+        }))
+    }
+
+    /// The owner and the animation in `scene`.
+    fn find<'a>(
+        &self,
+        scene: &'a Scene,
+        setup: &[Applied],
+    ) -> Result<(&'a Entity, &'a oxy_core::animation::Clip), String> {
+        let named = |clip: &oxy_core::animation::Clip| {
+            clip.id == self.clip
+                || clip.name.trim().to_lowercase() == self.clip.trim().to_lowercase()
+        };
+        if let Some(text) = &self.entity {
+            let owner = scene.find_entity(&headless::resolve(text, setup)?, "entity")?;
+            let clip = owner
+                .clips
+                .iter()
+                .find(|clip| named(clip))
+                .ok_or_else(|| format!("{} não tem a animação {}", owner.name, self.clip))?;
+            return Ok((owner, clip));
+        }
+        let found: Vec<_> = scene
+            .entities
+            .iter()
+            .flat_map(|owner| {
+                owner
+                    .clips
+                    .iter()
+                    .filter(|c| named(c))
+                    .map(move |c| (owner, c))
+            })
+            .collect();
+        match found.as_slice() {
+            [one] => Ok(*one),
+            [] => Err(format!(
+                "Nenhum objeto da cena {} tem a animação {}",
+                scene.name, self.clip
+            )),
+            many => Err(format!(
+                "A animação {} existe em {}; informe entity, o dono",
+                self.clip,
+                many.iter()
+                    .map(|(owner, _)| owner.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )),
+        }
     }
 }
 
@@ -1771,8 +2554,12 @@ fn camera_text(camera: &CameraState, size: [u32; 2]) -> Json {
         "position": short3(camera.eye()),
         "forward": short3(camera.forward()),
     });
-    if camera.kind == SceneKind::TwoD {
-        let height = camera.orthographic_size * 2.;
+    if camera.is_orthographic() {
+        let height = if camera.kind == SceneKind::TwoD {
+            camera.orthographic_size * 2.
+        } else {
+            camera.orthographic_half_height() * 2.
+        };
         text["projection"] = json!("orthographic");
         text["height"] = json!(short(height));
         text["width"] = json!(short(height * size[0] as f32 / size[1].max(1) as f32));
@@ -1788,7 +2575,7 @@ impl Tools {
         match name {
             "oxy_status" => self.status(),
             "oxy_new_project" => self.new_project(args),
-            "oxy_catalog" => query::catalog_query(args).map(Output::json),
+            "oxy_catalog" => catalog(args).map(Output::json),
             // Bad options fail before any editor or file is reached; live, the editor answers
             // through the same query::answer.
             "oxy_project" | "oxy_scene" | "oxy_entity" | "oxy_find" => {
@@ -1826,6 +2613,7 @@ impl Tools {
                     _ => read,
                 })
             }
+            "oxy_studio" => self.studio(args),
             "oxy_validate" => self.validate(args),
             "oxy_apply" => self.apply(args),
             "oxy_simulate" => self
@@ -2074,6 +2862,33 @@ impl Tools {
         }
     }
 
+    /// oxy_studio: the editor answers live, with the pixels the person has not saved; on files
+    /// the project's PNGs are read as the read needs them. Both answer through
+    /// `studio::read::answer`, and the floats go out exact.
+    fn studio(&mut self, args: &Json) -> Result<Output, String> {
+        // Bad options fail before any editor or file is reached.
+        oxy_core::studio::read::Query::parse(args)?;
+        match self.target(args)? {
+            Target::Live(port) => {
+                let mut params = args.clone();
+                if let Some(map) = params.as_object_mut() {
+                    map.remove("project");
+                }
+                self.live(port, "studio", params).map(Output::exact)
+            }
+            Target::File(file) => {
+                let (project, report) = open_file(&file)?;
+                let root = file.parent().unwrap_or(Path::new("."));
+                let mut images = TextureCache::default();
+                images.configure(root, &project);
+                let scene = text_arg(args, "scene").unwrap_or_else(|| project.start_scene.clone());
+                let mut answer = oxy_core::studio::read::answer(&project, &images, &scene, args)?;
+                add_open_lines(&mut answer, report.lines());
+                Ok(Output::exact(answer))
+            }
+        }
+    }
+
     /// oxy_validate: on files, its warnings also name the scripts the project's objects attach
     /// that its folder lacks, as the editor's do live.
     fn validate(&mut self, args: &Json) -> Result<Output, String> {
@@ -2151,8 +2966,15 @@ impl Tools {
             [one] => format!("Agente: {}", one.label()),
             many => format!("Agente: {} comandos", many.len()),
         };
+        // The images' pixels are read from their PNGs only for a batch that paints, and the
+        // save writes those it painted.
+        let mut images = TextureCache::default();
+        if command::needs_images(&parsed) {
+            images.configure(&root, &project);
+        }
         let done = command::apply_on_files(
             &mut project,
+            &mut images,
             &start,
             &parsed,
             &root,
@@ -2168,11 +2990,13 @@ impl Tools {
             &mut report,
             persistence::added_script_warnings(&known, &project, &root),
         );
-        let saved = self.keep_copies(file, &project).and_then(|copies| {
-            save_on_files(file, &mut project, &mut opened.known)
-                .map(|(told, converted)| (copies, told, converted))
-        });
-        let ((backup, models), told, converted) = match saved {
+        let saved = self
+            .keep_copies(file, &project, &images)
+            .and_then(|copies| {
+                save_on_files(file, &mut project, &mut images, &mut opened.known)
+                    .map(|(told, converted)| (copies, told, converted))
+            });
+        let (copies, told, converted) = match saved {
             Ok(saved) => saved,
             Err(error) => {
                 let error = put_back(&root, &mut opened.known, &done.files, error);
@@ -2191,9 +3015,12 @@ impl Tools {
         }
         add_open_lines(&mut report, opened.lines());
         report["saved"] = json!(file.display().to_string());
-        report["previous_version"] = json!(backup.display().to_string());
-        if !models.is_empty() {
-            report["previous_models"] = json!(models);
+        report["previous_version"] = json!(copies.project.display().to_string());
+        if !copies.models.is_empty() {
+            report["previous_models"] = json!(copies.models);
+        }
+        if !copies.textures.is_empty() {
+            report["previous_textures"] = json!(copies.textures);
         }
         // Whoever writes the scripts in VS Code gets the API's types.
         if command::needs_scripts(&parsed) {
@@ -2216,7 +3043,7 @@ impl Tools {
         project: &mut Project,
         known: &mut persistence::KnownFiles,
     ) -> Result<(Json, Vec<String>), String> {
-        self.keep_copies(file, project)?;
+        self.keep_copies(file, project, &TextureCache::default())?;
         match conversion::convert(file, project, None, known, conversion::Who::Agent) {
             Ok(done) => {
                 let answer = done.json();
@@ -2281,22 +3108,28 @@ impl Tools {
     /// they were before this session first changed them, in .oxy/agente/<path>.bak, so the
     /// copies are what the session can go back to however many writes follow: taken once per
     /// session (and again if someone deleted them; see `persistence::keep_agent_copies`).
-    /// Answers the project file's copy, in full, and the models' copies, from the project's
-    /// folder.
+    /// The PNGs of the textures `images` painted, which the save writes over, are kept the same
+    /// way. Answers the project file's copy, in full, and the models' and the textures' copies,
+    /// from the project's folder.
     fn keep_copies(
         &mut self,
         file: &Path,
         project: &Project,
-    ) -> Result<(PathBuf, Vec<String>), String> {
-        let copies = persistence::keep_agent_copies(file, project, &mut self.kept)
+        images: &TextureCache,
+    ) -> Result<KeptCopies, String> {
+        let copies = persistence::keep_agent_copies_with(file, project, images, &mut self.kept)
             .map_err(|e| format!("Não foi possível guardar a versão anterior: {e}"))?;
         let root = file.parent().unwrap_or(Path::new("."));
-        let mut copies = copies.into_iter();
-        let backup = copies
+        let mut files = copies.files.into_iter();
+        let backup = files
             .next()
             .map(|copy| root.join(copy.replace('/', std::path::MAIN_SEPARATOR_STR)))
             .unwrap_or_default();
-        Ok((backup, copies.collect()))
+        Ok(KeptCopies {
+            project: backup,
+            models: files.collect(),
+            textures: copies.textures,
+        })
     }
 
     fn import(&mut self, args: &Json) -> Result<Output, String> {
@@ -2332,11 +3165,14 @@ impl Tools {
                             Some((converted, _)) => after_conversion(converted, &error),
                             None => error,
                         })?;
-                let saved = self.keep_copies(&file, &project).and_then(|copies| {
-                    save_on_files(&file, &mut project, &mut opened.known)
-                        .map(|(told, converted)| (copies, told, converted))
-                });
-                let ((backup, _), told, converted) = match saved {
+                let mut images = TextureCache::default();
+                let saved = self
+                    .keep_copies(&file, &project, &images)
+                    .and_then(|copies| {
+                        save_on_files(&file, &mut project, &mut images, &mut opened.known)
+                            .map(|(told, converted)| (copies.project, told, converted))
+                    });
+                let (backup, told, converted) = match saved {
                     Ok(saved) => saved,
                     Err(error) => {
                         // The project file does not name the copies: they go too.
@@ -2567,22 +3403,39 @@ impl Tools {
         let seconds = args["seconds"].as_f64().ok_or("Informe seconds")?;
         let request = Self::simulation_request(args, seconds)?;
         let target = self.target(args)?;
-        let (project, root, opened) = self.document(&target)?;
-        let scripts = run_scripts(&project, root.as_deref(), &request.setup)?;
-        let (report, mut runtime) = headless::run_with_scripts(&project, scripts, &request)?;
-        let image = if args["screenshot"].as_bool() == Some(true) {
+        let screenshot = args["screenshot"].as_bool() == Some(true);
+        let (project, root, opened, live) = if screenshot {
+            self.shot_document(&target, args["scene"].as_str())?
+        } else {
+            let (project, root, opened) = self.document(&target)?;
+            (project, root, opened, LiveTextures::default())
+        };
+        let (report, mut runtime, images) = run_for_capture(
+            &project,
+            root.as_deref(),
+            live.textures.iter().cloned(),
+            &request,
+        )?;
+        let image = if screenshot {
+            let options = ShotOptions {
+                interface: true,
+                colliders: args["colliders"].as_bool() == Some(true),
+                ..Default::default()
+            };
             let (png, _) = self.render_view(
                 &mut runtime,
                 root.as_deref(),
-                args,
+                &images,
                 &ShotView::Game,
                 report.view_size,
+                &options,
             )?;
             Some(png)
         } else {
             None
         };
         let mut answer = serde_json::to_value(report).map_err(|e| e.to_string())?;
+        live.tell(&mut answer);
         add_open_lines(&mut answer, &opened);
         let mut output = Output::json(answer);
         output.image = image;
@@ -2606,10 +3459,30 @@ impl Tools {
                         .into(),
                 );
             };
-            let shot = self.live(port, "screenshot", json!({"colliders": colliders}))?;
+            display_arg(args)?;
+            refuse_backdrop(args, &view)?;
+            let mut params = json!({"colliders": colliders});
+            for key in ["display", "edges"] {
+                if !args[key].is_null() {
+                    params[key] = args[key].clone();
+                }
+            }
+            let shot = self.live(port, "screenshot", params)?;
+            let display = match &shot["display"] {
+                Json::Object(display) => format!(
+                    ", em {}{}",
+                    display["mode"].as_str().unwrap_or_default(),
+                    if display["edges"] == true {
+                        " com arestas"
+                    } else {
+                        ""
+                    }
+                ),
+                _ => String::new(),
+            };
             return Ok(Output {
                 text: format!(
-                    "Vista do editor, {}×{} ({}){}.",
+                    "Vista do editor, {}×{} ({}){}{display}.",
                     shot["width"],
                     shot["height"],
                     shot["view"],
@@ -2622,23 +3495,76 @@ impl Tools {
                 image: shot["png_base64"].as_str().map(str::to_owned),
             });
         }
+        if view == "uv" {
+            return self.uv_screenshot(&target, args);
+        }
         let shot = Shot::parse(&view, args)?;
+        let display = display_arg(args)?;
+        let highlight = Highlight::parse(&args["highlight"])?;
+        let poses = Poses::parse(args)?;
+        if shot.is_modeling() {
+            let backdrop = backdrop_arg(args, display)?;
+            return self.document_screenshot(
+                &target,
+                &view,
+                &shot,
+                args,
+                DocumentShot {
+                    display,
+                    colliders,
+                    highlight,
+                    poses,
+                    backdrop,
+                },
+            );
+        }
+        refuse_backdrop(args, &view)?;
+        if poses.is_some() {
+            return Err(
+                "clip, time e times só valem em view=ortho ou orbit, que mostram o documento sem \
+                 rodar o jogo"
+                    .into(),
+            );
+        }
         let seconds = args["seconds"].as_f64().unwrap_or(0.).max(1. / 60.);
         let mut request = Self::simulation_request(args, seconds)?;
         // Only the game camera shows the interface.
         request.ui &= shot == Shot::Game;
-        let (project, root, opened) = self.document(&target)?;
-        let scripts = run_scripts(&project, root.as_deref(), &request.setup)?;
-        let (report, mut runtime) = headless::run_with_scripts(&project, scripts, &request)?;
-        let shot = shot.resolve(&runtime, &report.setup)?;
+        let (project, root, opened, mut live) =
+            self.shot_document(&target, args["scene"].as_str())?;
+        let (report, mut runtime, images) = run_for_capture(
+            &project,
+            root.as_deref(),
+            std::mem::take(&mut live.textures),
+            &request,
+        )?;
+        let view_shot = shot.resolve(runtime.scene(), &report.setup)?;
+        let highlighted = highlight
+            .as_ref()
+            .map(|h| resolve_highlight(h, runtime.scene(), &report.setup))
+            .transpose()?;
         let size = report.view_size;
-        let (image, camera) = self.render_view(&mut runtime, root.as_deref(), args, &shot, size)?;
+        let options = ShotOptions {
+            interface: view_shot == ShotView::Game,
+            colliders,
+            display,
+            highlight: highlighted.as_ref(),
+            background: None,
+        };
+        let (image, camera) = self.render_view(
+            &mut runtime,
+            root.as_deref(),
+            &images,
+            &view_shot,
+            size,
+            &options,
+        )?;
         let mut text = json!({
             "view": view,
             "time": (runtime.time * 10_000.).round() / 10_000.,
             "scene": {"id": runtime.scene_id(), "name": runtime.scene().name},
             "camera": match &report.camera {
-                Some(game) if shot == ShotView::Game => {
+                Some(game) if view_shot == ShotView::Game => {
                     serde_json::to_value(game).map_err(|e| e.to_string())?
                 }
                 _ => camera_text(&camera, size),
@@ -2646,6 +3572,12 @@ impl Tools {
             "view_size": size,
             "colliders": colliders,
         });
+        if display != oxy_render::Display::default() {
+            text["display"] = display_text(display);
+        }
+        if let Some(highlighted) = &highlighted {
+            text["highlight"] = highlight_text(highlighted, runtime.scene());
+        }
         if let Some(stopped) = &report.stopped_at {
             text["stopped_at"] = serde_json::to_value(stopped).map_err(|e| e.to_string())?;
         }
@@ -2661,42 +3593,404 @@ impl Tools {
         if let Some(bot) = &report.bot {
             text["bot"] = serde_json::to_value(bot).map_err(|e| e.to_string())?;
         }
+        live.tell(&mut text);
         add_open_lines(&mut text, &opened);
         let mut output = Output::json(text);
         output.image = Some(image);
         Ok(output)
     }
 
-    /// PNG (base64) of the running game through `view`, `size` pixels, and the camera used.
-    fn render_view(
+    /// oxy_screenshot of the document as it is, with no run (view=ortho or orbit): setup on a
+    /// copy, the clip posed at each instant asked, the instants tiled.
+    fn document_screenshot(
         &mut self,
-        runtime: &mut Runtime,
-        root: Option<&Path>,
+        target: &Target,
+        view: &str,
+        shot: &Shot,
         args: &Json,
-        view: &ShotView,
-        size: [u32; 2],
-    ) -> Result<(String, CameraState), String> {
+        asked: DocumentShot,
+    ) -> Result<Output, String> {
+        if let Some(key) = RUN_OPTIONS.iter().find(|key| !args[**key].is_null()) {
+            return Err(format!(
+                "view={view} mostra o documento como está, sem rodar o jogo: {key} não vale \
+                 aqui (use view=game, free, top ou side)"
+            ));
+        }
+        let setup = match &args["setup"] {
+            Json::Null => Vec::new(),
+            commands => command::parse(commands).map_err(|e| format!("Preparação (setup): {e}"))?,
+        };
+        command::refuse_painting(&setup).map_err(|e| format!("Preparação (setup): {e}"))?;
+        let (mut project, root, opened, live) =
+            self.shot_document(target, args["scene"].as_str())?;
+        let scene_id = project
+            .find_scene(
+                args["scene"].as_str().unwrap_or(&project.start_scene),
+                "scene",
+            )?
+            .id
+            .clone();
+        // The saved pixels, read as the drawing needs them, under those not saved yet.
+        let mut images = TextureCache::default();
+        if let Some(root) = &root {
+            images.configure(root, &project);
+        }
+        for (id, image) in live.textures.iter().cloned() {
+            images.insert(id, image);
+        }
+        let applied = if setup.is_empty() {
+            Vec::new()
+        } else {
+            let scripts = run_scripts(&project, root.as_deref(), &setup)?;
+            command::apply_with_images(&mut project, &mut images, &scene_id, &setup, &scripts)
+                .map_err(|e| format!("Preparação (setup): {e}"))?
+        };
+        let scene = project
+            .scene(&scene_id)
+            .ok_or("A preparação (setup) removeu a cena da captura")?;
+        let highlighted = asked
+            .highlight
+            .as_ref()
+            .map(|h| resolve_highlight(h, scene, &applied))
+            .transpose()?;
+        let mut clip_text = None;
+        let posed: Vec<std::borrow::Cow<Scene>> = match &asked.poses {
+            None => vec![std::borrow::Cow::Borrowed(scene)],
+            Some(poses) => {
+                let (owner, clip) = poses.find(scene, &applied)?;
+                if let Some(time) = poses.times.iter().find(|t| **t > clip.duration) {
+                    return Err(format!(
+                        "times: {time} s fica fora da animação {} (de 0 a {} s)",
+                        clip.name, clip.duration
+                    ));
+                }
+                clip_text = Some(json!({
+                    "entity": {"id": owner.id, "name": owner.name},
+                    "clip": {"id": clip.id, "name": clip.name, "duration": clip.duration},
+                    "times": poses.times,
+                }));
+                poses
+                    .times
+                    .iter()
+                    .map(|time| {
+                        let mut posed = scene.clone();
+                        oxy_core::animation::sample_clip(&mut posed, clip, *time);
+                        std::borrow::Cow::Owned(posed)
+                    })
+                    .collect()
+            }
+        };
+        // One camera for every instant, framing what each of them shows.
+        let mut camera_view = shot.resolve(&posed[0], &applied)?;
+        for scene in &posed[1..] {
+            camera_view = widened(camera_view, &shot.resolve(scene, &applied)?);
+        }
+        let size = document_size(view_size(args), asked.poses.as_ref(), &project)?;
+        // The Estúdio offers its stage in 3D scenes only: a 2D scene keeps its background.
+        let neutral = asked.backdrop == Backdrop::Neutral && scene.kind == SceneKind::ThreeD;
+        let options = ShotOptions {
+            interface: false,
+            colliders: asked.colliders,
+            display: asked.display,
+            highlight: highlighted.as_ref(),
+            background: neutral.then_some(oxy_render::STUDIO_NEUTRAL),
+        };
+        let root_path = root.clone().unwrap_or_else(std::env::temp_dir);
+        let (rs, renderer) = self.capture_gpu(&images)?;
+        let mut tiles = Vec::with_capacity(posed.len());
+        let mut camera = None;
+        for scene in &posed {
+            let (pixels, _, used) = oxy_render::offscreen::scene_pixels(
+                rs,
+                renderer,
+                &project,
+                scene,
+                &root_path,
+                size,
+                &camera_view,
+                &options,
+            )?;
+            tiles.push(pixels);
+            camera.get_or_insert(used);
+        }
+        let (pixels, image_size, grid) = if tiles.len() == 1 {
+            (tiles.pop().unwrap_or_default(), size, [1, 1])
+        } else {
+            let tiled = oxy_render::offscreen::tile(&tiles, size)?;
+            (tiled.pixels, tiled.size, tiled.grid)
+        };
+        let png = oxy_render::offscreen::encode_png(pixels, image_size)?;
+        let camera = camera.ok_or("Nada foi capturado")?;
+        let mut text = json!({
+            "view": view,
+            "scene": {"id": scene.id, "name": scene.name},
+            "camera": camera_text(&camera, size),
+            "view_size": size,
+            "display": display_text(asked.display),
+            "backdrop": if neutral { "neutral" } else { "scene" },
+            "colliders": asked.colliders,
+        });
+        if let Some(mut clip) = clip_text {
+            clip["tiles"] = tiles_text(&clip["times"], grid);
+            clip["grid"] = json!(grid);
+            clip["image_size"] = json!(image_size);
+            text["clip"] = clip;
+        }
+        if let Some(highlighted) = &highlighted {
+            text["highlight"] = highlight_text(highlighted, scene);
+        }
+        live.tell(&mut text);
+        add_open_lines(&mut text, &opened);
+        let mut output = Output::json(text);
+        output.image = Some(encoding::base64(&png));
+        Ok(output)
+    }
+
+    /// oxy_screenshot view=uv: the picture of a piece's UVs, drawn by the editor (with its
+    /// unsaved paint) or from the files.
+    fn uv_screenshot(&mut self, target: &Target, args: &Json) -> Result<Output, String> {
+        if let Some(key) = args.as_object().and_then(|map| {
+            map.iter()
+                .find(|(key, value)| {
+                    !value.is_null()
+                        && !["project", "view", "scene"].contains(&key.as_str())
+                        && !oxy_core::studio::shot::UV_OPTIONS.contains(&key.as_str())
+                })
+                .map(|(key, _)| key.clone())
+        }) {
+            return Err(format!(
+                "view=uv desenha as UVs da peça sem câmera nem jogo: {key} não vale aqui; use \
+                 entity, highlight, show, wire e scale"
+            ));
+        }
+        let mut params = json!({"image": "uv"});
+        for key in oxy_core::studio::shot::UV_OPTIONS.iter().chain(&["scene"]) {
+            if !args[*key].is_null() {
+                params[*key] = args[*key].clone();
+            }
+        }
+        let mut answer = match target {
+            Target::Live(port) => self.live(*port, "studio", params)?,
+            Target::File(file) => {
+                let (project, report) = open_file(file)?;
+                let mut images = TextureCache::default();
+                if let Some(root) = file.parent() {
+                    images.configure(root, &project);
+                }
+                let mut answer = oxy_core::studio::shot::uv_answer(
+                    &project,
+                    &images,
+                    &project.start_scene,
+                    &params,
+                )?;
+                add_open_lines(&mut answer, report.lines());
+                answer
+            }
+        };
+        let image = answer
+            .as_object_mut()
+            .and_then(|map| map.remove("png_base64"))
+            .and_then(|png| png.as_str().map(str::to_owned))
+            .ok_or("O editor não devolveu a imagem das UVs")?;
+        answer["view"] = json!("uv");
+        let mut output = Output::json(answer);
+        output.image = Some(image);
+        Ok(output)
+    }
+
+    /// The project document for a capture, as `document` gives it, with the pixels the person
+    /// painted and has not saved yet that the scene `scene` (the start scene when none) shows.
+    fn shot_document(
+        &mut self,
+        target: &Target,
+        scene: Option<&str>,
+    ) -> Result<(Project, Option<PathBuf>, Vec<String>, LiveTextures), String> {
+        let Target::Live(port) = target else {
+            let (project, root, opened) = self.document(target)?;
+            return Ok((project, root, opened, LiveTextures::default()));
+        };
+        let status = self.live(*port, "status", json!({}))?;
+        let mut params = json!({"textures": "dirty"});
+        if let Some(scene) = scene {
+            params["scene"] = json!(scene);
+        }
+        let mut answer = self.live(*port, "document", params)?;
+        let root = status["project"]["path"]
+            .as_str()
+            .and_then(|p| Path::new(p).parent().map(Path::to_owned));
+        let (project, live) = match answer.get_mut("project").map(Json::take) {
+            Some(project) => (project, LiveTextures::read(&answer)?),
+            // An editor of an older OXY sends the document alone.
+            None => (answer, LiveTextures::default()),
+        };
+        let project = serde_json::from_value(project).map_err(|e| e.to_string())?;
+        Ok((project, root, Vec::new(), live))
+    }
+
+    /// The GPU of the captures, made by the first one. Each capture reads the images again
+    /// (the person may have saved new pixels since), then takes the pixels `images` holds and
+    /// has not saved in their place.
+    fn capture_gpu(
+        &mut self,
+        images: &TextureCache,
+    ) -> Result<(&oxy_render::RenderState, &mut oxy_render::Renderer), String> {
         if self.gpu.is_none() {
             let rs = oxy_render::offscreen::headless_state()?;
             let renderer = oxy_render::Renderer::new(&rs);
             self.gpu = Some((rs, renderer));
         }
-        let (rs, renderer) = self.gpu.as_mut().unwrap();
-        // Each capture reads the images again: the person may have saved new pixels since.
+        let (rs, renderer) = self.gpu.as_mut().expect("made above");
         renderer.clear_textures();
+        for (id, image) in images.dirty_images() {
+            renderer.set_texture_pixels(rs, id, image.width, image.height, &image.pixels, true)?;
+        }
+        Ok((rs, renderer))
+    }
+
+    /// PNG (base64) of the running game through `view`, `size` pixels, and the camera used,
+    /// with the pixels `images` holds and has not saved.
+    fn render_view(
+        &mut self,
+        runtime: &mut Runtime,
+        root: Option<&Path>,
+        images: &TextureCache,
+        view: &ShotView,
+        size: [u32; 2],
+        options: &ShotOptions,
+    ) -> Result<(String, CameraState), String> {
         let root = root.map_or_else(std::env::temp_dir, Path::to_owned);
-        let (png, camera) = oxy_render::offscreen::view_png(
-            rs,
-            renderer,
-            runtime,
-            &root,
-            size,
-            view,
-            *view == ShotView::Game,
-            args["colliders"].as_bool() == Some(true),
-        )?;
+        let (rs, renderer) = self.capture_gpu(images)?;
+        let (png, camera) =
+            oxy_render::offscreen::view_png(rs, renderer, runtime, &root, size, view, options)?;
         Ok((encoding::base64(&png), camera))
     }
+}
+
+/// The size of each image of a capture of the document: the `asked` width and height, else
+/// [`TILE_SIZE`] for the tiles of `times` and the game's window otherwise. Several instants are
+/// checked to fit in one grid before any of them is captured.
+fn document_size(
+    asked: [Option<u32>; 2],
+    poses: Option<&Poses>,
+    project: &Project,
+) -> Result<[u32; 2], String> {
+    let default = if poses.is_some_and(|poses| poses.tiled) {
+        TILE_SIZE
+    } else {
+        headless::game_view(project)
+    };
+    let size = [
+        asked[0].unwrap_or(default[0]),
+        asked[1].unwrap_or(default[1]),
+    ];
+    if let Some(poses) = poses
+        && poses.times.len() > 1
+    {
+        oxy_render::offscreen::check_grid(poses.times.len(), size)?;
+    }
+    Ok(size)
+}
+
+/// What a capture of the document draws besides its view.
+struct DocumentShot {
+    display: oxy_render::Display,
+    colliders: bool,
+    highlight: Option<Highlight>,
+    poses: Option<Poses>,
+    backdrop: Backdrop,
+}
+
+/// Refuses `backdrop` in a view that is not of the document: the game draws its scene, and the
+/// editor view is the person's.
+fn refuse_backdrop(args: &Json, view: &str) -> Result<(), String> {
+    if args["backdrop"].is_null() {
+        Ok(())
+    } else {
+        Err(format!(
+            "backdrop vale só em view=ortho ou orbit, que mostram o documento; view={view} \
+             desenha o fundo da cena (ou o do editor)"
+        ))
+    }
+}
+
+/// Where each instant of `times` lies in the tiles of `grid` (columns, rows): left to right,
+/// then top to bottom, from column 0 and row 0 at the top left.
+fn tiles_text(times: &Json, grid: [u32; 2]) -> Json {
+    let columns = grid[0].max(1) as usize;
+    times
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .map(|(index, time)| {
+            json!({"time": time, "column": index % columns, "row": index / columns})
+        })
+        .collect()
+}
+
+/// The pixels painted in the editor and not saved yet that a live document brought along, and
+/// the names of those it left out.
+#[derive(Debug, Default)]
+struct LiveTextures {
+    textures: Vec<(Id, oxy_core::painting::PaintImage)>,
+    omitted: Vec<String>,
+}
+
+impl LiveTextures {
+    fn read(answer: &Json) -> Result<Self, String> {
+        Ok(Self {
+            textures: oxy_core::studio::shot::read_textures(answer)?,
+            omitted: serde_json::from_value(answer["textures_omitted"].clone()).unwrap_or_default(),
+        })
+    }
+
+    /// Tells, in `text`, which textures show as saved because they did not fit.
+    fn tell(&self, text: &mut Json) {
+        if self.omitted.is_empty() {
+            return;
+        }
+        text["textures_omitted"] = json!(self.omitted);
+        let warning = format!(
+            "As texturas {} têm pintura não salva que passa do limite de {} MiB das capturas e \
+             aparecem como salvas.",
+            self.omitted.join(", "),
+            oxy_core::studio::shot::MAX_TEXTURE_BYTES / (1024 * 1024)
+        );
+        match text["warnings"].as_array_mut() {
+            Some(warnings) => warnings.push(json!(warning)),
+            None => text["warnings"] = json!([warning]),
+        }
+    }
+}
+
+/// The components `highlight` names on its object of `scene`, found by ID, name or `"$N"` from
+/// setup.
+fn resolve_highlight(
+    highlight: &Highlight,
+    scene: &Scene,
+    setup: &[Applied],
+) -> Result<Highlighted, String> {
+    let text = highlight
+        .entity
+        .as_deref()
+        .ok_or("highlight precisa de entity, o objeto cujas componentes destacar")?;
+    let id = scene
+        .find_entity(&headless::resolve(text, setup)?, "highlight.entity")?
+        .id
+        .clone();
+    highlight.resolve(scene, &id)
+}
+
+fn highlight_text(highlighted: &Highlighted, scene: &Scene) -> Json {
+    json!({
+        "entity": {
+            "id": highlighted.entity,
+            "name": scene.entity(&highlighted.entity).map(|e| e.name.clone()),
+        },
+        "mode": oxy_core::studio::select::mode_name(highlighted.selection.mode),
+        "count": highlighted.selection.ids.len(),
+        "through": highlighted.selection.through,
+    })
 }
 
 #[cfg(test)]
@@ -2736,7 +4030,9 @@ mod tests {
         let shot = schema("oxy_screenshot");
         assert_eq!(
             shot["view"]["enum"],
-            json!(["editor", "game", "free", "top", "side"])
+            json!([
+                "editor", "game", "free", "top", "side", "ortho", "orbit", "uv"
+            ])
         );
         for option in [
             "seconds",
@@ -2749,16 +4045,61 @@ mod tests {
             "ui",
             "width",
             "height",
+            "direction",
+            "yaw",
+            "pitch",
+            "display",
+            "edges",
+            "highlight",
+            "entity",
+            "clip",
+            "time",
+            "times",
+            "show",
+            "wire",
+            "scale",
+            "backdrop",
         ] {
             assert!(shot[option]["description"].is_string(), "{option}");
         }
+        assert_eq!(shot["backdrop"]["enum"], json!(["neutral", "scene"]));
+        // What agents misread in captures is said: the light, the stage, the overlaps, the
+        // tiles and the hatch of what a highlight hides.
+        for text in [
+            "toward (0.45, 0.8, 0.55)",
+            "0.35 + 0.65 × max(n·l",
+            "in 3D scenes every view but uv lights",
+            "2D scenes and view=uv show colours unlit",
+            "oxy_studio what: texture",
+            "backdrop: neutral",
+            "hatched in magenta and black",
+            "tiles [{time, column, row}]",
+        ] {
+            assert!(SCREENSHOT_DESCRIPTION.contains(text), "{text}");
+        }
+        for text in ["faint diagonal hatch", "dark-and-light outline"] {
+            assert!(HIGHLIGHT_DESCRIPTION.contains(text), "{text}");
+        }
+        // The Estúdio commands say how knife paths, bevel refusals, rings and dry runs work.
+        for text in [
+            "each face crossed once per command",
+            "keeps the face's id",
+            "the vertex it would reach",
+            "notes tell each step by its edge and vertex",
+            "whole border can be seen from its centre",
+            "On files no undo exists",
+            "pass it as setup to oxy_screenshot ortho or orbit",
+        ] {
+            assert!(APPLY_DESCRIPTION.contains(text), "{text}");
+        }
+        assert!(STUDIO_DESCRIPTION.contains("limit: 0 reads the count"));
         assert!(SCREENSHOT_DESCRIPTION.contains("ui: false"));
         // The game images draw the interface; ui only adds the list.
         assert!(SCREENSHOT_DESCRIPTION.contains("with the game interface drawn as the player"));
         assert!(SCREENSHOT_DESCRIPTION.contains("during a test, the game with its interface"));
-        // Captures read images from the files, the MCP's own ones even with the editor open.
-        assert!(SCREENSHOT_DESCRIPTION.contains("not saved yet shows as saved"));
-        assert!(SCREENSHOT_DESCRIPTION.contains("in the other views on objects too"));
+        // Live, the unsaved pixels go along with the document; interface images stay as saved.
+        assert!(SCREENSHOT_DESCRIPTION.contains("not saved yet show on objects in every view"));
+        assert!(SCREENSHOT_DESCRIPTION.contains("interface image painted and not saved yet"));
         assert!(!SCREENSHOT_DESCRIPTION.contains("leaves out texts"));
         let listed = shot["ui"]["description"].as_str().unwrap();
         assert!(
@@ -3018,6 +4359,73 @@ mod tests {
             output.text,
             r#"{"a":[{"9":2,"11":1},{"9":1,"x":2}],"b":"x\"y","created":{"0":{"a":0.3,"b":1},"2":[],"10":[1]}}"#
         );
+    }
+
+    #[test]
+    fn exact_output_keeps_every_float_as_its_shortest_f32() {
+        let values = [
+            0.1f32,
+            -0.3,
+            1. / 3.,
+            0.99999994,
+            13.000001,
+            1e-7,
+            -4.371139e-8,
+            1e-30,
+            3.4e38,
+            2.,
+            1234.5679,
+            f32::MIN_POSITIVE,
+        ];
+        let output = Output::exact(json!({
+            "list": values.map(f64::from),
+            "created": {"10": [1], "2": [0.30000001192092896]},
+            "negative_zero": -0.0,
+            "f64": 0.1,
+            "integer": 7,
+            "text": "0.10000000149011612",
+        }));
+        assert!(!output.text.contains('\n') && !output.text.contains(": "));
+        assert!(
+            output.text.contains(r#""created":{"2":[0.3],"10":[1]}"#),
+            "{}",
+            output.text
+        );
+        assert!(
+            output.text.contains(r#""negative_zero":0.0"#),
+            "{}",
+            output.text
+        );
+        assert!(output.text.contains(r#""integer":7,"#), "{}", output.text);
+        assert!(
+            output.text.contains(r#""text":"0.10000000149011612""#),
+            "{}",
+            output.text
+        );
+        assert!(
+            output
+                .text
+                .contains("[0.1,-0.3,0.33333334,0.99999994,13.000001,1e-7,"),
+            "{}",
+            output.text
+        );
+        assert!(output.text.contains(",2.0,1234.5679,"), "{}", output.text);
+        // A float no f32 holds is written as the f64 it is.
+        assert!(output.text.contains(r#""f64":0.1,"#), "{}", output.text);
+        let value: Json = serde_json::from_str(&output.text).unwrap();
+        let read: Vec<f32> = value["list"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_f64().unwrap() as f32)
+            .collect();
+        assert_eq!(
+            read, values,
+            "every f32 reads back bit for bit: {}",
+            output.text
+        );
+        assert!(value["list"][9].is_f64(), "a whole float stays a float");
+        assert!(value["integer"].is_u64(), "integers stay integers");
     }
 
     #[test]
@@ -3505,6 +4913,7 @@ mod tests {
             json!({"op": "set_start_scene", "scene": "s"}),
             json!({"op": "set_game_settings", "title": "Corrida", "window": [1920, 1080],
                    "fullscreen": true}),
+            json!({"op": "set_palette", "colors": ["#FF8800", "#0080FF80"]}),
             json!({"op": "create_scene", "name": "S", "kind": "3d"}),
             json!({"op": "rename_scene", "scene": "s", "name": "S"}),
             json!({"op": "duplicate_scene", "scene": "s"}),
@@ -3557,6 +4966,72 @@ mod tests {
             json!({"op": "set_scene_background", "background": {"color": [0.2, 0.4, 0.6, 1]},
                    "scene": "s"}),
             json!({"op": "set_scene_background", "background": "default", "scene": "s"}),
+            json!({"op": "convert_to_mesh", "entity": "e", "scene": "s"}),
+            json!({"op": "set_shape", "entity": "e", "shape": "Torus", "segments": 24,
+                   "parameters": {"wall_fraction": 0.3, "tube_segments": 12}, "scene": "s"}),
+            json!({"op": "create_entity", "kind": {"type": "shape", "shape": "Sphere",
+                   "segments": 12, "parameters": {"latitude": 6}}, "scene": "s"}),
+            json!({"op": "mesh_edit", "entity": "e", "select": {"mode": "face", "ids": [1]},
+                   "edit": {"type": "extrude", "distance": 0.5}, "grow_texture": true,
+                   "scene": "s"}),
+            json!({"op": "mesh_edit", "entity": "e", "edit": {"type": "mirror", "axis": "x"},
+                   "scene": "s"}),
+            json!({"op": "separate_piece", "entity": "e", "select": {"from": 0},
+                   "place": "inside", "scene": "s"}),
+            json!({"op": "join_pieces", "ids": ["a", "b"], "scene": "s"}),
+            json!({"op": "create_curve", "parent": "e", "loose": true, "name": "Vaso",
+                   "plane": {"view": "front", "origin": [0, 1, 0]},
+                   "points": [[0.1, 0], {"at": [0.3, 0.5], "corner": true}, [0, 1]],
+                   "segments": 4, "shape": {"type": "lathe", "axis": "vertical",
+                   "axis_offset": 0, "sides": 12, "cap_low": true, "smooth": false},
+                   "scene": "s"}),
+            json!({"op": "create_curve", "plane": {"view": "top"},
+                   "points": [[0, 0.2], [0.2, 0], [0, -0.2]], "mirror": "vertical",
+                   "shape": {"type": "plate", "thickness": 0.05, "side": "back",
+                   "smooth_walls": false, "rings": 2}}),
+            json!({"op": "uv_edit", "entity": "e", "select": {"from": 0}, "islands": true,
+                   "edit": {"type": "project", "view": {"eye": [0, 1, 2], "target": [0, 0, 0]},
+                   "target": {"min": [0, 0], "max": [64, 64]}}, "carry_paint": false,
+                   "scene": "s"}),
+            json!({"op": "uv_edit", "entity": "e", "edit": {"type": "scale", "by": [2, 1],
+                   "about": [3, 4]}}),
+            json!({"op": "uv_edit", "entity": "e", "edit": {"type": "separate_overlaps"}}),
+            json!({"op": "texture", "entity": "e", "edit": {"type": "create",
+                   "size": [256, 128], "color": "#102030"}, "scene": "s"}),
+            json!({"op": "texture", "entity": "e", "edit": {"type": "copy"}}),
+            json!({"op": "texture", "entity": "e", "edit": {"type": "resize",
+                   "size": [64, 64], "mode": "canvas", "anchor": "bottom_right",
+                   "allow_loss": true}}),
+            json!({"op": "paint", "entity": "e", "only_faces": {"mode": "face", "ids": [1]},
+                   "steps": [
+                       {"type": "stroke", "points": [[0, 0], [1, 1]], "space": "face",
+                        "face": 1, "brush": {"radius": 2, "shape": "square", "opacity": 0.5,
+                        "softness": 0.2}, "erase": true},
+                       {"type": "line", "from": [0, 0], "to": [3, 3], "brush": {"radius": 1},
+                        "color": "#FFFFFF"},
+                       {"type": "fill", "mode": "color", "at": [1, 1], "tolerance": 3,
+                        "color": "#000000"},
+                       {"type": "fill_faces", "piece": true, "color": "#00FF0080"},
+                       {"type": "pixels", "at": [[1, 2]], "color": "#123456"}],
+                   "scene": "s"}),
+            json!({"op": "paint", "texture": "Pele", "steps": [
+                       {"type": "stroke", "space": "uv", "points": [[0.5, 0.5]],
+                        "brush": {"radius": 3}, "color": "#FFFFFF"}]}),
+            json!({"op": "edit_keys", "entity": "e", "clip": "Andar",
+                   "keys": [{"target": "self", "time": 0.5}],
+                   "edit": {"type": "move", "by": 0.1}, "snap": true, "scene": "s"}),
+            json!({"op": "edit_keys", "entity": "e", "clip": "c", "keys": {"targets": ["Braço"]},
+                   "edit": {"type": "speed", "speed": 2}}),
+            json!({"op": "edit_keys", "entity": "e", "clip": "c", "keys": {"column": 0.25},
+                   "edit": {"type": "interpolation", "value": "hold"}}),
+            json!({"op": "edit_keys", "entity": "e", "clip": "c",
+                   "edit": {"type": "record", "target": "Braço", "time": 0.5,
+                   "transform": {"rotation": [0, 90, 0]}}}),
+            json!({"op": "edit_keys", "entity": "e", "clip": "c",
+                   "edit": {"type": "mirror_pose", "time": 0.5, "axis": "x",
+                   "pieces": ["Braço"]}}),
+            json!({"op": "edit_keys", "entity": "e", "clip": "c",
+                   "edit": {"type": "paste_pose", "from_time": 0, "at": 1}}),
         ] {
             command::parse(&command).unwrap();
         }
@@ -3570,11 +5045,30 @@ mod tests {
             "delete_variable",
             "set_game_settings",
             "Alt+Enter",
+            "set_palette",
+            "#RRGGBBAA",
             "warnings",
             "\"$N.M\"",
             "input_keys",
             ".oxy/agente/project.oxy.json.bak",
             "previous_models",
+            "previous_textures",
+            "convert_to_mesh {entity}",
+            "set_shape {entity, shape?, segments?, parameters?",
+            "segments?, parameters? (as set_shape takes them)",
+            "mesh_edit {entity, select?, edit, grow_texture?: false}",
+            "separate_piece {entity, select (faces), place?: loose|inside}",
+            "join_pieces {ids}",
+            "create_curve {parent?, loose?, name?, plane: {view: front|back|left|right|top|bottom",
+            "shape {type: plate, thickness?",
+            "shape {type: lathe, axis?: vertical|horizontal",
+            "— atlas ampliado",
+            "uv_edit {entity, select? (faces; every face without it), islands?: false, edit",
+            "texture {entity, edit}",
+            "paint {entity | texture (ID or name), only_faces?",
+            "setup in oxy_simulate and oxy_screenshot does not paint",
+            "edit_keys {entity (the model that owns the animation), clip (ID or name), keys?",
+            "split_long_turns",
             "schema-N.….backup.json",
         ] {
             assert!(APPLY_DESCRIPTION.contains(text), "{text}");
@@ -3747,7 +5241,7 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// The Ligado of the editor's Scripts card on files: set_script_enabled switches a script
+    /// The switch of a script in the editor's Properties, on files: set_script_enabled switches a script
     /// off on an object, oxy_entity shows it, and oxy_simulate runs the object without it.
     #[test]
     fn files_switch_a_script_off_on_an_object() {
@@ -5445,6 +6939,542 @@ mod tests {
     }
 
     #[test]
+    fn document_views_parse_their_framing_display_highlight_and_instants() {
+        let parse = |view: &str, args: Json| Shot::parse(view, &args);
+        assert_eq!(
+            parse("ortho", json!({"direction": "left", "ids": ["Caneca"]})),
+            Ok(Shot::Ortho {
+                direction: CameraView::Left,
+                ids: vec!["Caneca".into()],
+            })
+        );
+        assert_eq!(
+            parse("ortho", json!({})),
+            Ok(Shot::Ortho {
+                direction: CameraView::Front,
+                ids: Vec::new(),
+            })
+        );
+        assert_eq!(
+            parse("orbit", json!({"yaw": 90, "pitch": -10.5})),
+            Ok(Shot::Orbit {
+                ids: Vec::new(),
+                yaw: 90.,
+                pitch: -10.5,
+                fov: ORBIT_FOV,
+            })
+        );
+        assert!(parse("orbit", json!({})).unwrap().is_modeling());
+        assert!(!parse("top", json!({})).unwrap().is_modeling());
+        for (view, args, expected) in [
+            (
+                "ortho",
+                json!({"direction": "frente"}),
+                "direction não conhece frente",
+            ),
+            ("ortho", json!({"direction": 3}), "direction precisa"),
+            (
+                "orbit",
+                json!({"yaw": "muito"}),
+                "yaw precisa ser um número",
+            ),
+            ("orbit", json!({"ids": "a"}), "ids"),
+        ] {
+            let error = parse(view, args).unwrap_err();
+            assert!(error.contains(expected), "{error}");
+        }
+
+        assert_eq!(display_arg(&json!({})), Ok(oxy_render::Display::default()));
+        assert_eq!(
+            display_arg(&json!({"display": "wireframe", "edges": true})),
+            Ok(oxy_render::Display {
+                mode: oxy_render::DisplayMode::Wireframe,
+                edges: true,
+            })
+        );
+        assert!(
+            display_arg(&json!({"display": "liso"}))
+                .unwrap_err()
+                .contains("solid")
+        );
+        assert!(
+            display_arg(&json!({"edges": "sim"}))
+                .unwrap_err()
+                .contains("edges")
+        );
+        // The Estúdio's stage behind solid and wireframe, made for their light edges; the
+        // scene's own behind textured, as the game shows it.
+        let backdrop = |args: Json| backdrop_arg(&args, display_arg(&args).unwrap());
+        assert_eq!(backdrop(json!({})), Ok(Backdrop::Scene));
+        assert_eq!(backdrop(json!({"display": "solid"})), Ok(Backdrop::Neutral));
+        assert_eq!(
+            backdrop(json!({"display": "wireframe"})),
+            Ok(Backdrop::Neutral)
+        );
+        assert_eq!(
+            backdrop(json!({"display": "solid", "backdrop": "scene"})),
+            Ok(Backdrop::Scene)
+        );
+        assert_eq!(
+            backdrop(json!({"backdrop": "neutral"})),
+            Ok(Backdrop::Neutral)
+        );
+        assert!(
+            backdrop(json!({"backdrop": "escuro"}))
+                .unwrap_err()
+                .contains("neutral, scene")
+        );
+        assert_eq!(refuse_backdrop(&json!({}), "game"), Ok(()));
+        assert!(
+            refuse_backdrop(&json!({"backdrop": "neutral"}), "game")
+                .unwrap_err()
+                .contains("view=game")
+        );
+        // Each instant's tile, left to right, then top to bottom.
+        assert_eq!(
+            tiles_text(&json!([0, 0.5, 1]), [2, 2]),
+            json!([{"time": 0, "column": 0, "row": 0},
+                   {"time": 0.5, "column": 1, "row": 0},
+                   {"time": 1, "column": 0, "row": 1}])
+        );
+
+        assert_eq!(Poses::parse(&json!({})), Ok(None));
+        assert_eq!(
+            Poses::parse(&json!({"clip": "Andar", "time": 0.5})),
+            Ok(Some(Poses {
+                entity: None,
+                clip: "Andar".into(),
+                times: vec![0.5],
+                tiled: false,
+            }))
+        );
+        let listed = Poses::parse(&json!({"clip": "Andar", "entity": "Boneco", "times": [0, 1]}))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (listed.times.as_slice(), listed.tiled),
+            (&[0., 1.][..], true)
+        );
+        assert!(
+            Poses::parse(&json!({"clip": "Andar", "times": [0.5]}))
+                .unwrap()
+                .unwrap()
+                .tiled
+        );
+        for (args, expected) in [
+            (json!({"time": 1}), "pedem clip"),
+            (json!({"clip": "Andar"}), "clip pede time"),
+            (
+                json!({"clip": "Andar", "time": 1, "times": [1]}),
+                "não os dois",
+            ),
+            (json!({"clip": "Andar", "times": []}), "de 1 a 9"),
+            (
+                json!({"clip": "Andar", "times": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]}),
+                "de 1 a 9",
+            ),
+            (json!({"clip": "Andar", "times": [-1]}), "-1"),
+            (json!({"clip": "Andar", "times": "0"}), "lista de segundos"),
+            (json!({"clip": 7, "time": 1}), "clip precisa"),
+        ] {
+            let error = Poses::parse(&args).unwrap_err();
+            assert!(error.contains(expected), "{args}: {error}");
+        }
+
+        // The owner is found by name, or as the only object with that animation.
+        let mut project = editing::blank_project("Poses", SceneKind::ThreeD).unwrap();
+        let mut boneco = Entity::new("Boneco", None);
+        boneco.clips.push(oxy_core::animation::Clip::new("Andar"));
+        let mut outro = Entity::new("Outro", None);
+        outro.clips.push(oxy_core::animation::Clip::new("Pular"));
+        outro.clips.push(oxy_core::animation::Clip::new("andar"));
+        project.scenes[0].entities.extend([boneco, outro]);
+        let scene = &project.scenes[0];
+        let poses = |entity: Option<&str>, clip: &str| Poses {
+            entity: entity.map(str::to_owned),
+            clip: clip.into(),
+            times: vec![0.],
+            tiled: false,
+        };
+        let (owner, clip) = poses(None, "Pular").find(scene, &[]).unwrap();
+        assert_eq!(
+            (owner.name.as_str(), clip.name.as_str()),
+            ("Outro", "Pular")
+        );
+        let (owner, _) = poses(Some("boneco"), "ANDAR").find(scene, &[]).unwrap();
+        assert_eq!(owner.name, "Boneco");
+        let error = poses(None, "Andar").find(scene, &[]).unwrap_err();
+        assert!(
+            error.contains("Boneco, Outro") && error.contains("entity"),
+            "{error}"
+        );
+        let error = poses(None, "Voar").find(scene, &[]).unwrap_err();
+        assert!(error.contains("Nenhum objeto"), "{error}");
+        let error = poses(Some("Boneco"), "Pular").find(scene, &[]).unwrap_err();
+        assert!(error.contains("Boneco não tem a animação Pular"), "{error}");
+    }
+
+    /// times tiles 512 × 512 by default even for one instant; time, and no clip, take the
+    /// game's window. A grid past the largest capture is refused from the sizes alone.
+    #[test]
+    fn document_captures_size_their_tiles_and_refuse_a_grid_too_large_up_front() {
+        let project = editing::blank_project("Tamanho", SceneKind::ThreeD).unwrap();
+        let window = headless::game_view(&project);
+        assert_ne!(window, TILE_SIZE);
+        let poses = |args: Json| {
+            let mut args = args;
+            args["clip"] = json!("Andar");
+            Poses::parse(&args).unwrap().unwrap()
+        };
+        let one_listed = poses(json!({"times": [0.5]}));
+        let one_time = poses(json!({"time": 0.5}));
+        let nine = poses(json!({"times": [0, 0, 0, 0, 0, 0, 0, 0, 0]}));
+        assert_eq!(document_size([None; 2], None, &project), Ok(window));
+        assert_eq!(
+            document_size([None; 2], Some(&one_time), &project),
+            Ok(window)
+        );
+        assert_eq!(
+            document_size([None; 2], Some(&one_listed), &project),
+            Ok(TILE_SIZE)
+        );
+        assert_eq!(
+            document_size([Some(300), None], Some(&nine), &project),
+            Ok([300, TILE_SIZE[1]])
+        );
+        // Nine instants of 4096 × 4096 would be 12288 on each side: no capture is made.
+        let error = document_size([Some(4096), Some(4096)], Some(&nine), &project).unwrap_err();
+        assert!(error.contains("12288") && error.contains("4096"), "{error}");
+        assert_eq!(
+            oxy_render::offscreen::check_grid(9, [1365, 1365]),
+            Ok([3, 3])
+        );
+        // One image is no grid: its size is checked by the capture itself.
+        assert_eq!(
+            document_size([Some(4096), Some(4096)], Some(&one_listed), &project),
+            Ok([4096, 4096])
+        );
+    }
+
+    #[test]
+    fn document_views_refuse_what_only_a_run_takes_before_any_capture() {
+        let dir = std::env::temp_dir().join(format!("oxy-mcp-documento-{}", new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut project = editing::blank_project("Documento", SceneKind::ThreeD).unwrap();
+        project.scenes[0]
+            .entities
+            .push(Entity::new("Caneca", Some(Primitive::Cube)));
+        persistence::save_project(&dir.join(persistence::PROJECT_FILE), &project).unwrap();
+        let project_arg = dir.display().to_string();
+        let mut tools = Tools::default();
+        let mut shot = |args: Json| on_files(&mut tools, &project_arg, "oxy_screenshot", args);
+        for (args, expected) in [
+            (
+                json!({"view": "ortho", "seconds": 1}),
+                "view=ortho mostra o documento",
+            ),
+            (
+                json!({"view": "orbit", "inputs": []}),
+                "inputs não vale aqui",
+            ),
+            (json!({"view": "ortho", "ui": false}), "ui não vale aqui"),
+            (
+                json!({"view": "top", "clip": "Andar", "time": 0}),
+                "só valem em view=ortho",
+            ),
+            (
+                json!({"view": "ortho", "clip": "Andar", "time": 0}),
+                "Nenhum objeto",
+            ),
+            (
+                json!({"view": "ortho", "highlight": {"select": {"mode": "face", "all": true}}}),
+                "highlight precisa de entity",
+            ),
+            (
+                json!({"view": "orbit", "highlight": {"entity": "Caneca",
+                    "select": {"mode": "face", "ids": [900]}}}),
+                "900",
+            ),
+            (
+                json!({"view": "ortho", "setup": [{"op": "paint", "entity": "Caneca", "steps": []}]}),
+                "Preparação (setup)",
+            ),
+            (
+                json!({"view": "uv", "entity": "Caneca", "ids": ["Caneca"]}),
+                "ids não vale aqui",
+            ),
+            (
+                json!({"view": "uv", "entity": "Caneca", "display": "solid"}),
+                "display não vale",
+            ),
+            (json!({"view": "uv"}), "precisa de entity"),
+            (
+                json!({"view": "game", "display": "transparente"}),
+                "display não conhece",
+            ),
+            (
+                json!({"view": "top", "backdrop": "neutral"}),
+                "backdrop vale só em view=ortho ou orbit",
+            ),
+            (
+                json!({"view": "uv", "entity": "Caneca", "backdrop": "scene"}),
+                "backdrop não vale",
+            ),
+            (
+                json!({"view": "ortho", "backdrop": "claro"}),
+                "backdrop precisa ser",
+            ),
+        ] {
+            let error = shot(args.clone()).unwrap_err();
+            assert!(error.contains(expected), "{args}: {error}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// view=uv on files needs no GPU: the picture comes from the core, the same pixels every
+    /// time, with the texture's saved pixels.
+    #[test]
+    fn uv_view_on_files_draws_the_sheet_of_the_core() {
+        use oxy_core::painting::{PaintImage, uv_sheet};
+        let dir = std::env::temp_dir().join(format!("oxy-mcp-folha-{}", new_id()));
+        std::fs::create_dir_all(dir.join("Imagens")).unwrap();
+        let mut skin = PaintImage::new(32, 32, [30, 90, 160, 255]).unwrap();
+        skin.set_pixel(5, 5, [255, 255, 255, 255]);
+        std::fs::write(dir.join("Imagens/Pele.png"), skin.to_png().unwrap()).unwrap();
+        let mut project = editing::blank_project("Folha", SceneKind::ThreeD).unwrap();
+        project.layout = Layout::Tree;
+        let texture = new_id();
+        project.assets.push(Asset {
+            id: texture.clone(),
+            name: "Pele".into(),
+            path: "Imagens/Pele.png".into(),
+            kind: AssetKind::Texture,
+            model: None,
+        });
+        let mut mug = Entity::new("Caneca", Some(Primitive::Cube));
+        mug.material.texture = Some(texture);
+        let mesh = oxy_core::studio::mesh::source(&mug).unwrap();
+        let face = mesh.data().faces[3].id;
+        project.scenes[0].entities.push(mug);
+        persistence::save_project(&dir.join(persistence::PROJECT_FILE), &project).unwrap();
+        let mut tools = Tools::default();
+        let args = json!({"project": dir.display().to_string(), "view": "uv", "entity": "Caneca",
+                          "highlight": {"select": {"mode": "face", "ids": [face]}}, "scale": 8});
+        let first = tools.call("oxy_screenshot", &args).unwrap();
+        let again = tools.call("oxy_screenshot", &args).unwrap();
+        assert_eq!(first.image, again.image, "the same pixels every time");
+        let text: Json = serde_json::from_str(&first.text).unwrap();
+        assert_eq!(text["view"], "uv");
+        assert_eq!(text["size"], json!([32, 32]));
+        assert_eq!(
+            (text["width"].clone(), text["height"].clone()),
+            (json!(256), json!(256))
+        );
+        assert_eq!(text["scale"], 8.0);
+        assert_eq!(text["texture"]["name"], "Pele");
+        assert_eq!(text["highlighted"], 1);
+        assert_eq!(
+            (text["overlaps"].clone(), text["overlapping_faces"].clone()),
+            (json!(0), json!(0))
+        );
+        assert!(
+            text.get("png_base64").is_none(),
+            "the image goes as the image"
+        );
+        let png = encoding::decode_base64(first.image.as_deref().unwrap()).unwrap();
+        let drawn = PaintImage::from_png(&png).unwrap();
+        let direct = uv_sheet::draw(
+            &mesh,
+            Some(&skin),
+            &uv_sheet::SheetOptions {
+                scale: Some(8),
+                highlight: vec![face],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(drawn, direct.image);
+        let hash = random::hash(&[&drawn.pixels]);
+        assert_eq!(hash, random::hash(&[&direct.image.pixels]));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A run view draws with the images its setup left: an atlas grown for the new faces of a
+    /// painted piece has no file yet, and only its pixels show the piece painted.
+    #[test]
+    fn run_views_draw_the_textures_their_setup_made() {
+        use oxy_core::painting::PaintImage;
+        let setup = json!([{"op": "mesh_edit", "entity": "Caneca",
+            "select": {"mode": "face", "where": {"normal": [0, 1, 0]}},
+            "edit": {"type": "inset", "size": 70, "depth": 0.2}, "grow_texture": true}]);
+        let request = Tools::simulation_request(&json!({"setup": setup}), 0.1).unwrap();
+        // The side on which the walls fit only twice as large: the setup grows the atlas.
+        let mut grown = None;
+        for side in [16, 32, 64, 128, 256, 512] {
+            let dir = std::env::temp_dir().join(format!("oxy-mcp-atlas-{}", new_id()));
+            std::fs::create_dir_all(dir.join("Imagens")).unwrap();
+            let skin = PaintImage::new(side, side, [30, 90, 160, 255]).unwrap();
+            std::fs::write(dir.join("Imagens/Pele.png"), skin.to_png().unwrap()).unwrap();
+            let mut project = editing::blank_project("Atlas", SceneKind::ThreeD).unwrap();
+            project.layout = Layout::Tree;
+            let texture = new_id();
+            project.assets.push(Asset {
+                id: texture.clone(),
+                name: "Pele".into(),
+                path: "Imagens/Pele.png".into(),
+                kind: AssetKind::Texture,
+                model: None,
+            });
+            let mut mug = Entity::new("Caneca", Some(Primitive::Cube));
+            mug.material.texture = Some(texture.clone());
+            project.scenes[0].entities.push(mug);
+            let run = run_for_capture(&project, Some(&dir), Vec::new(), &request);
+            std::fs::remove_dir_all(&dir).unwrap();
+            let Ok((_, runtime, images)) = run else {
+                continue;
+            };
+            let mug = runtime
+                .scene()
+                .entities
+                .iter()
+                .find(|e| e.name == "Caneca")
+                .unwrap();
+            let used = mug.material.texture.clone().unwrap();
+            if used != texture {
+                grown = Some((runtime.project().clone(), images, used, side));
+                break;
+            }
+        }
+        let (project, images, used, side) = grown.expect("a side on which the atlas grows");
+        assert_eq!(project.asset(&used).unwrap().name, "Pele — atlas ampliado");
+        // What capture_gpu uploads: the grown atlas, twice the side, painted as the original.
+        let uploaded: Vec<(&Id, &PaintImage)> = images.dirty_images().collect();
+        assert_eq!(uploaded.len(), 1);
+        assert_eq!(uploaded[0].0, &used);
+        assert_eq!(
+            (uploaded[0].1.width, uploaded[0].1.height),
+            (side * 2, side * 2)
+        );
+        assert_eq!(uploaded[0].1.pixel(0, 0), [30, 90, 160, 255]);
+        // The pixels a live document brings are drawn too.
+        let live = vec![(
+            "t-ao-vivo".to_owned(),
+            PaintImage::new(2, 2, [1, 2, 3, 255]).unwrap(),
+        )];
+        let blank = editing::blank_project("Vazio", SceneKind::ThreeD).unwrap();
+        let plain = Tools::simulation_request(&json!({}), 0.1).unwrap();
+        let (_, _, images) = run_for_capture(&blank, None, live, &plain).unwrap();
+        let uploaded: Vec<&Id> = images.dirty_images().map(|(id, _)| id).collect();
+        assert_eq!(uploaded, ["t-ao-vivo"]);
+    }
+
+    /// What a live document brings along for the captures: the unsaved pixels the scene shows,
+    /// within the cap, back as images the renderer takes; the rest named and warned about.
+    #[test]
+    fn live_documents_carry_the_unsaved_pixels_their_captures_draw() {
+        use oxy_core::{painting::PaintImage, studio::shot};
+        let mut project = editing::blank_project("Ao vivo", SceneKind::ThreeD).unwrap();
+        let texture = |name: &str| Asset {
+            id: format!("t-{name}"),
+            name: name.into(),
+            path: format!("{name}.png"),
+            kind: AssetKind::Texture,
+            model: None,
+        };
+        project.assets.extend([
+            texture("Pele"),
+            texture("Chao"),
+            texture("Outra"),
+            texture("Grande"),
+            texture("Placa"),
+        ]);
+        // An interface image draws its saved file: its unsaved pixels are not carried.
+        let mut sign = Entity::new("Placa", None);
+        sign.ui = Some(oxy_core::document::UiElement {
+            kind: oxy_core::document::UiKind::Image,
+            texture: Some("t-Placa".into()),
+            ..Default::default()
+        });
+        project.scenes[0].entities.push(sign);
+        for (name, id) in [
+            ("Caneca", "t-Pele"),
+            ("Piso", "t-Chao"),
+            ("Muro", "t-Grande"),
+        ] {
+            let mut piece = Entity::new(name, Some(Primitive::Cube));
+            piece.material.texture = Some(id.into());
+            project.scenes[0].entities.push(piece);
+        }
+        let mut images = TextureCache::default();
+        images.configure(Path::new("."), &project);
+        images.insert(
+            "t-Pele".into(),
+            PaintImage::new(4, 2, [200, 10, 10, 255]).unwrap(),
+        );
+        // Painted but saved: the files have it.
+        images.insert("t-Chao".into(), PaintImage::new(4, 4, [0; 4]).unwrap());
+        images.mark_saved();
+        images.insert(
+            "t-Pele".into(),
+            PaintImage::new(4, 2, [200, 10, 10, 255]).unwrap(),
+        );
+        // Not shown by the scene.
+        images.insert("t-Outra".into(), PaintImage::new(2, 2, [1; 4]).unwrap());
+        images.insert("t-Placa".into(), PaintImage::new(2, 2, [2; 4]).unwrap());
+        let answer = shot::textures_json(&project, &images, None).unwrap();
+        let live = LiveTextures::read(&answer).unwrap();
+        assert_eq!(live.textures.len(), 1, "{answer}");
+        assert_eq!(live.textures[0].0, "t-Pele");
+        assert_eq!(live.textures[0].1.pixel(3, 1), [200, 10, 10, 255]);
+        assert!(live.omitted.is_empty());
+        // The captures upload what the cache holds and has not saved: these pixels.
+        let mut drawn = TextureCache::default();
+        for (id, image) in live.textures {
+            drawn.insert(id, image);
+        }
+        let uploaded: Vec<&Id> = drawn.dirty_images().map(|(id, _)| id).collect();
+        assert_eq!(uploaded, ["t-Pele"]);
+        // Past the cap, the textures left out are named, not sent.
+        let side = 3000;
+        images.insert(
+            "t-Grande".into(),
+            PaintImage::new(side, side, [9; 4]).unwrap(),
+        );
+        images.insert(
+            "t-Pele".into(),
+            PaintImage::new(side, side, [8; 4]).unwrap(),
+        );
+        // Nor counted toward the cap, whatever its size.
+        images.insert(
+            "t-Placa".into(),
+            PaintImage::new(side, side, [7; 4]).unwrap(),
+        );
+        let (kept, omitted) = shot::dirty_textures(&project, &images, &project.scenes[0]);
+        assert_eq!(
+            kept.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
+            ["t-Grande"]
+        );
+        assert_eq!(omitted, ["Pele"]);
+        let mut text = json!({"warnings": ["outro aviso"]});
+        LiveTextures {
+            textures: Vec::new(),
+            omitted,
+        }
+        .tell(&mut text);
+        assert_eq!(text["textures_omitted"], json!(["Pele"]));
+        let warning = text["warnings"][1].as_str().unwrap();
+        assert!(
+            warning.contains("Pele") && warning.contains("64 MiB"),
+            "{warning}"
+        );
+        // An editor of an older OXY sends the document alone: no textures, no error.
+        assert!(LiveTextures::read(&json!({})).unwrap().textures.is_empty());
+        let bad = json!({"textures": {"t-Pele": {"width": 4, "height": 4, "png_base64":
+            encoding::base64(&PaintImage::new(2, 2, [0; 4]).unwrap().to_png().unwrap())}}});
+        assert!(LiveTextures::read(&bad).is_err());
+    }
+
+    #[test]
     fn screenshot_targets_and_framing_find_objects_created_by_setup() {
         let mut project = editing::blank_project("Vistas", SceneKind::ThreeD).unwrap();
         let start = project.start_scene.clone();
@@ -5463,7 +7493,7 @@ mod tests {
                 target,
                 fov: 60.,
             }
-            .resolve(&runtime, &applied)
+            .resolve(runtime.scene(), &applied)
         };
         let ShotView::Free { target, .. } = free(Aim::Object("$0".into())).unwrap() else {
             panic!("free view expected");
@@ -5488,14 +7518,14 @@ mod tests {
         };
         assert!(target.abs_diff_eq(Vec3::new(4., 1., -6.), 1e-4), "{target}");
         let ShotView::Top(named) = Shot::Top(vec!["Alvo".into()])
-            .resolve(&runtime, &applied)
+            .resolve(runtime.scene(), &applied)
             .unwrap()
         else {
             panic!("top view expected");
         };
         assert!(((named.min + named.max) * 0.5).abs_diff_eq(Vec3::new(4., 1., -6.), 1e-4));
         let ShotView::Top(bounds) = Shot::Top(vec!["$0".into()])
-            .resolve(&runtime, &applied)
+            .resolve(runtime.scene(), &applied)
             .unwrap()
         else {
             panic!("top view expected");
@@ -5506,7 +7536,7 @@ mod tests {
         );
         assert!(
             Shot::Side(vec!["$1".into()])
-                .resolve(&runtime, &applied)
+                .resolve(runtime.scene(), &applied)
                 .unwrap_err()
                 .contains("forma"),
             "a group alone has nothing to frame"
@@ -5812,6 +7842,651 @@ mod tests {
             assert_eq!(summary["assets"][0]["path"], "Pista/Pedra.png");
             assert!(summary.get("open_warnings").is_none(), "{summary}");
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn files_paint_writes_the_png_keeps_the_old_one_and_makes_new_textures() {
+        use oxy_core::painting::PaintImage;
+        let dir = std::env::temp_dir().join(format!("oxy-mcp-pintura-{}", new_id()));
+        std::fs::create_dir_all(dir.join("Imagens")).unwrap();
+        let original = PaintImage::new(8, 8, [30, 90, 160, 255])
+            .unwrap()
+            .to_png()
+            .unwrap();
+        std::fs::write(dir.join("Imagens/Pele.png"), &original).unwrap();
+        let mut project = editing::blank_project("Pintura", SceneKind::ThreeD).unwrap();
+        project.layout = Layout::Tree;
+        let skin = new_id();
+        project.assets.push(Asset {
+            id: skin.clone(),
+            name: "Pele".into(),
+            path: "Imagens/Pele.png".into(),
+            kind: AssetKind::Texture,
+            model: None,
+        });
+        let mut mug = Entity::new("Caneca", Some(Primitive::Cube));
+        mug.material.texture = Some(skin.clone());
+        project.scenes[0].entities.push(mug);
+        project.scenes[0]
+            .entities
+            .push(Entity::new("Caixa", Some(Primitive::Cube)));
+        let file = dir.join(persistence::PROJECT_FILE);
+        persistence::save_project(&file, &project).unwrap();
+        let project_arg = dir.display().to_string();
+        let mut tools = Tools::default();
+        let report = on_files(
+            &mut tools,
+            &project_arg,
+            "oxy_apply",
+            json!({"commands": [
+                {"op": "paint", "entity": "Caneca", "steps": [
+                    {"type": "pixels", "at": [[0, 0], [7, 7]], "color": "#FFFFFF"},
+                    {"type": "line", "from": [0, 4], "to": [7, 4], "brush": {"radius": 0.5},
+                     "color": "#FF0000"}]},
+                {"op": "texture", "entity": "Caixa",
+                 "edit": {"type": "create", "size": [16, 8], "color": "#00FF00"}},
+            ]}),
+        )
+        .unwrap();
+        // The PNG has the new pixels, and the old one is kept once for the session.
+        assert_eq!(
+            report["previous_textures"],
+            json!([".oxy/agente/Imagens/Pele.png.bak"]),
+            "{report}"
+        );
+        assert_eq!(
+            std::fs::read(dir.join(".oxy/agente/Imagens/Pele.png.bak")).unwrap(),
+            original
+        );
+        let painted = PaintImage::load(&dir.join("Imagens/Pele.png")).unwrap();
+        assert_eq!(painted.pixel(0, 0), [255, 255, 255, 255]);
+        assert_eq!(painted.pixel(7, 7), [255, 255, 255, 255]);
+        assert_eq!(painted.pixel(3, 4), [255, 0, 0, 255]);
+        assert_eq!(painted.pixel(3, 3), [30, 90, 160, 255]);
+        // The new texture has its file, and the project saved shows it on Caixa.
+        let made = report["created"]["1"][0]["id"].as_str().unwrap().to_owned();
+        let (saved, _) = open_file(&file).unwrap();
+        let asset = saved.asset(&made).unwrap().clone();
+        let new = PaintImage::load(&dir.join(&asset.path)).unwrap();
+        assert_eq!([new.width, new.height], [16, 8]);
+        assert_eq!(new.pixel(5, 5), [0, 255, 0, 255]);
+        let caixa = saved.scenes[0]
+            .entities
+            .iter()
+            .find(|e| e.name == "Caixa")
+            .unwrap();
+        assert_eq!(caixa.material.texture.as_deref(), Some(made.as_str()));
+        // A second paint keeps the first backup, of the PNG as it was before the session.
+        let report = on_files(
+            &mut tools,
+            &project_arg,
+            "oxy_apply",
+            json!({"commands": [{"op": "paint", "texture": "Pele", "steps": [
+                {"type": "fill", "at": [3, 3], "color": "#000000"}]}]}),
+        )
+        .unwrap();
+        assert_eq!(
+            report["previous_textures"],
+            json!([".oxy/agente/Imagens/Pele.png.bak"]),
+            "{report}"
+        );
+        assert_eq!(
+            std::fs::read(dir.join(".oxy/agente/Imagens/Pele.png.bak")).unwrap(),
+            original
+        );
+        let filled = PaintImage::load(&dir.join("Imagens/Pele.png")).unwrap();
+        assert_eq!(filled.pixel(3, 3), [0, 0, 0, 255]);
+        assert_eq!(filled.pixel(3, 4), [255, 0, 0, 255]);
+        // A batch that fails writes nothing.
+        let error = on_files(
+            &mut tools,
+            &project_arg,
+            "oxy_apply",
+            json!({"commands": [{"op": "paint", "texture": "Pele", "steps": [
+                {"type": "pixels", "at": [[0, 0]], "color": "#123456"},
+                {"type": "pixels", "at": [[9, 0]], "color": "#123456"}]}]}),
+        )
+        .unwrap_err();
+        assert!(
+            error.contains("o pixel [9, 0] fica fora da textura (8×8)"),
+            "{error}"
+        );
+        assert_eq!(
+            PaintImage::load(&dir.join("Imagens/Pele.png")).unwrap(),
+            filled
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn files_studio_reads_are_exact_and_paged() {
+        use oxy_core::{geometry::MeshData, painting::PaintImage, studio::mesh as studio_mesh};
+        let dir = std::env::temp_dir().join(format!("oxy-mcp-leituras-{}", new_id()));
+        std::fs::create_dir_all(dir.join("Imagens")).unwrap();
+        let mut image = PaintImage::new(8, 4, [30, 90, 160, 255]).unwrap();
+        image.set_pixel(3, 1, [255, 0, 0, 128]);
+        std::fs::write(dir.join("Imagens/Pele.png"), image.to_png().unwrap()).unwrap();
+        let mut project = editing::blank_project("Leituras", SceneKind::ThreeD).unwrap();
+        project.layout = Layout::Tree;
+        let skin = new_id();
+        project.assets.push(Asset {
+            id: skin.clone(),
+            name: "Pele".into(),
+            path: "Imagens/Pele.png".into(),
+            kind: AssetKind::Texture,
+            model: None,
+        });
+        // A mesh whose numbers no rounding keeps: a third, a tenth, a value under 0.00001.
+        let mut mug = Entity::new("Caneca", Some(Primitive::Cube));
+        let mut data = studio_mesh::source(&mug).unwrap().data().clone();
+        data.vertices[0].position = [0.1, 1. / 3., -4.371139e-8];
+        data.faces[0].corners[0].uv = [0.123_456_79, 0.7];
+        mug.mesh = Some(oxy_core::geometry::EditableMesh::new(data.clone()).unwrap());
+        mug.primitive = None;
+        mug.material.texture = Some(skin);
+        mug.transform.position = [0.1, 0.2, 0.3];
+        project.scenes[0].entities.push(mug);
+        let file = dir.join(persistence::PROJECT_FILE);
+        persistence::save_project(&file, &project).unwrap();
+        let project_arg = dir.display().to_string();
+        let mut tools = Tools::default();
+        let text = |tools: &mut Tools, extra: Json| {
+            let mut args = json!({"project": project_arg});
+            args.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            tools.call("oxy_studio", &args).map(|output| output.text)
+        };
+        let vertex = data.vertices[0].id;
+        let read = text(
+            &mut tools,
+            json!({"what": "components", "entity": "Caneca",
+                   "select": {"mode": "vertex", "ids": [vertex]}}),
+        )
+        .unwrap();
+        assert!(
+            read.contains(r#""position":[0.1,0.33333334,-4.371139e-8]"#),
+            "{read}"
+        );
+        // oxy_entity rounds the same mesh; oxy_studio does not.
+        let rounded = on_files(
+            &mut tools,
+            &project_arg,
+            "oxy_entity",
+            json!({"id": "Caneca", "geometry": "full"}),
+        )
+        .unwrap();
+        assert_eq!(rounded["mesh"]["vertices"][0]["position"][1], 0.3333);
+        // The stored mesh, page by page, reads back as it was saved.
+        let mut whole = json!({"vertices": [], "edges": [], "faces": []});
+        let mut offset = 0;
+        loop {
+            let page: Json = serde_json::from_str(
+                &text(
+                    &mut tools,
+                    json!({"what": "components", "entity": "Caneca", "data": true,
+                           "limit": 7, "offset": offset}),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            for key in ["vertices", "edges", "faces"] {
+                let items = page["data"][key].as_array().unwrap().clone();
+                whole[key].as_array_mut().unwrap().extend(items);
+            }
+            whole["next_id"] = page["data"]["next_id"].clone();
+            whole["shading"] = page["data"]["shading"].clone();
+            match page["next_offset"].as_u64() {
+                Some(next) => offset = next as usize,
+                None => break,
+            }
+        }
+        let back: MeshData = serde_json::from_value(whole).unwrap();
+        assert_eq!(back, data);
+        // The pixels come from the PNG on disk.
+        let texture: Json = serde_json::from_str(
+            &text(
+                &mut tools,
+                json!({"what": "texture", "entity": "Caneca", "at": [[3, 1], [0, 0]]}),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(texture["size"], json!([8, 4]));
+        assert_eq!(
+            texture["samples"],
+            json!([{"at": [3, 1], "color": "#FF000080"}, {"at": [0, 0], "color": "#1E5AA0"}])
+        );
+        let uv = text(
+            &mut tools,
+            json!({"what": "uv", "entity": "Caneca",
+                   "select": {"mode": "face", "ids": [data.faces[0].id]}}),
+        )
+        .unwrap();
+        assert!(uv.contains(r#""uv":[0.12345679,0.7]"#), "{uv}");
+        // Bad options are refused before the project is opened.
+        let error = tools
+            .call(
+                "oxy_studio",
+                &json!({"what": "mesh", "entity": "Caneca", "at": []}),
+            )
+            .unwrap_err();
+        assert_eq!(error, "at só vale com what texture; what mesh não o usa");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The acceptance of package 6, on files and through tools.call only, as an agent would: a
+    /// mug drawn on the lathe, a handle drawn as a plate and bevelled, the two joined, its UVs
+    /// laid out with no overlap, a texture with a red stripe and a blue handle (checked by the
+    /// colour each face shows) and a clip of two keys.
+    #[test]
+    fn acceptance_mug_on_files() {
+        let dir = std::env::temp_dir().join(format!("oxy-mcp-caneca-{}", new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut project = editing::blank_project("Caneca", SceneKind::ThreeD).unwrap();
+        project.layout = Layout::Tree;
+        let file = dir.join(persistence::PROJECT_FILE);
+        persistence::save_project(&file, &project).unwrap();
+        let project_arg = dir.display().to_string();
+        let mut tools = Tools::default();
+        let mut call = |tool: &str, extra: Json| on_files(&mut tools, &project_arg, tool, extra);
+        // The body turned around the vertical axis from a profile that starts on it (so the
+        // bottom closes), and the handle: a C outline filled with thickness.
+        let corners = |points: &[[f32; 2]]| -> Json {
+            points
+                .iter()
+                .map(|at| json!({"at": at, "corner": true}))
+                .collect()
+        };
+        let drawn = call(
+            "oxy_apply",
+            json!({"commands": [
+                {"op": "create_curve", "name": "Caneca", "plane": {"view": "front"},
+                 "points": [[0, 0], [0.4, 0], [0.4, 0.45], [0.4, 0.55], [0.4, 1.0]],
+                 "segments": 1, "shape": {"type": "lathe", "sides": 16}},
+                {"op": "create_curve", "name": "Alça", "plane": {"view": "front"},
+                 "closed": true, "segments": 1,
+                 "points": corners(&[[0.38, 0.2], [0.7, 0.2], [0.7, 0.8], [0.38, 0.8],
+                     [0.38, 0.7], [0.6, 0.7], [0.6, 0.3], [0.38, 0.3]]),
+                 "shape": {"type": "plate", "thickness": 0.08}},
+            ]}),
+        )
+        .unwrap();
+        assert_eq!(drawn["created"]["0"][0]["name"], "Caneca", "{drawn}");
+        assert_eq!(drawn["created"]["1"][0]["name"], "Alça", "{drawn}");
+        let faces = |call: &mut dyn FnMut(&str, Json) -> Result<Json, String>, entity: &str| {
+            call("oxy_studio", json!({"what": "mesh", "entity": entity})).unwrap()["counts"]
+                ["faces"]
+                .as_u64()
+                .unwrap()
+        };
+        let body_faces = faces(&mut call, "Caneca");
+        // 16 sides × 4 spans, the bottom span closing on the axis.
+        assert_eq!(body_faces, 64);
+        // The handle's outer corners: the edges across its thickness at x = 0.7.
+        let vertices = call(
+            "oxy_studio",
+            json!({"what": "components", "entity": "Alça", "space": "world", "limit": 1000,
+                   "select": {"mode": "vertex", "all": true}}),
+        )
+        .unwrap();
+        let at: HashMap<u64, [f64; 3]> = vertices["vertices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| {
+                let p = &v["position"];
+                (
+                    v["id"].as_u64().unwrap(),
+                    [0, 1, 2].map(|i| p[i].as_f64().unwrap()),
+                )
+            })
+            .collect();
+        let edges = call(
+            "oxy_studio",
+            json!({"what": "components", "entity": "Alça", "space": "world", "limit": 1000,
+                   "select": {"mode": "edge", "all": true}}),
+        )
+        .unwrap();
+        let outer: Vec<u64> = edges["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|edge| {
+                let [a, b] = [0, 1].map(|i| at[&edge["vertices"][i].as_u64().unwrap()]);
+                (a[0] - 0.7).abs() < 1e-4 && (b[0] - 0.7).abs() < 1e-4 && (a[2] - b[2]).abs() > 0.05
+            })
+            .map(|edge| edge["id"].as_u64().unwrap())
+            .collect();
+        assert_eq!(outer.len(), 2, "{edges}");
+        let plate_faces = faces(&mut call, "Alça");
+        let bevel = call(
+            "oxy_apply",
+            json!({"commands": [{"op": "mesh_edit", "entity": "Alça",
+                "select": {"mode": "edge", "ids": outer},
+                "edit": {"type": "bevel", "width": 0.03, "segments": 3}}]}),
+        )
+        .unwrap();
+        // The bevel leaves its new faces selected, for {"from": 0}.
+        assert_eq!(bevel["selections"]["0"]["mode"], "face", "{bevel}");
+        let handle_faces = faces(&mut call, "Alça");
+        assert!(handle_faces > plate_faces, "{plate_faces} {handle_faces}");
+        // The handle as it was first drawn, a C of smooth arcs (3 segments a span): its outer
+        // arc alone, and the whole outline of both caps, inner and outer arcs and the tips,
+        // round by strips at 0.02 with 2 segments, with no step to tell.
+        let smooth = |name: &str| {
+            json!({"op": "create_curve", "name": name, "plane": {"view": "front"},
+                   "closed": true, "segments": 3,
+                   "points": [{"at": [0.37, 0.82], "corner": true}, [0.55, 0.80], [0.65, 0.62],
+                       [0.65, 0.40], [0.55, 0.22], {"at": [0.37, 0.20], "corner": true},
+                       {"at": [0.37, 0.32], "corner": true}, [0.50, 0.34], [0.54, 0.45],
+                       [0.54, 0.57], [0.50, 0.68], {"at": [0.37, 0.70], "corner": true}],
+                   "shape": {"type": "plate", "thickness": 0.1}})
+        };
+        call(
+            "oxy_apply",
+            json!({"commands": [smooth("Arco"), smooth("Asa")]}),
+        )
+        .unwrap();
+        // The edges of a cap of `entity`'s outline (z = ±0.05), and whether each one is on the
+        // outer arc: both ends farther than 0.24 from the centre of the C.
+        let caps = |call: &mut dyn FnMut(&str, Json) -> Result<Json, String>, entity: &str| {
+            let read = |what: &str, call: &mut dyn FnMut(&str, Json) -> Result<Json, String>| {
+                call(
+                    "oxy_studio",
+                    json!({"what": "components", "entity": entity, "space": "world",
+                           "limit": 1000, "select": {"mode": what, "all": true}}),
+                )
+                .unwrap()
+            };
+            let vertices = read("vertex", call);
+            let at: HashMap<u64, [f64; 3]> = vertices["vertices"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| {
+                    let p = &v["position"];
+                    (
+                        v["id"].as_u64().unwrap(),
+                        [0, 1, 2].map(|i| p[i].as_f64().unwrap()),
+                    )
+                })
+                .collect();
+            let edges = read("edge", call);
+            edges["edges"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|edge| {
+                    let [a, b] = [0, 1].map(|i| at[&edge["vertices"][i].as_u64().unwrap()]);
+                    let cap = (a[2] - b[2]).abs() < 1e-5 && (a[2].abs() - 0.05).abs() < 1e-5;
+                    let r = |p: [f64; 3]| (p[0] - 0.37).hypot(p[1] - 0.51);
+                    cap.then(|| {
+                        (
+                            edge["id"].as_u64().unwrap(),
+                            a[2] > 0.,
+                            r(a) > 0.24 && r(b) > 0.24,
+                        )
+                    })
+                })
+                .collect::<Vec<_>>()
+        };
+        let counts = |call: &mut dyn FnMut(&str, Json) -> Result<Json, String>, entity: &str| {
+            let read = call("oxy_studio", json!({"what": "mesh", "entity": entity})).unwrap();
+            ["vertices", "faces"].map(|what| read["counts"][what].as_u64().unwrap())
+        };
+        let arc: Vec<u64> = caps(&mut call, "Arco")
+            .into_iter()
+            .filter(|&(_, front, outer)| front && outer)
+            .map(|(id, _, _)| id)
+            .collect();
+        assert_eq!(arc.len(), 15);
+        let outline: Vec<u64> = caps(&mut call, "Asa")
+            .into_iter()
+            .map(|(id, _, _)| id)
+            .collect();
+        assert_eq!(outline.len(), 64);
+        let before = [counts(&mut call, "Arco"), counts(&mut call, "Asa")];
+        let rounded = call(
+            "oxy_apply",
+            json!({"commands": [
+                {"op": "mesh_edit", "entity": "Arco", "select": {"mode": "edge", "ids": arc},
+                 "edit": {"type": "bevel", "width": 0.02, "segments": 2}},
+                {"op": "mesh_edit", "entity": "Asa", "select": {"mode": "edge", "ids": outline},
+                 "edit": {"type": "bevel", "width": 0.02, "segments": 2}}]}),
+        )
+        .unwrap();
+        assert!(rounded.get("notes").is_none(), "{rounded}");
+        // The arc: T on the tips, its samples welded, (15 + 1)·2 points and 15·2 strips; the
+        // outline: a loop of 32 on each cap, 32·2 points and strips each.
+        let after = [counts(&mut call, "Arco"), counts(&mut call, "Asa")];
+        assert_eq!(after[0], [before[0][0] + 32, before[0][1] + 30]);
+        assert_eq!(after[1], [before[1][0] + 128, before[1][1] + 128]);
+        assert_eq!(
+            rounded["selections"]["1"]["ids"].as_array().unwrap().len(),
+            128,
+            "{rounded}"
+        );
+        for entity in ["Arco", "Asa"] {
+            let read = call("oxy_studio", json!({"what": "mesh", "entity": entity})).unwrap();
+            assert_eq!(read["counts"]["folded_faces"], 0, "{read}");
+        }
+        let stripe = json!({"mode": "face", "where": {"space": "world",
+            "box": {"min": [-0.5, 0.45, -0.5], "max": [0.42, 0.55, 0.5]}}});
+        let handle = json!({"mode": "face", "where": {"space": "world",
+            "box": {"min": [0.45, 0, -1], "max": [1, 1, 1]}}});
+        let rest = json!({"mode": "face", "where": {"space": "world",
+            "box": {"min": [-0.5, 0.6, -0.5], "max": [0.42, 1, 0.5]}}});
+        let made = call(
+            "oxy_apply",
+            json!({"commands": [
+                {"op": "join_pieces", "ids": ["Caneca", "Alça"]},
+                {"op": "uv_edit", "entity": "Caneca", "edit": {"type": "auto"}},
+                {"op": "texture", "entity": "Caneca",
+                 "edit": {"type": "create", "size": [256, 256], "color": "#EBE7DA"}},
+                {"op": "paint", "entity": "Caneca", "steps": [
+                    {"type": "fill_faces", "select": stripe, "color": "#C6523F"},
+                    {"type": "fill_faces", "select": handle, "color": "#3F6FC6"}]},
+                {"op": "set_clip", "entity": "Caneca", "name": "Balanço", "duration": 1,
+                 "tracks": [{"keyframes": [{"time": 0, "rotation": [0, 0, 0]}]}]},
+                {"op": "edit_keys", "entity": "Caneca", "clip": "Balanço",
+                 "edit": {"type": "record", "target": "self", "time": 1,
+                          "transform": {"rotation": [0, 0, 15]}}},
+            ]}),
+        )
+        .unwrap();
+        // The handle is now part of the body, and out of the scene.
+        assert!(made["created"]["2"][0]["name"].is_string(), "{made}");
+        let joined = faces(&mut call, "Caneca");
+        assert_eq!(joined, body_faces + handle_faces);
+        let tree = call("oxy_scene", json!({})).unwrap();
+        let names: Vec<&str> = tree["objects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|o| o["name"].as_str())
+            .collect();
+        assert!(!names.contains(&"Alça"), "{tree}");
+        // Every face has its own room on the texture.
+        let uv = call("oxy_studio", json!({"what": "uv", "entity": "Caneca"})).unwrap();
+        assert_eq!(uv["size"], json!([256, 256]), "{uv}");
+        assert_eq!(uv["overlapping_faces"], json!([]), "{uv}");
+        assert_eq!(uv["overlaps"], json!([]), "{uv}");
+        // The colour each face shows most, read from the PNG the batch wrote.
+        let shown = |call: &mut dyn FnMut(&str, Json) -> Result<Json, String>, select: &Json| {
+            let read = call(
+                "oxy_studio",
+                json!({"what": "texture", "entity": "Caneca", "faces": true,
+                       "select": select, "limit": 1000}),
+            )
+            .unwrap();
+            let items = read["faces"]["items"].as_array().unwrap().clone();
+            assert!(!items.is_empty(), "{read}");
+            items
+                .iter()
+                .map(|face| face["color"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let stripe_colors = shown(&mut call, &stripe);
+        assert_eq!(stripe_colors.len(), 16);
+        assert!(
+            stripe_colors.iter().all(|c| c == "#C6523F"),
+            "{stripe_colors:?}"
+        );
+        let handle_colors = shown(&mut call, &handle);
+        assert!(
+            handle_colors.iter().all(|c| c == "#3F6FC6"),
+            "{handle_colors:?}"
+        );
+        let rest_colors = shown(&mut call, &rest);
+        assert!(
+            rest_colors.iter().all(|c| c == "#EBE7DA"),
+            "{rest_colors:?}"
+        );
+        // Two keys, the pose between them halfway.
+        let clip = call(
+            "oxy_studio",
+            json!({"what": "clip", "entity": "Caneca", "clip": "Balanço", "times": [0.5]}),
+        )
+        .unwrap();
+        assert_eq!(clip["keys"]["total"], 2, "{clip}");
+        let turned = clip["poses"][0]["pieces"][0]["rotation_degrees"][2]
+            .as_f64()
+            .unwrap();
+        assert!((turned - 7.5).abs() < 1e-3, "{clip}");
+        // The files hold it all: the mesh in the project, the paint in its PNG.
+        let (saved, _) = open_file(&file).unwrap();
+        let mug = saved.scenes[0]
+            .entities
+            .iter()
+            .find(|e| e.name == "Caneca")
+            .unwrap();
+        assert_eq!(mug.mesh.as_ref().unwrap().data().faces.len() as u64, joined);
+        let texture = saved.asset(mug.material.texture.as_ref().unwrap()).unwrap();
+        let png = oxy_core::painting::PaintImage::load(&dir.join(&texture.path)).unwrap();
+        assert_eq!([png.width, png.height], [256, 256]);
+        assert_eq!(mug.clips.len(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Live, the editor writes oxy_studio's answer as JSON text and the server reads it back
+    /// before writing it exactly: every f32 survives the trip as the shortest decimal it is.
+    #[test]
+    fn studio_answers_cross_the_editor_channel_exactly() {
+        let mut state = 0x2545_f491_u32;
+        let values: Vec<f32> = (0..20_000)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                let value = f32::from_bits(state);
+                if value.is_finite() {
+                    value
+                } else {
+                    (state >> 8) as f32 / 3.
+                }
+            })
+            .chain([0.1, 1. / 3., -4.371139e-8, 1e-30, 3.4e38, 7. / 60.])
+            .collect();
+        let answer = json!({"positions": values});
+        let direct = Output::exact(answer.clone()).text;
+        let carried: Json = serde_json::from_str(&answer.to_string()).unwrap();
+        assert_eq!(Output::exact(carried).text, direct);
+        let back: Json = serde_json::from_str(&direct).unwrap();
+        let read: Vec<f32> = back["positions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_f64().unwrap() as f32)
+            .collect();
+        assert_eq!(read, values);
+    }
+
+    #[test]
+    fn files_convert_and_reshape_shapes_and_keep_the_pngs_a_save_paints_over() {
+        let dir = std::env::temp_dir().join(format!("oxy-mcp-estudio-{}", new_id()));
+        std::fs::create_dir_all(dir.join("Imagens")).unwrap();
+        let original = oxy_core::painting::PaintImage::new(4, 4, [30, 90, 160, 255])
+            .unwrap()
+            .to_png()
+            .unwrap();
+        std::fs::write(dir.join("Imagens/Pele.png"), &original).unwrap();
+        let mut project = editing::blank_project("Estúdio", SceneKind::ThreeD).unwrap();
+        project.layout = Layout::Tree;
+        let skin = new_id();
+        project.assets.push(Asset {
+            id: skin.clone(),
+            name: "Pele".into(),
+            path: "Imagens/Pele.png".into(),
+            kind: AssetKind::Texture,
+            model: None,
+        });
+        let mut mug = Entity::new("Caneca", Some(Primitive::Cylinder));
+        mug.material.texture = Some(skin.clone());
+        project.scenes[0].entities.push(mug);
+        project.scenes[0]
+            .entities
+            .push(Entity::new("Caixa", Some(Primitive::Cube)));
+        let file = dir.join(persistence::PROJECT_FILE);
+        persistence::save_project(&file, &project).unwrap();
+        let project_arg = dir.display().to_string();
+        let mut tools = Tools::default();
+        let report = on_files(
+            &mut tools,
+            &project_arg,
+            "oxy_apply",
+            json!({"commands": [
+                {"op": "set_shape", "entity": "Caneca", "segments": 12},
+                {"op": "convert_to_mesh", "entity": "Caixa"},
+            ]}),
+        )
+        .unwrap();
+        assert_eq!(
+            report["notes"],
+            json!({"0": ["A nova topologia de Caneca pode mudar onde a pintura aparece; os \
+                          pixels do PNG ficaram como estavam"]})
+        );
+        // No pixel changed: no PNG was kept or written.
+        assert!(report.get("previous_textures").is_none(), "{report}");
+        assert!(!dir.join(".oxy/agente/Imagens/Pele.png.bak").exists());
+        assert_eq!(
+            std::fs::read(dir.join("Imagens/Pele.png")).unwrap(),
+            original
+        );
+        let (saved, _) = open_file(&file).unwrap();
+        let by_name = |name: &str| {
+            saved.scenes[0]
+                .entities
+                .iter()
+                .find(|e| e.name == name)
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(by_name("Caneca").segments, 12);
+        assert!(by_name("Caixa").mesh.is_some() && by_name("Caixa").primitive.is_none());
+        // A save of painted pixels keeps the PNG it writes over first, once per session.
+        let mut images = TextureCache::default();
+        images.configure(&dir, &saved);
+        images.ensure(&skin).unwrap();
+        images
+            .get_mut(&skin)
+            .unwrap()
+            .set_pixel(0, 0, [255, 255, 255, 255]);
+        let copies = tools.keep_copies(&file, &saved, &images).unwrap();
+        assert_eq!(copies.textures, [".oxy/agente/Imagens/Pele.png.bak"]);
+        assert!(copies.models.is_empty());
+        let mut project = saved.clone();
+        let mut known = persistence::KnownFiles::default();
+        save_on_files(&file, &mut project, &mut images, &mut known).unwrap();
+        assert!(!images.has_dirty());
+        assert_eq!(
+            std::fs::read(dir.join(".oxy/agente/Imagens/Pele.png.bak")).unwrap(),
+            original
+        );
+        let painted = oxy_core::painting::PaintImage::load(&dir.join("Imagens/Pele.png")).unwrap();
+        assert_eq!(painted.pixel(0, 0), [255, 255, 255, 255]);
+        assert_eq!(painted.pixel(1, 1), [30, 90, 160, 255]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -6450,12 +9125,32 @@ mod tests {
         let mut floor = Entity::new("Chão", Some(Primitive::Cube));
         floor.dimensions = [20., 1., 20.];
         floor.transform.position = [0., -0.5, 0.];
+        floor.material.color = [0.2, 0.3, 0.9, 1.];
         floor.physics3d = Some(Collider3d {
             shape: CollisionShape::Box {
                 size: floor.dimensions,
             },
             ..Default::default()
         });
+        // A piece that an animation lifts, for the views of the document.
+        let mut arm = Entity::new("Braço", Some(Primitive::Cube));
+        arm.transform.position = [0., 1., 0.];
+        arm.material.color = [0.9, 0.5, 0.1, 1.];
+        let mut lift = oxy_core::animation::Clip::new("Erguer");
+        for (time, height) in [(0., 1.), (1., 3.)] {
+            lift.insert_key(
+                &arm.id,
+                oxy_core::animation::Keyframe {
+                    time,
+                    transform: Transform {
+                        position: [0., height, 0.],
+                        ..Transform::default()
+                    },
+                    interpolation: oxy_core::animation::Interpolation::Linear,
+                },
+            );
+        }
+        arm.clips.push(lift);
         // Invisible: only the collider view shows it.
         let mut checkpoint = Entity::new("Ponto de controle", None);
         checkpoint.transform.position = [3., 1., 3.];
@@ -6472,7 +9167,7 @@ mod tests {
         let label_id = label.id.clone();
         project.scenes[0]
             .entities
-            .extend([floor, checkpoint, label]);
+            .extend([floor, arm, checkpoint, label]);
         persistence::save_project(&file, &project).unwrap();
         let mut tools = Tools::default();
         let project_arg = dir.display().to_string();
@@ -6552,6 +9247,101 @@ mod tests {
         assert_eq!(free["camera"]["position"], json!([10.0, 8.0, 10.0]));
         let (side, _) = shot(json!({"view": "side", "seconds": 0.5}));
         assert_eq!(side["time"], 0.5);
+
+        // The views of the document: no run, the Estúdio's display modes, a highlight and the
+        // instants of an animation side by side.
+        let (front, textured) = shot(json!({"view": "ortho", "direction": "front",
+                                            "ids": ["Braço"]}));
+        assert_eq!(front["camera"]["projection"], "orthographic");
+        assert_eq!(front["camera"]["forward"], json!([0.0, 0.0, -1.0]));
+        assert!(front.get("time").is_none(), "nothing ran");
+        let (solid_text, solid) =
+            shot(json!({"view": "ortho", "ids": ["Braço"], "display": "solid"}));
+        let (_, wire) = shot(json!({"view": "ortho", "ids": ["Braço"], "display": "wireframe"}));
+        // Solid and wireframe stand on the Estúdio's stage unless the scene's backdrop is asked;
+        // textured keeps the scene's.
+        assert_eq!(front["backdrop"], "scene");
+        assert_eq!(solid_text["backdrop"], "neutral");
+        let (sky_text, solid_sky) = shot(json!({"view": "ortho", "ids": ["Braço"],
+            "display": "solid", "backdrop": "scene"}));
+        assert_eq!(sky_text["backdrop"], "scene");
+        let stage = oxy_render::theme::STUDIO_STAGE.to_array();
+        assert_eq!(decode(&solid).pixel(0, 0), stage, "the stage in the corner");
+        assert_eq!(decode(&wire).pixel(0, 0), stage);
+        assert_ne!(
+            decode(&solid_sky).pixel(0, 0),
+            stage,
+            "the scene's backdrop"
+        );
+        assert_eq!(
+            decode(&solid_sky).pixel(0, 0),
+            decode(&textured).pixel(0, 0),
+            "backdrop scene is what textured shows"
+        );
+        let (_, edged) = shot(
+            json!({"view": "ortho", "ids": ["Braço"], "display": "solid",
+                                     "edges": true}),
+        );
+        assert_ne!(textured, solid, "solid trades the colours for grey");
+        assert_ne!(solid, wire);
+        assert_ne!(solid, edged, "edges over the faces");
+        let (lit, highlighted) = shot(json!({"view": "orbit", "ids": ["Braço"], "yaw": 30,
+            "pitch": 20, "highlight": {"entity": "Braço",
+            "select": {"mode": "face", "where": {"normal": [0, 0, 1]}}}}));
+        let (orbit, plain_orbit) = shot(json!({"view": "orbit", "ids": ["Braço"], "yaw": 30,
+                                                "pitch": 20}));
+        // The highlight reads on the orange piece: its dark outline and its yellow fill show
+        // where the plain capture has neither.
+        let (lit_image, plain_image) = (decode(&highlighted), decode(&plain_orbit));
+        let dark = |p: [u8; 4]| p[0] < 40 && p[1] < 40 && p[2] < 40;
+        let changed = lit_image
+            .pixels
+            .chunks(4)
+            .zip(plain_image.pixels.chunks(4))
+            .filter(|(a, b)| a != b)
+            .count();
+        let outlined = lit_image
+            .pixels
+            .chunks(4)
+            .zip(plain_image.pixels.chunks(4))
+            .filter(|(a, b)| dark([a[0], a[1], a[2], a[3]]) && !dark([b[0], b[1], b[2], b[3]]))
+            .count();
+        assert!(changed > 2000, "{changed} pixels changed by the highlight");
+        assert!(outlined > 200, "{outlined} pixels of dark outline");
+        let (_, solid_highlight) = shot(json!({"view": "orbit", "ids": ["Braço"], "yaw": 30,
+            "pitch": 20, "display": "solid", "edges": true, "highlight": {"entity": "Braço",
+            "select": {"mode": "face", "where": {"normal": [0, 0, 1]}}}}));
+        assert_eq!(orbit["camera"]["projection"], "perspective");
+        assert_eq!(lit["highlight"]["count"], 1, "{lit}");
+        assert_ne!(highlighted, plain_orbit, "the front face is drawn selected");
+        let (posed, tiles) = shot(json!({"view": "ortho", "ids": ["Braço"], "clip": "Erguer",
+                                          "times": [0, 1], "width": 160, "height": 160}));
+        assert_eq!(posed["clip"]["grid"], json!([2, 1]));
+        assert_eq!(
+            posed["clip"]["tiles"],
+            json!([{"time": 0.0, "column": 0, "row": 0}, {"time": 1.0, "column": 1, "row": 0}])
+        );
+        assert_eq!(posed["clip"]["image_size"], json!([320, 160]));
+        let tiles = decode(&tiles);
+        assert_eq!([tiles.width, tiles.height], [320, 160]);
+        let half = |x0: u32| -> Vec<[u8; 4]> {
+            (0..160)
+                .flat_map(|y| (x0..x0 + 160).map(move |x| (x, y)))
+                .map(|(x, y)| tiles.pixel(x, y))
+                .collect()
+        };
+        assert_ne!(half(0), half(160), "the arm is lifted in the second tile");
+        for (name, image) in [
+            ("files-ortho-textured.png", &textured),
+            ("files-ortho-solid.png", &solid),
+            ("files-ortho-wireframe.png", &wire),
+            ("files-orbit-highlight.png", &highlighted),
+            ("files-orbit-highlight-solid.png", &solid_highlight),
+            ("files-ortho-solid-scene.png", &solid_sky),
+        ] {
+            let png = encoding::decode_base64(image).unwrap();
+            std::fs::write(output.join(name), png).unwrap();
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -6651,6 +9441,10 @@ mod tests {
         }
         assert!(
             project.contains("game {title") && project.contains("set_game_settings"),
+            "{project}"
+        );
+        assert!(
+            project.contains("palette [") && project.contains("set_palette"),
             "{project}"
         );
     }
@@ -7525,6 +10319,80 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// oxy_catalog's studio section: in the catalog without options and alone with studio,
+    /// with the screenshots' limits the renderer sets.
+    #[test]
+    fn the_catalog_tells_the_studio_ranges() {
+        let catalog = |args: Json| -> Result<Json, String> {
+            Tools::default()
+                .call("oxy_catalog", &args)
+                .map(|output| serde_json::from_str(&output.text).unwrap())
+        };
+        let alone = catalog(json!({"studio": true})).unwrap();
+        assert_eq!(alone.as_object().unwrap().len(), 1, "{alone}");
+        let studio = &alone["studio"];
+        assert_eq!(studio["mesh_edit"]["bevel_segments"], json!([1, 16]));
+        assert_eq!(studio["paint"]["steps_max"], 64);
+        assert_eq!(studio["screenshot"]["times_max"], 9);
+        assert_eq!(studio["screenshot"]["side"], json!([16, 4096]));
+        assert_eq!(
+            studio["screenshot"]["displays"],
+            json!(["textured", "solid", "wireframe"])
+        );
+        let whole = catalog(json!({})).unwrap();
+        assert_eq!(whole["studio"], *studio);
+        let error = catalog(json!({"studio": true, "nodes": true})).unwrap_err();
+        assert!(
+            error.contains("studio traz só a seção do Estúdio"),
+            "{error}"
+        );
+        assert!(CATALOG_DESCRIPTION.contains("studio: true gives only it"));
+        assert!(APPLY_DESCRIPTION.contains("ranges oxy_catalog studio lists"));
+        // The batch limit, as the commands refuse it.
+        let max = oxy_core::command::MAX_STUDIO_COMMANDS;
+        assert_eq!(studio["batch_commands_max"], json!(max));
+        assert!(APPLY_DESCRIPTION.contains(&format!("A batch takes up to {max} of these Estúdio")));
+        let guide = include_str!("../../../docs/agentes-mcp.md");
+        assert!(guide.contains(&format!("Um lote leva até {max} comandos do Estúdio")));
+    }
+
+    /// Every op the commands parse, read from serde's "unknown variant" message, has its
+    /// paragraph in oxy_apply's description and in docs/agentes-mcp.md, so a new command comes
+    /// documented.
+    #[test]
+    fn every_command_is_described_for_agents_and_in_the_guide() {
+        let ops = oxy_core::studio::catalog::variants::<oxy_core::command::Command>();
+        assert!(ops.len() > 60, "{ops:?}");
+        for op in ["mesh_edit", "create_curve", "uv_edit", "paint", "edit_keys"] {
+            assert!(ops.iter().any(|o| o == op), "{op}: {ops:?}");
+        }
+        let guide = include_str!("../../../docs/agentes-mcp.md");
+        // In the description, as a command: its name and then its fields, the name a whole one
+        // (connect is not described by disconnect {…}, texture not by set_texture {…}).
+        let described = |text: &str, op: &str| {
+            let form = format!("{op} {{");
+            text.match_indices(&form).any(|(at, _)| {
+                !text[..at]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+            })
+        };
+        assert!(described("- connect {entity}", "connect"));
+        assert!(!described("connect, disconnect {entity}", "connect"));
+        let mut missing = Vec::new();
+        for op in &ops {
+            if !described(APPLY_DESCRIPTION, op) {
+                missing.push(format!("APPLY_DESCRIPTION: {op}"));
+            }
+            // In the guide, in code: `op {…}` or `op`.
+            if !(guide.contains(&format!("`{op} ")) || guide.contains(&format!("`{op}`"))) {
+                missing.push(format!("docs/agentes-mcp.md: {op}"));
+            }
+        }
+        assert!(missing.is_empty(), "{missing:#?}");
+    }
+
     /// docs/agentes-mcp.md lists every tool in its table, so a new tool comes with its row and
     /// a removed one takes it away.
     #[test]
@@ -7618,6 +10486,10 @@ mod tests {
         let entity = schema("oxy_entity");
         let fields = entity["fields"]["description"].as_str().unwrap();
         assert!(fields.contains("camera_control camera_rig"), "{fields}");
+        assert!(
+            fields.contains("shape, as oxy_scene calls it, reads primitive"),
+            "{fields}"
+        );
         // Objects by name wherever a tool takes one.
         let text = |value: &Json| value.as_str().unwrap().to_owned();
         assert!(text(&entity["id"]["description"]).contains("by its ID or its name"));

@@ -275,6 +275,12 @@ pub fn project_summary(project: &Project) -> Json {
             "window": project.game.window,
             "fullscreen": project.game.fullscreen,
         },
+        // As set_palette takes them.
+        "palette": project
+            .palette
+            .iter()
+            .map(|color| crate::painting::palette::to_hex(*color))
+            .collect::<Vec<_>>(),
     })
 }
 
@@ -792,8 +798,9 @@ impl EntityQuery {
 }
 
 /// Component names, as `oxy_scene` and the catalog give them, that `fields` takes for the part
-/// of the document holding the component.
-pub const FIELD_ALIASES: [(&str, &str); 7] = [
+/// of the document holding the component, and `shape`, as `oxy_scene` calls the primitive.
+pub const FIELD_ALIASES: [(&str, &str); 8] = [
+    ("shape", "primitive"),
     ("collider3d", "physics3d"),
     ("sensor3d", "physics3d"),
     ("character", "character3d"),
@@ -1589,7 +1596,11 @@ pub fn catalog() -> Json {
         "components": components,
         "shapes": {
             "2d": ["Rectangle", "Circle", "Sprite"],
-            "3d": ["Cube", "Sphere", "Cylinder", "Plane", "Pyramid", "Cone", "Tube"],
+            "3d": [
+                "Cube", "Sphere", "Cylinder", "Plane", "Pyramid", "Cone", "Tube",
+                "Torus", "Disc", "Icosphere", "BeveledCube",
+            ],
+            "parameters": "A shape's size is the object's dimensions [x, y, z] and its sides segments (3 to 256); the rest is in primitive_parameters, which update_entity patches: latitude (Sphere), height_divisions (Cylinder, Cone, Tube), plane_divisions [x, z] (Plane), wall_fraction (the wall of a Tube, or the tube of a Torus, over the outer radius: a Torus stays round with dimensions y = wall_fraction × x / 2), tube_segments (sides around the tube of a Torus, 3 to 256), subdivisions (Icosphere, 1 to 5: 20 triangles, then 4 times more each step), bevel [x, y, z] (BeveledCube: the bevel's width over each dimension, under 0.5) and bevel_segments (1 is a flat chamfer, up to 16 round it). Disc is flat on the ground like Plane. The four last shapes, and the fields from tube_segments on, came after 0.7.0 without a new project format: the released 0.7.0 does not open a project that uses one of those shapes or changes one of those fields from its default.",
         },
         "ui_elements": {
             "kinds": ["Text", "Image", "Button", "Bar"],
@@ -1597,6 +1608,7 @@ pub fn catalog() -> Json {
         },
         "presets": presets(),
         "movement_profiles": movement_profiles(),
+        "studio": crate::studio::catalog::section(),
         "surface_presets": ["common", "ice", "mud", "conveyor"],
         "input_keys": input_actions::keys().collect::<Vec<_>>(),
         "value_format": "Attribute and node parameter values are tagged: {\"Number\": 1.0}, {\"Text\": \"...\"}, {\"Bool\": true}, {\"Object\": \"<id>\" or null}, {\"Vector2\": [x, y]}, {\"Vector3\": [x, y, z]}, {\"Surface\": \"<id>\" or null}. A node parameter may also be plain when its default above has the type: a number for Number, a text for Text, true or false for Bool. A parameter with an input of the same id of type any (attribute.set value, condition.compare a and b) takes any type: its default is only where it starts, and a plain number, text or true/false keeps that type. Data nodes (no exec input) are evaluated when the node that consumes them runs, each time, not once per event: a data chain wired to two nodes is computed twice, and after an action changes what it reads it gives the new value (attribute.get Tempo plus dt wired to attribute.set Tempo and then to text.time adds dt twice). To use a value right after setting it, read it with a fresh attribute.get or variable.get instead of reusing the expression that computed it. Events and actions store their outputs once per execution (event.step time, random.number value, query.* hit, character.teleport success, action.spawn created): the nodes after them in the same flow read those stored values.",
@@ -1718,10 +1730,13 @@ pub struct CatalogQuery {
     pub area: Option<String>,
     /// Over the nodes, or the API's rows asked for.
     pub page: Page,
+    /// Only the `studio` section: the names and ranges of the Estúdio commands.
+    pub studio: bool,
 }
 impl Default for CatalogQuery {
     fn default() -> Self {
         Self {
+            studio: false,
             nodes: false,
             category: None,
             operations: Vec::new(),
@@ -1733,10 +1748,11 @@ impl Default for CatalogQuery {
     }
 }
 impl CatalogQuery {
-    /// From the arguments `nodes`, `category`, `operations`, `brief`, `api`, `area`, `offset`
-    /// and `limit`.
+    /// From the arguments `nodes`, `category`, `operations`, `brief`, `api`, `area`, `offset`,
+    /// `limit` and `studio`.
     pub fn parse(args: &Json) -> Result<Self, String> {
         let query = Self {
+            studio: arg(args, "studio")?.unwrap_or(false),
             nodes: arg(args, "nodes")?.unwrap_or(false),
             category: arg(args, "category")?,
             operations: arg(args, "operations")?.unwrap_or_default(),
@@ -1749,6 +1765,13 @@ impl CatalogQuery {
             return Err(
                 "Peça a API dos scripts (api, area) ou os nós legados (nodes, category, \
                  operations, brief), um de cada vez"
+                    .into(),
+            );
+        }
+        if query.studio && (query.wants_nodes() || !query.api.is_empty() || query.area.is_some()) {
+            return Err(
+                "studio traz só a seção do Estúdio; peça a API dos scripts e os nós legados \
+                 em outra chamada"
                     .into(),
             );
         }
@@ -1773,8 +1796,12 @@ nodes in brief with their categories; category or operations gives the ones aske
 /// The catalog cut down by `query`. Without options, everything but the nodes, with the scripts'
 /// API in brief (each area with its names, see `api::section`); with api or area, only those
 /// rows of the API, in full. With nodes, everything with brief nodes and the list of
-/// categories; with category or operations, only the nodes asked for, in full.
+/// categories; with category or operations, only the nodes asked for, in full. With studio,
+/// only the `studio` section.
 pub fn catalog_with(query: &CatalogQuery) -> Result<Json, String> {
+    if query.studio {
+        return Ok(json!({"studio": crate::studio::catalog::section()}));
+    }
     let Json::Object(mut sections) = catalog() else {
         return Err("Catálogo inválido".into());
     };

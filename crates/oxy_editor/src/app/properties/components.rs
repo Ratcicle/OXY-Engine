@@ -180,18 +180,36 @@ impl Editor {
                 }
             }
         }
+    }
+    /// "+ Adicionar componente", the last thing in the panel. It has the outline of a closed
+    /// card, so that it lines up with the cards above it.
+    pub(super) fn add_component_button(&mut self, ui: &mut egui::Ui, entity: &mut Entity) {
+        let kind = self.scene().kind;
         let choices = available(kind, entity);
-        let size = Vec2::new(ui.available_width(), 30.);
-        let add_button = egui::Button::new("+ Adicionar componente")
-            .stroke(egui::Stroke::new(1., crate::theme::BORDER))
-            .fill(Color32::TRANSPARENT)
-            .min_size(size);
+        let response = egui::Frame::new()
+            .stroke(egui::Stroke::new(1., crate::theme::CARD_BORDER))
+            .corner_radius(crate::theme::CARD_RADIUS)
+            .inner_margin(egui::Margin {
+                left: 6,
+                right: 6,
+                top: 2,
+                bottom: 6,
+            })
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.add_enabled(
+                    !choices.is_empty(),
+                    egui::Button::new("+ Adicionar componente")
+                        .frame(false)
+                        .min_size(Vec2::new(ui.available_width(), 30.)),
+                )
+            })
+            .inner;
         if choices.is_empty() {
-            ui.add_enabled(false, add_button).on_disabled_hover_text(
+            response.on_disabled_hover_text(
                 "Nenhum componente compatível disponível para este objeto.",
             );
         } else {
-            let response = ui.add(add_button);
             egui::Popup::menu(&response).show(|ui| {
                 for component in choices {
                     if ui.button(component.label()).clicked() {

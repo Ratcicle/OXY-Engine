@@ -1,4 +1,4 @@
-//! The Ligado of the editor's Scripts card: a script an object attaches can be switched off on
+//! The switch of a script in the editor's Properties: a script an object attaches can be switched off on
 //! it, which keeps it in the object's list (and in the project file, as `"enabled": false`)
 //! while the game runs the object without it; set_script_enabled switches it with undo.
 use oxy_core::{

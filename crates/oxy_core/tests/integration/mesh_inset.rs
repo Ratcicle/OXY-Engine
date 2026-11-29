@@ -430,7 +430,11 @@ fn swept_volume_detects_small_internal_obstacle_even_when_moving_corners_miss_it
     )
     .err()
     .unwrap();
-    assert!(error.contains(&obstacle.to_string()), "{error}");
+    assert!(error.contains("atravessaria outra face"), "{error}");
+    assert!(
+        !error.contains(&obstacle.to_string()),
+        "no internal ids: {error}"
+    );
 }
 
 #[test]

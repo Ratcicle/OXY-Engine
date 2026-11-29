@@ -138,6 +138,115 @@ fn knife_can_cross_two_adjacent_painted_cube_faces_without_cutting_hidden_faces(
     .unwrap();
     closed(&one.output.mesh);
     assert_eq!(one.output.mesh.data().faces.len(), 7);
+    // The part without the face's first corner keeps its id; the part with it is the new face,
+    // as the agents' description of knife says.
+    let first = mesh.data().faces[0].corners[0].vertex;
+    let has_first = |id: u32| {
+        one.output
+            .mesh
+            .face(id)
+            .unwrap()
+            .corners
+            .iter()
+            .any(|c| c.vertex == first)
+    };
+    assert!(!has_first(face1));
+    let new_face = one
+        .output
+        .mesh
+        .data()
+        .faces
+        .iter()
+        .find(|f| mesh.face(f.id).is_none())
+        .unwrap()
+        .id;
+    assert!(has_first(new_face));
+    // A cut that starts at the first corner itself (factor 0 or 1 on one of its edges): both
+    // parts hold that corner, and the face keeps the part that goes on from it in list order,
+    // from the earlier cut point to the later one.
+    let corners: Vec<u32> = mesh.data().faces[0]
+        .corners
+        .iter()
+        .map(|c| c.vertex)
+        .collect();
+    let edge_of = |a: u32, b: u32| {
+        mesh.data()
+            .edges
+            .iter()
+            .find(|e| e.vertices == [a, b] || e.vertices == [b, a])
+            .unwrap()
+    };
+    let start = edge_of(corners[0], corners[1]);
+    let at_first = Point {
+        edge: start.id,
+        factor: if start.vertices[0] == corners[0] {
+            0.
+        } else {
+            1.
+        },
+    };
+    let across = cuts::knife(
+        &mesh,
+        &[Segment {
+            face: face1,
+            from: at_first,
+            to: point(edge_of(corners[1], corners[2]).id),
+        }],
+    )
+    .unwrap();
+    closed(&across.output.mesh);
+    let vertices = |id: u32| -> Vec<u32> {
+        across
+            .output
+            .mesh
+            .face(id)
+            .unwrap()
+            .corners
+            .iter()
+            .map(|c| c.vertex)
+            .collect()
+    };
+    let kept = vertices(face1);
+    assert_eq!(kept.len(), 3);
+    assert_eq!(
+        kept[..2],
+        corners[..2],
+        "the face runs on from its first corner"
+    );
+    let added = across
+        .output
+        .mesh
+        .data()
+        .faces
+        .iter()
+        .find(|f| mesh.face(f.id).is_none())
+        .unwrap()
+        .id;
+    let added = vertices(added);
+    assert_eq!(added.len(), 4);
+    assert!(added.contains(&corners[0]) && added.contains(&corners[3]));
+    assert!(!added.contains(&corners[1]));
+    // One path crosses each face once: a second cut of a face is another command.
+    assert_eq!(
+        cuts::knife(
+            &mesh,
+            &[
+                Segment {
+                    face: face1,
+                    from: point(left),
+                    to: point(middle),
+                },
+                Segment {
+                    face: face1,
+                    from: point(middle),
+                    to: point(left),
+                },
+            ],
+        )
+        .err()
+        .unwrap(),
+        "Um percurso do bisturi atravessa cada face uma vez só: para cortar de novo a mesma face, faça outro corte depois deste."
+    );
     let two = cuts::knife(
         &mesh,
         &[

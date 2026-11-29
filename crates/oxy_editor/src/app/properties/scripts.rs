@@ -1,21 +1,22 @@
-//! The Scripts card of the Properties: the scripts the selected object attaches, in the order
-//! they run, each with its Ligado switch, how many objects use it and whether it fails, Ver
-//! código and a menu (Desanexar, Mover para cima, Mover para baixo); then "+ Anexar script",
-//! the project's scripts by folder. The person does not write code here: an agent writes the
-//! scripts, and the card shows, attaches, switches and opens them. Each change is a command
+//! The scripts of the selected object in the Properties, in the order they run: one that
+//! declares attributes is a card, "Atributos (porta.luau)", with their editors; one that declares
+//! none is a line. Each has the script's mark, the Ligado switch and a menu (Ver código,
+//! Desanexar, Mover para cima, Mover para baixo), tells how many objects use it when its name is
+//! pointed at, and shows in red how it fails. The attributes no attached script declares come
+//! after them, in a card of their own. The person does not write code here: an agent writes the
+//! scripts, and the panel shows, switches and opens them; attaching is dropping a script of the
+//! Library on the object (see `script_drop`) or the Library's Anexar. Each change is a command
 //! with its own undo step.
 use super::*;
 use crate::app::script_status::{self, file_name};
-use crate::icons::{self, Icon};
 use crate::theme;
-use egui::RichText;
+use crate::widgets::CardHeader;
 use oxy_core::command::{self, Command};
 use std::collections::BTreeMap;
 
-/// What the Scripts card asked for, done once the panel's edits are stored.
+/// What a script's block asked for, done once the panel's edits are stored.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum ScriptAction {
-    Attach(String),
     Detach(String),
     Switch(String, bool),
     /// Moves the script to that place of the object's list.
@@ -24,7 +25,7 @@ pub(crate) enum ScriptAction {
     View(String, u32),
 }
 
-/// A script of the card, as drawn.
+/// A script of the object, as drawn.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ScriptRow {
     pub(crate) path: String,
@@ -38,8 +39,61 @@ pub(crate) struct ScriptRow {
     pub(crate) view: (String, u32),
 }
 
+/// The undo step of an attach, whatever attaches: a drop or the Library's Anexar.
+pub(crate) const ATTACH: &str = "Anexar script";
+
+/// The commands that attach the script `path` to each of `targets`, at the end of its list.
+pub(crate) fn attach_commands(path: &str, targets: &[Id]) -> Vec<Command> {
+    targets
+        .iter()
+        .map(|entity| Command::AttachScript {
+            scene: None,
+            entity: entity.clone(),
+            path: path.to_owned(),
+            index: None,
+        })
+        .collect()
+}
+
+/// One block of the Properties about scripts and attributes.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Block {
+    /// A script and the attributes it declares.
+    Card(ScriptRow, Vec<String>),
+    /// A script that declares no attribute.
+    Line(ScriptRow),
+    /// The attributes no attached script declares.
+    Loose(Vec<String>),
+}
+
+/// The blocks of an object: its scripts (`rows`) in the order they run, each a card with the
+/// attributes `groups` gives it (see [`group_attributes`]) or a line without any, then the
+/// attributes of no script.
+pub(crate) fn blocks(
+    rows: Vec<ScriptRow>,
+    mut groups: Vec<(Option<String>, Vec<String>)>,
+) -> Vec<Block> {
+    let mut blocks = Vec::new();
+    for row in rows {
+        let group = groups
+            .iter()
+            .position(|(path, _)| path.as_deref() == Some(&row.path));
+        blocks.push(match group {
+            Some(group) => Block::Card(row, groups.remove(group).1),
+            None => Block::Line(row),
+        });
+    }
+    blocks.extend(
+        groups
+            .into_iter()
+            .filter(|(path, _)| path.is_none())
+            .map(|(_, names)| Block::Loose(names)),
+    );
+    blocks
+}
+
 impl Editor {
-    /// The rows of the Scripts card for `entity`.
+    /// The scripts `entity` attaches, as their blocks show them.
     fn script_rows(&self, entity: &Entity) -> Vec<ScriptRow> {
         entity
             .scripts
@@ -61,62 +115,51 @@ impl Editor {
             .collect()
     }
 
-    /// The Scripts card of `entity`; what it asked for.
-    pub(super) fn scripts_card(
+    /// The scripts of `entity` and its attributes, edited in place; what a script's block
+    /// asked for.
+    pub(super) fn script_blocks(
         &mut self,
         ui: &mut egui::Ui,
-        entity: &Entity,
+        entity: &mut Entity,
+        objects: &[(Id, String)],
     ) -> Option<ScriptAction> {
-        let rows = self.script_rows(entity);
-        let failing = rows.iter().any(|row| row.failure.is_some());
-        let mut action = None;
-        let has_graph = !entity.graph.nodes.is_empty();
-        let saved = self.path.is_some();
-        let root = self.state.project.name.clone();
-        let files = &self.script_status.files;
-        let search = &mut self.script_search;
-        let mut opened = false;
-        crate::widgets::open_card_with(
-            ui,
-            ("scripts", &entity.id),
-            "Scripts",
-            &rows.len().to_string(),
-            failing.then_some(theme::ERROR),
-            |ui| {
-                if rows.is_empty() {
-                    crate::widgets::hint(
-                        ui,
-                        if has_graph {
-                            "Nenhum script. A lógica deste objeto está em nós (legado), na aba \
-                             Lógica."
-                        } else {
-                            "Nenhum script."
-                        },
-                    );
-                }
-                action = script_list(ui, &rows);
-                let menu = AttachMenu {
-                    files,
-                    attached: &entity.scripts,
-                    root: &root,
-                    saved,
+        let blocks = blocks(self.script_rows(entity), self.attribute_groups(entity));
+        let id = entity.id.clone();
+        let surfaces = &self.state.project.surfaces;
+        let mut attributes = |ui: &mut egui::Ui, names: &[String], loose: bool| {
+            if loose {
+                crate::widgets::hint(
+                    ui,
+                    "Nenhum script anexado declara estes atributos. Eles continuam valendo para a lógica em nós.",
+                );
+            }
+            for name in names {
+                let Some(value) = entity.attributes.get_mut(name) else {
+                    continue;
                 };
-                let (clicked, chosen) = attach_menu(ui, &menu, search);
-                opened = clicked;
-                if let Some(path) = chosen {
-                    action = Some(ScriptAction::Attach(path));
+                let mut delete = false;
+                ui.push_id(name, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.strong(name);
+                        // What a script declares comes back with it: only the rest leaves.
+                        delete = loose
+                            && ui
+                                .small_button("×")
+                                .on_hover_text("Remover atributo")
+                                .clicked();
+                    });
+                    value_editor(ui, value, objects, surfaces, name);
+                });
+                if delete {
+                    entity.attributes.remove(name);
                 }
-            },
-        );
-        // The list offered is the folder as it is now.
-        if opened {
-            self.script_status.look_again();
-        }
-        action
+            }
+        };
+        block_list(ui, &id, &blocks, &mut attributes)
     }
 
-    /// Does what the Scripts card of the object `entity` asked for, as its own undo step named
-    /// after it; what it warns, and a refusal, go to the Console and Avisos.
+    /// Does what the block of a script of the object `entity` asked for, as its own undo step
+    /// named after it; what it warns, and a refusal, go to the Console and Avisos.
     pub(super) fn run_script_action(&mut self, entity: &Id, action: ScriptAction) {
         let command = match action {
             ScriptAction::View(path, line) => {
@@ -127,12 +170,6 @@ impl Editor {
                 self.move_script(entity, &path, to);
                 return;
             }
-            ScriptAction::Attach(path) => Command::AttachScript {
-                scene: None,
-                entity: entity.clone(),
-                path,
-                index: None,
-            },
             ScriptAction::Detach(path) => Command::DetachScript {
                 scene: None,
                 entity: entity.clone(),
@@ -146,15 +183,41 @@ impl Editor {
             },
         };
         let label = command.label();
-        let op = command.op();
-        let commands = [command];
+        self.run_script_commands(label, vec![command]);
+        // What the panel changes next is another edit.
+        self.history
+            .begin("Editar projeto", &self.state.project, &self.state.images);
+    }
+
+    /// Attaches the script `path` to the objects `targets` of the open scene, as one undo step:
+    /// the attributes it declares are created, and its card opens on the selected object.
+    /// Answers whether it attached.
+    pub(crate) fn attach_script(&mut self, path: &str, targets: &[Id]) -> bool {
+        let commands = attach_commands(path, targets);
+        if commands.is_empty() || !self.run_script_commands(ATTACH, commands) {
+            return false;
+        }
+        if self
+            .selected
+            .as_ref()
+            .is_some_and(|id| targets.contains(id))
+        {
+            crate::widgets::request_card_open(&self.context, &attributes_title(Some(path)));
+        }
+        true
+    }
+
+    /// Runs `commands` about scripts as one undo step named `label`, with the project's scripts
+    /// when they read them; what they warn, and a refusal, go to the Console and Avisos.
+    /// Answers whether they ran.
+    fn run_script_commands(&mut self, label: &str, commands: Vec<Command>) -> bool {
         let scripts = match self.project_root() {
             Some(root) if command::needs_scripts(&commands) => {
                 match persistence::load_scripts(&root) {
                     Ok(scripts) => scripts,
                     Err(error) => {
                         self.warn(format!("{label}: {error}"));
-                        return;
+                        return false;
                     }
                 }
             }
@@ -164,13 +227,6 @@ impl Editor {
         self.history
             .begin(label, &self.state.project, &self.state.images);
         let scene = self.scene_id.clone();
-        let attributes = |editor: &Self| {
-            editor
-                .scene()
-                .entity(entity)
-                .map_or(0, |e| e.attributes.len())
-        };
-        let before = attributes(self);
         match command::apply_with_scripts(&mut self.state.project, &scene, &commands, &scripts) {
             Ok(applied) => {
                 if let Err(error) = self
@@ -179,26 +235,19 @@ impl Editor {
                 {
                     self.log(error);
                 }
-                // The attributes the script declared show in their card, each with its note.
-                if attributes(self) > before {
-                    crate::widgets::request_card_open(&self.context, "Atributos");
-                }
                 // Said as in the agents' answers, without the batch's place.
-                let place = format!("Comando 0 ({op}, o 1º do lote): ");
                 for warning in applied.into_iter().flat_map(|a| a.warnings) {
-                    let warning = warning.strip_prefix(&place).unwrap_or(&warning).to_owned();
-                    self.warn(warning);
+                    self.warn(oxy_core::script_files::without_command(&warning));
                 }
+                true
             }
             Err(error) => {
                 self.history
                     .cancel(&mut self.state.project, &mut self.state.images);
                 self.warn(format!("{label}: {}", error.message));
+                false
             }
         }
-        // What the panel changes next is another edit.
-        self.history
-            .begin("Editar projeto", &self.state.project, &self.state.images);
     }
 
     /// Moves the script `path` of the object `entity` to the place `to` of its list, as its own
@@ -224,266 +273,277 @@ impl Editor {
             .begin("Editar projeto", &self.state.project, &self.state.images);
     }
 
-    /// For the Atributos card: the note under each attribute an attached script of `entity`
-    /// declares, "pedido por porta.luau", by attribute.
-    pub(super) fn requested_attributes(&self, entity: &Entity) -> BTreeMap<String, String> {
-        entity
+    /// The attributes of `entity` by the attached script that declares them (see
+    /// [`group_attributes`]).
+    pub(super) fn attribute_groups(&self, entity: &Entity) -> Vec<(Option<String>, Vec<String>)> {
+        let declared: BTreeMap<&str, Vec<&str>> = entity
             .attributes
             .keys()
-            .filter_map(|name| {
-                let scripts: Vec<&str> = self
-                    .script_status
-                    .declaring(&entity.scripts, name)
-                    .into_iter()
-                    .map(file_name)
-                    .collect();
-                let by = match scripts.as_slice() {
-                    [] => return None,
-                    [one] => (*one).to_owned(),
-                    [first @ .., last] => format!("{} e {last}", first.join(", ")),
-                };
-                Some((name.clone(), format!("pedido por {by}")))
+            .map(|name| {
+                let by = self.script_status.declaring(&entity.scripts, name);
+                (name.as_str(), by)
             })
-            .collect()
+            .collect();
+        group_attributes(&entity.scripts, &declared)
     }
 }
 
-/// The scripts of the card, one block each; what was asked.
-pub(crate) fn script_list(ui: &mut egui::Ui, rows: &[ScriptRow]) -> Option<ScriptAction> {
-    let mut action = None;
-    for (index, row) in rows.iter().enumerate() {
-        ui.push_id(("script", &row.path), |ui| {
-            if let Some(asked) = script_block(ui, row, index, rows.len()) {
-                action = Some(asked);
-            }
+/// The attributes of an object by the attached script that declares them, in the order the
+/// scripts run; one that two scripts declare stays with the first. Those no attached script
+/// declares come last, under no script. A group is never empty: a script that declares nothing
+/// has no card.
+pub(crate) fn group_attributes(
+    scripts: &[oxy_core::script::ScriptRef],
+    declared: &BTreeMap<&str, Vec<&str>>,
+) -> Vec<(Option<String>, Vec<String>)> {
+    let mut groups: Vec<(Option<String>, Vec<String>)> = Vec::new();
+    for script in scripts {
+        if !groups
+            .iter()
+            .any(|(path, _)| path.as_deref() == Some(&script.path))
+        {
+            groups.push((Some(script.path.clone()), Vec::new()));
+        }
+    }
+    let mut loose = Vec::new();
+    for (name, by) in declared {
+        let group = by.first().and_then(|first| {
+            groups
+                .iter_mut()
+                .find(|(path, _)| path.as_deref() == Some(*first))
         });
+        match group {
+            Some((_, names)) => names.push((*name).to_owned()),
+            None => loose.push((*name).to_owned()),
+        }
+    }
+    groups.push((None, loose));
+    groups.retain(|(_, names)| !names.is_empty());
+    groups
+}
+
+/// The title of the card of the attributes a script declares, or of those none does.
+pub(crate) fn attributes_title(script: Option<&str>) -> String {
+    script.map_or_else(
+        || "Atributos".to_owned(),
+        |path| format!("Atributos ({})", file_name(path)),
+    )
+}
+
+/// The `blocks` of the object `object`, one under the other; `attributes` draws the editors of
+/// the attributes a card names (those of no script with `true`). What a script's block asked
+/// for.
+pub(crate) fn block_list(
+    ui: &mut egui::Ui,
+    object: &str,
+    blocks: &[Block],
+    attributes: &mut dyn FnMut(&mut egui::Ui, &[String], bool),
+) -> Option<ScriptAction> {
+    let count = blocks
+        .iter()
+        .filter(|block| !matches!(block, Block::Loose(_)))
+        .count();
+    let mut action = None;
+    let mut index = 0;
+    for block in blocks {
+        match block {
+            Block::Card(row, names) => {
+                let mut body = |ui: &mut egui::Ui| attributes(ui, names, false);
+                let salt = ("attributes", object, Some(&row.path));
+                let asked = script_block(ui, salt, row, (index, count), Some(&mut body));
+                action = asked.or(action);
+                index += 1;
+            }
+            Block::Line(row) => {
+                let asked = script_block(ui, (), row, (index, count), None);
+                action = asked.or(action);
+                index += 1;
+            }
+            Block::Loose(names) => {
+                let salt = ("attributes", object, None::<&String>);
+                crate::widgets::card(ui, salt, "Atributos", None, None, |ui| {
+                    attributes(ui, names, true)
+                });
+            }
+        }
     }
     action
 }
 
-/// One script of the card: { }, its name and the Ligado switch; who uses it and whether it
-/// fails; Ver código and the menu.
+/// The block of the script `row`, the `place.0`th of the `place.1` its object attaches: a card
+/// around `attributes`, the editors of what it declares, or a line when it declares nothing.
+/// The header has the script's mark, the Ligado switch and the menu; what was asked.
 fn script_block(
     ui: &mut egui::Ui,
+    salt: impl std::hash::Hash,
     row: &ScriptRow,
-    index: usize,
-    count: usize,
+    place: (usize, usize),
+    attributes: Option<&mut dyn FnMut(&mut egui::Ui)>,
 ) -> Option<ScriptAction> {
-    let mut action = None;
     let name = file_name(&row.path);
-    egui::Frame::new()
-        .fill(theme::BG_PANEL)
-        .stroke(egui::Stroke::new(1., theme::CARD_BORDER))
-        .corner_radius(5)
-        .inner_margin(8)
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 6.;
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("{ }")
-                        .monospace()
-                        .size(12.)
-                        .color(theme::ACCENT_BRIGHT),
-                );
-                let switch = 30. + 2. * ui.spacing().item_spacing.x + 44.;
-                ui.allocate_ui(
-                    Vec2::new((ui.available_width() - switch).max(30.), 20.),
-                    |ui| {
-                        ui.add(
-                            egui::Label::new(RichText::new(name).monospace().size(12.5)).truncate(),
-                        )
-                        .on_hover_text(&row.path);
-                    },
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let mut on = row.enabled;
-                    // Off, the object keeps the script but the game runs it without it.
-                    if crate::widgets::toggle(ui, &mut on, &format!("{name} ligado")).clicked() {
-                        action = Some(ScriptAction::Switch(row.path.clone(), on));
-                    }
-                    ui.label(RichText::new("Ligado").size(12.).color(theme::TEXT_MUTED));
-                });
-            });
-            match &row.failure {
-                Some(failure) => {
-                    ui.label(RichText::new(failure).size(12.).color(theme::ERROR));
-                }
-                None => {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing.x = 0.;
-                        ui.label(
-                            RichText::new(format!("{} · ", script_status::users(row.users)))
-                                .size(12.)
-                                .color(theme::TEXT_MUTED),
-                        );
-                        ui.label(RichText::new("sem erros").size(12.).color(theme::SUCCESS));
-                    });
-                }
-            }
-            ui.horizontal(|ui| {
-                let more = 26. + ui.spacing().item_spacing.x;
-                let view = ui.add_sized(
-                    [
-                        (ui.available_width() - more).max(40.),
-                        theme::CONTROL_HEIGHT,
-                    ],
-                    egui::Button::new("Ver código"),
-                );
-                if view.clicked() {
-                    let (path, line) = row.view.clone();
-                    action = Some(ScriptAction::View(path, line));
-                }
-                let response = icons::small(ui, Icon::More, &format!("Mais ações de {name}"), 26.);
-                egui::Popup::menu(&response).show(|ui| {
-                    ui.set_min_width(180.);
-                    if ui.button("Desanexar").clicked() {
-                        action = Some(ScriptAction::Detach(row.path.clone()));
-                        ui.close();
-                    }
-                    if ui
-                        .add_enabled(index > 0, egui::Button::new("Mover para cima"))
-                        .clicked()
-                    {
-                        action = Some(ScriptAction::Move(row.path.clone(), index - 1));
-                        ui.close();
-                    }
-                    if ui
-                        .add_enabled(index + 1 < count, egui::Button::new("Mover para baixo"))
-                        .clicked()
-                    {
-                        action = Some(ScriptAction::Move(row.path.clone(), index + 1));
-                        ui.close();
-                    }
-                });
-            });
-        });
-    action
-}
-
-/// What "+ Anexar script" offers.
-pub(crate) struct AttachMenu<'a> {
-    /// The project's scripts, by path.
-    pub(crate) files: &'a [String],
-    /// What the object attaches already.
-    pub(crate) attached: &'a [oxy_core::script::ScriptRef],
-    /// The caption of the scripts at the project's root.
-    pub(crate) root: &'a str,
-    /// Whether the project has a folder, where scripts are.
-    pub(crate) saved: bool,
-}
-
-/// "+ Anexar script" and its list, with `search`: whether it was clicked (the list opens or
-/// closes) and the script chosen.
-pub(crate) fn attach_menu(
-    ui: &mut egui::Ui,
-    menu: &AttachMenu<'_>,
-    search: &mut String,
-) -> (bool, Option<String>) {
-    let mut chosen = None;
-    let text = egui::WidgetText::from(
-        RichText::new("+ Anexar script")
-            .size(12.5)
-            .color(theme::ACCENT_BRIGHT),
-    );
-    let galley = text.into_galley(ui, None, f32::INFINITY, egui::TextStyle::Button);
-    let size = galley.size() + Vec2::new(18., 8.);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    icons::register_qa(ui, "+ Anexar script", rect);
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), "+ Anexar script")
-    });
-    let color = if response.hovered() {
-        Color32::WHITE
+    let (index, count) = place;
+    let mut asked = None;
+    let mut menu = |ui: &mut egui::Ui| {
+        if ui.button("Ver código").clicked() {
+            let (path, line) = row.view.clone();
+            asked = Some(ScriptAction::View(path, line));
+            ui.close();
+        }
+        if ui.button("Desanexar").clicked() {
+            asked = Some(ScriptAction::Detach(row.path.clone()));
+            ui.close();
+        }
+        if ui
+            .add_enabled(index > 0, egui::Button::new("Mover para cima"))
+            .clicked()
+        {
+            asked = Some(ScriptAction::Move(row.path.clone(), index - 1));
+            ui.close();
+        }
+        if ui
+            .add_enabled(index + 1 < count, egui::Button::new("Mover para baixo"))
+            .clicked()
+        {
+            asked = Some(ScriptAction::Move(row.path.clone(), index + 1));
+            ui.close();
+        }
+    };
+    let color = if row.failure.is_some() {
+        theme::ERROR
     } else {
         theme::ACCENT_BRIGHT
     };
-    let top = egui::pos2(rect.left(), rect.center().y - galley.size().y / 2.);
-    ui.painter().galley(top, galley.clone(), color);
-    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
-    icons::paint(
-        ui,
-        Rect::from_center_size(
-            egui::pos2(rect.left() + galley.size().x + 9., rect.center().y),
-            Vec2::splat(11.),
-        ),
-        if open {
-            Icon::ChevronUp
+    let mark = |ui: &egui::Ui, rect: Rect| crate::icons::braces(ui.painter(), rect, color);
+    let tip = format!("{}\n{}", row.path, script_status::users(row.users));
+    let (switch, more) = (format!("{name} ligado"), format!("Mais ações de {name}"));
+    // Off, the object keeps the script but the game runs it without it.
+    let mut on = row.enabled;
+    let header = CardHeader {
+        mark: Some(&mark),
+        tip: &tip,
+        note: if attributes.is_some() {
+            ""
         } else {
-            Icon::ChevronDown
+            "sem atributos"
         },
-        color,
-    );
-    let clicked = response.clicked();
-    egui::Popup::from_toggle_button_response(&response)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| {
-            ui.set_width(240.);
-            if !menu.saved {
-                crate::widgets::hint(
-                    ui,
-                    "Salve o projeto numa pasta: os scripts ficam nela, e um agente de IA os \
-                     escreve pelo MCP.",
-                );
-                return;
-            }
-            if menu.files.is_empty() {
-                crate::widgets::hint(
-                    ui,
-                    "O projeto ainda não tem scripts. Um agente de IA pode escrevê-los pelo MCP.",
-                );
-                return;
-            }
-            ui.add(
-                egui::TextEdit::singleline(search)
-                    .hint_text("Buscar script…")
-                    .desired_width(f32::INFINITY),
-            );
-            ui.add_space(4.);
-            let groups = script_status::by_folder(menu.files, search, menu.root);
-            egui::ScrollArea::vertical()
-                .id_salt("attach_script")
-                .max_height((ui.ctx().content_rect().height() * 0.5).max(160.))
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 1.;
-                    if groups.is_empty() {
-                        crate::widgets::hint(ui, "Nenhum script com esse nome.");
-                    }
-                    for (folder, paths) in groups {
-                        ui.add_space(4.);
-                        ui.label(RichText::new(folder).size(11.).color(theme::TEXT_MUTED));
-                        for path in paths {
-                            let stem = file_name(path)
-                                .strip_suffix(".luau")
-                                .unwrap_or(file_name(path));
-                            let attached = menu.attached.iter().any(|s| s.path == path);
-                            let item = ui
-                                .add_enabled(
-                                    !attached,
-                                    egui::Button::selectable(
-                                        false,
-                                        RichText::new(stem).monospace().size(12.),
-                                    ),
-                                )
-                                .on_hover_text(path)
-                                .on_disabled_hover_text("Já anexado a este objeto.");
-                            if item.clicked() {
-                                chosen = Some(path.to_owned());
-                                ui.close();
-                            }
-                        }
-                    }
-                });
-        });
-    if chosen.is_some() {
-        search.clear();
+        problem: row
+            .failure
+            .as_deref()
+            .map(|failure| (failure, theme::ERROR)),
+        switch: Some((&mut on, &switch)),
+        menu: Some((&more, &mut menu)),
+        ..Default::default()
+    };
+    match attributes {
+        Some(attributes) => {
+            let title = attributes_title(Some(&row.path));
+            crate::widgets::header_card(ui, salt, &title, header, |ui| attributes(ui));
+        }
+        None => {
+            ui.push_id(("script", &row.path), |ui| {
+                crate::widgets::line_card(ui, name, header);
+            })
+            .inner
+        }
     }
-    (clicked, chosen)
+    if on != row.enabled {
+        asked = Some(ScriptAction::Switch(row.path.clone(), on));
+    }
+    asked
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn attributes_go_under_the_script_that_declares_them_and_no_card_is_empty() {
+        let script = |path: &str| oxy_core::script::ScriptRef::new(path);
+        let scripts = [
+            script("Pista/plataforma.luau"),
+            script("Comum/vida.luau"),
+            script("Comum/vazio.luau"),
+        ];
+        let declared = BTreeMap::from([
+            ("velocidade", vec!["Pista/plataforma.luau"]),
+            // Declared by two: it stays with the first that runs.
+            ("vida", vec!["Pista/plataforma.luau", "Comum/vida.luau"]),
+            ("escudo", vec!["Comum/vida.luau"]),
+            ("chave", vec![]),
+        ]);
+        let groups = group_attributes(&scripts, &declared);
+        assert_eq!(
+            groups,
+            vec![
+                (
+                    Some("Pista/plataforma.luau".to_owned()),
+                    vec!["velocidade".to_owned(), "vida".to_owned()]
+                ),
+                (
+                    Some("Comum/vida.luau".to_owned()),
+                    vec!["escudo".to_owned()]
+                ),
+                (None, vec!["chave".to_owned()]),
+            ]
+        );
+        // Nothing to show: no script declares anything and the object has no attribute.
+        assert!(group_attributes(&scripts[2..], &BTreeMap::new()).is_empty());
+        assert_eq!(
+            attributes_title(Some("Pista/plataforma.luau")),
+            "Atributos (plataforma.luau)"
+        );
+        assert_eq!(attributes_title(None), "Atributos");
+    }
+
+    fn row(path: &str) -> ScriptRow {
+        ScriptRow {
+            path: path.into(),
+            enabled: true,
+            users: 1,
+            failure: None,
+            view: (path.into(), 1),
+        }
+    }
+
+    #[test]
+    fn cards_and_lines_follow_the_order_the_scripts_run_in() {
+        let rows = vec![
+            row("Comum/som.luau"),
+            row("Pista/porta.luau"),
+            row("Comum/vazio.luau"),
+            row("Comum/vida.luau"),
+        ];
+        // The groups come in the scripts' order, without those that declare nothing.
+        let groups = vec![
+            (
+                Some("Pista/porta.luau".to_owned()),
+                vec!["Aberta".to_owned(), "Velocidade".to_owned()],
+            ),
+            (Some("Comum/vida.luau".to_owned()), vec!["Vida".to_owned()]),
+            (None, vec!["Chave".to_owned()]),
+        ];
+        assert_eq!(
+            blocks(rows.clone(), groups),
+            vec![
+                Block::Line(rows[0].clone()),
+                Block::Card(
+                    rows[1].clone(),
+                    vec!["Aberta".to_owned(), "Velocidade".to_owned()]
+                ),
+                Block::Line(rows[2].clone()),
+                Block::Card(rows[3].clone(), vec!["Vida".to_owned()]),
+                Block::Loose(vec!["Chave".to_owned()]),
+            ]
+        );
+        // No script and no attribute: nothing, not even a hint.
+        assert!(blocks(Vec::new(), Vec::new()).is_empty());
+        // Attributes alone keep their card.
+        assert_eq!(
+            blocks(Vec::new(), vec![(None, vec!["Chave".to_owned()])]),
+            vec![Block::Loose(vec!["Chave".to_owned()])]
+        );
+    }
+
     use egui::{Pos2, Rect, Shape, vec2};
 
     /// Every place `label` is drawn, top first.
@@ -505,32 +565,47 @@ mod tests {
         found
     }
 
-    fn rows() -> Vec<ScriptRow> {
+    /// A card of a script used by six objects, then a line of a script that is off and fails.
+    fn sample() -> Vec<Block> {
         vec![
-            ScriptRow {
-                path: "Pista/Checkpoints/checkpoint.luau".into(),
-                enabled: true,
-                users: 6,
-                failure: None,
-                view: ("Pista/Checkpoints/checkpoint.luau".into(), 1),
-            },
-            ScriptRow {
-                path: "Pista/contagem.luau".into(),
+            Block::Card(
+                ScriptRow {
+                    users: 6,
+                    ..row("Pista/Checkpoints/checkpoint.luau")
+                },
+                vec!["Ordem".to_owned()],
+            ),
+            Block::Line(ScriptRow {
                 enabled: false,
-                users: 1,
                 failure: Some("1 erro na linha 25".into()),
                 view: ("Pista/contagem.luau".into(), 25),
-            },
+                ..row("Pista/contagem.luau")
+            }),
         ]
     }
 
-    /// The card's list, 260 points wide, one frame with `events`: what it drew and asked.
+    /// What one frame of the blocks drew and asked, and where the controls named are.
+    struct Frame {
+        output: egui::FullOutput,
+        action: Option<ScriptAction>,
+        controls: Vec<Option<Rect>>,
+        /// What the blocks took of the panel.
+        area: Rect,
+    }
+
+    /// The blocks, `width` points wide, one frame with `events`.
     fn frame(
         ctx: &egui::Context,
-        rows: &[ScriptRow],
+        blocks: &[Block],
+        width: f32,
         events: Vec<egui::Event>,
-    ) -> (egui::FullOutput, Option<ScriptAction>) {
+        controls: &[&str],
+    ) -> Frame {
+        // The registry of the controls' names fills from the frame after it is first asked.
+        crate::icons::qa_control_rect(ctx, "");
         let mut action = None;
+        let mut found = Vec::new();
+        let mut area = Rect::NOTHING;
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800., 600.))),
             events,
@@ -538,161 +613,182 @@ mod tests {
         };
         let output = ctx.run(input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                ui.allocate_ui(vec2(260., 560.), |ui| action = script_list(ui, rows));
+                ui.allocate_ui(vec2(width, 560.), |ui| {
+                    action = block_list(ui, "porta", blocks, &mut |ui, names, _| {
+                        for name in names {
+                            ui.label(name);
+                        }
+                    });
+                    area = ui.min_rect();
+                });
             });
+            found = controls
+                .iter()
+                .map(|name| crate::icons::qa_control_rect(ctx, name))
+                .collect();
         });
-        (output, action)
+        Frame {
+            output,
+            action,
+            controls: found,
+            area,
+        }
     }
 
-    fn click(ctx: &egui::Context, rows: &[ScriptRow], at: Pos2) -> Option<ScriptAction> {
+    fn click(ctx: &egui::Context, blocks: &[Block], at: Pos2) -> Option<ScriptAction> {
         let button = |pressed| egui::Event::PointerButton {
             pos: at,
             button: egui::PointerButton::Primary,
             pressed,
             modifiers: egui::Modifiers::NONE,
         };
-        let (_, pressed) = frame(ctx, rows, vec![egui::Event::PointerMoved(at), button(true)]);
-        let (_, released) = frame(ctx, rows, vec![button(false)]);
+        let events = vec![egui::Event::PointerMoved(at), button(true)];
+        let pressed = frame(ctx, blocks, 260., events, &[]).action;
+        let released = frame(ctx, blocks, 260., vec![button(false)], &[]).action;
         pressed.or(released)
     }
 
+    /// Where the control `name` of the blocks is.
+    fn control(ctx: &egui::Context, blocks: &[Block], name: &str) -> Pos2 {
+        frame(ctx, blocks, 260., vec![], &[name]).controls[0]
+            .unwrap_or_else(|| panic!("{name} is not drawn"))
+            .center()
+    }
+
     #[test]
-    fn each_script_shows_its_name_who_uses_it_and_where_it_fails() {
+    fn a_script_is_a_card_of_its_attributes_or_a_line_and_says_where_it_fails() {
         let ctx = egui::Context::default();
         crate::theme::apply(&ctx);
-        let rows = rows();
-        frame(&ctx, &rows, vec![]);
-        let (output, _) = frame(&ctx, &rows, vec![]);
+        let blocks = sample();
+        frame(&ctx, &blocks, 260., vec![], &[]);
+        let shown = frame(&ctx, &blocks, 260., vec![], &[]);
         for label in [
-            "checkpoint.luau",
+            "Atributos (checkpoint.luau)",
             "contagem.luau",
-            "Usado por 6 objetos · ",
-            "sem erros",
+            "sem atributos",
             "1 erro na linha 25",
-            "Ligado",
-            "Ver código",
         ] {
-            assert!(!drawn(&output, label).is_empty(), "{label}");
+            assert_eq!(drawn(&shown.output, label).len(), 1, "{label}");
         }
-        // A failing script says only how it fails.
-        assert!(drawn(&output, "Usado por 1 objeto · ").is_empty());
-        // Ver código opens each at its line.
-        let views = drawn(&output, "Ver código");
+        // Who uses a script is told when its name is pointed at, and its actions are in the menu.
+        for label in ["Usado por 6 objetos", "Ligado", "Ver código", "Scripts"] {
+            assert!(drawn(&shown.output, label).is_empty(), "{label}");
+        }
+        // The card is closed until opened: its attributes show then, under the header.
+        assert!(drawn(&shown.output, "Ordem").is_empty());
+        let title = drawn(&shown.output, "Atributos (checkpoint.luau)")[0];
+        assert_eq!(click(&ctx, &blocks, title), None);
+        let open = frame(&ctx, &blocks, 260., vec![], &[]);
+        let attribute = drawn(&open.output, "Ordem")[0];
+        let line = drawn(&open.output, "contagem.luau")[0];
+        assert!(title.y < attribute.y && attribute.y < line.y);
+        // The failure comes under the line's name.
+        assert!(drawn(&open.output, "1 erro na linha 25")[0].y > line.y);
+        // The switch of each asks for the other state.
+        let switch = control(&ctx, &blocks, "checkpoint.luau ligado");
         assert_eq!(
-            click(&ctx, &rows, views[1]),
-            Some(ScriptAction::View("Pista/contagem.luau".into(), 25))
-        );
-        // The switch asks for the other state.
-        let (output, _) = frame(&ctx, &rows, vec![]);
-        let switches = drawn(&output, "Ligado");
-        // At the right of the block, past its margin.
-        let off = egui::pos2(236., switches[0].y);
-        assert_eq!(
-            click(&ctx, &rows, off),
+            click(&ctx, &blocks, switch),
             Some(ScriptAction::Switch(
                 "Pista/Checkpoints/checkpoint.luau".into(),
                 false
             ))
         );
-        let on = egui::pos2(236., switches[1].y);
+        let switch = control(&ctx, &blocks, "contagem.luau ligado");
         assert_eq!(
-            click(&ctx, &rows, on),
+            click(&ctx, &blocks, switch),
             Some(ScriptAction::Switch("Pista/contagem.luau".into(), true))
         );
     }
 
     #[test]
-    fn the_menu_detaches_and_moves_within_the_list() {
+    fn the_blocks_keep_to_the_width_of_the_panel() {
         let ctx = egui::Context::default();
         crate::theme::apply(&ctx);
-        let rows = rows();
-        frame(&ctx, &rows, vec![]);
-        // The second script's ⋯, at the right of its Ver código.
-        let (output, _) = frame(&ctx, &rows, vec![]);
-        let view = drawn(&output, "Ver código")[1];
-        let more = egui::pos2(260. - 10., view.y);
-        assert_eq!(click(&ctx, &rows, more), None);
-        let (output, _) = frame(&ctx, &rows, vec![]);
-        assert!(!drawn(&output, "Mover para baixo").is_empty());
-        let up = drawn(&output, "Mover para cima")[0];
-        assert_eq!(
-            click(&ctx, &rows, up),
-            Some(ScriptAction::Move("Pista/contagem.luau".into(), 0))
-        );
-        assert_eq!(click(&ctx, &rows, more), None);
-        let (output, _) = frame(&ctx, &rows, vec![]);
-        let detach = drawn(&output, "Desanexar")[0];
-        assert_eq!(
-            click(&ctx, &rows, detach),
-            Some(ScriptAction::Detach("Pista/contagem.luau".into()))
-        );
+        let blocks = vec![
+            Block::Card(
+                row("Pista/um_nome_de_script_bem_comprido_mesmo.luau"),
+                vec!["Ordem".to_owned()],
+            ),
+            Block::Line(ScriptRow {
+                failure: Some("2 erros, o primeiro em util.luau, linha 25".into()),
+                ..row("Pista/outro_nome_de_script_bem_comprido.luau")
+            }),
+        ];
+        for width in [260., 200.] {
+            frame(&ctx, &blocks, width, vec![], &[]);
+            let shown = frame(
+                &ctx,
+                &blocks,
+                width,
+                vec![],
+                &[
+                    "Mais ações de um_nome_de_script_bem_comprido_mesmo.luau",
+                    "Mais ações de outro_nome_de_script_bem_comprido.luau",
+                ],
+            );
+            let area = shown.area;
+            assert!(area.width() <= width + 0.5, "{area:?} > {width}");
+            // The menus stay inside it, at the right.
+            for more in &shown.controls {
+                let more = more.expect("the menu is drawn");
+                assert!(more.right() <= area.left() + width + 0.5, "{more:?}");
+                assert!(more.left() > area.center().x, "{more:?}");
+            }
+        }
     }
 
     #[test]
-    fn the_list_to_attach_offers_the_project_scripts_by_folder() {
+    fn the_menu_views_detaches_and_moves_from_a_card_and_from_a_line() {
         let ctx = egui::Context::default();
         crate::theme::apply(&ctx);
-        let files: Vec<String> = ["Pista/contagem.luau", "Pista/Checkpoints/checkpoint.luau"]
-            .map(String::from)
-            .to_vec();
-        let attached = [oxy_core::script::ScriptRef::new("Pista/contagem.luau")];
-        let mut search = String::new();
-        let run = |events: Vec<egui::Event>, search: &mut String| {
-            let mut answer = (false, None);
-            let input = egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800., 600.))),
-                events,
-                ..Default::default()
-            };
-            let output = ctx.run(input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    let menu = AttachMenu {
-                        files: &files,
-                        attached: &attached,
-                        root: "Parkour",
-                        saved: true,
-                    };
-                    answer = attach_menu(ui, &menu, search);
-                });
-            });
-            (output, answer)
+        let blocks = sample();
+        frame(&ctx, &blocks, 260., vec![], &[]);
+        // Opens the menu of `name` and clicks its `item`.
+        let choose = |name: &str, item: &str| {
+            let more = control(&ctx, &blocks, &format!("Mais ações de {name}"));
+            assert_eq!(click(&ctx, &blocks, more), None);
+            let open = frame(&ctx, &blocks, 260., vec![], &[]);
+            for label in [
+                "Ver código",
+                "Desanexar",
+                "Mover para cima",
+                "Mover para baixo",
+            ] {
+                assert_eq!(drawn(&open.output, label).len(), 1, "{label} of {name}");
+            }
+            click(&ctx, &blocks, drawn(&open.output, item)[0])
         };
-        let press = |at: Pos2| {
-            let button = |pressed| egui::Event::PointerButton {
-                pos: at,
-                button: egui::PointerButton::Primary,
-                pressed,
-                modifiers: egui::Modifiers::NONE,
-            };
-            [
-                vec![egui::Event::PointerMoved(at), button(true)],
-                vec![button(false)],
-            ]
-        };
-        run(vec![], &mut search);
-        let (output, _) = run(vec![], &mut search);
-        let button = drawn(&output, "+ Anexar script")[0];
-        let [down, up] = press(button);
-        run(down, &mut search);
-        let (_, (clicked, _)) = run(up, &mut search);
-        assert!(clicked);
-        let (output, _) = run(vec![], &mut search);
-        for label in ["Pista", "Pista › Checkpoints", "contagem", "checkpoint"] {
-            assert!(!drawn(&output, label).is_empty(), "{label}");
-        }
-        // What the object attaches already cannot be chosen again.
-        let attached = drawn(&output, "contagem")[0];
-        let [down, up] = press(attached);
-        run(down, &mut search);
-        assert_eq!(run(up, &mut search).1, (false, None));
-        let (output, _) = run(vec![], &mut search);
-        let item = drawn(&output, "checkpoint")[0];
-        let [down, up] = press(item);
-        let (_, (_, pressed)) = run(down, &mut search);
-        let (_, (_, released)) = run(up, &mut search);
+        const CARD: &str = "Pista/Checkpoints/checkpoint.luau";
+        const LINE: &str = "Pista/contagem.luau";
+        // The line fails: Ver código opens at the failing line.
         assert_eq!(
-            pressed.or(released).as_deref(),
-            Some("Pista/Checkpoints/checkpoint.luau")
+            choose("contagem.luau", "Ver código"),
+            Some(ScriptAction::View(LINE.into(), 25))
         );
+        assert_eq!(
+            choose("contagem.luau", "Desanexar"),
+            Some(ScriptAction::Detach(LINE.into()))
+        );
+        assert_eq!(
+            choose("contagem.luau", "Mover para cima"),
+            Some(ScriptAction::Move(LINE.into(), 0))
+        );
+        assert_eq!(
+            choose("checkpoint.luau", "Ver código"),
+            Some(ScriptAction::View(CARD.into(), 1))
+        );
+        assert_eq!(
+            choose("checkpoint.luau", "Desanexar"),
+            Some(ScriptAction::Detach(CARD.into()))
+        );
+        assert_eq!(
+            choose("checkpoint.luau", "Mover para baixo"),
+            Some(ScriptAction::Move(CARD.into(), 1))
+        );
+        // The first has nowhere up to go, nor the last down: the click closes the menu at most.
+        assert_eq!(choose("checkpoint.luau", "Mover para cima"), None);
+        frame(&ctx, &blocks, 260., vec![egui::Event::PointerGone], &[]);
+        click(&ctx, &blocks, egui::pos2(700., 500.));
+        assert_eq!(choose("contagem.luau", "Mover para baixo"), None);
     }
 }

@@ -268,6 +268,7 @@ fn renaming_or_deleting_what_a_script_names_warns_with_the_line() {
     persistence::save_project(&root, &saved).unwrap();
     let done = command::apply_on_files(
         &mut saved,
+        &mut oxy_core::texture_cache::TextureCache::default(),
         &scene,
         &commands(json!([{"op": "delete_asset", "asset": "Checkpoint"}])),
         &root,
@@ -309,6 +310,7 @@ fn attach_script_tells_the_attributes_it_created_and_the_callbacks_that_never_ru
     let sources = ScriptSources::from_texts([("Pista/area.luau", AREA)]);
     let report = command::apply_and_report_with_scripts(
         &mut project,
+        &mut oxy_core::texture_cache::TextureCache::default(),
         &scene,
         &commands(json!([
             {"op": "attach_script", "entity": "Controle", "path": "Pista/area.luau"},
@@ -336,6 +338,7 @@ fn attach_script_tells_the_attributes_it_created_and_the_callbacks_that_never_ru
     // A shape takes clicks, and an area added later in the batch settles the rest.
     let report = command::apply_and_report_with_scripts(
         &mut project,
+        &mut oxy_core::texture_cache::TextureCache::default(),
         &scene,
         &commands(json!([
             {"op": "attach_script", "entity": "Caixa", "path": "Pista/area.luau"},
@@ -352,6 +355,7 @@ fn attach_script_tells_the_attributes_it_created_and_the_callbacks_that_never_ru
     // Attached again: nothing new is created, and nothing is told again.
     let again = command::apply_and_report_with_scripts(
         &mut project,
+        &mut oxy_core::texture_cache::TextureCache::default(),
         &scene,
         &commands(json!([{"op": "attach_script", "entity": "Caixa", "path": "Pista/area.luau"}])),
         &sources,
@@ -364,6 +368,7 @@ fn attach_script_tells_the_attributes_it_created_and_the_callbacks_that_never_ru
     flat.scenes[0].entities.push(Entity::new("Gatilho", None));
     let report = command::apply_and_report_with_scripts(
         &mut flat,
+        &mut oxy_core::texture_cache::TextureCache::default(),
         &scene,
         &commands(json!([{"op": "attach_script", "entity": "Gatilho", "path": "Pista/area.luau"}])),
         &sources,
@@ -643,6 +648,7 @@ fn scene_spawn_model_finds_a_model_by_its_file_and_the_names_check_follows_it() 
     let mut saved = project.clone();
     let done = command::apply_on_files(
         &mut saved,
+        &mut oxy_core::texture_cache::TextureCache::default(),
         &scene,
         &commands(json!([
             {"op": "set_visible", "entity": "Construtor", "visible": false},

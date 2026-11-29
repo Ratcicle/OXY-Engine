@@ -152,9 +152,12 @@ impl Editor {
         });
         self.history
             .begin(label.clone(), &self.state.project, &self.state.images);
+        // The commands of the Estúdio paint the images the editor shows, all or nothing with
+        // the batch; the step keeps their pixels to undo.
         let applied = match &root {
-            Some(root) => command::apply_on_files(
+            Some(root) => command::apply_on_files_live(
                 &mut self.state.project,
+                &mut self.state.images,
                 &self.scene_id,
                 commands,
                 root,
@@ -162,8 +165,9 @@ impl Editor {
                 &label,
             )
             .map(|done| (done.report, done.files)),
-            None => command::apply_and_report_with_scripts(
+            None => command::apply_and_report_live(
                 &mut self.state.project,
+                &mut self.state.images,
                 &self.scene_id,
                 commands,
                 &scripts,
@@ -193,6 +197,12 @@ impl Editor {
                 ) {
                     self.log(error);
                 }
+                // What the batch painted shows at once, as an undo shows it, and a Shift+click
+                // no longer draws on from a stroke whose pixels the batch moved or resized.
+                if !self.history.last_texture_changes().is_empty() {
+                    self.studio.forget_stroke();
+                }
+                self.refresh_changed_textures();
                 if moved {
                     self.rebase_scan();
                     self.script_status.look_again();
@@ -287,7 +297,7 @@ impl Editor {
         match script_files::answer(&root, project, &request, &mut self.agent_scripts_kept) {
             Ok(answer) => {
                 if let script_files::Request::Write { path, .. } = &request {
-                    // The Scripts card, the Hierarchy and the code tab see what it wrote.
+                    // The Properties, the Hierarchy and the code tab see what it wrote.
                     self.script_status.look_again();
                     // Written through OXY: undoing a move of the file takes its new stamp.
                     if self.known_files.stamp(path).is_some() {
@@ -420,6 +430,11 @@ impl Editor {
         self.state
             .images
             .configure(&self.root(), &self.state.project);
+        // The components selected in the Estúdio keep only those the piece's mesh still has.
+        // The UV tab's points and the paint lock follow the mesh's revision by themselves.
+        if let Ok(mesh) = self.model_source() {
+            self.modeling.selection.sanitize(&mesh);
+        }
     }
     /// An agent's `play` request: start (in `scene`, by its ID or name, else the open one, as
     /// Jogar), stop, pause, resume or input. Its test never takes the mouse or the keyboard. The
@@ -607,6 +622,11 @@ impl Editor {
 impl Editor {
     pub(crate) fn qa_allow_agents(&mut self, on: bool) {
         self.preferences.allow_agents = on;
+    }
+    /// Permitir que agentes salvem, as if applied in Preferências do editor (which needs
+    /// Permitir agentes on).
+    pub(crate) fn qa_allow_agent_save(&mut self, on: bool) {
+        self.preferences.allow_agent_save = on && self.preferences.allow_agents;
     }
     /// Permitir agentes and Permitir que agentes salvem, as applied.
     pub(crate) fn qa_agent_preferences(&self) -> (bool, bool) {

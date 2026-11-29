@@ -59,6 +59,12 @@ fn navigation_owns_keys_wheel_and_releases_without_editor_repeats() {
     nav.apply(&mut camera, &mut prefs, 0.02);
     assert_eq!(camera.eye(), eye);
     assert!(nav.held.is_empty() && !nav.active);
+    // As egui-winit delivers it: every repetition says repeat: false.
+    assert!(
+        route(&mut nav, vec![key(Key::W, true)], true)
+            .events
+            .is_empty()
+    );
     let mut repeat = key(Key::W, true);
     if let Event::Key { repeat, .. } = &mut repeat {
         *repeat = true;
@@ -165,7 +171,21 @@ fn invalid_context_exit_and_focus_loss_clear_navigation_until_new_press() {
     assert!(!nav.active && nav.held.is_empty());
     route(&mut nav, vec![], true);
     assert!(!nav.active);
-    // A missing key-up outside the window does not eat the next genuine editor press.
+    // The key is still down: what follows is the repetition of the flight.
+    assert!(
+        route(&mut nav, vec![key(Key::W, true)], true)
+            .events
+            .is_empty()
+    );
+    // The pointer leaving the window changes nothing: the key-up still comes here.
+    route(&mut nav, vec![Event::PointerGone], true);
+    assert!(
+        route(&mut nav, vec![key(Key::W, true)], true)
+            .events
+            .is_empty()
+    );
+    // A key-up lost with the focus does not eat the next genuine editor press.
+    route(&mut nav, vec![Event::WindowFocused(false)], true);
     assert_eq!(
         route(&mut nav, vec![key(Key::W, true)], true).events.len(),
         1

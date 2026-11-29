@@ -28,6 +28,7 @@ pub enum Icon {
     More,
     Help,
     Brush,
+    Eraser,
     Fill,
     Sample,
     PaintSelect,
@@ -61,6 +62,11 @@ pub enum Icon {
     Keyframe,
     Flag,
     Clip,
+    ZoomIn,
+    ZoomOut,
+    FitWidth,
+    Ghost,
+    Trail,
     // Logic: node categories and the Lógica toolbar.
     Bolt,
     Data,
@@ -88,6 +94,13 @@ pub enum Icon {
     AlignLeft,
     AlignCenter,
     AlignRight,
+    // Edição proporcional: the switch, and the three ways the motion falls off.
+    Proportional,
+    FalloffSmooth,
+    FalloffRound,
+    FalloffSharp,
+    /// Desenhar curva: a line through clicked points.
+    Curve,
 }
 pub fn width(ui: &mut Ui, label: &str, names: bool) -> f32 {
     if names {
@@ -132,14 +145,20 @@ pub fn menu_button(
     } else {
         egui::RectAlign::BOTTOM_START
     };
-    // The menu scrolls within the space below its button, so it never has to be pushed
-    // back inside the window and stays where it first opened.
-    let below = ui.ctx().content_rect().bottom() - response.rect.bottom() - 28.;
+    // The menu scrolls within the space below its button, above the status bar, so it never
+    // has to be pushed back inside the window and stays where it first opened.
+    let below =
+        ui.ctx().content_rect().bottom() - response.rect.bottom() - theme::STATUS_HEIGHT - 16.;
     egui::Popup::menu(&response)
         .align(align)
         .align_alternatives(&[])
         .show(|ui| {
             ui.set_max_width(330.);
+            // An area starts at egui's default 400 points, which would cap the scroll area.
+            ui.set_max_height(below.max(120.));
+            // A menu cut by a short window shows its bar, not only under the pointer: the
+            // last line cut at the bottom then reads as more below.
+            ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
             egui::ScrollArea::vertical()
                 .id_salt(("tool_menu", label))
                 .max_height(below.max(120.))
@@ -190,13 +209,133 @@ pub fn button(
     }
     response.on_hover_text(tooltip)
 }
+/// The width of the arrow half of a [`split_button`].
+const SPLIT_ARROW: f32 = 20.;
+/// The arrow half of a [`split_button`] while its popover is open: lighter than the lit switch.
+const SPLIT_OPEN: Color32 = Color32::from_rgb(61, 95, 140);
+/// A toggle with an options arrow joined to it: one control of two halves, lit together while
+/// `selected`, with no gap between them.
+pub struct Split<'a> {
+    pub icon: Icon,
+    pub label: &'a str,
+    pub tooltip: &'a str,
+    /// The accessible name and the tooltip of the arrow.
+    pub arrow: &'a str,
+    pub selected: bool,
+    pub names: bool,
+    /// Drawn with muted ink while it does not apply here, though it still works.
+    pub muted: bool,
+}
+pub fn split_width(ui: &mut Ui, label: &str, names: bool) -> f32 {
+    width(ui, label, names) + SPLIT_ARROW
+}
+/// Draws a [`Split`]; answers the toggle's response and the arrow's.
+pub fn split_button(ui: &mut Ui, split: Split) -> (Response, Response) {
+    let Split {
+        icon,
+        label,
+        tooltip,
+        arrow,
+        selected,
+        names,
+        muted,
+    } = split;
+    let main_width = width(ui, label, names);
+    let (whole, _) = ui.allocate_exact_size(
+        Vec2::new(main_width + SPLIT_ARROW, theme::CONTROL_HEIGHT),
+        Sense::hover(),
+    );
+    let (left, right) = whole.split_left_right_at_x(whole.left() + main_width);
+    let main = ui.interact(left, ui.id().with(("split", label)), Sense::click());
+    let more = ui.interact(right, ui.id().with(("split_arrow", label)), Sense::click());
+    register_qa(ui, label, left);
+    register_qa(ui, arrow, right);
+    main.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::SelectableLabel,
+            ui.is_enabled(),
+            selected,
+            label,
+        )
+    });
+    more.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), arrow)
+    });
+    // While the arrow's popover is open, its half is a lighter blue than the switch's.
+    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&more));
+    let half = |response: &Response, corners: egui::CornerRadius, opened: bool| {
+        let visuals = ui.style().interact_selectable(response, selected || opened);
+        let fill = if opened { SPLIT_OPEN } else { visuals.bg_fill };
+        ui.painter().rect(
+            response.rect,
+            corners,
+            fill,
+            visuals.bg_stroke,
+            egui::StrokeKind::Inside,
+        );
+        let quiet = muted && !response.hovered() && !response.has_focus();
+        if quiet {
+            theme::TEXT_MUTED
+        } else if selected || opened {
+            // White on the lit blue: the accent's own light blue would barely read on it.
+            Color32::WHITE
+        } else {
+            visuals.fg_stroke.color
+        }
+    };
+    let ink = half(
+        &main,
+        egui::CornerRadius {
+            nw: 3,
+            sw: 3,
+            ne: 0,
+            se: 0,
+        },
+        false,
+    );
+    let r = Rect::from_center_size(
+        Pos2::new(left.left() + 13., left.center().y),
+        Vec2::splat(theme::ICON_SIZE),
+    );
+    draw(ui, r, icon, ink);
+    if names {
+        ui.painter().text(
+            Pos2::new(left.left() + 26., left.center().y),
+            egui::Align2::LEFT_CENTER,
+            label,
+            egui::FontId::proportional(theme::LABEL_SIZE),
+            ink,
+        );
+    }
+    let arrow_ink = half(
+        &more,
+        egui::CornerRadius {
+            nw: 0,
+            sw: 0,
+            ne: 3,
+            se: 3,
+        },
+        open,
+    );
+    draw(
+        ui,
+        Rect::from_center_size(right.center(), Vec2::splat(10.)),
+        Icon::ChevronDown,
+        arrow_ink,
+    );
+    (main.on_hover_text(tooltip), more.on_hover_text(arrow))
+}
 /// Records an unlabeled control under its accessible name, so native QA can click it
 /// by the same text a labelled button would show.
 pub(crate) fn register_qa(ui: &Ui, label: &str, rect: Rect) {
+    register_qa_at(ui.ctx(), label, rect);
+}
+/// [`register_qa`] for an area that no `Ui` draws, such as a whole panel.
+pub(crate) fn register_qa_at(ctx: &egui::Context, label: &str, rect: Rect) {
     #[cfg(test)]
     if QA_CONTROLS_ENABLED.load(std::sync::atomic::Ordering::Relaxed) {
-        let frame = ui.ctx().cumulative_frame_nr();
-        ui.ctx().data_mut(|data| {
+        let frame = ctx.cumulative_frame_nr();
+        ctx.data_mut(|data| {
             let controls = data.get_temp_mut_or_default::<(u64, Vec<(String, Rect)>)>(
                 egui::Id::new("oxy_native_icon_controls"),
             );
@@ -208,11 +347,31 @@ pub(crate) fn register_qa(ui: &Ui, label: &str, rect: Rect) {
         });
     }
     #[cfg(not(test))]
-    let _ = (ui, label, rect);
+    let _ = (ctx, label, rect);
 }
 /// Paints `icon` without interaction, for rows and headers that own their own response.
 pub fn paint(ui: &Ui, rect: Rect, icon: Icon, color: Color32) {
     draw(ui, rect, icon, color);
+}
+/// The "{ }" of a script, drawn as lines: two braces around the center of `rect`.
+pub fn braces(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let c = rect.center();
+    let stroke = Stroke::new(1.3, color);
+    for side in [-1., 1.] {
+        let column = c.x + side * 3.6;
+        let end = column - side * 1.8;
+        let tip = column + side * 1.6;
+        let points = vec![
+            egui::pos2(end, c.y - 5.5),
+            egui::pos2(column, c.y - 4.6),
+            egui::pos2(column, c.y - 1.2),
+            egui::pos2(tip, c.y),
+            egui::pos2(column, c.y + 1.2),
+            egui::pos2(column, c.y + 4.6),
+            egui::pos2(end, c.y + 5.5),
+        ];
+        painter.add(egui::Shape::line(points, stroke));
+    }
 }
 /// Icon-only button of `size` points with an accessible name and tooltip.
 pub fn small(ui: &mut Ui, icon: Icon, label: &str, size: f32) -> Response {
@@ -331,6 +490,22 @@ fn draw(ui: &Ui, r: Rect, icon: Icon, color: Color32) {
                 color,
                 Stroke::NONE,
             ));
+        }
+        Icon::Eraser => {
+            // The slanted block with its band, over the clean line it leaves; 16-unit grid.
+            let unit = |x: f32, y: f32| at(x / 16., y / 16.);
+            p.add(egui::Shape::closed_line(
+                vec![
+                    unit(3.5, 9.5),
+                    unit(8.5, 3.),
+                    unit(13., 6.5),
+                    unit(8., 13.),
+                    unit(5.5, 13.),
+                ],
+                Stroke::new(1.4, color),
+            ));
+            line(unit(6., 6.5), unit(10.5, 10.));
+            line(unit(6., 13.), unit(13., 13.));
         }
         Icon::Fill => {
             p.add(egui::Shape::closed_line(
@@ -1037,6 +1212,119 @@ fn draw(ui: &Ui, r: Rect, icon: Icon, color: Color32) {
             for x in [5., 9.] {
                 p.circle_filled(unit(x, 7.2), r.width() * 0.07, color);
             }
+        }
+        Icon::ZoomIn | Icon::ZoomOut => {
+            // A magnifier on a 16-unit grid, with a minus, and a plus to zoom in.
+            let unit = |x: f32, y: f32| at(x / 16., y / 16.);
+            p.circle_stroke(unit(7., 7.), r.width() * 0.28, Stroke::new(1.4, color));
+            p.line_segment(
+                [unit(10.5, 10.5), unit(14.5, 14.5)],
+                Stroke::new(1.6, color),
+            );
+            line(unit(5., 7.), unit(9., 7.));
+            if matches!(icon, Icon::ZoomIn) {
+                line(unit(7., 5.), unit(7., 9.));
+            }
+        }
+        Icon::FitWidth => {
+            // Four corners pulled out to the edges: the whole length in view.
+            let unit = |x: f32, y: f32| at(x / 16., y / 16.);
+            for (corner, across, down) in [
+                ((2., 2.), (6., 2.), (2., 6.)),
+                ((14., 2.), (10., 2.), (14., 6.)),
+                ((2., 14.), (6., 14.), (2., 10.)),
+                ((14., 14.), (10., 14.), (14., 10.)),
+            ] {
+                line(unit(corner.0, corner.1), unit(across.0, across.1));
+                line(unit(corner.0, corner.1), unit(down.0, down.1));
+            }
+        }
+        Icon::Ghost => {
+            // Two outlined figures, one behind the other: a pose and its ghost.
+            for (dx, alpha) in [(0.18, 0.45), (0., 1.)] {
+                let ink = color.gamma_multiply(alpha);
+                p.circle_stroke(at(0.42 + dx, 0.22), r.width() * 0.13, Stroke::new(1.2, ink));
+                p.rect_stroke(
+                    Rect::from_min_max(at(0.26 + dx, 0.42), at(0.58 + dx, 0.92)),
+                    2.,
+                    Stroke::new(1.2, ink),
+                    egui::StrokeKind::Middle,
+                );
+            }
+        }
+        Icon::Trail => {
+            // A curve through small dots, with a big dot at each end.
+            let points: Vec<_> = (0..=8)
+                .map(|i| {
+                    let t = i as f32 / 8.;
+                    at(0.1 + 0.8 * t, 0.85 - 0.7 * t * t)
+                })
+                .collect();
+            p.add(egui::Shape::line(points.clone(), Stroke::new(1.2, color)));
+            for point in &points[2..7] {
+                p.circle_filled(*point, 1., color);
+            }
+            for point in [points[0], points[8]] {
+                p.circle_stroke(point, r.width() * 0.1, Stroke::new(1.3, color));
+            }
+        }
+        Icon::Curve => {
+            // An S through three clicked points: round ones at the ends, a square in the middle.
+            let points: Vec<Pos2> = (0..=16)
+                .map(|i| {
+                    let t = i as f32 / 16.;
+                    let wave = (t * std::f32::consts::TAU).sin();
+                    at(0.12 + 0.76 * t, 0.5 - 0.3 * wave)
+                })
+                .collect();
+            p.add(egui::Shape::line(points.clone(), Stroke::new(1.3, color)));
+            for point in [points[0], points[16]] {
+                p.circle_filled(point, r.width() * 0.09, color);
+            }
+            p.rect_filled(
+                Rect::from_center_size(points[8], Vec2::splat(r.width() * 0.17)),
+                0.,
+                color,
+            );
+        }
+        Icon::Proportional => {
+            // A point with the arcs of its reach around it, the outer one fainter; 16-unit grid.
+            let unit = r.width() / 16.;
+            let arc = |center: Pos2, radius: f32, from: f32, to: f32, ink: Color32| {
+                let points: Vec<Pos2> = (0..=12)
+                    .map(|i| {
+                        let angle = (from + (to - from) * i as f32 / 12.).to_radians();
+                        center + Vec2::angled(angle) * radius * unit
+                    })
+                    .collect();
+                p.add(egui::Shape::line(points, Stroke::new(1.3, ink)));
+            };
+            p.circle_filled(r.center(), 1.6 * unit, color);
+            arc(r.center(), 5.4, -135., -45., color);
+            arc(r.center(), 5.4, 45., 135., color);
+            arc(
+                at(0.5, 0.53),
+                8.4,
+                -135.6,
+                -44.4,
+                color.gamma_multiply(0.55),
+            );
+        }
+        Icon::FalloffSmooth | Icon::FalloffRound | Icon::FalloffSharp => {
+            use oxy_core::geometry::proportional::Falloff;
+            let falloff = match icon {
+                Icon::FalloffSmooth => Falloff::Smooth,
+                Icon::FalloffRound => Falloff::Round,
+                _ => Falloff::Sharp,
+            };
+            // The shape itself, from the selection (top left) to the edge of the radius.
+            let points: Vec<Pos2> = (0..=16)
+                .map(|i| {
+                    let t = i as f32 / 16.;
+                    at(0.04 + 0.92 * t, 0.14 + 0.72 * (1. - falloff.weight(t)))
+                })
+                .collect();
+            p.add(egui::Shape::line(points, Stroke::new(1.4, color)));
         }
         Icon::Move => {
             for end in [at(0.5, 0.), at(1., 0.5), at(0.5, 1.), at(0., 0.5)] {

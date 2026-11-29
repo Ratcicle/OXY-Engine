@@ -81,6 +81,15 @@ pub fn apply_directions(
     if selected.len() > 1024 {
         return Err("Crie a borda em até 1.024 faces por operação para limitar o trabalho de divisão dos UVs.".into());
     }
+    if selected
+        .iter()
+        .any(|id| mesh.prepared().folded.contains(id))
+    {
+        return Err(
+            "A borda interna precisa de faces planas. Triangule as faces dobradas ou desfaça a dobra."
+                .into(),
+        );
+    }
     let groups = groups(mesh, &selected, per_face);
     let mut data = mesh.data().clone();
     let mut all_pieces = Vec::new();
@@ -185,7 +194,8 @@ pub fn apply_directions(
                     .iter()
                     .map(|c| pool.position(c.vertex))
                     .collect();
-                for indices in super::triangulate::polygon(&points)?.1 {
+                let vertices: Vec<_> = piece.corners.iter().map(|c| c.vertex).collect();
+                for indices in super::triangulate::polygon(&points, &vertices)?.triangles {
                     sweeps.push(Sweep::new(indices.map(|i| points[i]), delta, region)?);
                 }
             }
@@ -1166,10 +1176,10 @@ fn validate_sweeps(
             }
             charge(work, 1)?;
             if sweep.intersects(mesh.triangle_points(triangle)) {
-                return Err(format!(
-                    "A extrusão atravessaria a face {} da mesma malha. Reduza a distância ou escolha outra direção; a fonte foi preservada.",
-                    triangle.face
-                ));
+                return Err(
+                    "A extrusão atravessaria outra face da mesma malha. Reduza a distância ou escolha outra direção; a fonte foi preservada."
+                        .into(),
+                );
             }
         }
     }

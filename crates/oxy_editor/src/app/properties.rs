@@ -1,6 +1,6 @@
 use super::*;
 mod components;
-mod scripts;
+pub(crate) mod scripts;
 
 impl Editor {
     /// Header with an icon tile, a title and a muted line under it.
@@ -381,61 +381,62 @@ impl Editor {
         });
     }
     pub(super) fn properties(&mut self, ctx: &egui::Context) {
-        egui::SidePanel::right("properties")
-            .default_width((ctx.content_rect().width() * 0.23).clamp(140., 290.))
-            .width_range(130.0..=(ctx.content_rect().width() * 0.32).clamp(140., 460.))
-            .resizable(true)
-            .show(ctx, |ui| {
-                if self.snap_panel(ui) {
-                    return;
-                }
-                crate::widgets::panel_header(ui, "Propriedades", |_| {});
-                ui.add_space(8.);
-                if self.playing() {
-                    crate::widgets::hint(
+        let panel = crate::widgets::properties_panel(ctx, |ui| {
+            if self.snap_panel(ui) {
+                return;
+            }
+            crate::widgets::panel_header(ui, "Propriedades", |_| {});
+            ui.add_space(8.);
+            if self.playing() {
+                crate::widgets::hint(
+                    ui,
+                    "Durante o teste, mudanças não vão para o projeto. Pare o jogo para editar.",
+                );
+                if self.play.driver == Driver::Agent {
+                    ui.add_space(8.);
+                    Self::test_card(
                         ui,
-                        "Durante o teste, mudanças não vão para o projeto. Pare o jogo para editar.",
-                    );
-                    if self.play.driver == Driver::Agent {
-                        ui.add_space(8.);
-                        Self::test_card(
-                            ui,
-                            "Um agente está jogando",
-                            "O agente iniciou este teste pelo MCP e envia as entradas. O mouse \
+                        "Um agente está jogando",
+                        "O agente iniciou este teste pelo MCP e envia as entradas. O mouse \
                              continua livre. Clique em Assumir para jogar você mesmo.",
-                            true,
-                        );
-                    }
-                    if self
-                        .play
-                        .runtime
-                        .as_ref()
-                        .is_some_and(|rt| rt.game_paused() && !rt.paused)
-                    {
-                        ui.add_space(8.);
-                        // What the game's own pause means, apart from the test's Pausar.
-                        Self::test_card(
-                            ui,
-                            "O jogo pausou a si mesmo",
-                            "O menu é do jogo: física, personagens, animações e efeitos param, e a interface continua. O mouse fica livre. Pausar, na barra, pausa o teste inteiro.",
-                            false,
-                        );
-                    }
-                    // The test takes the scripts saved while it runs (see script_watch).
-                    if self.play.script_watch.is_some() {
-                        ui.add_space(8.);
-                        Self::test_card(
-                            ui,
-                            "Recarga dos scripts",
-                            "Quando um script muda no disco, o jogo troca o código e continua de \
-                             onde estava. Um erro mantém a versão anterior rodando.",
-                            false,
-                        );
-                    }
-                    ui.disable();
+                        true,
+                    );
                 }
-                egui::ScrollArea::vertical().show(ui, |ui| self.properties_body(ui));
+                if self
+                    .play
+                    .runtime
+                    .as_ref()
+                    .is_some_and(|rt| rt.game_paused() && !rt.paused)
+                {
+                    ui.add_space(8.);
+                    // What the game's own pause means, apart from the test's Pausar.
+                    Self::test_card(
+                        ui,
+                        "O jogo pausou a si mesmo",
+                        "O menu é do jogo: física, personagens, animações e efeitos param, e a interface continua. O mouse fica livre. Pausar, na barra, pausa o teste inteiro.",
+                        false,
+                    );
+                }
+                // The test takes the scripts saved while it runs (see script_watch).
+                if self.play.script_watch.is_some() {
+                    ui.add_space(8.);
+                    Self::test_card(
+                        ui,
+                        "Recarga dos scripts",
+                        "Quando um script muda no disco, o jogo troca o código e continua de \
+                             onde estava. Um erro mantém a versão anterior rodando.",
+                        false,
+                    );
+                }
+                ui.disable();
+            }
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                crate::widgets::keep_width(ui, |ui| self.properties_body(ui))
             });
+        });
+        crate::icons::register_qa_at(ctx, "Painel de Propriedades", panel.response.rect);
+        // A script dragged over the panel is attached to the selected objects.
+        self.properties_drop(ctx, panel.response.rect);
     }
     /// A note about the running test; `agent` draws it in the colours of the agent's chip.
     fn test_card(ui: &mut egui::Ui, title: &str, text: &str, agent: bool) {
@@ -477,6 +478,11 @@ impl Editor {
     fn properties_body(&mut self, ui: &mut egui::Ui) {
         use crate::widgets::{card, property_row, vec3_row};
         let modeling = self.modeling_active() || self.modeling.preview.is_some();
+        // Desenhar curva owns the inspector while it is open.
+        if self.curve_active() {
+            self.curve_panel(ui);
+            return;
+        }
         if self.modeling.preview.is_some() {
             // An operation in progress owns the inspector until it is applied or cancelled.
             if let Some(mut entity) = self
@@ -529,7 +535,8 @@ impl Editor {
         // document directly, so header edits are stored before them and the remaining
         // blocks continue from their result.
         let painting = self.tab == Tab::Studio && self.studio.tab == StudioTab::Paint;
-        if modeling || painting {
+        let mapping = self.tab == Tab::Studio && self.studio.tab == StudioTab::Uv;
+        if modeling || painting || mapping {
             if let Some(original) = self.scene_mut().entity_mut(&id) {
                 *original = entity;
             }
@@ -539,6 +546,9 @@ impl Editor {
             }
             if painting {
                 self.paint_texture_card(ui);
+            }
+            if mapping {
+                self.uv_card(ui);
             }
             let Some(current) = self.scene().entity(&id).cloned() else {
                 return;
@@ -843,85 +853,12 @@ impl Editor {
                 },
             );
         }
-        let script_action = self.scripts_card(ui, &entity);
-        let requested = self.requested_attributes(&entity);
-        card(ui, ("attributes", &id), "Atributos", None, None, |ui| {
-            crate::widgets::hint(
-                ui,
-                "Atributos guardam valores como Vida ou Chave. Eles não fazem nada sozinhos: a Lógica decide como usá-los.",
-            );
-            let mut delete = None;
-            for (name, value) in &mut entity.attributes {
-                ui.push_id(name, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.strong(name);
-                        if ui
-                            .small_button("×")
-                            .on_hover_text("Remover atributo")
-                            .clicked()
-                        {
-                            delete = Some(name.clone());
-                        }
-                    });
-                    value_editor(ui, value, &objects, &self.state.project.surfaces, name);
-                    if let Some(note) = requested.get(name) {
-                        ui.label(
-                            egui::RichText::new(note)
-                                .size(11.5)
-                                .color(crate::theme::TEXT_MUTED),
-                        );
-                    }
-                });
-            }
-            if let Some(name) = delete {
-                entity.attributes.remove(&name);
-            }
-            ui.separator();
-            ui.add(
-                egui::TextEdit::singleline(&mut self.attribute_name)
-                    .hint_text("Nome do atributo")
-                    .desired_width(ui.available_width()),
-            );
-            const TYPES: [&str; 7] = [
-                "Número",
-                "Texto",
-                "Booleano",
-                "Objeto",
-                "Vetor2",
-                "Vetor3",
-                "Superfície física",
-            ];
-            ui.horizontal(|ui| {
-                egui::ComboBox::from_id_salt("attrtype")
-                    .selected_text(TYPES[self.attribute_type as usize])
-                    .show_ui(ui, |ui| {
-                        for (i, name) in TYPES.into_iter().enumerate() {
-                            ui.selectable_value(&mut self.attribute_type, i as u8, name);
-                        }
-                    });
-                if ui
-                    .add_enabled(
-                        !self.attribute_name.trim().is_empty(),
-                        egui::Button::new("Adicionar atributo"),
-                    )
-                    .clicked()
-                {
-                    let value = match self.attribute_type {
-                        0 => Value::Number(0.),
-                        1 => Value::Text(String::new()),
-                        2 => Value::Bool(false),
-                        4 => Value::Vector2([0.; 2]),
-                        5 => Value::Vector3([0.; 3]),
-                        6 => Value::Surface(None),
-                        _ => Value::Object(None),
-                    };
-                    entity
-                        .attributes
-                        .entry(self.attribute_name.trim().into())
-                        .or_insert(value);
-                    self.attribute_name.clear();
-                }
-            });
+        // The scripts in the order they run, a card for each that declares attributes and a
+        // line for each that declares none, then a card for the attributes no attached script
+        // declares. An object with nothing to show has none of them.
+        let script_action = self.script_blocks(ui, &mut entity, &objects);
+        ui.push_id(("add_component", &id), |ui| {
+            self.add_component_button(ui, &mut entity);
         });
         if self
             .scene()

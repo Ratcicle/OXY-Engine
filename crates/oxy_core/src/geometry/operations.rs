@@ -200,10 +200,14 @@ pub fn extrude(
                 }
                 if per_face {
                     copies.clear();
-                    for c in &face.corners {
+                    // In the order of the ids, not of the outline: which end of the outline has
+                    // the lower id sets the folds, and the moved copy must keep them.
+                    let mut vertices: Vec<_> = face.corners.iter().map(|c| c.vertex).collect();
+                    vertices.sort_unstable();
+                    for vertex in vertices {
                         copies.insert(
-                            c.vertex,
-                            data.add_vertex(mesh.position(c.vertex).unwrap() + delta)?,
+                            vertex,
+                            data.add_vertex(mesh.position(vertex).unwrap() + delta)?,
                         );
                     }
                 }
@@ -259,6 +263,19 @@ pub fn extrude(
 fn boundary_loop(mesh: &EditableMesh, ids: &[Id]) -> Result<Vec<Id>, String> {
     if ids.len() < 3 {
         return Err("Selecione um contorno fechado de pelo menos três arestas de borda.".into());
+    }
+    let inner = |id: &Id| {
+        mesh.prepared()
+            .edges
+            .get(id)
+            .is_some_and(|&i| mesh.prepared().incident_faces[i].len() > 1)
+    };
+    // A ring around a closed piece looks like an opening and is none: say what would make one.
+    if ids.iter().all(inner) {
+        return Err(
+            "Estas arestas não são a borda de uma abertura: cada uma já fica entre duas faces, e uma aresta não aceita uma terceira. Para tampar aqui, exclua antes as faces de um dos lados; isso abre a borda."
+                .into(),
+        );
     }
     let mut neighbors = HashMap::<Id, Vec<Id>>::new();
     for &id in ids {
@@ -404,7 +421,22 @@ pub fn flip(mesh: &EditableMesh, selection: &Selection) -> Result<Output, String
     let mut data = mesh.data().clone();
     for face in &mut data.faces {
         if ids.contains(&face.id) {
+            // Reversing the list would start it at another corner and move the fold of the face.
+            let first = if mesh.prepared().folded.contains(&face.id) {
+                let points: Vec<_> = face
+                    .corners
+                    .iter()
+                    .map(|c| mesh.position(c.vertex).unwrap())
+                    .collect();
+                super::triangulate::real_corners(&points)?.first().copied()
+            } else {
+                None
+            };
             face.corners.reverse();
+            if let Some(first) = first {
+                let last = face.corners.len() - 1;
+                face.corners.rotate_left(last - first);
+            }
             for c in &mut face.corners {
                 c.normal = c.normal.map(|n| (-Vec3::from(n)).to_array());
             }

@@ -1,19 +1,43 @@
 //! Animation authoring. Poses under construction never enter the project document.
+//!
+//! The timeline lives in [`timeline`] under the zoom of [`view`]; what can be done to the keys
+//! and the poses, each one a step of the undo, in [`keys_menu`]; the Properties cards in
+//! [`cards`]; Gravar ao mover in [`record`]; Fantasmas and Rastro in [`ghosts`] and [`trail`].
+mod cards;
+mod ghosts;
+mod keys_menu;
+mod record;
+mod selection;
+mod shortcuts;
+mod speed;
+mod timeline;
+mod toolbar;
+mod trail;
+mod view;
+pub(super) use shortcuts::{HELP as SHORTCUTS_HELP, list as shortcuts_list};
+
 use crate::{
     app::{DockTab, Editor},
     graph_ui::text_input_active,
     icons::{self, Icon},
     theme, widgets,
 };
-use egui::{Color32, Pos2, Rect, Sense, Vec2};
+use egui::{Color32, Rangef, Rect};
 use oxy_core::{
-    animation::{AnimationEvent, Clip, Interpolation, Keyframe, sample_clip},
+    animation::{
+        Clip, SAME_INSTANT,
+        keys::{CopiedKeys, KeySelection},
+        pose::Pose,
+        sample_clip,
+    },
     document::*,
     graph::{self, Reference},
 };
 use std::collections::{BTreeMap, HashSet};
 
-const EPSILON: f32 = 0.00001;
+const EPSILON: f32 = SAME_INSTANT;
+/// Why an operation on the keys waits: a provisional pose would be left behind.
+pub(crate) const DRAFTS: &str = "Grave ou descarte a pose provisória antes.";
 
 fn record_drafts(
     state: &mut AnimationState,
@@ -33,14 +57,8 @@ fn record_drafts(
     let count = targets.len();
     for target in targets {
         let transform = state.drafts.remove(&target).unwrap();
-        clip.insert_key(
-            &target,
-            Keyframe {
-                time,
-                transform,
-                interpolation: Interpolation::Linear,
-            },
-        );
+        // A key recorded again keeps its interpolation, and a new one takes the key before's.
+        oxy_core::animation::pose::record_key(clip, &target, time, transform);
     }
     if state.drafts.is_empty() {
         state.draft_time = None;
@@ -49,12 +67,6 @@ fn record_drafts(
     Ok(count)
 }
 
-#[derive(Clone, Debug, PartialEq)]
-enum TimelineSelection {
-    None,
-    Key { target: Id, time: f32 },
-    Event(usize),
-}
 #[derive(Clone, Debug)]
 struct Rename {
     id: Id,
@@ -69,17 +81,45 @@ pub struct AnimationState {
     pub drafts: BTreeMap<Id, Transform>,
     pub draft_time: Option<f32>,
     manual_model: Option<Id>,
-    selection: TimelineSelection,
+    /// The keys and events selected on the timeline.
+    selection: KeySelection,
     expanded: HashSet<Id>,
     rename: Option<Rename>,
-    copied_key: Option<Keyframe>,
-    copied_event: Option<AnimationEvent>,
+    copied: Option<CopiedKeys>,
+    copied_pose: Option<Pose>,
     marker_name: String,
-    event_name: Option<(Id, usize, String)>,
+    event_name: Option<cards::EventName>,
     message: String,
     references: Vec<String>,
     /// Bottom area of the Animation: `None` shows the timeline, otherwise a dock tab.
     pub bottom: Option<DockTab>,
+    /// The part of the clip the lanes show, and the clip it was set for.
+    view: view::TimelineView,
+    view_clip: Option<Id>,
+    /// Where the lanes were last drawn, along the time.
+    lanes: Option<Rangef>,
+    /// The timeline has the keyboard: the keys of the selection answer, and the Hierarchy's
+    /// Ctrl+D, Ctrl+A and Delete do not.
+    focus: bool,
+    timeline_rect: Option<Rect>,
+    viewport_rect: Option<Rect>,
+    /// The piece the selection last followed in the hierarchy.
+    seen_piece: Option<Option<Id>>,
+    gesture: Option<timeline::Gesture>,
+    /// What menus, cards and buttons asked this frame, run where no copy of the clip is held.
+    queued: Vec<keys_menu::KeyOp>,
+    speed: Option<speed::SpeedDialog>,
+    onion: ghosts::Onion,
+    record: Option<record::RecordGesture>,
+    /// A word on what an operation did, until this time.
+    flash: Option<(String, f64)>,
+    /// The vertical scroll of the tracks, and one asked for by a pan.
+    scroll_y: (f32, Option<f32>),
+    /// The time a lane was last right-clicked at, where its menu's Colar aqui pastes.
+    menu_at: Option<f32>,
+    /// Why the drag of keys in progress cannot land where the pointer is. Kept apart from
+    /// `message`, which warns, so that going back and forth over a refused spot warns once.
+    gesture_message: String,
 }
 impl Default for AnimationState {
     fn default() -> Self {
@@ -90,17 +130,57 @@ impl Default for AnimationState {
             drafts: BTreeMap::new(),
             draft_time: None,
             manual_model: None,
-            selection: TimelineSelection::None,
+            selection: KeySelection::default(),
             expanded: HashSet::new(),
             rename: None,
-            copied_key: None,
-            copied_event: None,
+            copied: None,
+            copied_pose: None,
             marker_name: "Impacto".into(),
             event_name: None,
             message: String::new(),
             references: Vec::new(),
             bottom: None,
+            view: view::TimelineView::default(),
+            view_clip: None,
+            lanes: None,
+            focus: false,
+            timeline_rect: None,
+            viewport_rect: None,
+            seen_piece: None,
+            gesture: None,
+            queued: Vec::new(),
+            speed: None,
+            onion: ghosts::Onion::default(),
+            record: None,
+            flash: None,
+            scroll_y: (0., None),
+            menu_at: None,
+            gesture_message: String::new(),
         }
+    }
+}
+
+#[cfg(test)]
+impl AnimationState {
+    pub(crate) fn qa_selection(&self) -> &KeySelection {
+        &self.selection
+    }
+    pub(crate) fn qa_focus(&self) -> bool {
+        self.focus
+    }
+    /// Points per second while zoomed, None while the whole clip shows.
+    pub(crate) fn qa_zoom(&self) -> Option<f32> {
+        self.view.px_per_second
+    }
+    pub(crate) fn qa_copied(&self) -> (bool, bool) {
+        (self.copied.is_some(), self.copied_pose.is_some())
+    }
+    /// Fantasmas and Rastro on, and how many times the ghosts were worked out.
+    pub(crate) fn qa_onion(&self) -> (bool, bool, usize) {
+        (self.onion.ghosts, self.onion.trail, self.onion.computed)
+    }
+    pub(crate) fn qa_message(&self) -> &str {
+        &self.message
     }
 }
 
@@ -285,7 +365,7 @@ impl Editor {
             return;
         }
         self.studio.animation.drafts.insert(id.into(), transform);
-        self.studio.animation.selection = TimelineSelection::None;
+        self.studio.animation.selection = KeySelection::default();
         self.studio.animation.preview = true;
         self.studio.playing = false;
     }
@@ -295,6 +375,36 @@ impl Editor {
             self.studio.owner = automatic_model(self.scene(), Some(id));
         }
         self.studio.playing = false;
+    }
+    /// Lets go of a drag of keys or of a handle still held, putting the keys back where the
+    /// drag found them, as Esc and Ctrl+Z do. Answers whether there was one.
+    pub(crate) fn cancel_timeline_gesture(&mut self) -> bool {
+        let state = &mut self.studio.animation;
+        match state.gesture.take() {
+            Some(
+                timeline::Gesture::Move {
+                    start, selection, ..
+                }
+                | timeline::Gesture::Stretch {
+                    start, selection, ..
+                },
+            ) => {
+                state.selection = selection;
+                state.message.clear();
+                state.gesture_message.clear();
+                self.store_animation(start);
+                true
+            }
+            other => {
+                state.gesture = other;
+                false
+            }
+        }
+    }
+    /// Where the viewport of the Animação tab was drawn: a press there takes the keyboard from
+    /// the timeline.
+    pub(crate) fn note_animation_viewport(&mut self, rect: Rect) {
+        self.studio.animation.viewport_rect = Some(rect);
     }
     fn sync_animation_model(&mut self) {
         let keep_model = self.chosen_animation().is_some()
@@ -308,11 +418,14 @@ impl Editor {
         } else {
             automatic_model(self.scene(), self.selected.as_deref())
         };
-        if let TimelineSelection::Key { target, .. } = &self.studio.animation.selection
-            && self.selected.as_ref() != Some(target)
-        {
-            self.studio.animation.selection = TimelineSelection::None;
-        }
+        // A piece chosen in the hierarchy keeps only its own selected keys (a plain click on a
+        // key chooses that key's piece, so the key stays).
+        let state = &mut self.studio.animation;
+        selection::follow_hierarchy(
+            &mut state.selection,
+            &mut state.seen_piece,
+            self.selected.as_ref(),
+        );
         let wanted = self
             .studio
             .animation
@@ -327,7 +440,7 @@ impl Editor {
             } else {
                 self.studio.owner = wanted;
                 self.studio.animation.selected = None;
-                self.studio.animation.selection = TimelineSelection::None;
+                self.studio.animation.selection = KeySelection::default();
                 self.studio.animation.time = 0.0;
                 self.studio.playing = false;
             }
@@ -345,7 +458,62 @@ impl Editor {
             .is_none_or(|id| !choices.iter().any(|clip| &clip.id == id))
         {
             self.studio.animation.selected = choices.first().map(|clip| clip.id.clone());
-            self.studio.animation.selection = TimelineSelection::None;
+            self.studio.animation.selection = KeySelection::default();
+        }
+    }
+    /// The selection and the view follow the clip: what it lost (an undo, an agent's edit)
+    /// lets go, and another clip starts fitted with nothing selected.
+    fn keep_animation_view(&mut self) {
+        let Some(clip) = self.chosen_animation() else {
+            return;
+        };
+        let id = clip.id.clone();
+        let mut selection = self.studio.animation.selection.clone();
+        selection.prune(clip);
+        let state = &mut self.studio.animation;
+        if state.view_clip.as_ref() != Some(&id) {
+            state.view_clip = Some(id);
+            state.view = view::TimelineView::default();
+            state.gesture = None;
+            state.gesture_message.clear();
+            state.menu_at = None;
+            selection = KeySelection::default();
+        }
+        state.selection = selection;
+    }
+    /// A press on the timeline gives it the keyboard; one on the view or the hierarchy takes it
+    /// back. A press in a menu or a popup changes nothing.
+    fn follow_timeline_focus(&mut self, ctx: &egui::Context) {
+        if self.hierarchy_ui.focus {
+            self.studio.animation.focus = false;
+        }
+        let press = ctx.input(|i| {
+            i.pointer
+                .any_pressed()
+                .then(|| i.pointer.interact_pos())
+                .flatten()
+        });
+        let Some(at) = press else {
+            return;
+        };
+        if ctx
+            .layer_id_at(at)
+            .is_some_and(|layer| layer.order != egui::Order::Background)
+        {
+            return;
+        }
+        let state = &mut self.studio.animation;
+        if state.timeline_rect.is_some_and(|rect| rect.contains(at)) {
+            state.focus = true;
+            self.hierarchy_ui.focus = false;
+        } else if state.viewport_rect.is_some_and(|rect| rect.contains(at)) {
+            state.focus = false;
+        }
+    }
+    /// What was asked this frame, each one a step of the undo of its own.
+    fn run_animation_queue(&mut self) {
+        for op in std::mem::take(&mut self.studio.animation.queued) {
+            self.run_key_op(op);
         }
     }
     fn choose_animation(&mut self, id: &str) {
@@ -362,7 +530,7 @@ impl Editor {
         self.studio.animation.time = 0.0;
         self.studio.animation.preview = true;
         self.studio.playing = false;
-        self.studio.animation.selection = TimelineSelection::None;
+        self.studio.animation.selection = KeySelection::default();
     }
     /// Creates an animation for the current model and opens its name for editing.
     fn new_animation(&mut self) {
@@ -562,7 +730,7 @@ impl Editor {
         match remove_animation(&mut self.state.project, &scene, &model, id) {
             Ok(()) => {
                 self.studio.animation.selected = None;
-                self.studio.animation.selection = TimelineSelection::None;
+                self.studio.animation.selection = KeySelection::default();
                 self.studio.animation.preview = false;
                 self.studio.playing = false;
             }
@@ -572,20 +740,19 @@ impl Editor {
         }
     }
     /// State of the animation preview for the viewport status line.
-    pub(crate) fn animation_status(&self) -> (egui::Color32, String, &'static str) {
-        use crate::theme;
-        if self.chosen_animation().is_none() {
+    pub(crate) fn animation_status(&self) -> (egui::Color32, String, String) {
+        let Some(clip) = self.chosen_animation() else {
             return (
                 theme::TEXT_MUTED,
                 "Sem animação".into(),
-                "crie uma animação na linha do tempo",
+                "crie uma animação na linha do tempo".into(),
             );
-        }
+        };
         if !self.studio.animation.preview {
             return (
                 theme::TEXT_MUTED,
                 "Mostrando a pose-base".into(),
-                "a animação fica oculta até desligar Pose-base",
+                "a animação fica oculta até desligar Pose-base".into(),
             );
         }
         if !self.studio.animation.drafts.is_empty() {
@@ -597,30 +764,61 @@ impl Editor {
             return (
                 theme::HIGHLIGHT,
                 format!("Pose provisória{time}"),
-                "grave ou descarte na linha do tempo",
+                "grave ou descarte na linha do tempo".into(),
             );
         }
         if self.studio.playing {
             return (
                 theme::SUCCESS,
                 "Reproduzindo".into(),
-                "clique na linha do tempo para pausar",
+                "Espaço ou clique na linha do tempo para pausar".into(),
             );
         }
-        match self
+        // A drag of keys refused where the pointer is: the keys wait at their last good place.
+        let message = &self.studio.animation.gesture_message;
+        match &self.studio.animation.gesture {
+            Some(timeline::Gesture::Move { .. }) if !message.is_empty() => {
+                return (theme::WARNING, "Movendo quadros".into(), message.clone());
+            }
+            Some(timeline::Gesture::Stretch { .. }) if !message.is_empty() => {
+                return (theme::WARNING, "Esticando quadros".into(), message.clone());
+            }
+            _ => {}
+        }
+        let piece = self
             .selected
             .as_deref()
-            .and_then(|id| self.scene().entity(id))
+            .and_then(|id| self.scene().entity(id));
+        if self.recording() {
+            let title = piece.map_or_else(
+                || "Gravando ao mover".to_owned(),
+                |entity| format!("Gravando ao mover · {}", entity.name),
+            );
+            return (theme::RECORD, title, "o quadro vai para o cursor".into());
+        }
+        let ctx = self.egui_context();
+        let now = ctx.input(|i| i.time);
+        if let Some((note, until)) = &self.studio.animation.flash
+            && now < *until
         {
-            Some(entity) => (
-                theme::ACCENT_BRIGHT,
-                format!("{} pronta para posar", entity.name),
-                "mova ou gire a peça para criar uma pose provisória",
-            ),
+            // The editor repaints on input only: one more frame when the note is due to go.
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(until - now));
+            return (theme::SUCCESS, note.clone(), String::new());
+        }
+        match piece {
+            Some(entity) => {
+                let hint = keys_menu::long_turn_warning(clip, self.scene(), &entity.id)
+                    .unwrap_or_else(|| "mova ou gire a peça para criar uma pose provisória".into());
+                (
+                    theme::ACCENT_BRIGHT,
+                    format!("{} pronta para posar", entity.name),
+                    hint,
+                )
+            }
             None => (
                 theme::TEXT_MUTED,
                 "Nenhuma peça selecionada".into(),
-                "escolha uma peça na hierarquia ou na linha do tempo",
+                "escolha uma peça na hierarquia ou na linha do tempo".into(),
             ),
         }
     }
@@ -714,12 +912,18 @@ impl Editor {
             self.viewport(ui, false);
             return;
         }
+        let ctx = ui.ctx().clone();
+        // What the Properties asked this frame, before the timeline takes its copy of the clip.
+        self.run_animation_queue();
+        self.follow_timeline_focus(&ctx);
+        self.end_record_gesture(&ctx);
         if self.studio.animation.drafts.is_empty() {
             self.studio.animation.draft_time = None;
         } else if let Some(time) = self.studio.animation.draft_time {
             self.studio.animation.time = time;
         }
         self.sync_animation_model();
+        self.keep_animation_view();
         let warning = self.studio.animation.message.clone();
         if self.studio.animation_warning.as_deref() != Some(warning.as_str()) {
             self.studio.animation_warning = Some(warning.clone());
@@ -742,6 +946,13 @@ impl Editor {
                     self.studio.playing = false;
                 }
             }
+            if let Some(lanes) = self.studio.animation.lanes {
+                let time = self.studio.animation.time;
+                self.studio
+                    .animation
+                    .view
+                    .follow(time, lanes, clip.duration);
+            }
         }
         // Keep space for the viewport tools and a useful drawing area.
         let timeline_max = if Self::compact_layout(ui.ctx()) {
@@ -753,7 +964,7 @@ impl Editor {
         } else {
             600.0
         };
-        egui::TopBottomPanel::bottom(if compact {
+        let panel = egui::TopBottomPanel::bottom(if compact {
             "animation_timeline_compact"
         } else {
             "animation_timeline"
@@ -785,6 +996,7 @@ impl Editor {
                 (_, None) => self.animation_empty(ui),
             }
         });
+        self.studio.animation.timeline_rect = Some(panel.response.rect);
         if let Some(clip) = &mut clip
             && !ui.input(|input| input.pointer.primary_down())
         {
@@ -805,10 +1017,13 @@ impl Editor {
         {
             self.store_animation(clip);
         }
+        // What the timeline asked, now that its copy of the clip is back in the document.
+        self.run_animation_queue();
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show_inside(ui, |ui| self.viewport(ui, false));
-        self.animation_reference_dialog(ui.ctx());
+        self.animation_reference_dialog(&ctx);
+        self.animation_speed_dialog(&ctx);
     }
     /// Writes an edited copy of the chosen animation back to its model.
     fn store_animation(&mut self, clip: Clip) {
@@ -823,7 +1038,8 @@ impl Editor {
             *existing = clip;
         }
     }
-    /// Timeline, Console and notices share the bottom of the Animation.
+    /// Timeline, Console and notices share the bottom of the Animation; the zoom of the
+    /// timeline sits at the right end of its tabs.
     fn animation_bottom_tabs(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.set_height(theme::PANEL_HEADER_HEIGHT);
@@ -839,6 +1055,33 @@ impl Editor {
             if let Some(tab) = widgets::tabs(ui, Some(self.studio.animation.bottom), &items) {
                 self.studio.animation.bottom = tab;
             }
+            let duration = self.chosen_animation().map(|clip| clip.duration);
+            if self.studio.animation.bottom.is_none()
+                && let (Some(duration), Some(lanes)) = (duration, self.studio.animation.lanes)
+            {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 2.;
+                    let view = &mut self.studio.animation.view;
+                    if icons::small(ui, Icon::FitWidth, "Ajustar", 26.)
+                        .on_hover_text("Ajustar: a animação inteira na linha do tempo.")
+                        .clicked()
+                    {
+                        *view = view::TimelineView::default();
+                    }
+                    if icons::small(ui, Icon::ZoomIn, "Aproximar", 26.)
+                        .on_hover_text("Aproximar (Ctrl+roda sobre a linha do tempo).")
+                        .clicked()
+                    {
+                        view.zoom_middle(view::ZOOM_STEP, lanes, duration);
+                    }
+                    if icons::small(ui, Icon::ZoomOut, "Afastar", 26.)
+                        .on_hover_text("Afastar (Ctrl+roda sobre a linha do tempo).")
+                        .clicked()
+                    {
+                        view.zoom_middle(1. / view::ZOOM_STEP, lanes, duration);
+                    }
+                });
+            }
         });
         ui.painter().hline(
             ui.max_rect().x_range(),
@@ -848,145 +1091,55 @@ impl Editor {
         ui.add_space(2.);
     }
     fn animation_toolbar(&mut self, ui: &mut egui::Ui, clip: &mut Clip) {
-        let scope = self
-            .studio
-            .owner
-            .as_deref()
-            .map(|id| self.scene().descendants(id))
-            .unwrap_or_default();
-        let selected = self.selected.clone().filter(|id| scope.contains(id));
-        // One row needs room for the clip, playback, the cursor and the key actions.
-        let two_rows = ui.available_width() < 700.;
-        let (rect, mut right) = widgets::toolbar_right(ui, crate::studio::ROW_HEIGHT + 6.);
-        icons::menu_button(
-            &mut right,
-            Icon::More,
-            "Mais ações da linha do tempo",
-            "Colar quadros e eventos.",
-            false,
-            |ui| {
-                self.animation_paste_key_button(ui, clip, selected.as_deref());
-                ui.separator();
-                if ui.button("+ Evento no cursor").clicked() {
-                    self.add_animation_event(clip);
-                    ui.close();
-                }
-                if ui
-                    .add_enabled(
-                        self.studio.animation.copied_event.is_some(),
-                        egui::Button::new("Colar evento"),
-                    )
-                    .clicked()
-                    && let Some(mut event) = self.studio.animation.copied_event.clone()
-                {
-                    event.time = self.studio.animation.time;
-                    clip.events.push(event);
-                    self.studio.animation.selection =
-                        TimelineSelection::Event(clip.events.len() - 1);
-                    ui.close();
-                }
-            },
-        );
-        self.animation_record_key_button(&mut right, clip, selected.as_deref());
-        let mut left = widgets::toolbar_left(ui, rect, &right);
-        if !two_rows {
-            let width = (left.available_width() * 0.28).clamp(72., 180.);
-            self.animation_clip_selector(&mut left, width);
-            widgets::divider(&mut left);
-            self.animation_playback_controls(&mut left, clip);
-            widgets::divider(&mut left);
-            self.animation_cursor_control(&mut left, clip);
-            return;
-        }
-        // Narrow timelines keep the clip and its actions on the first row, and move
-        // playback and the cursor to a second one instead of letting them overlap.
-        let width = (left.available_width() - 34.).clamp(72., 220.);
-        self.animation_clip_selector(&mut left, width);
-        let (row, _) = ui.allocate_exact_size(
-            Vec2::new(ui.available_width(), crate::studio::ROW_HEIGHT),
-            Sense::hover(),
-        );
-        let mut second = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(row)
-                .layout(egui::Layout::left_to_right(egui::Align::Center)),
-        );
-        self.animation_playback_controls(&mut second, clip);
-        widgets::divider(&mut second);
-        self.animation_cursor_control(&mut second, clip);
-    }
-    fn add_animation_event(&mut self, clip: &mut Clip) {
-        if !self.studio.animation.drafts.is_empty() {
-            return;
-        }
-        let name = self.studio.animation.marker_name.trim();
-        clip.events.push(AnimationEvent {
-            time: self.studio.animation.time,
-            name: if name.is_empty() { "Impacto" } else { name }.into(),
-        });
-        self.studio.animation.selection = TimelineSelection::Event(clip.events.len() - 1);
-    }
-    fn animation_playback_controls(&mut self, ui: &mut egui::Ui, clip: &Clip) {
-        let free = self.studio.animation.drafts.is_empty();
-        let blocked = "Grave ou descarte a pose provisória antes de reproduzir ou mover o cursor.";
-        let start = ui
-            .add_enabled_ui(free, |ui| icons::small(ui, Icon::SkipStart, "Início", 26.))
-            .inner;
-        if start.on_disabled_hover_text(blocked).clicked() {
-            self.studio.playing = false;
-            self.studio.animation.time = 0.0;
-            self.studio.animation.preview = true;
-        }
-        let (icon, label, name) = if self.studio.playing {
-            (Icon::Pause, "Pausar", "Ⅱ Pausar")
-        } else {
-            (Icon::Play, "Reproduzir", "▶ Reproduzir")
+        let owner = self.studio.owner.clone().unwrap_or_default();
+        let scope = self.scene().descendants(&owner);
+        let state = &self.studio.animation;
+        let model = toolbar::Model {
+            playing: self.studio.playing,
+            drafts: !state.drafts.is_empty(),
+            duration: clip.duration,
+            piece: self.selected.as_ref().is_some_and(|id| scope.contains(id)),
+            record: self.record_on_move(),
+            copied_keys: state.copied.as_ref().is_some_and(|c| !c.tracks.is_empty()),
+            copied_events: state.copied.as_ref().is_some_and(|c| !c.events.is_empty()),
+            copied_pose: state.copied_pose.is_some(),
+            long_turns: !oxy_core::studio::keys::long_turn_targets(clip, self.scene(), &owner)
+                .is_empty(),
         };
-        let compact = ui.available_width() < 300.;
-        let response = ui
-            .add_enabled_ui(free, |ui| {
-                widgets::icon_text_button(ui, icon, label, false, compact)
-            })
-            .inner;
-        icons::register_qa(ui, name, response.rect);
-        if response.on_disabled_hover_text(blocked).clicked() {
-            self.studio.playing = !self.studio.playing;
-            self.studio.animation.preview = true;
-            if self.studio.animation.time >= clip.duration {
-                self.studio.animation.time = 0.0;
+        let mut time = state.time;
+        let actions = toolbar::toolbar(ui, &model, &mut time, |ui, width| {
+            self.animation_clip_selector(ui, width)
+        });
+        for action in actions {
+            match action {
+                toolbar::Action::Op(op) => self.studio.animation.queued.push(op),
+                toolbar::Action::Start => {
+                    self.studio.playing = false;
+                    self.studio.animation.time = 0.0;
+                    self.studio.animation.preview = true;
+                }
+                toolbar::Action::TogglePlay => self.toggle_animation_playback(clip.duration),
+                toolbar::Action::Cursor => {
+                    self.studio.animation.time = time;
+                    self.studio.playing = false;
+                    self.studio.animation.preview = true;
+                }
+                toolbar::Action::ToggleRecord => {
+                    if self.studio.animation.drafts.is_empty() {
+                        let on = !self.record_on_move();
+                        self.set_record_on_move(on);
+                    } else {
+                        self.studio.animation.message = DRAFTS.into();
+                    }
+                }
             }
         }
     }
-    fn animation_cursor_control(&mut self, ui: &mut egui::Ui, clip: &Clip) {
-        ui.label(
-            egui::RichText::new("Cursor")
-                .size(12.5)
-                .color(theme::TEXT_MUTED),
-        );
-        if ui
-            .add_enabled(
-                self.studio.animation.drafts.is_empty(),
-                egui::DragValue::new(&mut self.studio.animation.time)
-                    .range(0.0..=clip.duration)
-                    .speed(1.0 / 60.0)
-                    .max_decimals(2)
-                    .suffix(" s"),
-            )
-            .on_hover_text("Instante da linha do tempo.")
-            .on_disabled_hover_text(
-                "O cursor fica preso ao tempo da pose provisória até gravar ou descartar.",
-            )
-            .changed()
-        {
-            self.studio.playing = false;
-            self.studio.animation.preview = true;
-        }
-        if ui.available_width() > 64. {
-            ui.label(
-                egui::RichText::new(format!("de {:.2} s", clip.duration))
-                    .size(12.)
-                    .color(theme::TEXT_MUTED),
-            );
+    fn toggle_animation_playback(&mut self, duration: f32) {
+        self.studio.playing = !self.studio.playing;
+        self.studio.animation.preview = true;
+        if self.studio.animation.time >= duration {
+            self.studio.animation.time = 0.0;
         }
     }
     /// Pending poses are visible, with their two ways out.
@@ -1043,901 +1196,6 @@ impl Editor {
         });
         ui.add_space(2.);
     }
-    fn animation_record_key_button(
-        &mut self,
-        ui: &mut egui::Ui,
-        clip: &mut Clip,
-        selected: Option<&str>,
-    ) {
-        let button = egui::Button::new(egui::RichText::new("+ Quadro-chave").color(Color32::WHITE))
-            .fill(theme::ACCENT);
-        if ui.add_enabled(selected.is_some(), button).on_hover_text("Grava posição, rotação e escala da peça selecionada no cursor, incluindo a pose provisória.").on_disabled_hover_text("Selecione uma peça do modelo na hierarquia ou na linha do tempo.").clicked()
-                && let Some(target) = selected && let Some(transform) = self.animation_draft_transform(target) {
-                clip.insert_key(target, Keyframe { time: self.studio.animation.time, transform, interpolation: Interpolation::Linear });
-                self.studio.animation.drafts.remove(target); self.studio.animation.selection = TimelineSelection::Key { target: target.to_owned(), time: self.studio.animation.time };
-                self.studio.animation.preview = true; self.studio.animation.message.clear();
-            }
-    }
-    fn animation_paste_key_button(
-        &mut self,
-        ui: &mut egui::Ui,
-        clip: &mut Clip,
-        selected: Option<&str>,
-    ) {
-        if ui
-            .add_enabled(
-                selected.is_some() && self.studio.animation.copied_key.is_some(),
-                egui::Button::new("Colar quadro"),
-            )
-            .on_hover_text("Cola o quadro copiado no cursor, na peça selecionada.")
-            .clicked()
-            && let (Some(target), Some(mut key)) =
-                (selected, self.studio.animation.copied_key.clone())
-        {
-            key.time = self.studio.animation.time;
-            clip.insert_key(target, key);
-            self.studio.animation.selection = TimelineSelection::Key {
-                target: target.to_owned(),
-                time: self.studio.animation.time,
-            };
-            self.studio.animation.preview = true;
-            ui.close();
-        }
-    }
-    fn animation_timeline(&mut self, ui: &mut egui::Ui, clip: &mut Clip) {
-        let Some(owner) = self.studio.owner.clone() else {
-            return;
-        };
-        let name_width = (ui.available_width() * 0.32).clamp(120.0, 196.0);
-        let scope = self.scene().descendants(&owner);
-        let ids: Vec<_> = oxy_core::editing::hierarchy_order(self.scene())
-            .into_iter()
-            .filter(|id| scope.contains(id))
-            .collect();
-        let entities: Vec<_> = ids
-            .iter()
-            .filter_map(|id| self.scene().entity(id).cloned())
-            .collect();
-        let free = self.studio.animation.drafts.is_empty();
-        egui::ScrollArea::vertical()
-            .id_salt("animation_tracks")
-            // The default 64-point minimum can exceed the remaining compact timeline.
-            // Let the scroll viewport use its actual height so its last row is reachable.
-            .min_scrolled_height(0.0)
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing = Vec2::ZERO;
-                // Ruler: click or drag to move the cursor.
-                let ruler = ui
-                    .horizontal(|ui| {
-                        let (name, _) =
-                            ui.allocate_exact_size(Vec2::new(name_width, 26.0), Sense::hover());
-                        ui.painter().text(
-                            Pos2::new(name.left() + 10.0, name.center().y),
-                            egui::Align2::LEFT_CENTER,
-                            "Tempo (s)",
-                            egui::FontId::proportional(11.5),
-                            theme::TEXT_MUTED,
-                        );
-                        let (rect, response) = ui.allocate_exact_size(
-                            Vec2::new((ui.available_width() - 12.0).max(10.0), 26.0),
-                            Sense::click_and_drag(),
-                        );
-                        let painter = ui.painter();
-                        // Label every major tick that leaves room for "0.00"; 10 major
-                        // intervals divide evenly by 1, 2, 5 and 10.
-                        let spacing = rect.width() / 10.0;
-                        let every = [1, 2, 5, 10]
-                            .into_iter()
-                            .find(|step| spacing * *step as f32 >= 40.0)
-                            .unwrap_or(10);
-                        for tick in 0..=20 {
-                            let x = rect.left() + rect.width() * tick as f32 / 20.0;
-                            let major = tick % 2 == 0;
-                            painter.line_segment(
-                                [
-                                    Pos2::new(x, rect.bottom() - if major { 7.0 } else { 4.0 }),
-                                    Pos2::new(x, rect.bottom()),
-                                ],
-                                egui::Stroke::new(
-                                    1.0,
-                                    Color32::from_gray(if major { 92 } else { 66 }),
-                                ),
-                            );
-                            if major && (tick / 2) % every == 0 {
-                                let time = clip.duration * tick as f32 / 20.0;
-                                painter.text(
-                                    Pos2::new(x, rect.top() + 8.0),
-                                    egui::Align2::CENTER_CENTER,
-                                    format!("{time:.2}"),
-                                    egui::FontId::monospace(10.5),
-                                    Color32::from_gray(150),
-                                );
-                            }
-                        }
-                        painter.hline(
-                            rect.x_range(),
-                            rect.bottom(),
-                            egui::Stroke::new(1.0, theme::BORDER),
-                        );
-                        if free
-                            && (response.clicked() || response.dragged())
-                            && let Some(pointer) = response.interact_pointer_pos()
-                        {
-                            self.studio.animation.time =
-                                timeline_time(pointer.x, rect, clip.duration);
-                            self.studio.animation.preview = true;
-                            self.studio.playing = false;
-                        }
-                        rect
-                    })
-                    .inner;
-                // Events lane.
-                ui.horizontal(|ui| {
-                    let (name, _) =
-                        ui.allocate_exact_size(Vec2::new(name_width, 28.0), Sense::hover());
-                    icons::paint(
-                        ui,
-                        Rect::from_center_size(
-                            Pos2::new(name.left() + 16.0, name.center().y),
-                            Vec2::splat(13.0),
-                        ),
-                        Icon::Flag,
-                        theme::HIGHLIGHT,
-                    );
-                    ui.painter().text(
-                        Pos2::new(name.left() + 30.0, name.center().y),
-                        egui::Align2::LEFT_CENTER,
-                        "Eventos",
-                        egui::FontId::proportional(12.5),
-                        Color32::from_rgb(232, 210, 160),
-                    );
-                    let add = Rect::from_center_size(
-                        Pos2::new(name.right() - 16.0, name.center().y),
-                        Vec2::splat(22.0),
-                    );
-                    let response = ui
-                        .interact(add, ui.id().with("animation_event_add"), Sense::click())
-                        .on_hover_text("Adiciona um evento no cursor.");
-                    icons::register_qa(ui, "+ Evento no cursor", add);
-                    if response.hovered() {
-                        ui.painter().rect_filled(add, 4.0, theme::BG_HEADER);
-                    }
-                    icons::paint(ui, add.shrink(5.0), Icon::Plus, theme::TEXT_MUTED);
-                    if response.clicked() {
-                        self.add_animation_event(clip);
-                    }
-                    let rect = self.timeline_lane(ui, clip.duration, 28.0);
-                    for (index, event) in clip.events.iter_mut().enumerate() {
-                        let x = rect.left() + rect.width() * event.time / clip.duration;
-                        let selected =
-                            self.studio.animation.selection == TimelineSelection::Event(index);
-                        draw_flag(ui, Pos2::new(x, rect.center().y), &event.name, selected);
-                        let response = ui
-                            .interact(
-                                Rect::from_center_size(
-                                    Pos2::new(x + 4.0, rect.center().y),
-                                    Vec2::new(18.0, 22.0),
-                                ),
-                                ui.id().with(("animation_event", index)),
-                                if free {
-                                    Sense::click_and_drag()
-                                } else {
-                                    Sense::hover()
-                                },
-                            )
-                            .on_hover_text(format!("{} · {:.3} s", event.name, event.time));
-                        if response.clicked() || response.drag_started() {
-                            self.studio.animation.selection = TimelineSelection::Event(index);
-                            self.studio.animation.time = event.time;
-                            self.studio.playing = false;
-                            self.studio.animation.preview = true;
-                        }
-                        if response.dragged_by(egui::PointerButton::Primary)
-                            && let Some(pointer) = response.interact_pointer_pos()
-                        {
-                            event.time = timeline_time(pointer.x, rect, clip.duration);
-                            self.studio.animation.time = event.time;
-                        }
-                    }
-                });
-                // One track per part of the model.
-                let mut last = ruler.bottom();
-                for entity in &entities {
-                    let expanded = self.studio.animation.expanded.contains(&entity.id);
-                    let depth = hierarchy_depth(self.scene(), &owner, &entity.id);
-                    let row = ui
-                        .horizontal(|ui| {
-                            self.track_name(ui, entity, depth, expanded, name_width);
-                            let rect = self.timeline_lane(ui, clip.duration, 28.0);
-                            if self.selected.as_ref() == Some(&entity.id) {
-                                ui.painter().rect_filled(rect, 0.0, theme::ACCENT_FILL);
-                            }
-                            self.key_lane(ui, clip, &entity.id, rect, "pose");
-                            if let Some(time) = self.studio.animation.draft_time
-                                && self.studio.animation.drafts.contains_key(&entity.id)
-                            {
-                                let x = rect.left() + rect.width() * time / clip.duration;
-                                draw_diamond_outline(ui.painter(), Pos2::new(x, rect.center().y));
-                            }
-                            rect
-                        })
-                        .inner;
-                    last = row.bottom();
-                    if expanded {
-                        for (channel, color) in [
-                            ("Posição", Color32::from_rgb(135, 203, 223)),
-                            ("Rotação", Color32::from_rgb(203, 158, 222)),
-                            ("Escala", Color32::from_rgb(154, 207, 150)),
-                        ] {
-                            let row = ui
-                                .horizontal(|ui| {
-                                    let (name, _) = ui.allocate_exact_size(
-                                        Vec2::new(name_width, 22.0),
-                                        Sense::hover(),
-                                    );
-                                    let x = name.left() + 30.0 + track_indent(depth, name_width);
-                                    ui.painter().rect_filled(
-                                        Rect::from_center_size(
-                                            Pos2::new(x, name.center().y),
-                                            Vec2::splat(7.0),
-                                        ),
-                                        2.0,
-                                        color,
-                                    );
-                                    ui.painter().text(
-                                        Pos2::new(x + 10.0, name.center().y),
-                                        egui::Align2::LEFT_CENTER,
-                                        channel,
-                                        egui::FontId::proportional(12.0),
-                                        theme::TEXT_MUTED,
-                                    );
-                                    let rect = self.timeline_lane(ui, clip.duration, 22.0);
-                                    self.key_lane(ui, clip, &entity.id, rect, channel);
-                                    rect
-                                })
-                                .inner;
-                            last = row.bottom();
-                        }
-                    }
-                }
-                // Cursor across the ruler and every lane, with its time on the ruler.
-                let x = ruler.left() + ruler.width() * self.studio.animation.time / clip.duration;
-                let painter = ui.painter();
-                painter.vline(
-                    x,
-                    ruler.top()..=last,
-                    egui::Stroke::new(1.5, theme::ACCENT_BRIGHT),
-                );
-                let label =
-                    Rect::from_center_size(Pos2::new(x, ruler.top() + 9.0), Vec2::new(40.0, 16.0));
-                painter.rect_filled(label, 4.0, theme::ACCENT);
-                painter.text(
-                    label.center(),
-                    egui::Align2::CENTER_CENTER,
-                    format!("{:.2}", self.studio.animation.time),
-                    egui::FontId::monospace(10.5),
-                    Color32::WHITE,
-                );
-            });
-        if !ui.input(|input| input.pointer.primary_down()) {
-            for track in &mut clip.tracks {
-                track.keyframes.sort_by(|a, b| a.time.total_cmp(&b.time));
-            }
-        }
-    }
-    /// Name cell of a track: expand, kind icon, name and a dot for a pending pose.
-    fn track_name(
-        &mut self,
-        ui: &mut egui::Ui,
-        entity: &Entity,
-        depth: usize,
-        expanded: bool,
-        width: f32,
-    ) {
-        // The Hierarchy owns "Objeto: X" and "Expandir X": a track row reuses neither label.
-        let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::click());
-        let selected = self.selected.as_ref() == Some(&entity.id);
-        let row = rect.shrink2(Vec2::new(2.0, 2.0));
-        if selected {
-            ui.painter().rect_filled(row, 4.0, theme::ACCENT_SOFT);
-        } else if response.hovered() {
-            ui.painter().rect_filled(row, 4.0, theme::BG_RAISED);
-        }
-        let x = rect.left() + 6.0 + track_indent(depth, width);
-        let chevron = Rect::from_min_size(Pos2::new(x, rect.center().y - 9.0), Vec2::splat(18.0));
-        let toggle = ui.interact(
-            chevron,
-            ui.id().with(("animation_track_expand", &entity.id)),
-            Sense::click(),
-        );
-        let label = if expanded {
-            format!("Recolher trilha {}", entity.name)
-        } else {
-            format!("Expandir trilha {}", entity.name)
-        };
-        icons::register_qa(ui, &label, chevron);
-        icons::paint(
-            ui,
-            chevron.shrink(4.0),
-            if expanded {
-                Icon::ChevronDown
-            } else {
-                Icon::ChevronRight
-            },
-            if toggle.hovered() {
-                theme::TEXT
-            } else {
-                theme::TEXT_MUTED
-            },
-        );
-        if toggle
-            .on_hover_text("Mostra os canais de posição, rotação e escala.")
-            .clicked()
-        {
-            if expanded {
-                self.studio.animation.expanded.remove(&entity.id);
-            } else {
-                self.studio.animation.expanded.insert(entity.id.clone());
-            }
-        }
-        icons::paint(
-            ui,
-            Rect::from_center_size(Pos2::new(x + 27.0, rect.center().y), Vec2::splat(14.0)),
-            crate::app::entity_icon(entity),
-            if selected {
-                theme::ACCENT_BRIGHT
-            } else {
-                theme::TEXT_MUTED
-            },
-        );
-        let pending = self.studio.animation.drafts.contains_key(&entity.id);
-        let text_right = rect.right() - if pending { 18.0 } else { 6.0 };
-        let text_rect = Rect::from_min_max(
-            Pos2::new(x + 40.0, rect.top()),
-            Pos2::new(text_right.max(x + 41.0), rect.bottom()),
-        );
-        ui.painter_at(text_rect).text(
-            Pos2::new(text_rect.left(), rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            &entity.name,
-            egui::FontId::proportional(12.5),
-            if selected {
-                Color32::WHITE
-            } else {
-                theme::TEXT
-            },
-        );
-        if pending {
-            ui.painter().circle_filled(
-                Pos2::new(rect.right() - 10.0, rect.center().y),
-                3.5,
-                theme::HIGHLIGHT,
-            );
-        }
-        if response.on_hover_text(&entity.name).clicked() {
-            self.select(Some(entity.id.clone()));
-            self.hierarchy_ui.focus = false;
-            self.studio.animation.selection = TimelineSelection::None;
-        }
-    }
-    fn timeline_lane(&mut self, ui: &mut egui::Ui, duration: f32, height: f32) -> Rect {
-        let (rect, response) = ui.allocate_exact_size(
-            Vec2::new((ui.available_width() - 12.0).max(10.0), height),
-            Sense::click(),
-        );
-        let painter = ui.painter();
-        painter.rect_filled(rect.shrink2(Vec2::new(0.0, 1.0)), 0.0, theme::BG_BASE);
-        for tick in 0..=10 {
-            let x = rect.left() + rect.width() * tick as f32 / 10.0;
-            painter.line_segment(
-                [
-                    Pos2::new(x, rect.top() + 1.0),
-                    Pos2::new(x, rect.bottom() - 1.0),
-                ],
-                egui::Stroke::new(1.0, Color32::from_rgb(46, 46, 50)),
-            );
-        }
-        if response.clicked()
-            && self.studio.animation.drafts.is_empty()
-            && let Some(pointer) = response.interact_pointer_pos()
-        {
-            self.studio.animation.time = timeline_time(pointer.x, rect, duration);
-            self.studio.animation.preview = true;
-            self.studio.playing = false;
-        }
-        rect
-    }
-    fn key_lane(
-        &mut self,
-        ui: &mut egui::Ui,
-        clip: &mut Clip,
-        target: &str,
-        rect: Rect,
-        channel: &str,
-    ) {
-        let Some(track) = clip.tracks.iter_mut().find(|track| track.target == target) else {
-            return;
-        };
-        let channel_row = channel != "pose";
-        let times: Vec<_> = track.keyframes.iter().map(|key| key.time).collect();
-        for (index, key) in track.keyframes.iter_mut().enumerate() {
-            let center = Pos2::new(
-                rect.left() + rect.width() * key.time / clip.duration,
-                rect.center().y,
-            );
-            let selected = matches!(&self.studio.animation.selection, TimelineSelection::Key { target: selected, time } if selected == target && (*time - key.time).abs() < EPSILON);
-            draw_key(ui.painter(), center, selected, channel_row);
-            let response = ui
-                .interact(
-                    Rect::from_center_size(center, Vec2::splat(16.0)),
-                    ui.id().with(("animation_key", target, channel, index)),
-                    if self.studio.animation.drafts.is_empty() {
-                        Sense::click_and_drag()
-                    } else {
-                        Sense::hover()
-                    },
-                )
-                .on_hover_text(format!("Quadro-chave · {:.3} s", key.time));
-            if response.clicked() || response.drag_started() {
-                self.hierarchy_ui.focus = false;
-                self.studio.animation.selection = TimelineSelection::Key {
-                    target: target.into(),
-                    time: key.time,
-                };
-                self.studio.animation.time = key.time;
-                self.studio.animation.preview = true;
-                self.studio.playing = false;
-                self.select(Some(target.into()));
-            }
-            if response.dragged_by(egui::PointerButton::Primary)
-                && let Some(pointer) = response.interact_pointer_pos()
-            {
-                let next = timeline_time(pointer.x, rect, clip.duration);
-                if times
-                    .iter()
-                    .enumerate()
-                    .any(|(other, time)| other != index && (*time - next).abs() < EPSILON)
-                {
-                    self.studio.animation.message = "Já existe um quadro neste instante. Escolha outro instante; nenhum quadro foi removido.".into();
-                } else {
-                    key.time = next;
-                }
-                self.studio.animation.time = key.time;
-                self.studio.animation.selection = TimelineSelection::Key {
-                    target: target.into(),
-                    time: key.time,
-                };
-            }
-        }
-    }
-    /// The inspector while animating: the selected piece, its pose or key, and the clip.
-    pub(crate) fn animation_properties_panel(&mut self, ctx: &egui::Context) {
-        egui::SidePanel::right("properties")
-            .default_width((ctx.content_rect().width() * 0.23).clamp(140., 290.))
-            .width_range(130.0..=(ctx.content_rect().width() * 0.32).clamp(140., 460.))
-            .resizable(true)
-            .show(ctx, |ui| {
-                widgets::panel_header(ui, "Propriedades", |_| {});
-                ui.add_space(8.);
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 6.;
-                    self.animation_piece_header(ui);
-                    let Some(mut clip) = self.chosen_animation().cloned() else {
-                        widgets::hint(
-                            ui,
-                            if self.studio.owner.is_some() {
-                                "Este modelo ainda não tem animações. Crie uma na linha do tempo."
-                            } else {
-                                "Selecione uma raiz, grupo ou peça para começar."
-                            },
-                        );
-                        return;
-                    };
-                    let old = clip.clone();
-                    self.animation_properties(ui, &mut clip);
-                    self.animation_clip_card(ui, &mut clip);
-                    if clip != old {
-                        self.store_animation(clip);
-                    }
-                });
-            });
-    }
-    fn animation_piece_header(&mut self, ui: &mut egui::Ui) {
-        let Some(entity) = self
-            .selected
-            .as_deref()
-            .and_then(|id| self.scene().entity(id))
-            .cloned()
-        else {
-            widgets::hint(ui, "Nenhuma peça selecionada.");
-            return;
-        };
-        ui.horizontal(|ui| {
-            let (tile, _) = ui.allocate_exact_size(Vec2::splat(26.), Sense::hover());
-            ui.painter().rect_filled(tile, 6., theme::ACCENT_SOFT);
-            icons::paint(
-                ui,
-                Rect::from_center_size(tile.center(), Vec2::splat(15.)),
-                crate::app::entity_icon(&entity),
-                theme::ACCENT_BRIGHT,
-            );
-            ui.add(
-                egui::Label::new(egui::RichText::new(&entity.name).font(theme::medium(13.5)))
-                    .truncate(),
-            );
-        });
-        let owner = self
-            .studio
-            .owner
-            .as_deref()
-            .and_then(|id| self.scene().entity(id))
-            .map(|owner| owner.name.clone());
-        let clip = self.chosen_animation().map(|clip| clip.name.clone());
-        let line = match (owner, clip) {
-            (Some(owner), Some(clip)) => format!("Modelo {owner} · animação {clip}"),
-            (Some(owner), None) => format!("Modelo {owner}"),
-            _ => String::new(),
-        };
-        if !line.is_empty() {
-            ui.horizontal(|ui| {
-                ui.add_space(34.);
-                ui.add(
-                    egui::Label::new(egui::RichText::new(line).size(12.).color(theme::TEXT_MUTED))
-                        .truncate(),
-                );
-            });
-        }
-        ui.add_space(4.);
-    }
-    fn animation_properties(&mut self, ui: &mut egui::Ui, clip: &mut Clip) {
-        let selection = self.studio.animation.selection.clone();
-        let mut delete = false;
-        match selection {
-            TimelineSelection::Key { target, time } => {
-                let other_times: Vec<_> = clip
-                    .tracks
-                    .iter()
-                    .find(|track| track.target == target)
-                    .into_iter()
-                    .flat_map(|track| &track.keyframes)
-                    .filter(|key| (key.time - time).abs() >= EPSILON)
-                    .map(|key| key.time)
-                    .collect();
-                let duration = clip.duration;
-                let key = clip
-                    .tracks
-                    .iter_mut()
-                    .find(|track| track.target == target)
-                    .and_then(|track| {
-                        track
-                            .keyframes
-                            .iter_mut()
-                            .find(|key| (key.time - time).abs() < EPSILON)
-                    });
-                widgets::panel_card(
-                    ui,
-                    Icon::Keyframe,
-                    "Quadro-chave",
-                    &format!("{time:.2} s"),
-                    true,
-                    |ui| {
-                        let Some(key) = key else {
-                            widgets::hint(ui, "Quadro ausente.");
-                            return;
-                        };
-                        let changed = widgets::property_row(
-                            ui,
-                            "Instante",
-                            "Momento do quadro na animação.",
-                            |ui| {
-                                ui.add_sized(
-                                    [ui.available_width(), theme::CONTROL_HEIGHT],
-                                    egui::DragValue::new(&mut key.time)
-                                        .range(0.0..=duration)
-                                        .speed(1.0 / 60.0)
-                                        .max_decimals(3)
-                                        .suffix(" s"),
-                                )
-                                .changed()
-                            },
-                        );
-                        if changed {
-                            if other_times
-                                .iter()
-                                .any(|other| (*other - key.time).abs() < EPSILON)
-                            {
-                                key.time = time;
-                                self.studio.animation.message = "Já existe um quadro neste instante. O quadro anterior foi preservado.".into();
-                            }
-                            self.studio.animation.selection = TimelineSelection::Key {
-                                target: target.clone(),
-                                time: key.time,
-                            };
-                            self.studio.animation.time = key.time;
-                        }
-                        edit_pose(ui, &mut key.transform);
-                        widgets::property_row(
-                            ui,
-                            "Até o próximo",
-                            "Linear interpola até o quadro seguinte; Manter segura esta pose até ele.",
-                            |ui| {
-                                widgets::segmented(
-                                    ui,
-                                    &mut key.interpolation,
-                                    &[
-                                        (Interpolation::Linear, "Linear"),
-                                        (Interpolation::Hold, "Manter"),
-                                    ],
-                                );
-                            },
-                        );
-                        ui.add_space(2.);
-                        ui.horizontal(|ui| {
-                            let width = ((ui.available_width() - ui.spacing().item_spacing.x) / 2.)
-                                .max(40.);
-                            if ui
-                                .add_sized([width, 26.], egui::Button::new("Copiar quadro"))
-                                .clicked()
-                            {
-                                self.studio.animation.copied_key = Some(key.clone());
-                            }
-                            if ui
-                                .add_sized(
-                                    [width, 26.],
-                                    egui::Button::new(
-                                        egui::RichText::new("Excluir quadro").color(theme::ERROR),
-                                    ),
-                                )
-                                .clicked()
-                            {
-                                delete = true;
-                            }
-                        });
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    egui::RichText::new("Voltar à pose provisória")
-                                        .color(theme::ACCENT_BRIGHT),
-                                )
-                                .frame(false),
-                            )
-                            .clicked()
-                        {
-                            self.studio.animation.selection = TimelineSelection::None;
-                        }
-                        if !text_input_active(ui.ctx())
-                            && ui.input_mut(|input| {
-                                input.consume_key(egui::Modifiers::NONE, egui::Key::Delete)
-                            })
-                        {
-                            delete = true;
-                        }
-                    },
-                );
-                if delete {
-                    if let Some(track) = clip.tracks.iter_mut().find(|track| track.target == target)
-                    {
-                        track
-                            .keyframes
-                            .retain(|key| (key.time - time).abs() > EPSILON);
-                    }
-                    self.studio.animation.selection = TimelineSelection::None;
-                }
-            }
-            TimelineSelection::Event(index) => {
-                let duration = clip.duration;
-                let clip_id = clip.id.clone();
-                let event = clip.events.get_mut(index);
-                widgets::panel_card(ui, Icon::Flag, "Evento de animação", "", false, |ui| {
-                    let Some(event) = event else {
-                        widgets::hint(ui, "Evento ausente.");
-                        return;
-                    };
-                    if self
-                        .studio
-                        .animation
-                        .event_name
-                        .as_ref()
-                        .is_none_or(|(id, selected, _)| id != &clip_id || *selected != index)
-                    {
-                        self.studio.animation.event_name =
-                            Some((clip_id.clone(), index, event.name.clone()));
-                    }
-                    widgets::property_row(
-                        ui,
-                        "Nome",
-                        "Nome lido pelo nó Marcador de animação.",
-                        |ui| {
-                            let (_, _, name) = self.studio.animation.event_name.as_mut().unwrap();
-                            ui.add(
-                                egui::TextEdit::singleline(name)
-                                    .desired_width(ui.available_width()),
-                            );
-                            if !name.trim().is_empty() {
-                                event.name = name.trim().to_owned();
-                            }
-                        },
-                    );
-                    if self
-                        .studio
-                        .animation
-                        .event_name
-                        .as_ref()
-                        .is_some_and(|(_, _, name)| name.trim().is_empty())
-                    {
-                        widgets::hint(
-                            ui,
-                            "Informe um nome; o nome anterior fica preservado até lá.",
-                        );
-                    }
-                    let moved = widgets::property_row(ui, "Instante", "", |ui| {
-                        ui.add_sized(
-                            [ui.available_width(), theme::CONTROL_HEIGHT],
-                            egui::DragValue::new(&mut event.time)
-                                .range(0.0..=duration)
-                                .speed(1.0 / 60.0)
-                                .max_decimals(3)
-                                .suffix(" s"),
-                        )
-                        .changed()
-                    });
-                    if moved {
-                        self.studio.animation.time = event.time;
-                    }
-                    widgets::hint(
-                        ui,
-                        "O jogo emite este evento ao passar pelo instante. Use Marcador de animação na Lógica para reagir a ele.",
-                    );
-                    ui.horizontal(|ui| {
-                        let width =
-                            ((ui.available_width() - ui.spacing().item_spacing.x) / 2.).max(40.);
-                        if ui
-                            .add_sized([width, 26.], egui::Button::new("Copiar evento"))
-                            .clicked()
-                        {
-                            self.studio.animation.copied_event = Some(event.clone());
-                        }
-                        if ui
-                            .add_sized(
-                                [width, 26.],
-                                egui::Button::new(
-                                    egui::RichText::new("Excluir evento").color(theme::ERROR),
-                                ),
-                            )
-                            .clicked()
-                        {
-                            delete = true;
-                        }
-                    });
-                    if !text_input_active(ui.ctx())
-                        && ui.input_mut(|input| {
-                            input.consume_key(egui::Modifiers::NONE, egui::Key::Delete)
-                        })
-                    {
-                        delete = true;
-                    }
-                });
-                if delete && index < clip.events.len() {
-                    clip.events.remove(index);
-                    self.studio.animation.selection = TimelineSelection::None;
-                }
-            }
-            TimelineSelection::None => {
-                let pending = !self.studio.animation.drafts.is_empty();
-                let trailing = format!("{:.2} s", self.studio.animation.time);
-                widgets::panel_card(
-                    ui,
-                    Icon::Person,
-                    "Pose provisória",
-                    &trailing,
-                    pending,
-                    |ui| {
-                        widgets::hint(
-                            ui,
-                            "Ajuste a peça na cena ou aqui e grave com + Quadro-chave. A pose-base do modelo fica preservada.",
-                        );
-                        if let Some(id) = self.selected.clone()
-                            && let Some(mut transform) = self.animation_draft_transform(&id)
-                        {
-                            let before = transform.clone();
-                            edit_pose(ui, &mut transform);
-                            if transform != before {
-                                self.set_animation_draft_transform(&id, transform);
-                            }
-                            if self.studio.animation.copied_key.is_some() {
-                                self.animation_paste_key_button(ui, clip, Some(&id));
-                            }
-                        } else {
-                            widgets::hint(ui, "Selecione uma peça, raiz ou grupo.");
-                        }
-                    },
-                );
-            }
-        }
-    }
-    /// Name, length and repetition of the chosen animation.
-    fn animation_clip_card(&mut self, ui: &mut egui::Ui, clip: &mut Clip) {
-        let end = clip
-            .tracks
-            .iter()
-            .flat_map(|track| track.keyframes.iter().map(|key| key.time))
-            .chain(clip.events.iter().map(|event| event.time))
-            .fold(
-                self.studio.animation.draft_time.unwrap_or(0.1).max(0.1),
-                f32::max,
-            );
-        widgets::open_card(ui, "animation_clip", "Animação", |ui| {
-            widgets::property_row(ui, "Nome", "Enter confirma · Escape cancela.", |ui| {
-                let editing = self
-                    .studio
-                    .animation
-                    .rename
-                    .as_ref()
-                    .filter(|rename| rename.id == clip.id)
-                    .map(|rename| (rename.text.clone(), rename.focus));
-                let (mut text, focus) = editing.unwrap_or_else(|| (clip.name.clone(), false));
-                let response = ui.add(
-                    egui::TextEdit::singleline(&mut text)
-                        .id_salt("animation_name")
-                        .desired_width(ui.available_width()),
-                );
-                if focus {
-                    response.request_focus();
-                }
-                if response.changed() || focus {
-                    self.studio.animation.rename = Some(Rename {
-                        id: clip.id.clone(),
-                        text: text.clone(),
-                        focus: false,
-                    });
-                }
-                if ui.input(|input| input.key_pressed(egui::Key::Escape)) && response.lost_focus() {
-                    self.studio.animation.rename = None;
-                } else if response.lost_focus()
-                    && let Some(rename) = self.studio.animation.rename.take()
-                {
-                    let name = rename.text.trim();
-                    if rename.id == clip.id && !name.is_empty() {
-                        clip.name = name.to_owned();
-                    } else if rename.id == clip.id {
-                        self.studio.animation.message =
-                            "Informe o nome da animação ou pressione Escape para cancelar a renomeação."
-                                .into();
-                    }
-                }
-            });
-            widgets::property_row(
-                ui,
-                "Duração",
-                "A duração inclui o último quadro e evento. Mova-os antes de encurtar a animação.",
-                |ui| {
-                    ui.add_sized(
-                        [ui.available_width(), theme::CONTROL_HEIGHT],
-                        egui::DragValue::new(&mut clip.duration)
-                            .range(end..=3600.0)
-                            .speed(0.05)
-                            .max_decimals(2)
-                            .suffix(" s"),
-                    );
-                },
-            );
-            widgets::toggle_row(
-                ui,
-                "Repetir",
-                "Ao chegar ao fim, volta ao início e emite novamente os eventos atravessados.",
-                &mut clip.looping,
-            );
-            widgets::hint(
-                ui,
-                if clip.looping {
-                    "Volta ao início e repete os eventos."
-                } else {
-                    "Para no último instante."
-                },
-            );
-        });
-    }
     fn animation_reference_dialog(&mut self, ctx: &egui::Context) {
         if self.studio.animation.references.is_empty() {
             return;
@@ -1975,37 +1233,6 @@ impl Editor {
     }
 }
 
-fn edit_pose(ui: &mut egui::Ui, transform: &mut Transform) {
-    widgets::vec3_row(
-        ui,
-        "Posição",
-        "Distância da origem nos eixos X, Y e Z.",
-        &mut transform.position,
-        0.02,
-        false,
-    );
-    let mut degrees = transform.rotation.map(f32::to_degrees);
-    let previous = degrees;
-    widgets::vec3_row(
-        ui,
-        "Rotação",
-        "Giro em graus nos eixos da peça.",
-        &mut degrees,
-        0.5,
-        false,
-    );
-    if degrees != previous {
-        transform.rotation = degrees.map(f32::to_radians);
-    }
-    widgets::vec3_row(
-        ui,
-        "Escala",
-        "Multiplica o tamanho sem alterar a forma original.",
-        &mut transform.scale,
-        0.02,
-        true,
-    );
-}
 fn hierarchy_depth(scene: &Scene, root: &str, target: &str) -> usize {
     let mut depth = 0;
     let mut current = target;
@@ -2025,75 +1252,128 @@ fn hierarchy_depth(scene: &Scene, root: &str, target: &str) -> usize {
 fn track_indent(depth: usize, width: f32) -> f32 {
     (depth as f32 * 14.0).min((width - 100.0).clamp(14.0, 56.0))
 }
-fn timeline_time(x: f32, rect: Rect, duration: f32) -> f32 {
-    (((x - rect.left()) / rect.width().max(1.0) * duration * 60.0).round() / 60.0)
-        .clamp(0.0, duration)
-}
-fn diamond(center: Pos2, radius: f32) -> Vec<Pos2> {
-    vec![
-        center + Vec2::new(0.0, -radius),
-        center + Vec2::new(radius, 0.0),
-        center + Vec2::new(0.0, radius),
-        center + Vec2::new(-radius, 0.0),
-    ]
-}
-/// Keyframe marker; the selected one is white with an accent ring.
-fn draw_key(painter: &egui::Painter, center: Pos2, selected: bool, channel: bool) {
-    let (radius, fill, stroke) = match (selected, channel) {
-        (true, _) => (6.0, Color32::WHITE, egui::Stroke::new(2.0, theme::ACCENT)),
-        (false, false) => (5.0, theme::ACCENT_BRIGHT, egui::Stroke::NONE),
-        (false, true) => (3.5, Color32::from_rgb(94, 127, 166), egui::Stroke::NONE),
-    };
-    painter.add(egui::Shape::convex_polygon(
-        diamond(center, radius),
-        fill,
-        stroke,
-    ));
-}
-/// Pose waiting to be recorded: an outlined key at the pending time.
-fn draw_diamond_outline(painter: &egui::Painter, center: Pos2) {
-    painter.add(egui::Shape::convex_polygon(
-        diamond(center, 6.0),
-        theme::HIGHLIGHT.gamma_multiply(0.18),
-        egui::Stroke::new(1.5, theme::HIGHLIGHT),
-    ));
-}
-/// Event marker: a pennant on a pole with its name beside it.
-fn draw_flag(ui: &egui::Ui, at: Pos2, name: &str, selected: bool) {
-    let color = if selected {
-        Color32::WHITE
+/// Whether to toggle playback, the frames to step and the time to jump to, from this frame's keys.
+fn timeline_keys(input: &mut egui::InputState, duration: f32) -> (bool, f32, Option<f32>) {
+    // Alt with the keypad and NumLock off arrives as these very keys.
+    if input.modifiers.alt {
+        return (false, 0., None);
+    }
+    // Held down, Space would repeat and leave playback decided by parity. The arrows may repeat.
+    let first_press = widgets::pressed_once(input, egui::Key::Space);
+    let mut key = |modifiers, key| input.consume_key(modifiers, key);
+    let (none, shift) = (egui::Modifiers::NONE, egui::Modifiers::SHIFT);
+    let play = key(none, egui::Key::Space) && first_press;
+    // Shift first: egui lets a pattern without it match a press with it.
+    let step = if key(shift, egui::Key::ArrowLeft) {
+        -10.
+    } else if key(shift, egui::Key::ArrowRight) {
+        10.
+    } else if key(none, egui::Key::ArrowLeft) {
+        -1.
+    } else if key(none, egui::Key::ArrowRight) {
+        1.
     } else {
-        theme::HIGHLIGHT
+        0.
     };
-    let painter = ui.painter();
-    painter.line_segment(
-        [at + Vec2::new(0.0, -10.0), at + Vec2::new(0.0, 10.0)],
-        egui::Stroke::new(1.4, color),
-    );
-    painter.add(egui::Shape::convex_polygon(
-        vec![
-            at + Vec2::new(0.0, -10.0),
-            at + Vec2::new(10.0, -5.5),
-            at + Vec2::new(0.0, -1.0),
-        ],
-        color,
-        egui::Stroke::NONE,
-    ));
-    painter.text(
-        at + Vec2::new(13.0, -5.5),
-        egui::Align2::LEFT_CENTER,
-        name,
-        egui::FontId::proportional(11.5),
-        if selected {
-            Color32::WHITE
-        } else {
-            Color32::from_rgb(232, 210, 160)
-        },
-    );
+    let jump = if key(none, egui::Key::Home) {
+        Some(0.0)
+    } else if key(none, egui::Key::End) {
+        Some(duration)
+    } else {
+        None
+    };
+    (play, step, jump)
+}
+/// Some frames away from `time`, on the same grid of frames as a click on the timeline.
+fn stepped_time(time: f32, frames: f32, duration: f32) -> f32 {
+    let fps = oxy_core::animation::FRAMES_PER_SECOND;
+    (((time * fps).round() + frames) / fps).clamp(0.0, duration)
 }
 
 #[cfg(test)]
 mod tests {
+    fn keys(key: egui::Key, modifiers: egui::Modifiers, held: bool) -> (bool, f32, Option<f32>) {
+        let ctx = egui::Context::default();
+        let mut result = None;
+        // egui itself tells a repeat, by the key being down already.
+        for _ in 0..=u32::from(held) {
+            let input = egui::RawInput {
+                modifiers,
+                events: vec![egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                }],
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                result = Some(ctx.input_mut(|input| super::timeline_keys(input, 1.0)));
+            });
+        }
+        result.unwrap()
+    }
+
+    #[test]
+    fn the_arrows_step_one_frame_and_ten_with_shift_also_held_down() {
+        use egui::{Key, Modifiers};
+        assert_eq!(keys(Key::ArrowRight, Modifiers::NONE, false).1, 1.);
+        assert_eq!(keys(Key::ArrowLeft, Modifiers::NONE, false).1, -1.);
+        assert_eq!(keys(Key::ArrowRight, Modifiers::SHIFT, false).1, 10.);
+        assert_eq!(keys(Key::ArrowLeft, Modifiers::SHIFT, false).1, -10.);
+        assert_eq!(keys(Key::ArrowRight, Modifiers::SHIFT, true).1, 10.);
+    }
+
+    #[test]
+    fn space_toggles_once_however_long_it_is_held() {
+        use egui::{Key, Modifiers};
+        assert!(keys(Key::Space, Modifiers::NONE, false).0);
+        assert!(!keys(Key::Space, Modifiers::NONE, true).0);
+    }
+
+    #[test]
+    fn alt_leaves_the_timeline_keys_to_the_views() {
+        use egui::{Key, Modifiers};
+        let nothing = (false, 0., None);
+        for key in [
+            Key::End,
+            Key::Home,
+            Key::ArrowLeft,
+            Key::ArrowRight,
+            Key::Space,
+        ] {
+            assert_eq!(keys(key, Modifiers::ALT, false), nothing, "{key:?}");
+        }
+        assert_eq!(keys(Key::End, Modifiers::NONE, false).2, Some(1.));
+        assert_eq!(keys(Key::Home, Modifiers::NONE, false).2, Some(0.));
+    }
+
+    #[test]
+    fn ctrl_and_the_arrows_are_left_to_the_keys_of_the_selection() {
+        use egui::{Key, Modifiers};
+        let ctrl = Modifiers {
+            ctrl: true,
+            command: true,
+            ..Modifiers::NONE
+        };
+        assert_eq!(keys(Key::ArrowRight, ctrl, false), (false, 0., None));
+        assert_eq!(
+            keys(Key::ArrowLeft, ctrl | Modifiers::SHIFT, false),
+            (false, 0., None)
+        );
+    }
+
+    #[test]
+    fn frame_steps_land_on_the_timeline_grid_and_stay_inside_the_clip() {
+        assert!((stepped_time(0.0, 1.0, 1.0) - 1.0 / 60.0).abs() < 1e-6);
+        assert!((stepped_time(1.0 / 60.0, 10.0, 1.0) - 11.0 / 60.0).abs() < 1e-6);
+        // A cursor between two frames goes to the frame next to the nearest one.
+        assert!((stepped_time(0.1234, 1.0, 1.0) - 8.0 / 60.0).abs() < 1e-6);
+        assert_eq!(stepped_time(0.0, -1.0, 1.0), 0.0);
+        assert_eq!(stepped_time(1.0, 10.0, 1.0), 1.0);
+    }
+
     #[test]
     fn collective_drafts_are_time_bound_and_one_reversible_delta() {
         use super::*;
@@ -2140,7 +1420,47 @@ mod tests {
     }
     use super::*;
     use glam::Vec3;
+    use oxy_core::animation::{Interpolation, Keyframe};
     use oxy_core::graph::Node;
+
+    #[test]
+    fn recording_the_altered_poses_over_a_suave_key_keeps_it_suave() {
+        let mut clip = Clip::new("Onda");
+        for (time, x) in [(0., 0.), (0.5, 2.), (1., 0.)] {
+            let mut transform = Transform::default();
+            transform.position[0] = x;
+            clip.insert_key(
+                "braço",
+                Keyframe {
+                    time,
+                    transform,
+                    interpolation: Interpolation::Smooth,
+                },
+            );
+        }
+        for time in [0.5, 0.25] {
+            let mut state = AnimationState {
+                time,
+                draft_time: Some(time),
+                ..Default::default()
+            };
+            let mut pose = Transform::default();
+            pose.position[0] = 3.;
+            state.drafts.insert("braço".into(), pose);
+            assert_eq!(
+                record_drafts(&mut state, &mut clip, &["braço".to_owned()]),
+                Ok(1)
+            );
+        }
+        let keys = &clip.tracks[0].keyframes;
+        assert_eq!(keys.len(), 4);
+        assert!(
+            keys.iter()
+                .all(|k| k.interpolation == Interpolation::Smooth),
+            "{keys:?}"
+        );
+        assert_eq!(keys[2].transform.position[0], 3.);
+    }
 
     fn rig() -> (Scene, Id, Id, Id) {
         let mut scene = Scene::new("Oficina", SceneKind::ThreeD);
@@ -2228,7 +1548,7 @@ mod tests {
                 interpolation: Interpolation::Hold,
             },
         );
-        original.events.push(AnimationEvent {
+        original.events.push(oxy_core::animation::AnimationEvent {
             time: 0.5,
             name: "Impacto".into(),
         });

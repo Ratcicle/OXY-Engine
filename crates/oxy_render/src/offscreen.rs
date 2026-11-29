@@ -3,6 +3,7 @@
 //! tests. Captures can carry the game interface and the editor's collider view, and look
 //! through a free camera.
 use super::*;
+pub use oxy_core::studio::shot::Highlighted;
 use oxy_core::{character::GameCameraPose, collision::Aabb, runtime::Runtime};
 use std::{
     future::Future,
@@ -59,11 +60,23 @@ pub struct ColliderOverlay<'a> {
     pub runtime_world: Option<&'a oxy_core::physics3d::PhysicsWorld>,
 }
 
+/// Components of the selected piece drawn over a capture, as the Estúdio shows a selection:
+/// the piece passed to `capture` as `selected` must be the one this mesh belongs to.
+pub struct ComponentsOverlay<'a> {
+    /// The piece's mesh as the Estúdio edits it.
+    pub mesh: &'a oxy_core::geometry::EditableMesh,
+    /// The piece's world matrix, before its dimensions.
+    pub world: Mat4,
+    pub selection: &'a oxy_core::geometry::selection::Selection,
+}
+
 /// What `capture` paints over the scene, in the order the editor's game view does.
 pub struct Overlays<'a> {
     /// The game interface (texts, images, buttons and bars), as the player draws it.
     pub interface: bool,
     pub colliders: Option<ColliderOverlay<'a>>,
+    /// Components of the selected piece, drawn first, without the piece's selection box.
+    pub components: Option<ComponentsOverlay<'a>>,
     /// Pixels per egui point, which sets the interface sizes and the stroke widths. At 1, as
     /// off the editor, the interface rects are the `ui` rects of a simulation of that size.
     pub pixels_per_point: f32,
@@ -170,6 +183,8 @@ impl Renderer {
         let mut target = make_target(rs, [size[0].max(1), size[1].max(1)], None);
         std::mem::swap(&mut self.target, &mut target);
         let debug = self.debug_colliders;
+        let selection_box = self.selection_box;
+        self.selection_box &= overlays.components.is_none();
         self.render(
             rs,
             project,
@@ -180,6 +195,20 @@ impl Renderer {
             selected,
             overlays.colliders.is_some(),
         );
+        self.selection_box = selection_box;
+        if let Some(components) = &overlays.components {
+            let emphasized = std::mem::replace(&mut self.emphasized_components, true);
+            self.draw_mesh_components(
+                rs,
+                components.mesh,
+                components.world,
+                camera,
+                overlays.pixels_per_point,
+                components.selection,
+                false,
+            );
+            self.emphasized_components = emphasized;
+        }
         if overlays.interface || overlays.colliders.is_some() {
             self.draw_overlays(rs, project, scene, root, camera, &overlays);
         }
@@ -322,7 +351,7 @@ pub fn encode_png(pixels: Vec<u8>, size: [u32; 2]) -> Result<Vec<u8>, String> {
     Ok(bytes.into_inner())
 }
 
-/// How a capture of a running game looks at it.
+/// How a capture looks at a scene: a running game or the document as it is.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ShotView {
     /// The game camera, as the player shows it.
@@ -334,15 +363,50 @@ pub enum ShotView {
     /// Orthographic and level, across the bounds: along -Z (+X to the right), or along -X
     /// (-Z to the right) when they are deeper than wide, so their long side spans the image.
     Side(Aabb),
+    /// Orthographic from one of the six ready-made views of the editor, framing the bounds, as
+    /// the Estúdio's Frente, Topo… show them: right and up in the image are
+    /// [`CameraView::screen_axes`].
+    Ortho { direction: CameraView, bounds: Aabb },
+    /// Perspective around the centre of the bounds, as the editor's orbit: `yaw` degrees around
+    /// +Y from the front (+Z; 90 looks from +X), `pitch` degrees above the horizon, `fov` degrees
+    /// high, far enough for the whole bounds to fit the image.
+    Orbit {
+        bounds: Aabb,
+        yaw: f32,
+        pitch: f32,
+        fov: f32,
+    },
 }
+
+/// The steepest pitch an orbit takes, in degrees: past it, up in the image is no longer sure.
+pub const MAX_ORBIT_PITCH: f32 = 89.;
 
 impl ShotView {
     /// The camera for an image of `size` pixels of the running scene. In 2D scenes top and
     /// side both show the scene plane, framed.
-    pub fn camera(&self, runtime: &Runtime, size: [u32; 2]) -> Result<CameraState, String> {
-        let scene = runtime.scene();
+    pub fn runtime_camera(&self, runtime: &Runtime, size: [u32; 2]) -> Result<CameraState, String> {
+        match self {
+            Self::Game => Ok(CameraState::for_runtime(runtime)),
+            _ => self.camera(runtime.scene(), runtime.presentation_worlds(), size),
+        }
+    }
+
+    /// The camera for an image of `size` pixels of `scene`, whose objects stand where `worlds`
+    /// puts them (a running game's presentation) or where the document has them. The game
+    /// view of a scene that does not run is its active camera, as the editor shows it.
+    pub fn camera(
+        &self,
+        scene: &Scene,
+        worlds: Option<Arc<std::collections::HashMap<Id, Mat4>>>,
+        size: [u32; 2],
+    ) -> Result<CameraState, String> {
+        let aspect = size[0].max(1) as f32 / size[1].max(1) as f32;
         let (pose, framed) = match self {
-            Self::Game => return Ok(CameraState::for_runtime(runtime)),
+            Self::Game => {
+                let mut camera = CameraState::for_game(scene);
+                camera.worlds = worlds;
+                return Ok(camera);
+            }
             Self::Free { eye, target, fov } => {
                 if scene.kind == SceneKind::TwoD {
                     return Err("Cenas 2D não têm vista livre; use view=top ou side.".into());
@@ -361,7 +425,55 @@ impl ShotView {
                 };
                 (pose, None)
             }
-            Self::Top(bounds) | Self::Side(bounds) => {
+            Self::Ortho { direction, bounds } if scene.kind == SceneKind::ThreeD => {
+                let center = (bounds.min + bounds.max) * 0.5;
+                let half = (bounds.max - bounds.min) * 0.5;
+                let [right, up] = direction.screen_axes();
+                let (across, upward) = (half.dot(right).abs(), half.dot(up).abs());
+                let mut camera = CameraState::for_scene(scene);
+                camera.target = center;
+                camera.apply_view(*direction);
+                camera.fov = 60.;
+                let height = upward.max(across / aspect) * 1.08 + 0.25;
+                camera.distance = height / (camera.fov.to_radians() * 0.5).tan();
+                camera.worlds = worlds;
+                return Ok(camera);
+            }
+            Self::Ortho { direction, .. } if *direction != CameraView::Front => {
+                return Err(format!(
+                    "Cenas 2D só têm a vista de frente (direction=front); veio {}",
+                    direction.name()
+                ));
+            }
+            Self::Orbit {
+                bounds,
+                yaw,
+                pitch,
+                fov,
+            } => {
+                if scene.kind == SceneKind::TwoD {
+                    return Err("Cenas 2D não têm vista orbit; use view=ortho.".into());
+                }
+                if !yaw.is_finite() || !pitch.is_finite() || !fov.is_finite() {
+                    return Err("yaw, pitch e fov precisam ser números finitos".into());
+                }
+                let center = (bounds.min + bounds.max) * 0.5;
+                let radius = ((bounds.max - bounds.min) * 0.5).length().max(0.05);
+                let mut camera = CameraState::for_scene(scene);
+                camera.target = center;
+                camera.yaw = yaw.to_radians();
+                camera.pitch = pitch.clamp(-MAX_ORBIT_PITCH, MAX_ORBIT_PITCH).to_radians();
+                camera.fov = fov.clamp(10., 150.);
+                camera.orthographic = false;
+                // The narrower of the two angles of view must hold the sphere around the
+                // bounds.
+                let vertical = (camera.fov.to_radians() * 0.5).min(1.5);
+                let horizontal = (vertical.tan() * aspect).atan();
+                camera.distance = radius / vertical.min(horizontal).sin() * 1.05;
+                camera.worlds = worlds;
+                return Ok(camera);
+            }
+            Self::Top(bounds) | Self::Side(bounds) | Self::Ortho { bounds, .. } => {
                 let center = (bounds.min + bounds.max) * 0.5;
                 let half = (bounds.max - bounds.min) * 0.5;
                 // Forward, then the half extents across and up the image, and in depth.
@@ -382,13 +494,18 @@ impl ShotView {
         };
         let mut camera = CameraState::from_pose(scene, &pose);
         if let Some((across, up)) = framed {
-            let aspect = size[0].max(1) as f32 / size[1].max(1) as f32;
             // The kind only picks the projection here; the scene keeps its own pipeline.
             camera.kind = SceneKind::TwoD;
             camera.orthographic_size = up.max(across / aspect) * 1.08 + 0.25;
         }
-        camera.worlds = runtime.presentation_worlds();
+        camera.worlds = worlds;
         Ok(camera)
+    }
+
+    /// Whether this view looks at the document as it is, with no game running: what the
+    /// Estúdio's work is checked with.
+    pub fn is_modeling(&self) -> bool {
+        matches!(self, Self::Ortho { .. } | Self::Orbit { .. })
     }
 }
 
@@ -438,10 +555,94 @@ pub fn framed_bounds(scene: &Scene, ids: &[Id]) -> Result<Aabb, String> {
     oxy_core::spatial::visual_bounds(scene, &targets)
 }
 
-/// `runtime` at its current time seen through `view`, as PNG, and the camera used. With
-/// `interface` (for the game camera), the game interface is drawn as the player draws it, one
-/// pixel per point, so its elements sit at the rects of `game_ui::ui_state` for `size`; with
-/// `colliders`, the collider view goes on top.
+/// The sides a capture may have, in pixels.
+pub const SHOT_SIDES: std::ops::RangeInclusive<u32> = 16..=4096;
+/// How many instants one capture of an animation shows, tiled.
+pub const MAX_TILES: usize = 9;
+/// The colour of a tile of the grid that no instant fills.
+const EMPTY_TILE: [u8; 4] = [32, 32, 32, 255];
+
+/// How a capture draws the scene, besides where it looks from.
+#[derive(Clone, Copy, Default)]
+pub struct ShotOptions<'a> {
+    /// The game interface, as the player draws it, one pixel per point, so its elements sit at
+    /// the rects of `game_ui::ui_state` for the size of the image.
+    pub interface: bool,
+    /// The collider view on top.
+    pub colliders: bool,
+    /// How the pieces are drawn, as in an editor view; the game's way by default.
+    pub display: Display,
+    /// Components of one piece drawn as the Estúdio shows a selection.
+    pub highlight: Option<&'a oxy_core::studio::shot::Highlighted>,
+    /// What is drawn in place of the scene's background, as an editor view does (the
+    /// Estúdio's neutral stage); the scene's own without it.
+    pub background: Option<BackgroundOverride>,
+}
+
+fn check_size(size: [u32; 2]) -> Result<(), String> {
+    if size.iter().any(|v| !SHOT_SIDES.contains(v)) {
+        return Err(format!(
+            "A imagem deve ter entre {} e {} pixels de lado",
+            SHOT_SIDES.start(),
+            SHOT_SIDES.end()
+        ));
+    }
+    Ok(())
+}
+
+/// `scene` through `camera`, drawn as `options` asks, as RGBA pixels. `physics` is the running
+/// game's, for the collider view.
+#[allow(clippy::too_many_arguments)]
+fn capture_scene(
+    rs: &RenderState,
+    renderer: &mut Renderer,
+    project: &Project,
+    scene: &Scene,
+    root: &Path,
+    camera: &CameraState,
+    size: [u32; 2],
+    options: &ShotOptions,
+    physics: Option<&oxy_core::physics3d::PhysicsWorld>,
+) -> Result<(Vec<u8>, [u32; 2]), String> {
+    let components = match options.highlight {
+        Some(highlight) => Some(ComponentsOverlay {
+            mesh: &highlight.mesh,
+            world: camera.scene_view(scene).world_matrix(&highlight.entity)?,
+            selection: &highlight.selection,
+        }),
+        None => None,
+    };
+    renderer.show_grid = false;
+    let display = renderer.display;
+    renderer.display = options.display;
+    let background = std::mem::replace(&mut renderer.background_override, options.background);
+    let overlays = Overlays {
+        interface: options.interface,
+        colliders: options.colliders.then_some(ColliderOverlay {
+            selected: &[],
+            show_disabled: false,
+            runtime_world: physics,
+        }),
+        components,
+        pixels_per_point: 1.,
+    };
+    let captured = renderer.capture(
+        rs,
+        project,
+        scene,
+        root,
+        camera,
+        size,
+        options.highlight.map(|h| h.entity.clone()),
+        overlays,
+    );
+    renderer.display = display;
+    renderer.background_override = background;
+    captured
+}
+
+/// `runtime` at its current time seen through `view`, as PNG, and the camera used, drawn as
+/// `options` asks.
 #[allow(clippy::too_many_arguments)]
 pub fn view_png(
     rs: &RenderState,
@@ -450,35 +651,115 @@ pub fn view_png(
     root: &Path,
     size: [u32; 2],
     view: &ShotView,
-    interface: bool,
-    colliders: bool,
+    options: &ShotOptions,
 ) -> Result<(Vec<u8>, CameraState), String> {
-    if size.iter().any(|v| !(16..=4096).contains(v)) {
-        return Err("A imagem deve ter entre 16 e 4096 pixels de lado".into());
-    }
+    check_size(size)?;
     runtime.set_viewport_aspect(size[0] as f32 / size[1] as f32);
-    let camera = view.camera(runtime, size)?;
-    renderer.show_grid = false;
-    let overlays = Overlays {
-        interface,
-        colliders: colliders.then(|| ColliderOverlay {
-            selected: &[],
-            show_disabled: false,
-            runtime_world: runtime.physics_world(),
-        }),
-        pixels_per_point: 1.,
-    };
-    let (pixels, size) = renderer.capture(
+    let camera = view.runtime_camera(runtime, size)?;
+    let (pixels, size) = capture_scene(
         rs,
+        renderer,
         runtime.project(),
         runtime.scene(),
         root,
         &camera,
         size,
-        None,
-        overlays,
+        options,
+        runtime.physics_world(),
     )?;
     Ok((encode_png(pixels, size)?, camera))
+}
+
+/// `scene` of `project` as the document has it, with no game running, seen through `view`:
+/// RGBA pixels, their size and the camera used.
+#[allow(clippy::too_many_arguments)]
+pub fn scene_pixels(
+    rs: &RenderState,
+    renderer: &mut Renderer,
+    project: &Project,
+    scene: &Scene,
+    root: &Path,
+    size: [u32; 2],
+    view: &ShotView,
+    options: &ShotOptions,
+) -> Result<(Vec<u8>, [u32; 2], CameraState), String> {
+    check_size(size)?;
+    let camera = view.camera(scene, None, size)?;
+    let (pixels, size) = capture_scene(
+        rs, renderer, project, scene, root, &camera, size, options, None,
+    )?;
+    Ok((pixels, size, camera))
+}
+
+/// The columns and rows of the grid that tiles `count` images: as square as it gets, filled
+/// row by row.
+pub fn tile_grid(count: usize) -> [u32; 2] {
+    let count = count.max(1) as u32;
+    let columns = (1..=count).find(|c| c * c >= count).unwrap_or(count);
+    [columns, count.div_ceil(columns)]
+}
+
+/// The grid of [`tile_grid`] for `count` images of `size` pixels each, or why [`tile`] would
+/// refuse it: 1 to [`MAX_TILES`] images, the whole grid at most [`SHOT_SIDES`] on each side.
+/// Known before any image is captured, so a capture asks it first.
+pub fn check_grid(count: usize, size: [u32; 2]) -> Result<[u32; 2], String> {
+    if count == 0 || count > MAX_TILES {
+        return Err(format!("Uma grade tem de 1 a {MAX_TILES} imagens"));
+    }
+    let grid = tile_grid(count);
+    let total = [
+        size[0].saturating_mul(grid[0]),
+        size[1].saturating_mul(grid[1]),
+    ];
+    if total[0] > *SHOT_SIDES.end() || total[1] > *SHOT_SIDES.end() {
+        return Err(format!(
+            "A grade de {} × {} imagens de {} × {} pixels teria {} × {}; o máximo é {} de lado: \
+             peça width e height menores",
+            grid[0],
+            grid[1],
+            size[0],
+            size[1],
+            total[0],
+            total[1],
+            SHOT_SIDES.end()
+        ));
+    }
+    Ok(grid)
+}
+
+/// Images side by side in a grid (see [`tile`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tiled {
+    /// RGBA, row by row.
+    pub pixels: Vec<u8>,
+    pub size: [u32; 2],
+    /// Columns and rows.
+    pub grid: [u32; 2],
+}
+
+/// Images of `size` pixels each (RGBA), side by side in the grid of [`tile_grid`]: left to
+/// right, then top to bottom, in the order given; the tiles no image fills are dark grey.
+pub fn tile(images: &[Vec<u8>], size: [u32; 2]) -> Result<Tiled, String> {
+    let grid = check_grid(images.len(), size)?;
+    let total = [size[0] * grid[0], size[1] * grid[1]];
+    let row = (size[0] * 4) as usize;
+    let mut pixels = EMPTY_TILE.repeat((total[0] * total[1]) as usize);
+    for (index, image) in images.iter().enumerate() {
+        if image.len() != row * size[1] as usize {
+            return Err("Tamanho de imagem inconsistente".into());
+        }
+        let (column, line) = (index as u32 % grid[0], index as u32 / grid[0]);
+        for y in 0..size[1] {
+            let start = (((line * size[1] + y) * total[0] + column * size[0]) * 4) as usize;
+            let from = y as usize * row;
+            pixels[start..start + row].copy_from_slice(&image[from..from + row]);
+        }
+    }
+    Ok(Tiled {
+        pixels,
+        size: total,
+        grid,
+    })
 }
 
 #[cfg(test)]
@@ -538,7 +819,7 @@ mod tests {
             target: Vec3::new(10., 0., -20.),
             fov: 50.,
         }
-        .camera(&runtime, size)
+        .runtime_camera(&runtime, size)
         .unwrap();
         let center = free
             .world_to_screen(Vec3::new(10., 0., -20.), size)
@@ -553,7 +834,7 @@ mod tests {
             target: Vec3::ZERO,
             fov: 60.,
         }
-        .camera(&runtime, size)
+        .runtime_camera(&runtime, size)
         .unwrap();
         assert!(down.forward().abs_diff_eq(Vec3::NEG_Y, 1e-4));
         for view in [
@@ -568,7 +849,7 @@ mod tests {
                 fov: 60.,
             },
         ] {
-            assert!(view.camera(&runtime, size).is_err());
+            assert!(view.runtime_camera(&runtime, size).is_err());
         }
 
         let bounds = framed_bounds(runtime.scene(), &[]).unwrap();
@@ -580,7 +861,9 @@ mod tests {
                     .is_some_and(|[x, y]| (0.0..=800.).contains(&x) && (0.0..=400.).contains(&y))
             })
         };
-        let top = ShotView::Top(bounds).camera(&runtime, size).unwrap();
+        let top = ShotView::Top(bounds)
+            .runtime_camera(&runtime, size)
+            .unwrap();
         assert!(top.forward().abs_diff_eq(Vec3::NEG_Y, 1e-4));
         assert_eq!(top.kind, SceneKind::TwoD, "orthographic");
         assert!(inside(&top));
@@ -589,14 +872,16 @@ mod tests {
         let near = top.world_to_screen(Vec3::new(10., 0., 0.), size).unwrap();
         assert!(far[1] < near[1]);
         // The level is deeper than wide: the side view looks along -X.
-        let side = ShotView::Side(bounds).camera(&runtime, size).unwrap();
+        let side = ShotView::Side(bounds)
+            .runtime_camera(&runtime, size)
+            .unwrap();
         assert!(side.forward().abs_diff_eq(Vec3::NEG_X, 1e-4));
         assert!(inside(&side));
         let wide = Aabb {
             min: Vec3::new(-20., 0., -1.),
             max: Vec3::new(20., 2., 1.),
         };
-        let side = ShotView::Side(wide).camera(&runtime, size).unwrap();
+        let side = ShotView::Side(wide).runtime_camera(&runtime, size).unwrap();
         assert!(side.forward().abs_diff_eq(Vec3::NEG_Z, 1e-4));
         assert!(
             (side.orthographic_size - (20. / 2. * 1.08 + 0.25)).abs() < 1e-4,
@@ -607,7 +892,9 @@ mod tests {
         let mut flat = Project::new("Plano");
         flat.scenes[0].kind = SceneKind::TwoD;
         let runtime = Runtime::new(&flat, &flat.start_scene).unwrap();
-        let top = ShotView::Top(bounds).camera(&runtime, size).unwrap();
+        let top = ShotView::Top(bounds)
+            .runtime_camera(&runtime, size)
+            .unwrap();
         assert!(top.forward().abs_diff_eq(Vec3::NEG_Z, 1e-4), "the 2D plane");
         assert!(
             ShotView::Free {
@@ -615,9 +902,154 @@ mod tests {
                 target: Vec3::ZERO,
                 fov: 60.,
             }
-            .camera(&runtime, size)
+            .runtime_camera(&runtime, size)
             .unwrap_err()
             .contains("2D")
         );
+    }
+
+    #[test]
+    fn ortho_and_orbit_frame_the_document_without_a_run() {
+        let project = level(SceneKind::ThreeD);
+        let scene = &project.scenes[0];
+        let size = [600, 400];
+        let bounds = Aabb {
+            min: Vec3::new(-1., 0., -2.),
+            max: Vec3::new(1., 3., 2.),
+        };
+        let corners = crate::collider_debug::corners(bounds, false);
+        let inside = |camera: &CameraState| {
+            corners.iter().all(|corner| {
+                camera
+                    .world_to_screen(*corner, size)
+                    .is_some_and(|[x, y]| (0.0..=600.).contains(&x) && (0.0..=400.).contains(&y))
+            })
+        };
+        for direction in CameraView::ALL {
+            let camera = ShotView::Ortho { direction, bounds }
+                .camera(scene, None, size)
+                .unwrap();
+            assert_eq!(camera.kind, SceneKind::ThreeD, "{direction:?}");
+            assert!(camera.orthographic_3d(), "{direction:?}");
+            assert!(
+                camera.forward().abs_diff_eq(-direction.axis(), 1e-5),
+                "{direction:?}: {}",
+                camera.forward()
+            );
+            assert!(inside(&camera), "{direction:?}");
+            // Right and up in the image are the view's screen axes.
+            let [right, up] = direction.screen_axes();
+            let middle = camera
+                .world_to_screen(Vec3::new(0., 1.5, 0.), size)
+                .unwrap();
+            let across = camera
+                .world_to_screen(Vec3::new(0., 1.5, 0.) + right * 0.5, size)
+                .unwrap();
+            let above = camera
+                .world_to_screen(Vec3::new(0., 1.5, 0.) + up * 0.5, size)
+                .unwrap();
+            assert!(across[0] > middle[0] + 1., "{direction:?}");
+            assert!(above[1] < middle[1] - 1., "{direction:?}");
+        }
+        // The front view of a box 3 high and 2 wide on a wide image: the height sets the scale.
+        let front = ShotView::Ortho {
+            direction: CameraView::Front,
+            bounds,
+        }
+        .camera(scene, None, size)
+        .unwrap();
+        assert!((front.orthographic_half_height() - (1.5 * 1.08 + 0.25)).abs() < 1e-4);
+
+        let orbit = |yaw: f32, pitch: f32, fov: f32| {
+            ShotView::Orbit {
+                bounds,
+                yaw,
+                pitch,
+                fov,
+            }
+            .camera(scene, None, size)
+        };
+        let from_right = orbit(90., 0., 50.).unwrap();
+        assert_eq!(from_right.kind, SceneKind::ThreeD);
+        assert!(!from_right.is_orthographic());
+        assert!(from_right.forward().abs_diff_eq(Vec3::NEG_X, 1e-5));
+        assert_eq!(from_right.fov, 50.);
+        assert!(inside(&from_right));
+        let above = orbit(30., 60., 40.).unwrap();
+        assert!(
+            above.forward().y < -0.8,
+            "looking down: {}",
+            above.forward()
+        );
+        assert!(inside(&above));
+        // Straight above is held just short of the pole.
+        let pole = orbit(0., 120., 60.).unwrap();
+        assert!((pole.pitch - MAX_ORBIT_PITCH.to_radians()).abs() < 1e-6);
+        assert!(orbit(f32::NAN, 0., 60.).is_err());
+
+        let mut flat = Project::new("Plano");
+        flat.scenes[0].kind = SceneKind::TwoD;
+        let plane = &flat.scenes[0];
+        let front = ShotView::Ortho {
+            direction: CameraView::Front,
+            bounds,
+        }
+        .camera(plane, None, size)
+        .unwrap();
+        assert!(
+            front.forward().abs_diff_eq(Vec3::NEG_Z, 1e-4),
+            "the 2D plane"
+        );
+        let error = ShotView::Ortho {
+            direction: CameraView::Top,
+            bounds,
+        }
+        .camera(plane, None, size)
+        .unwrap_err();
+        assert!(error.contains("frente"), "{error}");
+        assert!(
+            ShotView::Orbit {
+                bounds,
+                yaw: 0.,
+                pitch: 0.,
+                fov: 60.
+            }
+            .camera(plane, None, size)
+            .unwrap_err()
+            .contains("2D")
+        );
+        assert!(
+            ShotView::Ortho {
+                direction: CameraView::Front,
+                bounds
+            }
+            .is_modeling()
+        );
+        assert!(!ShotView::Top(bounds).is_modeling());
+    }
+
+    #[test]
+    fn tiles_fill_a_square_grid_row_by_row() {
+        assert_eq!(tile_grid(1), [1, 1]);
+        assert_eq!(tile_grid(2), [2, 1]);
+        assert_eq!(tile_grid(3), [2, 2]);
+        assert_eq!(tile_grid(5), [3, 2]);
+        assert_eq!(tile_grid(9), [3, 3]);
+        let size = [2, 1];
+        let images: Vec<Vec<u8>> = (1..=3u8).map(|i| [i, i, i, 255].repeat(2)).collect();
+        let Tiled {
+            pixels,
+            size: total,
+            grid,
+        } = tile(&images, size).unwrap();
+        assert_eq!((total, grid), ([4, 2], [2, 2]));
+        let at = |x: usize, y: usize| pixels[(y * 4 + x) * 4];
+        assert_eq!([at(0, 0), at(1, 0), at(2, 0), at(3, 0)], [1, 1, 2, 2]);
+        assert_eq!([at(0, 1), at(1, 1)], [3, 3]);
+        assert_eq!(&pixels[(4 + 2) * 4..(4 + 3) * 4], &EMPTY_TILE);
+        assert!(tile(&[], size).is_err());
+        assert!(tile(&vec![vec![0; 8]; 10], size).is_err());
+        let error = tile(&vec![vec![0; 3000 * 4 * 16]; 4], [3000, 16]).unwrap_err();
+        assert!(error.contains("6000"), "{error}");
     }
 }

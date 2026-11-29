@@ -1,4 +1,5 @@
 use super::*;
+use oxy_core::geometry::proportional::{Falloff, MAX_RADIUS, MIN_RADIUS};
 
 /// The switch of Teste › Fora de foco, and the text beside it.
 const PLAY_UNFOCUSED: &str = "Continuar o teste quando a OXY perde o foco";
@@ -19,6 +20,18 @@ pub(super) struct Preferences {
     pub allow_agent_save: bool,
     /// The folder Exportar jogo last exported to; none until the first export.
     pub export_folder: Option<PathBuf>,
+    /// Gravar ao mover, in the Animação tab: a move of the gizmo or the pose card writes a key
+    /// at the cursor. Off by default, when the moves make a provisional pose.
+    pub record_on_move: bool,
+    /// Edição proporcional, in Modelagem: the radius the person chose, in world metres. It
+    /// counts only with `proportional_radius_set`; until then the radius is automatic, from the
+    /// size of the piece being edited. Whether the switch is on is never kept: a switch
+    /// forgotten on would move half the mesh the next day with no hint.
+    pub proportional_radius: f32,
+    pub proportional_radius_set: bool,
+    pub proportional_falloff: Falloff,
+    /// "Só a parte ligada". On by default.
+    pub proportional_connected: bool,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -31,9 +44,22 @@ impl Default for Preferences {
             allow_agents: false,
             allow_agent_save: false,
             export_folder: None,
+            record_on_move: false,
+            proportional_radius: DEFAULT_RADIUS,
+            proportional_radius_set: false,
+            proportional_falloff: Falloff::Smooth,
+            proportional_connected: true,
         }
     }
 }
+/// The radius kept before the person sets one; only used once it is set.
+const DEFAULT_RADIUS: f32 = 0.5;
+/// How the file names each shape of the edição proporcional.
+const FALLOFF_KEYS: [(Falloff, &str); 3] = [
+    (Falloff::Smooth, "suave"),
+    (Falloff::Round, "redonda"),
+    (Falloff::Sharp, "pontuda"),
+];
 impl Preferences {
     fn path() -> Option<PathBuf> {
         if cfg!(test) {
@@ -45,6 +71,14 @@ impl Preferences {
     }
     fn decode(bytes: &[u8]) -> Result<Self, String> {
         let json: serde_json::Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+        // The settings of the edição proporcional are optional, as Gravar ao mover: a missing
+        // key or a value of another kind keeps every other preference and its own default.
+        let proportional_radius = json
+            .get("proportional_radius")
+            .and_then(serde_json::Value::as_f64)
+            .map(|v| v as f32)
+            .filter(|v| v.is_finite())
+            .map(|v| v.clamp(MIN_RADIUS, MAX_RADIUS));
         let value = Self {
             scale_percent: json["scale_percent"]
                 .as_u64()
@@ -98,6 +132,28 @@ impl Preferences {
                         .ok_or("Pasta de exportação inválida")
                 })
                 .transpose()?,
+            // Optional and of the Animação tab alone: a file without it, or with a value of
+            // another kind, keeps every other preference and leaves the switch off.
+            record_on_move: json
+                .get("record_on_move")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
+            proportional_radius: proportional_radius.unwrap_or(DEFAULT_RADIUS),
+            // A flag whose radius is missing or broken leaves the radius automatic.
+            proportional_radius_set: proportional_radius.is_some()
+                && json
+                    .get("proportional_radius_set")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false),
+            proportional_falloff: json
+                .get("proportional_falloff")
+                .and_then(serde_json::Value::as_str)
+                .and_then(|key| FALLOFF_KEYS.iter().find(|(_, name)| *name == key))
+                .map_or(Falloff::Smooth, |(falloff, _)| *falloff),
+            proportional_connected: json
+                .get("proportional_connected")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(true),
         };
         if !(80..=160).contains(&value.scale_percent) {
             return Err("A escala deve ficar entre 80% e 160%.".into());
@@ -132,9 +188,22 @@ impl Preferences {
             "tool_names":self.tool_names,"navigation_speed":self.navigation_speed,
             "navigation_sensitivity":self.navigation_sensitivity,
             "play_unfocused":self.play_unfocused,
-            "allow_agents":self.allow_agents,"allow_agent_save":self.allow_agent_save});
+            "allow_agents":self.allow_agents,"allow_agent_save":self.allow_agent_save,
+            "record_on_move":self.record_on_move,
+            "proportional_radius_set":self.proportional_radius_set,
+            "proportional_connected":self.proportional_connected});
         if let Some(folder) = &self.export_folder {
             json["export_folder"] = folder.to_string_lossy().into();
+        }
+        // Only a radius the person chose: the automatic one follows the piece being edited.
+        if self.proportional_radius_set {
+            json["proportional_radius"] = self.proportional_radius.into();
+        }
+        if let Some((_, key)) = FALLOFF_KEYS
+            .iter()
+            .find(|(falloff, _)| *falloff == self.proportional_falloff)
+        {
+            json["proportional_falloff"] = (*key).into();
         }
         let bytes = serde_json::to_vec_pretty(&json).map_err(|e| e.to_string())?;
         Ok(persistence::safe_write(path, &bytes)?)
@@ -159,6 +228,24 @@ fn local_number(
     Ok(value.clamp(min, max))
 }
 impl Editor {
+    /// Gravar ao mover, as the editor's preferences keep it.
+    pub(crate) fn record_on_move(&self) -> bool {
+        self.preferences.record_on_move
+    }
+    /// Turns Gravar ao mover on or off and keeps it for the next session. A pending change of
+    /// the preferences dialog takes it too, so Aplicar does not turn it back.
+    pub(crate) fn set_record_on_move(&mut self, on: bool) {
+        if self.preferences.record_on_move == on {
+            return;
+        }
+        self.preferences.record_on_move = on;
+        if let Some(pending) = &mut self.pending_preferences {
+            pending.record_on_move = on;
+        }
+        if let Err(error) = self.preferences.save() {
+            self.warn(format!("Não foi possível guardar a preferência: {error}"));
+        }
+    }
     pub(super) fn interface_button(&mut self, ui: &mut egui::Ui) {
         let label = egui::RichText::new(format!("Interface: {:.0}%", self.scale * 100.))
             .size(12.)
@@ -433,6 +520,120 @@ mod tests {
         assert_eq!(bounded.navigation_speed, navigation::MAX_SPEED);
         assert_eq!(bounded.navigation_sensitivity, navigation::MIN_SENSITIVITY);
         assert!(Preferences::decode(br#"{"scale_percent":100,"navigation_speed":"bad"}"#).is_err());
+    }
+    #[test]
+    fn gravar_ao_mover_is_optional_and_never_resets_the_rest() {
+        // An older file has no such field: everything it has stays, and the switch is off.
+        let old = Preferences::decode(
+            br#"{"scale_percent":125,"tool_names":true,"navigation_speed":9.5}"#,
+        )
+        .unwrap();
+        assert!(!old.record_on_move);
+        assert_eq!((old.scale_percent, old.tool_names), (125, true));
+        assert_eq!(old.navigation_speed, 9.5);
+        // A value of another kind is not a broken file: the rest is kept.
+        let odd = Preferences::decode(br#"{"scale_percent":150,"record_on_move":"sim"}"#).unwrap();
+        assert!(!odd.record_on_move);
+        assert_eq!(odd.scale_percent, 150);
+        let on = Preferences::decode(br#"{"scale_percent":100,"record_on_move":true}"#).unwrap();
+        assert!(on.record_on_move);
+        assert!(!Preferences::default().record_on_move, "off by default");
+        // It goes to the file and comes back.
+        let folder = std::env::temp_dir().join(format!("oxy-preferences-{}", new_id()));
+        let path = folder.join("interface.json");
+        on.save_to(&path).unwrap();
+        assert!(
+            Preferences::decode(&std::fs::read(&path).unwrap())
+                .unwrap()
+                .record_on_move
+        );
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_dir(&folder).unwrap();
+    }
+    #[test]
+    fn the_proportional_settings_round_trip_but_never_the_switch() {
+        // An older file: an automatic radius, the soft shape and only the connected part.
+        let old = Preferences::decode(br#"{"scale_percent":125,"tool_names":true}"#).unwrap();
+        assert!(!old.proportional_radius_set);
+        assert_eq!(old.proportional_falloff, Falloff::Smooth);
+        assert!(old.proportional_connected);
+        let mut chosen = old.clone();
+        chosen.proportional_radius = 0.37;
+        chosen.proportional_radius_set = true;
+        chosen.proportional_falloff = Falloff::Round;
+        chosen.proportional_connected = false;
+        let folder = std::env::temp_dir().join(format!("oxy-preferences-{}", new_id()));
+        let path = folder.join("interface.json");
+        chosen.save_to(&path).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let loaded = Preferences::decode(&bytes).unwrap();
+        assert_eq!(loaded.proportional_radius, 0.37);
+        assert!(loaded.proportional_radius_set);
+        assert_eq!(loaded.proportional_falloff, Falloff::Round);
+        assert!(!loaded.proportional_connected);
+        assert_eq!((loaded.scale_percent, loaded.tool_names), (125, true));
+        // The file keeps the settings, and no key says whether the switch was on.
+        let written: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let mut keys: Vec<&str> = written
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .filter(|key| key.starts_with("proportional"))
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "proportional_connected",
+                "proportional_falloff",
+                "proportional_radius",
+                "proportional_radius_set"
+            ]
+        );
+        assert_eq!(written["proportional_falloff"], "redonda");
+        // An automatic radius is not written: the next piece gives its own.
+        let mut automatic = loaded;
+        automatic.proportional_radius_set = false;
+        automatic.save_to(&path).unwrap();
+        let written: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(written.get("proportional_radius").is_none(), "{written}");
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_dir(&folder).unwrap();
+    }
+    #[test]
+    fn a_bad_proportional_value_keeps_the_other_preferences() {
+        let odd = Preferences::decode(
+            br#"{"scale_percent":150,"navigation_speed":9.5,"record_on_move":true,
+                "proportional_radius":"grande","proportional_radius_set":true,
+                "proportional_falloff":"quadrada","proportional_connected":"sim"}"#,
+        )
+        .unwrap();
+        assert_eq!(odd.scale_percent, 150);
+        assert_eq!(odd.navigation_speed, 9.5);
+        assert!(odd.record_on_move);
+        // A broken radius stays automatic, whatever the flag says.
+        assert!(!odd.proportional_radius_set);
+        assert_eq!(odd.proportional_falloff, Falloff::Smooth);
+        assert!(odd.proportional_connected);
+        // Out of range, it comes back inside it; a flag of another kind is no choice.
+        let far = Preferences::decode(
+            br#"{"scale_percent":100,"proportional_radius":1000,"proportional_radius_set":true}"#,
+        )
+        .unwrap();
+        assert_eq!(far.proportional_radius, MAX_RADIUS);
+        assert!(far.proportional_radius_set);
+        let tiny = Preferences::decode(
+            br#"{"scale_percent":100,"proportional_radius":0,"proportional_radius_set":"sim"}"#,
+        )
+        .unwrap();
+        assert_eq!(tiny.proportional_radius, MIN_RADIUS);
+        assert!(!tiny.proportional_radius_set);
+        let pointed =
+            Preferences::decode(br#"{"scale_percent":100,"proportional_falloff":"pontuda"}"#)
+                .unwrap();
+        assert_eq!(pointed.proportional_falloff, Falloff::Sharp);
     }
     #[test]
     fn preferences_validate_and_draft_is_independent() {

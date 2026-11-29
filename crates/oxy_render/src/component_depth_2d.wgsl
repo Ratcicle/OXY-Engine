@@ -4,7 +4,7 @@ struct Camera { matrix: mat4x4<f32> };
 @group(1) @binding(0) var image: texture_2d<f32>;
 @group(1) @binding(1) var sampler_image: sampler;
 struct OverlayUniform {
-    mvp: mat4x4<f32>, viewport: vec4<f32>, ranges: vec4<u32>, layer: vec4<f32>
+    view_projection: mat4x4<f32>, instance: mat4x4<f32>, viewport: vec4<f32>, ranges: vec4<u32>, layer: vec4<f32>, style: vec4<f32>
 };
 @group(2) @binding(0) var<uniform> overlay: OverlayUniform;
 struct Input {

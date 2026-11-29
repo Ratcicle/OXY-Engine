@@ -7,6 +7,7 @@ mod camera_authoring;
 mod cameras;
 mod cuts;
 mod direct;
+mod estudio;
 mod export;
 mod final_flow;
 mod focus;
@@ -63,10 +64,19 @@ enum Action {
     ScrollAt(&'static str, f32),
     DeleteTextureAsset,
     OptionalClick(&'static str),
+    /// The text nearest the left edge: a menu over the viewport, against the same words in the
+    /// side panel, which may stand higher.
+    ClickLeftmost(&'static str),
     Text(&'static str),
     Key(Key, bool),
     Chord(Key, Modifiers),
     ComponentClick([f32; 3], bool),
+    /// A click on the selected piece at this local point with these modifiers held; a double
+    /// click with `true`.
+    ComponentGesture([f32; 3], Modifiers, bool),
+    /// The control registered for QA under this label, whatever text is painted with the same
+    /// words elsewhere.
+    ClickControl(&'static str),
     WorldClick([f32; 3]),
     ComponentBox,
     Hold(Key, usize),
@@ -92,10 +102,27 @@ enum Action {
         new: bool,
         image: bool,
     },
+    /// A click on the texture of the Pintura tab at this point of the image, as fractions of
+    /// its sides, with these modifiers held. For the image fitted to its panel.
+    ImageClick([f32; 2], Modifiers),
+    /// A click on the texture panel of the Pintura tab at this point of the area the image is
+    /// drawn in, as fractions of its sides, whatever the zoom.
+    CanvasClick([f32; 2]),
+    /// A drag on the texture of the Pintura and UV tabs between two points of the image, as
+    /// fractions of its sides. For the image fitted to its panel.
+    ImageDrag([f32; 2], [f32; 2]),
+    /// A drag that starts on the control registered for QA under this label and goes this much
+    /// of the sides of the texture's image: a handle of the UV box pulled by so many pixels.
+    ControlDrag(&'static str, [f32; 2]),
+    /// The round handle of the UV box dragged around the middle of the box by this many
+    /// degrees, clockwise.
+    UvTurn(f32),
     GizmoX,
     GizmoUniform,
     GizmoZ,
     GizmoDelta(f32),
+    /// Drags the X handle and keeps holding it; `Release` lets go.
+    GizmoHold(f32),
     GizmoCancel(f32),
     SpatialDrag {
         face: Option<usize>,
@@ -112,6 +139,53 @@ enum Action {
     DragHold(&'static str, &'static str),
     /// Releases the button held by DragHold where the pointer is.
     Release,
+    /// DragHold from the control registered for QA as the label to where this point of the
+    /// world shows in the scene view.
+    DragHoldWorld(&'static str, [f32; 3]),
+    /// A file from another program, by its path from the project's folder, hovers the window
+    /// with the pointer over the control registered for QA, or the text, of the second label.
+    HoverFile(&'static str, &'static str),
+    /// HoverFile over where this point of the world shows in the scene view.
+    HoverFileWorld(&'static str, [f32; 3]),
+    /// The file hovering is dropped where the pointer is.
+    DropFile,
+    /// Ctrl+C (Copy) or Ctrl+V (Paste), with Shift held for the pose: the events egui-winit
+    /// makes of those keys, which never arrive as key presses.
+    Clipboard {
+        paste: bool,
+        shift: bool,
+    },
+    /// A drag on the timeline from the lane registered for QA as the first label, at this
+    /// fraction of its width, to the second lane at its fraction.
+    LaneDrag(&'static str, f32, &'static str, f32),
+    /// A drag from the control registered as the first label to this fraction of the width of
+    /// the lane registered as the second, at the control's own height.
+    DragToLane(&'static str, &'static str, f32),
+    /// Two clicks on the control registered as the label, then this text over its value and
+    /// Enter.
+    TypeInto(&'static str, &'static str),
+    /// The wheel over the control registered as the label, by this much, with these keys held.
+    WheelOver(&'static str, f32, Modifiers),
+    /// The wheel by this many notches where the pointer is, without moving it: over a drag
+    /// that GizmoHold keeps holding.
+    WheelHold(f32),
+    /// The X handle of the gizmo dragged as far as the selected piece's local point `local`
+    /// would go to `local + by` on the screen; still held with `hold`, until `Release`.
+    GizmoBy {
+        local: [f32; 3],
+        by: [f32; 3],
+        hold: bool,
+    },
+    /// A click on the plane of the curve being drawn, at this point in plane coordinates,
+    /// with these keys held; a double click with `true`.
+    PlaneClick([f32; 2], Modifiers, bool),
+    /// A drag on the plane of the curve, between two points in plane coordinates.
+    PlaneDrag([f32; 2], [f32; 2]),
+    /// A click on the middle of this segment of the curve's sampled line, with these keys held.
+    LineClick(usize, Modifiers),
+    /// The tab of the curve's middle line or axis dragged this many metres along the plane's
+    /// right.
+    TabDrag(f32),
     ReopenProject,
     Idle,
 }
@@ -136,6 +210,7 @@ struct Surface {
     canvas: Option<Rect>,
     png: Option<Rect>,
     native_viewport: Option<Rect>,
+    pixels_per_point: f32,
     ports: Vec<Pos2>,
     /// Content of the open modal dialog: egui sends clicks only there and to its popups.
     modal: Option<Rect>,
@@ -144,6 +219,10 @@ struct Surface {
     gizmo_z: Option<Pos2>,
     /// The open bottom dock as egui keeps it (the collapsed dock is a panel of its own).
     dock: Option<Rect>,
+    /// Dashes painted in the colour of a fold line.
+    fold_dashes: usize,
+    /// The whole window, in points.
+    screen: Option<Rect>,
 }
 
 /// The middle of the text `label` names on `surface` (only on the logic canvas with
@@ -228,6 +307,8 @@ struct NativeQa {
     finished: bool,
     ux_viewport: Option<Rect>,
     paint_faces: Option<(u32, u32)>,
+    /// The faces of the UV flow that are alone on the image, each an island.
+    uv_singles: Vec<u32>,
     paint_uploads: u64,
     held_until: Option<(Key, Instant)>,
     /// Until when WaitSeconds waits.
@@ -243,6 +324,26 @@ struct NativeQa {
     focus_time: Option<f64>,
     /// The folder of the project the flow checks, kept once the editor leaves it.
     qa_root: Option<PathBuf>,
+    /// The triangles of the folded face and the undo depth before its diagonal is swapped.
+    fold_before: Option<(Vec<[u32; 3]>, usize)>,
+    /// The piece and the selection before the orientation disc is clicked.
+    selection_before_views: Option<(Option<Id>, Vec<Id>)>,
+    /// The undo depth before the mesh operation being checked.
+    undo_mark: usize,
+    /// The file from another program that hovers the window, and the one dropped on it in the
+    /// next frame.
+    hovered_file: Option<PathBuf>,
+    dropped_file: Option<PathBuf>,
+    /// The animation flow's zoom and count of ghost computations, from the last check.
+    anim_zoom: Option<f32>,
+    anim_ghosts: usize,
+    /// A mesh kept by the proportional and curve flows to compare with later.
+    mesh_before: Option<oxy_core::geometry::EditableMesh>,
+    /// The automatic radius of the edição proporcional when the layout matrix turned it on.
+    radius_before: Option<f32>,
+    mesh_after: Option<oxy_core::geometry::EditableMesh>,
+    /// The curve flow's sampled line or points, kept to compare with later.
+    curve_before: Vec<glam::Vec2>,
 }
 
 impl NativeQa {
@@ -555,6 +656,7 @@ impl NativeQa {
             finished: false,
             ux_viewport: None,
             paint_faces: None,
+            uv_singles: Vec::new(),
             paint_uploads: 0,
             held_until: None,
             rest_until: None,
@@ -564,7 +666,67 @@ impl NativeQa {
             told_focused: true,
             focus_time: None,
             qa_root: None,
+            fold_before: None,
+            selection_before_views: None,
+            undo_mark: 0,
+            hovered_file: None,
+            dropped_file: None,
+            anim_zoom: None,
+            anim_ghosts: 0,
+            mesh_before: None,
+            radius_before: None,
+            mesh_after: None,
+            curve_before: Vec::new(),
         }
+    }
+
+    /// Where the point `at` of the plane of the curve being drawn shows in the scene view.
+    fn plane_position(&self, at: [f32; 2]) -> Result<Pos2, String> {
+        let rect = self.surface.native_viewport.ok_or("Viewport ausente")?;
+        let curve = self
+            .editor
+            .qa_curve(rect)
+            .ok_or("Nenhuma curva em desenho")?;
+        let (origin, right, up, _) = curve.frame.ok_or("A curva ainda não tem plano")?;
+        self.world_position((origin + right * at[0] + up * at[1]).to_array())
+    }
+
+    /// Where the point `world` of the scene shows in the scene view.
+    fn world_position(&self, world: [f32; 3]) -> Result<Pos2, String> {
+        let rect = self.surface.native_viewport.ok_or("Viewport ausente")?;
+        oxy_render::collider_debug::project(&self.editor.camera, rect, glam::Vec3::from(world))
+            .filter(|p| rect.contains(*p))
+            .ok_or("Ponto fora do viewport".into())
+    }
+
+    /// Presses at `source` and moves to `target`, holding the button.
+    fn drag_hold(&mut self, source: Pos2, target: Pos2) {
+        self.events.push_back(vec![Event::PointerMoved(source)]);
+        self.events.push_back(vec![Event::PointerButton {
+            pos: source,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        }]);
+        for index in 1..=8 {
+            self.events.push_back(vec![Event::PointerMoved(
+                source.lerp(target, index as f32 / 8.),
+            )]);
+        }
+    }
+
+    /// The file `file`, by its path from the project's folder, hovers the window from another
+    /// program, with the pointer at `at`.
+    fn hover_file(&mut self, file: &str, at: Pos2) -> Result<(), String> {
+        let root = self
+            .editor
+            .path
+            .as_deref()
+            .and_then(Path::parent)
+            .ok_or("O projeto não tem pasta")?;
+        self.hovered_file = Some(root.join(file));
+        self.events.push_back(vec![Event::PointerMoved(at)]);
+        Ok(())
     }
 
     fn fail(&mut self, ctx: &egui::Context, message: String) {
@@ -615,6 +777,19 @@ impl NativeQa {
             modifiers,
         }]);
         self.events.push_back(vec![]);
+    }
+
+    /// Where the point `local` of the selected piece is drawn in the window.
+    fn component_point(&self, local: [f32; 3]) -> Result<Pos2, String> {
+        let rect = self.surface.native_viewport.ok_or("Viewport ausente")?;
+        let id = self.editor.selected.as_ref().ok_or("Peça ausente")?;
+        let world = self.editor.scene().world_matrix(id)?;
+        oxy_render::collider_debug::project(
+            &self.editor.camera,
+            rect,
+            world.transform_point3(glam::Vec3::from(local)),
+        )
+        .ok_or("Ponto fora da projeção".into())
     }
 
     /// Hierarchy rows register their rect under "Objeto: <name>".
@@ -691,6 +866,12 @@ impl NativeQa {
         }
         if label.starts_with("m6_") {
             return self.check_paint_mesh(label);
+        }
+        if label.starts_with("est_") {
+            return self.check_studio(label);
+        }
+        if label.starts_with("pec_") {
+            return self.check_pieces(label);
         }
         if label.starts_with("r6_") {
             return self.check_recipes(label);
@@ -1816,19 +1997,209 @@ impl NativeQa {
                     .map(|rect| rect.center())
                     .or_else(|| self.find(to, false))
                     .ok_or_else(|| format!("Destino do arrasto ausente: {to}"))?;
-                self.events.push_back(vec![Event::PointerMoved(source)]);
-                self.events.push_back(vec![Event::PointerButton {
-                    pos: source,
-                    button: PointerButton::Primary,
-                    pressed: true,
+                self.drag_hold(source, target);
+                description = format!("Arrastar e segurar: {from} → {to}");
+            }
+            Action::DragHoldWorld(from, world) => {
+                let source = self
+                    .editor
+                    .qa_icon_rect(from)
+                    .ok_or_else(|| format!("Origem do arrasto ausente: {from}"))?
+                    .center();
+                let target = self.world_position(world)?;
+                self.drag_hold(source, target);
+                description = format!("Arrastar e segurar: {from} → {world:?} na cena");
+            }
+            Action::HoverFile(file, to) => {
+                let target = self
+                    .editor
+                    .qa_icon_rect(to)
+                    .map(|rect| rect.center())
+                    .or_else(|| self.find(to, false))
+                    .ok_or_else(|| format!("Destino do arquivo ausente: {to}"))?;
+                self.hover_file(file, target)?;
+                description = format!("Arquivo de fora sobre a janela: {file} → {to}");
+            }
+            Action::HoverFileWorld(file, world) => {
+                let target = self.world_position(world)?;
+                self.hover_file(file, target)?;
+                description = format!("Arquivo de fora sobre a janela: {file} → {world:?} na cena");
+            }
+            Action::DropFile => {
+                let file = self
+                    .hovered_file
+                    .take()
+                    .ok_or("Nenhum arquivo de fora sobre a janela")?;
+                self.dropped_file = Some(file);
+                description = "Soltar o arquivo de fora".into();
+            }
+            Action::Clipboard { paste, shift } => {
+                let modifiers = Modifiers {
+                    ctrl: true,
+                    command: true,
+                    shift,
+                    ..Modifiers::NONE
+                };
+                // The release of the letter carries the keys held, as winit tells egui; it
+                // presses nothing.
+                let key = if paste { Key::V } else { Key::C };
+                let event = if paste {
+                    Event::Paste("Quadros da OXY Engine".into())
+                } else {
+                    Event::Copy
+                };
+                self.events.push_back(vec![
+                    Event::Key {
+                        key,
+                        physical_key: Some(key),
+                        pressed: false,
+                        repeat: false,
+                        modifiers,
+                    },
+                    event,
+                ]);
+                self.events.push_back(vec![]);
+                description = format!(
+                    "{} {}pela área de transferência",
+                    if paste { "Colar" } else { "Copiar" },
+                    if shift { "a pose " } else { "" }
+                );
+            }
+            Action::LaneDrag(from, at, to, until) => {
+                let start = self
+                    .editor
+                    .qa_icon_rect(from)
+                    .ok_or_else(|| format!("Trilha ausente: {from}"))?;
+                let end = self
+                    .editor
+                    .qa_icon_rect(to)
+                    .ok_or_else(|| format!("Trilha ausente: {to}"))?;
+                let point = |rect: Rect, fraction: f32| {
+                    Pos2::new(rect.left() + rect.width() * fraction, rect.center().y)
+                };
+                self.drag(point(start, at), point(end, until));
+                description = format!("Caixa na linha do tempo: {from} {at} → {to} {until}");
+            }
+            Action::DragToLane(control, lane, fraction) => {
+                let from = self
+                    .editor
+                    .qa_icon_rect(control)
+                    .ok_or_else(|| format!("Controle registrado não encontrado: {control}"))?
+                    .center();
+                let lane_rect = self
+                    .editor
+                    .qa_icon_rect(lane)
+                    .ok_or_else(|| format!("Trilha ausente: {lane}"))?;
+                let to = Pos2::new(lane_rect.left() + lane_rect.width() * fraction, from.y);
+                self.drag(from, to);
+                description = format!("Arrastar {control} até {fraction} de {lane}");
+            }
+            Action::TypeInto(control, text) => {
+                let point = self
+                    .editor
+                    .qa_icon_rect(control)
+                    .ok_or_else(|| format!("Controle registrado não encontrado: {control}"))?
+                    .center();
+                self.click(point);
+                self.click(point);
+                self.key(Key::A, true);
+                self.events.push_back(vec![Event::Text(text.into())]);
+                self.key(Key::Enter, false);
+                description = format!("Digitar {text} em {control}");
+            }
+            Action::WheelOver(control, delta, modifiers) => {
+                let point = self
+                    .editor
+                    .qa_icon_rect(control)
+                    .ok_or_else(|| format!("Controle registrado não encontrado: {control}"))?
+                    .center();
+                self.events.push_back(vec![Event::PointerMoved(point)]);
+                self.events.push_back(vec![Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: Vec2::new(0., delta),
+                    modifiers,
+                }]);
+                self.events.push_back(vec![]);
+                description = format!("Roda sobre {control}: {delta} com {modifiers:?}");
+            }
+            Action::WheelHold(steps) => {
+                self.events.push_back(vec![Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Line,
+                    delta: Vec2::new(0., steps),
                     modifiers: Modifiers::NONE,
                 }]);
-                for index in 1..=8 {
-                    self.events.push_back(vec![Event::PointerMoved(
-                        source.lerp(target, index as f32 / 8.),
-                    )]);
+                self.events.push_back(vec![]);
+                description = format!("Roda do mouse por {steps} passos, sem mover o ponteiro");
+            }
+            Action::GizmoBy { local, by, hold } => {
+                let from = self
+                    .surface
+                    .gizmo_x
+                    .ok_or("Controle visual vermelho do eixo X não encontrado")?;
+                let to = std::array::from_fn(|i| local[i] + by[i]);
+                let delta = self.component_point(to)? - self.component_point(local)?;
+                self.drag(from, from + delta);
+                if hold {
+                    self.events.pop_back();
                 }
-                description = format!("Arrastar e segurar: {from} → {to}");
+                description = format!(
+                    "Arrastar o eixo X por {by:?} m{}",
+                    if hold { " e segurar" } else { "" }
+                );
+            }
+            Action::PlaneClick(at, modifiers, double) => {
+                let point = self.plane_position(at)?;
+                self.events.push_back(vec![Event::PointerMoved(point)]);
+                for _ in 0..=usize::from(double) {
+                    for pressed in [true, false] {
+                        self.events.push_back(vec![Event::PointerButton {
+                            pos: point,
+                            button: PointerButton::Primary,
+                            pressed,
+                            modifiers,
+                        }]);
+                    }
+                }
+                self.events.push_back(vec![]);
+                description = format!(
+                    "{} no plano da curva em {at:?}, com {modifiers:?}",
+                    if double { "Duplo clique" } else { "Clique" }
+                );
+            }
+            Action::PlaneDrag(from, to) => {
+                let (start, end) = (self.plane_position(from)?, self.plane_position(to)?);
+                self.drag(start, end);
+                self.events.push_back(vec![]);
+                description = format!("Arrastar no plano da curva de {from:?} até {to:?}");
+            }
+            Action::LineClick(segment, modifiers) => {
+                let rect = self.surface.native_viewport.ok_or("Viewport ausente")?;
+                let curve = self
+                    .editor
+                    .qa_curve(rect)
+                    .ok_or("Nenhuma curva em desenho")?;
+                let n = curve.outline.len();
+                let (a, b) = (
+                    *curve.outline.get(segment).ok_or("Trecho fora da linha")?,
+                    curve.outline[(segment + 1) % n],
+                );
+                let middle = (a + b) * 0.5;
+                let point = self.plane_position(middle.to_array())?;
+                self.click_with(point, PointerButton::Primary, modifiers);
+                description =
+                    format!("Clique no meio do trecho {segment} da linha, com {modifiers:?}");
+            }
+            Action::TabDrag(metres) => {
+                let rect = self.surface.native_viewport.ok_or("Viewport ausente")?;
+                let curve = self
+                    .editor
+                    .qa_curve(rect)
+                    .ok_or("Nenhuma curva em desenho")?;
+                let tab = curve.tab.ok_or("A alça da linha não foi desenhada")?;
+                let delta = self.plane_position([metres, 0.])? - self.plane_position([0., 0.])?;
+                self.drag(tab.center(), tab.center() + delta);
+                self.events.push_back(vec![]);
+                description = format!("Arrastar a alça da linha por {metres} m");
             }
             Action::Release => {
                 let at = ctx
@@ -2069,6 +2440,20 @@ impl NativeQa {
                 };
                 description = format!("Clique: {label} em {position:?}{menu}");
             }
+            Action::ClickLeftmost(label) => {
+                let Some(position) = self
+                    .surface
+                    .texts
+                    .iter()
+                    .filter(|target| target.text == label)
+                    .min_by(|a, b| a.rect.left().total_cmp(&b.rect.left()))
+                    .map(|target| target.rect.center())
+                else {
+                    return Err(format!("Controle visível não encontrado: {label}"));
+                };
+                self.click(position);
+                description = format!("Clique: {label} em {position:?}, o mais à esquerda");
+            }
             Action::Text(text) => {
                 self.events.push_back(vec![Event::Text(text.into())]);
                 description = format!("Digitar: {text}");
@@ -2303,6 +2688,60 @@ impl NativeQa {
                 self.drag(rect.min + rect.size() * 0.33, rect.min + rect.size() * 0.63);
                 description = "Pincelada real no PNG".into();
             }
+            Action::ImageClick(uv, modifiers) => {
+                let rect = self
+                    .surface
+                    .png
+                    .ok_or("Prévia PNG pintável não encontrada")?;
+                let point = rect.min + Vec2::from(uv) * rect.size();
+                self.click_with(point, PointerButton::Primary, modifiers);
+                description = format!("Clique no PNG em {uv:?}, com {modifiers:?}");
+            }
+            Action::CanvasClick(at) => {
+                let area = self
+                    .editor
+                    .qa_icon_rect("Imagem da textura")
+                    .ok_or("Painel da textura ausente")?;
+                self.click(area.min + Vec2::from(at) * area.size());
+                description = format!("Clique no painel da textura em {at:?}");
+            }
+            Action::ImageDrag(from, to) => {
+                let rect = self.surface.png.ok_or("Imagem da textura não encontrada")?;
+                let at = |uv: [f32; 2]| rect.min + Vec2::from(uv) * rect.size();
+                self.drag(at(from), at(to));
+                description = format!("Arrasto na imagem da textura de {from:?} até {to:?}");
+            }
+            Action::ControlDrag(label, by) => {
+                let rect = self.surface.png.ok_or("Imagem da textura não encontrada")?;
+                let from = self
+                    .editor
+                    .qa_icon_rect(label)
+                    .ok_or_else(|| format!("Controle registrado não encontrado: {label}"))?
+                    .center();
+                self.drag(from, from + Vec2::from(by) * rect.size());
+                description = format!("Arrasto do controle {label} por {by:?} da imagem");
+            }
+            Action::UvTurn(degrees) => {
+                let rect = self.surface.png.ok_or("Imagem da textura não encontrada")?;
+                let handle = self
+                    .editor
+                    .qa_icon_rect("Alça UV: girar")
+                    .ok_or("A alça de girar não foi desenhada")?
+                    .center();
+                let uv = self.editor.qa_uv()?;
+                let [left, top, right, bottom] = uv.bounds.ok_or("Nada selecionado no UV")?;
+                let middle = Vec2::new(
+                    (left + right) * 0.5 / uv.size[0] as f32,
+                    (top + bottom) * 0.5 / uv.size[1] as f32,
+                );
+                let center = rect.min + middle * rect.size();
+                // With y down, this turns the handle clockwise around the middle of the box.
+                let (sin, cos) = degrees.to_radians().sin_cos();
+                let from = handle - center;
+                let turned = Vec2::new(from.x * cos - from.y * sin, from.x * sin + from.y * cos);
+                self.drag(handle, center + turned);
+                description = format!("Girar a seleção do UV em {degrees}° pela alça redonda");
+            }
             Action::GizmoZ => {
                 let from = self.surface.gizmo_z.ok_or("Controle Z não encontrado")?;
                 self.drag(from, from + Vec2::new(50., -50.));
@@ -2317,15 +2756,7 @@ impl NativeQa {
                 description = "Escalar seleção pela alça central uniforme".into();
             }
             Action::ComponentClick(local, toggle) => {
-                let rect = self.surface.native_viewport.ok_or("Viewport ausente")?;
-                let id = self.editor.selected.as_ref().ok_or("Peça ausente")?;
-                let world = self.editor.scene().world_matrix(id)?;
-                let point = oxy_render::collider_debug::project(
-                    &self.editor.camera,
-                    rect,
-                    world.transform_point3(glam::Vec3::from(local)),
-                )
-                .ok_or("Ponto fora da projeção")?;
+                let point = self.component_point(local)?;
                 let modifiers = if toggle {
                     Modifiers::CTRL
                 } else {
@@ -2341,6 +2772,33 @@ impl NativeQa {
                     }]);
                 }
                 description = "Selecionar componente pelo ponto projetado na janela".into();
+            }
+            Action::ComponentGesture(local, modifiers, double) => {
+                let point = self.component_point(local)?;
+                self.events.push_back(vec![Event::PointerMoved(point)]);
+                for _ in 0..=usize::from(double) {
+                    for pressed in [true, false] {
+                        self.events.push_back(vec![Event::PointerButton {
+                            pos: point,
+                            button: PointerButton::Primary,
+                            pressed,
+                            modifiers,
+                        }]);
+                    }
+                }
+                description = format!(
+                    "{} no componente pelo ponto projetado, com {modifiers:?}",
+                    if double { "Duplo clique" } else { "Clique" }
+                );
+            }
+            Action::ClickControl(label) => {
+                let position = self
+                    .editor
+                    .qa_icon_rect(label)
+                    .ok_or_else(|| format!("Controle registrado não encontrado: {label}"))?
+                    .center();
+                self.click(position);
+                description = format!("Clique no controle {label} em {position:?}");
             }
             Action::WorldClick(world) => {
                 let rect = self.surface.native_viewport.ok_or("Viewport ausente")?;
@@ -2370,6 +2828,15 @@ impl NativeQa {
                     }]);
                 }
                 description = format!("Atalho {key:?} com {modifiers:?}");
+            }
+            Action::GizmoHold(delta) => {
+                let from = self
+                    .surface
+                    .gizmo_x
+                    .ok_or("Controle visual vermelho do eixo X não encontrado")?;
+                self.drag(from, from + Vec2::new(delta, 0.));
+                self.events.pop_back();
+                description = "Segurar o eixo X".into();
             }
             Action::GizmoX | Action::GizmoDelta(_) | Action::GizmoCancel(_) => {
                 let from = self
@@ -2449,6 +2916,19 @@ impl eframe::App for NativeQa {
         input.focused = !self.unfocused;
         input.hovered_files.clear();
         input.dropped_files.clear();
+        // The flow's own file from another program, as winit tells it: hovering, then dropped.
+        if let Some(file) = &self.hovered_file {
+            input.hovered_files.push(egui::HoveredFile {
+                path: Some(file.clone()),
+                ..Default::default()
+            });
+        }
+        if let Some(file) = self.dropped_file.take() {
+            input.dropped_files.push(egui::DroppedFile {
+                path: Some(file),
+                ..Default::default()
+            });
+        }
         if let Some(viewport) = input.viewports.get_mut(&egui::ViewportId::ROOT) {
             viewport.focused = Some(!self.unfocused);
         }
@@ -2681,6 +3161,8 @@ fn capture_surface(ctx: &egui::Context) -> Surface {
         modal,
         dock: egui::containers::panel::PanelState::load(ctx, egui::Id::new("dock"))
             .map(|state| state.rect),
+        pixels_per_point: ctx.pixels_per_point(),
+        screen: Some(ctx.content_rect()),
         ..Default::default()
     };
     /// `in_modal`: from the open modal's layer or one above it.
@@ -2744,6 +3226,9 @@ fn capture_surface(ctx: &egui::Context) -> Surface {
                 if circle.fill == crate::theme::AXIS_X && (circle.radius - 6.).abs() < 0.1 =>
             {
                 surface.gizmo_x = Some(circle.center)
+            }
+            egui::Shape::LineSegment { stroke, .. } if stroke.color == crate::theme::FOLD_LINE => {
+                surface.fold_dashes += 1;
             }
             egui::Shape::Mesh(mesh) if matches!(mesh.texture_id, egui::TextureId::Managed(_)) => {
                 let rect = mesh.calc_bounds().intersect(clip);

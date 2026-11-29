@@ -114,9 +114,6 @@ fn invalid_candidates_are_rejected_without_changing_original() {
     d.vertices[0].position[0] = f32::NAN;
     assert!(EditableMesh::new(d).is_err());
     let mut d = mesh.data().clone();
-    d.vertices[0].position[1] += 0.1;
-    assert!(EditableMesh::new(d).unwrap_err().contains("não plana"));
-    let mut d = mesh.data().clone();
     d.edges[0].vertices[1] = u32::MAX;
     assert!(EditableMesh::new(d).is_err());
     let mut d = mesh.data().clone();
@@ -260,7 +257,17 @@ fn mesh_history_keeps_deltas_and_failed_deformation_is_atomic() {
         ids: vec![original.data().vertices[0].id],
         ..Default::default()
     };
-    assert!(edit::transform(original, &bad, Mat4::from_translation(Vec3::Y * 0.1)).is_err());
+    // Laying a vertex on its neighbour would leave an edge with no length.
+    let moved = original.data().vertices[0].id;
+    let edge = original
+        .data()
+        .edges
+        .iter()
+        .find(|e| e.vertices.contains(&moved))
+        .unwrap();
+    let neighbor = edge.vertices.into_iter().find(|v| *v != moved).unwrap();
+    let onto = original.position(neighbor).unwrap() - original.position(moved).unwrap();
+    assert!(edit::transform(original, &bad, Mat4::from_translation(onto)).is_err());
     assert!(
         project.scenes[0].entities[0]
             .mesh

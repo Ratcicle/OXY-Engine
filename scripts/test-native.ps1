@@ -26,7 +26,17 @@ if (!$GraphicsOnly) {
         @('oxy_editor','native_direct_modeling_v021_workflow'),
         @('oxy_editor','native_basic_modeling_workflow'),
         @('oxy_editor','native_cut_bevel_workflow'),
+        @('oxy_editor','native_bevel_inner_workflow'),
         @('oxy_editor','native_mesh_painting_workflow'),
+        @('oxy_editor','native_estudio_unlocked_workflow'),
+        @('oxy_editor','native_estudio_modeling_workflow'),
+        @('oxy_editor','native_estudio_display_workflow'),
+        @('oxy_editor','native_estudio_pieces_workflow'),
+        @('oxy_editor','native_estudio_painting_workflow'),
+        @('oxy_editor','native_estudio_uv_workflow'),
+        @('oxy_editor','native_estudio_animation_workflow'),
+        @('oxy_editor','native_estudio_proportional_workflow'),
+        @('oxy_editor','native_estudio_curves_workflow'),
         @('oxy_editor','native_guide_recipes_workflow'),
         @('oxy_editor','native_layout_matrix_workflow'),
         @('oxy_editor','native_final_creation_workflow'),
@@ -34,6 +44,7 @@ if (!$GraphicsOnly) {
         @('oxy_editor','native_editor_workflow'),
         @('oxy_editor','native_portable_home_workflow'),
         @('oxy_editor','native_agents_live_channel'),
+        @('oxy_editor','native_agents_studio_live'),
         @('oxy_editor','native_scripts_card'),
         @('oxy_editor','native_scripts_viewer'),
         @('oxy_editor','native_guide_scripts'),
@@ -52,6 +63,7 @@ $checks += @(
     @('oxy_render','native_gpu_editable_mesh_equivalence'),
     @('oxy_render','native_gpu_component_overlay_depth_and_cache'),
     @('oxy_render','native_gpu_capture_collider_view_and_free_cameras'),
+    @('oxy_render','native_gpu_display_modes_edges_and_reference'),
     @('oxy_mcp','native_screenshot_views_on_files')
 )
 $started = !$From

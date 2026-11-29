@@ -5,6 +5,7 @@ mod cache;
 pub mod camera;
 pub mod collider_debug;
 mod component_overlay;
+mod display;
 pub mod game_ui;
 pub mod input;
 pub mod labels;
@@ -13,13 +14,14 @@ pub mod mesh_selection;
 pub mod offscreen;
 pub mod sky;
 pub mod theme;
-pub use camera::CameraState;
+pub use camera::{CameraState, CameraView};
+pub use display::{DISPLAY_MODES, Display, DisplayMode, Ghost, ReferencePlane, seen_side};
 pub use game_ui::GameUi;
 pub use game_ui::pick_ui;
 #[cfg(test)]
 mod gpu_test;
 
-use cache::{DynamicBuffer, GeometryCache, GpuMesh, InstanceData, MeshVertex};
+use cache::{DynamicBuffer, EdgeCache, GeometryCache, GpuMesh, InstanceData, MeshVertex};
 pub use egui_wgpu::RenderState;
 use egui_wgpu::wgpu;
 use glam::{Mat4, Vec2, Vec3};
@@ -96,6 +98,8 @@ pub struct RendererStats {
     pub texture_cache_hits: u64,
     pub texture_uploads: u64,
     pub instance_uploads: u64,
+    /// Edge lists built for an editor view that shows the edges of the pieces.
+    pub edge_uploads: u64,
     pub line_uploads: u64,
     pub uniform_uploads: u64,
     /// Vertex, index, instance, line and camera buffers; excludes egui and readback buffers.
@@ -109,15 +113,41 @@ pub struct RendererStats {
     pub component_buffer_bytes: u64,
 }
 
+/// What an editor view draws in place of the scene's own background and grid. `color` is a flat
+/// backdrop; without it the scene keeps its background. The colors are the ones the screen
+/// shows: the target is Rgba8Unorm and egui draws its bytes as they are.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BackgroundOverride {
+    pub color: Option<egui::Color32>,
+    pub grid: egui::Color32,
+}
+
+/// The one light of a lit surface, as `fs_main` (shader.wgsl) draws it: toward this world
+/// direction (normalized there), a face shows its colour times
+/// `AMBIENT + (1 - AMBIENT) × max(n · l, 0)`, so a face turned away keeps `AMBIENT` of it.
+pub const LIGHT_TOWARD: [f32; 3] = [0.45, 0.8, 0.55];
+pub const AMBIENT: f32 = 0.35;
+
+/// The Studio's neutral backdrop, as its stage shows it: the editor and the captures of the
+/// document draw it in place of the scene's sky in 3D scenes.
+pub const STUDIO_NEUTRAL: BackgroundOverride = BackgroundOverride {
+    color: Some(theme::STUDIO_STAGE),
+    grid: theme::STUDIO_GRID,
+};
+
 pub struct Renderer {
     components: component_overlay::ComponentOverlay,
     last_draws: Vec<Draw>,
     last_kind: SceneKind,
-    last_selected_instance: Option<u32>,
+    /// How the last render drew the selected piece, for the component overlay to stand on.
+    last_selected: Option<component_overlay::DrawnPiece>,
+    /// Whether the last render pushed the faces back under their edges (`FACES_UNDER_EDGES`).
+    last_faces_under_edges: bool,
     last_entity_count: usize,
     pipeline_3d: wgpu::RenderPipeline,
     pipeline_2d: wgpu::RenderPipeline,
     pipeline_lines: wgpu::RenderPipeline,
+    pipeline_lines_tested: wgpu::RenderPipeline,
     uniform: wgpu::Buffer,
     last_view: [f32; 16],
     uniform_group: wgpu::BindGroup,
@@ -136,6 +166,35 @@ pub struct Renderer {
     errors: Vec<String>,
     /// Grid is normally visible for editing and disabled for gameplay.
     pub show_grid: bool,
+    /// Whether what stands in front of the selection box hides it, as the piece hides its own
+    /// far edges. Off, the box shows through everything so that a selection is never lost.
+    pub hide_selection_behind: bool,
+    /// Whether the selected piece gets its box. Captures that highlight components of the
+    /// piece turn it off around their render: the components are what they show.
+    pub selection_box: bool,
+    /// Whether the component overlay draws the selection to be told apart on any material, a
+    /// dark-and-light outline over a stronger fill, as the captures agents read do; the
+    /// Estúdio's own view keeps its pale tint. Set around the overlay that wants it.
+    pub emphasized_components: bool,
+    /// Set only around the render that wants it: previews, tests and captures see the scene.
+    background_override: Option<BackgroundOverride>,
+    /// How this render draws the pieces. Set around the render of an editor view that asks for
+    /// another way and put back after it: everything else draws them as the game does.
+    pub display: Display,
+    /// A picture behind the pieces, set and taken away around the same render.
+    pub reference: Option<ReferencePlane>,
+    /// The onion skin of the Animação tab, set and taken away around the same render.
+    pub ghosts: Vec<Ghost>,
+    /// Pieces whose faces keep the opacity of their material whatever the display asks, set
+    /// and taken away around the same render: a result still being drawn over a reference
+    /// picture lets the picture show through it, in Sólido too.
+    pub see_through: Vec<Id>,
+    reference_images: HashMap<u64, TextureEntry>,
+    edges: EdgeCache,
+    /// For the pipelines only an editor view asks for, made when one first does.
+    pipeline_layout: wgpu::PipelineLayout,
+    shader: wgpu::ShaderModule,
+    display_pipelines: Option<display::DisplayPipelines>,
     debug_colliders: bool,
     physics_debug: std::cell::RefCell<Option<oxy_core::physics3d::PhysicsWorld>>,
     /// Draws the game interface and the collider view on captures; created by the first one
@@ -205,9 +264,13 @@ impl Renderer {
             label: Some("OXY material shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shader.wgsl").into()),
         });
-        let pipeline_3d = make_pipeline(device, &layout, &shader, true, false);
-        let pipeline_2d = make_pipeline(device, &layout, &shader, false, false);
-        let pipeline_lines = make_pipeline(device, &layout, &shader, false, true);
+        let make = |depth, shape| {
+            make_pipeline(device, &layout, &shader, depth, shape, Default::default())
+        };
+        let pipeline_3d = make(DepthUse::Written, Shape::Pieces);
+        let pipeline_2d = make(DepthUse::Ignored, Shape::Pieces);
+        let pipeline_lines = make(DepthUse::Ignored, Shape::Lines);
+        let pipeline_lines_tested = make(DepthUse::Tested, Shape::Lines);
         let white = upload_texture(rs, &texture_layout, 1, 1, &[255; 4], true);
         let target = make_target(rs, [1, 1], None);
         Self {
@@ -218,11 +281,13 @@ impl Renderer {
             ),
             last_draws: Vec::new(),
             last_kind: SceneKind::ThreeD,
-            last_selected_instance: None,
+            last_selected: None,
+            last_faces_under_edges: false,
             last_entity_count: 0,
             pipeline_3d,
             pipeline_2d,
             pipeline_lines,
+            pipeline_lines_tested,
             uniform,
             last_view: Mat4::IDENTITY.to_cols_array(),
             uniform_group,
@@ -243,6 +308,19 @@ impl Renderer {
             project_root: PathBuf::new(),
             errors: Vec::new(),
             show_grid: true,
+            hide_selection_behind: false,
+            selection_box: true,
+            emphasized_components: false,
+            background_override: None,
+            display: Display::default(),
+            reference: None,
+            ghosts: Vec::new(),
+            see_through: Vec::new(),
+            reference_images: HashMap::new(),
+            edges: EdgeCache::default(),
+            pipeline_layout: layout,
+            shader,
+            display_pipelines: None,
             debug_colliders: false,
             physics_debug: Default::default(),
             capture_painter: None,
@@ -359,6 +437,10 @@ impl Renderer {
         std::mem::take(&mut self.errors)
     }
 
+    pub fn set_background_override(&mut self, background: Option<BackgroundOverride>) {
+        self.background_override = background;
+    }
+
     fn texture(
         &mut self,
         rs: &RenderState,
@@ -444,7 +526,16 @@ impl Renderer {
         let grid = self.show_grid;
         let debug = self.debug_colliders;
         self.show_grid = false;
+        // A preview shows the scene as the game draws it, whatever the view beside it asks for.
+        let display = std::mem::take(&mut self.display);
+        let reference = self.reference.take();
+        let ghosts = std::mem::take(&mut self.ghosts);
+        let see_through = std::mem::take(&mut self.see_through);
         let result = self.render(rs, project, scene, root, camera, size, None, false);
+        self.display = display;
+        self.reference = reference;
+        self.ghosts = ghosts;
+        self.see_through = see_through;
         self.show_grid = grid;
         self.debug_colliders = debug;
         std::mem::swap(&mut self.target, &mut target);
@@ -494,20 +585,28 @@ impl Renderer {
         self.stats.visible_objects = 0;
         self.stats.component_draw_calls = 0;
         self.last_kind = scene.kind;
-        self.last_selected_instance = None;
+        self.last_selected = None;
         self.stats.draw_calls = 0;
         self.stats.vertices = 0;
         self.stats.triangles = 0;
+        let display = self.display;
         let mut instances = Vec::new();
         let mut draws = Vec::new();
+        let mut edge_draws = Vec::new();
         let entities = prepare_scene(scene, camera);
         self.last_entity_count = entities.len();
         for (order, entity) in entities.iter().enumerate() {
-            if selected.as_ref() == Some(&entity.id) {
-                self.last_selected_instance = Some(order as u32);
-            }
             let world = entity.world;
             let world = world * Mat4::from_scale(Vec3::from(entity.dimensions));
+            if selected.as_ref() == Some(&entity.id) {
+                self.last_selected = Some(component_overlay::DrawnPiece {
+                    order: order as u32,
+                    world: entity.world,
+                    instance: world,
+                    dimensions: Vec3::from(entity.dimensions),
+                    key: mesh::MeshKey::for_entity(entity),
+                });
+            }
             let (mesh, hit) = self.geometry.get(&rs.device, entity);
             if mesh.index_count == 0 {
                 continue;
@@ -516,13 +615,19 @@ impl Renderer {
             self.stats.mesh_uploads += u64::from(!hit);
             self.stats.buffer_allocations += 2 * u64::from(!hit);
             self.stats.visible_objects += 1;
-            self.stats.vertices += u64::from(mesh.vertex_count);
-            self.stats.triangles += u64::from(mesh.index_count / 3);
+            if display.fills() {
+                self.stats.vertices += u64::from(mesh.vertex_count);
+                self.stats.triangles += u64::from(mesh.index_count / 3);
+            }
+            let mut color = display.piece_color(entity.material.color);
+            if self.see_through.contains(&entity.id) {
+                color[3] = color[3].min(entity.material.color[3]);
+            }
             let instance = instances.len() as u32;
             instances.push(InstanceData {
                 world: world.to_cols_array_2d(),
                 normal: world.inverse().transpose().to_cols_array_2d(),
-                color: entity.material.color,
+                color,
                 parameters: [
                     if scene.kind == SceneKind::ThreeD {
                         1.
@@ -541,17 +646,81 @@ impl Renderer {
                     rs,
                     project,
                     root,
-                    entity.material.texture.as_deref(),
+                    entity
+                        .material
+                        .texture
+                        .as_deref()
+                        .filter(|_| display.textured()),
                     entity.material.nearest,
                 ),
             });
+            if display.shows_edges() {
+                let (edges, hit) = self.edges.get(&rs.device, entity);
+                self.stats.edge_uploads += u64::from(!hit);
+                self.stats.buffer_allocations += 2 * u64::from(!hit);
+                if edges.index_count > 0 {
+                    self.stats.vertices += u64::from(edges.index_count);
+                    // The piece's own place, in the colour of the lines and with no shading.
+                    let instance = instances.len() as u32;
+                    instances.push(InstanceData {
+                        world: world.to_cols_array_2d(),
+                        normal: Mat4::IDENTITY.to_cols_array_2d(),
+                        color: display.edge_color(),
+                        parameters: [0., 0., 0., order as f32],
+                    });
+                    edge_draws.push(display::EdgeDraw { edges, instance });
+                }
+            }
         }
+        // The ghosts: the edges of a shown piece, placed and coloured by their own instance.
+        let mut ghost_draws = Vec::new();
+        let ghosts = std::mem::take(&mut self.ghosts);
+        for ghost in &ghosts {
+            let Some((order, entity)) = entities
+                .iter()
+                .enumerate()
+                .find(|(_, entity)| entity.id == ghost.piece)
+            else {
+                continue;
+            };
+            let (edges, hit) = self.edges.get(&rs.device, entity);
+            self.stats.edge_uploads += u64::from(!hit);
+            self.stats.buffer_allocations += 2 * u64::from(!hit);
+            if edges.index_count == 0 {
+                continue;
+            }
+            let world = ghost.world * Mat4::from_scale(Vec3::from(entity.dimensions));
+            let instance = instances.len() as u32;
+            instances.push(InstanceData {
+                world: world.to_cols_array_2d(),
+                normal: Mat4::IDENTITY.to_cols_array_2d(),
+                color: ghost.color,
+                parameters: [0., 0., 0., order as f32],
+            });
+            ghost_draws.push(display::EdgeDraw { edges, instance });
+        }
+        self.ghosts = ghosts;
+        let reference = self.reference_draw();
+        self.prepare_display(rs, display, reference.is_some(), !ghost_draws.is_empty());
+        // The same choice the pass below makes for the faces.
+        self.last_faces_under_edges = scene.kind == SceneKind::ThreeD
+            && display.fills()
+            && display.shows_edges()
+            && self.display_pipelines.is_some();
+        // The picture leads the buffer of the grid: both are drawn behind the pieces.
         let mut grid = Vec::new();
+        if let Some((vertices, _)) = &reference {
+            grid.extend(vertices);
+        }
+        let reference_vertices = grid.len() as u32;
         if self.show_grid {
-            grid_lines(&mut grid, camera, scene.kind);
+            let color = self
+                .background_override
+                .map(|background| grid_rgba(background.grid));
+            grid_lines(&mut grid, camera, scene.kind, size, color);
         }
         let mut overlays = Vec::new();
-        if let Some(selected) = selected.as_deref() {
+        if let Some(selected) = selected.as_deref().filter(|_| self.selection_box) {
             for entity in &entities {
                 if entity.id == selected
                     && let Ok(world) = scene.world_matrix(&entity.id)
@@ -573,6 +742,9 @@ impl Renderer {
                 }
             }
         }
+        if self.hide_selection_behind {
+            pull_toward_eye(&mut overlays, camera);
+        }
         let (allocated, uploaded) = self.instances.update(rs, bytemuck::cast_slice(&instances));
         self.stats.buffer_allocations += u64::from(allocated);
         self.stats.instance_uploads += u64::from(uploaded);
@@ -585,7 +757,14 @@ impl Renderer {
                 self.stats.vertices += vertices.len() as u64;
             }
         }
-        self.stats.draw_calls += draws.len() as u64;
+        if reference_vertices > 0 && grid.len() as u32 > reference_vertices {
+            // The picture and the grid share a buffer, not a draw.
+            self.stats.draw_calls += 1;
+        }
+        if display.fills() {
+            self.stats.draw_calls += draws.len() as u64;
+        }
+        self.stats.draw_calls += (edge_draws.len() + ghost_draws.len()) as u64;
         let (clear, sky) = self.background(rs, scene, camera, size);
         let mut encoder = rs
             .device
@@ -621,31 +800,77 @@ impl Renderer {
             }
             pass.set_bind_group(0, &self.uniform_group, &[]);
             pass.set_bind_group(1, &self.white.bind_group, &[]);
-            if !grid.is_empty() {
+            if let (Some((_, picture)), Some(pipelines)) = (&reference, &self.display_pipelines) {
+                pass.set_pipeline(pipelines.reference());
+                pass.set_bind_group(1, picture, &[]);
+                pass.set_vertex_buffer(0, self.grid.buffer.slice(..));
+                pass.draw(0..reference_vertices, 0..1);
+                pass.set_bind_group(1, &self.white.bind_group, &[]);
+            }
+            if grid.len() as u32 > reference_vertices {
                 pass.set_pipeline(&self.pipeline_lines);
                 pass.set_vertex_buffer(0, self.grid.buffer.slice(..));
-                pass.draw(0..grid.len() as u32, 0..1);
+                pass.draw(reference_vertices..grid.len() as u32, 0..1);
             }
-            pass.set_pipeline(if scene.kind == SceneKind::ThreeD {
-                &self.pipeline_3d
-            } else {
-                &self.pipeline_2d
-            });
             pass.set_vertex_buffer(1, self.instances.buffer.slice(..));
-            for draw in &draws {
-                pass.set_vertex_buffer(0, draw.mesh.vertices.slice(..));
-                pass.set_index_buffer(draw.mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-                pass.set_bind_group(1, &draw.texture, &[]);
-                // Keep material/layer ordering. Adjacent compatible draws can later be batched
-                // simply by widening this instance range, without another vertex format change.
-                pass.draw_indexed(
-                    0..draw.mesh.index_count,
-                    0,
-                    draw.instance..draw.instance + 1,
-                );
+            if display.fills() {
+                pass.set_pipeline(match &self.display_pipelines {
+                    _ if scene.kind != SceneKind::ThreeD => &self.pipeline_2d,
+                    Some(pipelines) if display.shows_edges() => pipelines.faces_under_edges(),
+                    _ => &self.pipeline_3d,
+                });
+                for draw in &draws {
+                    pass.set_vertex_buffer(0, draw.mesh.vertices.slice(..));
+                    pass.set_index_buffer(draw.mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.set_bind_group(1, &draw.texture, &[]);
+                    // Keep material/layer ordering. Adjacent compatible draws can later be
+                    // batched simply by widening this instance range, without another vertex
+                    // format change.
+                    pass.draw_indexed(
+                        0..draw.mesh.index_count,
+                        0,
+                        draw.instance..draw.instance + 1,
+                    );
+                }
+            }
+            if !edge_draws.is_empty()
+                && let Some(pipelines) = &self.display_pipelines
+            {
+                // After every face, so a piece hides the edges of the pieces behind it too.
+                pass.set_pipeline(pipelines.edges(display));
+                pass.set_bind_group(1, &self.white.bind_group, &[]);
+                for draw in &edge_draws {
+                    pass.set_vertex_buffer(0, draw.edges.vertices.slice(..));
+                    pass.set_index_buffer(draw.edges.indices.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(
+                        0..draw.edges.index_count,
+                        0,
+                        draw.instance..draw.instance + 1,
+                    );
+                }
+            }
+            if !ghost_draws.is_empty()
+                && let Some(pipelines) = &self.display_pipelines
+            {
+                // Over everything: a ghost reads through the pose it stands in.
+                pass.set_pipeline(pipelines.ghosts());
+                pass.set_bind_group(1, &self.white.bind_group, &[]);
+                for draw in &ghost_draws {
+                    pass.set_vertex_buffer(0, draw.edges.vertices.slice(..));
+                    pass.set_index_buffer(draw.edges.indices.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(
+                        0..draw.edges.index_count,
+                        0,
+                        draw.instance..draw.instance + 1,
+                    );
+                }
             }
             if !overlays.is_empty() {
-                pass.set_pipeline(&self.pipeline_lines);
+                pass.set_pipeline(if self.hide_selection_behind {
+                    &self.pipeline_lines_tested
+                } else {
+                    &self.pipeline_lines
+                });
                 pass.set_bind_group(1, &self.white.bind_group, &[]);
                 pass.set_vertex_buffer(0, self.overlays.buffer.slice(..));
                 pass.draw(0..overlays.len() as u32, 0..1);
@@ -655,9 +880,7 @@ impl Renderer {
         self.last_draws = draws;
         self.target.id
     }
-    /// What the frame shows behind the scene: the color the target is cleared to, and whether
-    /// the sky is drawn over it. The sky needs a perspective camera; through an orthographic
-    /// one it is its horizon color ([`sky::HORIZON`]). Backgrounds are opaque.
+    /// The color the target is cleared to, and whether the sky is drawn over it.
     fn background(
         &mut self,
         rs: &RenderState,
@@ -665,28 +888,21 @@ impl Renderer {
         camera: &CameraState,
         size: [u32; 2],
     ) -> (wgpu::Color, bool) {
-        let (color, drawn) = match scene.shown_background() {
-            Background::Color(color) => (color, false),
-            Background::Sky => match sky::directions(camera, size) {
-                Some(directions) => {
-                    if self.sky.is_none() {
-                        let made = sky::SkyPass::new(rs, &self.texture_layout);
-                        self.sky = Some(made.map_err(|error| self.errors.push(error)));
-                    }
-                    match &mut self.sky {
-                        Some(Ok(pass)) => {
-                            if pass.aim(rs, directions) {
-                                self.stats.uniform_uploads += 1;
-                            }
-                            self.stats.draw_calls += 1;
-                            (sky::HORIZON, true)
-                        }
-                        _ => (sky::HORIZON, false),
-                    }
+        let (color, directions) = backdrop(scene, camera, size, self.background_override);
+        let mut drawn = false;
+        if let Some(directions) = directions {
+            if self.sky.is_none() {
+                let made = sky::SkyPass::new(rs, &self.texture_layout);
+                self.sky = Some(made.map_err(|error| self.errors.push(error)));
+            }
+            if let Some(Ok(pass)) = &mut self.sky {
+                if pass.aim(rs, directions) {
+                    self.stats.uniform_uploads += 1;
                 }
-                None => (sky::HORIZON, false),
-            },
-        };
+                self.stats.draw_calls += 1;
+                drawn = true;
+            }
+        }
         let [r, g, b, _] = color.map(f64::from);
         (wgpu::Color { r, g, b, a: 1. }, drawn)
     }
@@ -847,13 +1063,56 @@ impl Renderer {
     }
 }
 
+/// What the frame shows behind the scene: an opaque color and, when the sky shows, the
+/// directions it is drawn along. The sky needs a perspective camera; through an orthographic
+/// one it is its horizon color ([`sky::HORIZON`]).
+fn backdrop(
+    scene: &Scene,
+    camera: &CameraState,
+    size: [u32; 2],
+    replaced: Option<BackgroundOverride>,
+) -> ([f32; 4], Option<Mat4>) {
+    if let Some(color) = replaced.and_then(|background| background.color) {
+        return (color.to_normalized_gamma_f32(), None);
+    }
+    match scene.shown_background() {
+        Background::Color(color) => (color, None),
+        Background::Sky => (sky::HORIZON, sky::directions(camera, size)),
+    }
+}
+
+/// What a pipeline does with the depth buffer.
+#[derive(Clone, Copy, PartialEq)]
+enum DepthUse {
+    Ignored,
+    /// Hidden by what is in front, without hiding what comes after.
+    Tested,
+    Written,
+}
+
+/// What a pipeline draws, which says the vertex stream it reads.
+#[derive(Clone, Copy, PartialEq)]
+enum Shape {
+    /// The triangles of the cached meshes, one instance for each piece.
+    Pieces,
+    /// The lines of the cached edges, placed by the same instances.
+    PieceEdges,
+    /// Lines given in the world.
+    Lines,
+    /// Triangles given in the world, in the stream of the lines.
+    Surface,
+}
+
 fn make_pipeline(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
     shader: &wgpu::ShaderModule,
-    depth: bool,
-    lines: bool,
+    depth: DepthUse,
+    shape: Shape,
+    bias: wgpu::DepthBiasState,
 ) -> wgpu::RenderPipeline {
+    let lines = matches!(shape, Shape::PieceEdges | Shape::Lines);
+    let pieces = matches!(shape, Shape::Pieces | Shape::PieceEdges);
     const MESH_ATTRIBUTES: [wgpu::VertexAttribute; 3] =
         wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2];
     const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 10] = wgpu::vertex_attr_array![
@@ -884,9 +1143,9 @@ fn make_pipeline(
         layout: Some(layout),
         vertex: wgpu::VertexState {
             module: shader,
-            entry_point: Some(if lines { "vs_line" } else { "vs_main" }),
+            entry_point: Some(if pieces { "vs_main" } else { "vs_line" }),
             compilation_options: Default::default(),
-            buffers: if lines { &line_layouts } else { &mesh_layouts },
+            buffers: if pieces { &mesh_layouts } else { &line_layouts },
         },
         primitive: wgpu::PrimitiveState {
             topology: if lines {
@@ -899,14 +1158,14 @@ fn make_pipeline(
         },
         depth_stencil: Some(wgpu::DepthStencilState {
             format: wgpu::TextureFormat::Depth32Float,
-            depth_write_enabled: depth,
-            depth_compare: if depth {
-                wgpu::CompareFunction::LessEqual
-            } else {
+            depth_write_enabled: depth == DepthUse::Written,
+            depth_compare: if depth == DepthUse::Ignored {
                 wgpu::CompareFunction::Always
+            } else {
+                wgpu::CompareFunction::LessEqual
             },
             stencil: Default::default(),
-            bias: Default::default(),
+            bias,
         }),
         multisample: Default::default(),
         fragment: Some(wgpu::FragmentState {
@@ -1073,6 +1332,11 @@ pub struct PickHit {
     pub position: Vec3,
     pub distance: f32,
     pub face: Option<oxy_core::geometry::ComponentId>,
+    /// How far, in the world, one whole texture width and height reach at the hit, along the
+    /// surface. None where the hit triangle has no usable UV map.
+    pub uv_axes: Option<[Vec3; 2]>,
+    /// How much of the image the hit triangle spans, as fractions of its width and height.
+    pub uv_extent: [f32; 2],
 }
 
 pub fn pick(
@@ -1092,6 +1356,7 @@ pub fn pick(
 
 struct PickEntry<'a> {
     entity: &'a Entity,
+    world: Mat4,
     inverse: Mat4,
     mesh: Arc<mesh::Mesh>,
 }
@@ -1126,6 +1391,7 @@ impl<'a> ScenePicker<'a> {
             }
             entries.push(PickEntry {
                 entity,
+                world,
                 inverse,
                 mesh,
             });
@@ -1140,6 +1406,7 @@ impl<'a> ScenePicker<'a> {
         let mut best_layer = i32::MIN;
         for PickEntry {
             entity,
+            world,
             inverse,
             mesh,
         } in &self.entries
@@ -1173,6 +1440,9 @@ impl<'a> ScenePicker<'a> {
                             .mesh
                             .as_ref()
                             .map(|m| m.prepared().triangles[triangle_index].face),
+                        uv_axes: uv_axes(vertices)
+                            .map(|axes| axes.map(|axis| world.transform_vector3(axis))),
+                        uv_extent: uv_extent(vertices),
                     });
                     best_layer = entity.layer;
                 }
@@ -1180,6 +1450,24 @@ impl<'a> ScenePicker<'a> {
         }
         best
     }
+}
+
+/// Solves position = origin + u * first + v * second over one triangle.
+fn uv_axes([a, b, c]: [&mesh::MeshVertex; 3]) -> Option<[Vec3; 2]> {
+    let (edge_b, edge_c) = (b.position - a.position, c.position - a.position);
+    let (uv_b, uv_c) = (b.uv - a.uv, c.uv - a.uv);
+    let determinant = uv_b.perp_dot(uv_c);
+    (determinant.abs() > 1e-12).then(|| {
+        [
+            (edge_b * uv_c.y - edge_c * uv_b.y) / determinant,
+            (edge_c * uv_b.x - edge_b * uv_c.x) / determinant,
+        ]
+    })
+}
+
+/// Width and height of a triangle on the image.
+fn uv_extent([a, b, c]: [&mesh::MeshVertex; 3]) -> [f32; 2] {
+    (a.uv.max(b.uv).max(c.uv) - a.uv.min(b.uv).min(c.uv)).to_array()
 }
 
 trait TriangleVertices {
@@ -1195,7 +1483,55 @@ impl TriangleVertices for [u32] {
     }
 }
 
-fn grid_lines(vertices: &mut Vec<Vertex>, camera: &CameraState, kind: SceneKind) {
+/// Colors of the X, Y and Z lines of the grid.
+const AXIS_LINES: [[f32; 4]; 3] = [
+    [0.48, 0.22, 0.24, 1.],
+    [0.26, 0.44, 0.28, 1.],
+    [0.24, 0.38, 0.48, 1.],
+];
+/// Lines at each side of the middle of the grid.
+const GRID_LINES: i32 = 40;
+/// How far from the focus along the view the grid of an orthographic view may go. Inside what
+/// the view sees: a far-away piece keeps its grid.
+const GRID_PLANE_REACH: f32 = 400.;
+
+/// How far lines come off a surface they lie on, as a fraction of the distance to the eye (of
+/// the half height in orthographic), and at least this many units.
+const LINE_LIFT: f32 = 0.002;
+const LINE_LIFT_MIN: f32 = 0.001;
+
+/// Moves lines a hair toward the eye along the ray through each point: the same pixels, but they
+/// win the depth test against the surface they lie on. Wgpu has no depth bias for lines.
+fn pull_toward_eye(vertices: &mut [Vertex], camera: &CameraState) {
+    let eye = camera.eye();
+    for vertex in vertices {
+        let point = Vec3::from(vertex.position);
+        let (toward, scale) = if camera.orthographic_3d() {
+            (-camera.forward(), camera.orthographic_half_height())
+        } else {
+            ((eye - point).normalize_or_zero(), eye.distance(point))
+        };
+        vertex.position = (point + toward * (scale * LINE_LIFT).max(LINE_LIFT_MIN)).to_array();
+    }
+}
+
+/// A grid colour as the line pipeline wants it: it blends by alpha, and `Color32` is premultiplied.
+fn grid_rgba(color: egui::Color32) -> [f32; 4] {
+    color.to_srgba_unmultiplied().map(|c| c as f32 / 255.)
+}
+
+fn grid_lines(
+    vertices: &mut Vec<Vertex>,
+    camera: &CameraState,
+    kind: SceneKind,
+    size: [u32; 2],
+    color: Option<[f32; 4]>,
+) {
+    let color = color.unwrap_or([0.135, 0.135, 0.145, 1.]);
+    if camera.orthographic_3d() {
+        orthographic_grid(vertices, camera, size, color);
+        return;
+    }
     let span = if kind == SceneKind::TwoD {
         camera.orthographic_size * 3.
     } else {
@@ -1206,7 +1542,6 @@ fn grid_lines(vertices: &mut Vec<Vertex>, camera: &CameraState, kind: SceneKind)
     let extent = step * 40.;
     for index in -40..=40 {
         let offset = index as f32 * step;
-        let color = [0.135, 0.135, 0.145, 1.];
         if kind == SceneKind::TwoD {
             line(
                 vertices,
@@ -1251,6 +1586,70 @@ fn grid_lines(vertices: &mut Vec<Vertex>, camera: &CameraState, kind: SceneKind)
         -axis * extent,
         axis * extent,
         [0.24, 0.38, 0.48, 1.],
+    );
+}
+/// Without perspective a ground plane seen from the front is a line, so the grid lies in the
+/// world plane most perpendicular to the view, with square cells sized from what is visible.
+fn orthographic_grid(
+    vertices: &mut Vec<Vertex>,
+    camera: &CameraState,
+    size: [u32; 2],
+    color: [f32; 4],
+) {
+    let forward = camera.forward();
+    let normal = forward.abs().max_position();
+    let (first, second) = match normal {
+        0 => (2, 1),
+        1 => (0, 2),
+        _ => (0, 1),
+    };
+    let aspect = size[0].max(1) as f32 / size[1].max(1) as f32;
+    // The corner of the view, stretched by the most a plane can lean from it.
+    let reach = camera.orthographic_half_height() * aspect.max(1.) * 2.45;
+    let step = 10f32
+        .powf((reach / (GRID_LINES - 1) as f32).log10().ceil())
+        .max(0.01);
+    let extent = step * GRID_LINES as f32;
+    let plane = 0f32
+        .max(camera.target[normal] - GRID_PLANE_REACH)
+        .min(camera.target[normal] + GRID_PLANE_REACH);
+    // Around what the middle of the view shows on that plane, not above the focus: with the view
+    // leaning, a focus far from the plane looks at a place far from the point under it.
+    let seen = camera.target + forward * ((plane - camera.target[normal]) / forward[normal]);
+    let center = (seen / step).round() * step;
+    let point = |along_first: f32, along_second: f32| {
+        let mut point = Vec3::ZERO;
+        point[normal] = plane;
+        point[first] = along_first;
+        point[second] = along_second;
+        point
+    };
+    for index in -GRID_LINES..=GRID_LINES {
+        let offset = index as f32 * step;
+        line(
+            vertices,
+            point(center[first] + offset, center[second] - extent),
+            point(center[first] + offset, center[second] + extent),
+            color,
+        );
+        line(
+            vertices,
+            point(center[first] - extent, center[second] + offset),
+            point(center[first] + extent, center[second] + offset),
+            color,
+        );
+    }
+    line(
+        vertices,
+        point(center[first] - extent, 0.),
+        point(center[first] + extent, 0.),
+        AXIS_LINES[first],
+    );
+    line(
+        vertices,
+        point(0., center[second] - extent),
+        point(0., center[second] + extent),
+        AXIS_LINES[second],
     );
 }
 fn line(vertices: &mut Vec<Vertex>, a: Vec3, b: Vec3, color: [f32; 4]) {
@@ -1317,6 +1716,8 @@ pub fn prepare_scene<'a>(scene: &'a Scene, camera: &CameraState) -> Vec<Prepared
     if scene.kind == SceneKind::TwoD {
         entities.sort_by_key(|entity| entity.layer);
     } else {
+        // Without perspective far means along the view: the eye may even be among the pieces.
+        let along_view = camera.orthographic_3d().then(|| camera.forward());
         // Opaque geometry first; alpha materials far-to-near. Depth still handles occlusion.
         entities.sort_by(|a, b| {
             let aa = a.material.color[3] < 1.;
@@ -1328,8 +1729,11 @@ pub fn prepare_scene<'a>(scene: &'a Scene, camera: &CameraState) -> Vec<Prepared
                 let distance = |e: &Entity| {
                     view.world_matrix(&e.id)
                         .map(|w| {
-                            w.transform_point3(Vec3::ZERO)
-                                .distance_squared(camera.eye())
+                            let position = w.transform_point3(Vec3::ZERO);
+                            along_view.map_or_else(
+                                || position.distance_squared(camera.eye()),
+                                |forward| position.dot(forward),
+                            )
                         })
                         .unwrap_or(0.)
                 };
@@ -1352,6 +1756,22 @@ pub fn prepare_scene<'a>(scene: &'a Scene, camera: &CameraState) -> Vec<Prepared
 mod tests {
     use super::*;
     #[test]
+    fn uv_axes_measure_the_whole_texture_along_the_surface() {
+        let vertex = |position, uv| mesh::MeshVertex {
+            position,
+            normal: Vec3::Z,
+            uv,
+        };
+        let a = vertex(Vec3::ZERO, Vec2::ZERO);
+        let b = vertex(Vec3::new(2., 0., 0.), Vec2::new(0.5, 0.));
+        let c = vertex(Vec3::new(0., 3., 0.), Vec2::new(0., 0.25));
+        let [u, v] = uv_axes([&a, &b, &c]).unwrap();
+        assert!(u.abs_diff_eq(Vec3::new(4., 0., 0.), 1e-5), "{u}");
+        assert!(v.abs_diff_eq(Vec3::new(0., 12., 0.), 1e-5), "{v}");
+        let same_uv = vertex(Vec3::X, Vec2::ZERO);
+        assert!(uv_axes([&a, &same_uv, &c]).is_none());
+    }
+    #[test]
     fn picking_obeys_2d_layers_and_returns_texture_coordinates() {
         let mut scene = Scene::new("Teste", SceneKind::TwoD);
         let mut back = Entity::new("Fundo", Some(Primitive::Rectangle));
@@ -1364,5 +1784,203 @@ mod tests {
         let hit = pick(&scene, &camera, [640, 480], [320., 240.]).unwrap();
         assert_eq!(hit.entity, id);
         assert!((hit.uv[0] - 0.5).abs() < 0.001 && (hit.uv[1] - 0.5).abs() < 0.001);
+    }
+
+    const NEUTRAL: BackgroundOverride = BackgroundOverride {
+        color: Some(egui::Color32::from_rgb(46, 46, 50)),
+        grid: egui::Color32::from_rgb(68, 68, 74),
+    };
+    const SIZE: [u32; 2] = [800, 600];
+
+    fn sky_scene() -> Scene {
+        let mut scene = Scene::new("Céu", SceneKind::ThreeD);
+        scene.background = Some(Background::Sky);
+        scene
+    }
+
+    #[test]
+    fn the_override_replaces_the_background_with_the_bytes_the_screen_shows() {
+        for scene in [sky_scene(), Scene::new("Cor", SceneKind::ThreeD)] {
+            let camera = CameraState::for_scene(&scene);
+            let (color, sky) = backdrop(&scene, &camera, SIZE, Some(NEUTRAL));
+            assert!(sky.is_none());
+            for (channel, byte) in color.iter().zip([46., 46., 50., 255.]) {
+                assert!((channel * 255. - byte).abs() < 0.01, "{color:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_light_agents_are_told_of_is_the_one_the_shader_draws() {
+        let shader = include_str!("shader.wgsl");
+        let [x, y, z] = LIGHT_TOWARD;
+        let toward = format!("normalize(vec3<f32>({x}, {y}, {z}))");
+        assert!(shader.contains(&toward), "{toward}");
+        let light = format!("{AMBIENT} + 0.65 * diffuse");
+        assert!(shader.contains(&light), "{light}");
+        assert!((1. - AMBIENT - 0.65).abs() < 1e-6);
+        assert_eq!(STUDIO_NEUTRAL, NEUTRAL);
+    }
+
+    #[test]
+    fn pulled_lines_keep_their_pixels_and_come_closer() {
+        let mut camera = CameraState::for_scene(&Scene::new("Linhas", SceneKind::ThreeD));
+        for orthographic in [false, true] {
+            camera.orthographic = orthographic;
+            let point = Vec3::new(1.5, -0.5, 2.);
+            let mut vertices = [Vertex::line(point, [1.; 4])];
+            pull_toward_eye(&mut vertices, &camera);
+            let pulled = Vec3::from(vertices[0].position);
+            let before = camera.world_to_screen(point, SIZE).unwrap();
+            let after = camera.world_to_screen(pulled, SIZE).unwrap();
+            assert!(
+                (before[0] - after[0]).abs() < 0.01 && (before[1] - after[1]).abs() < 0.01,
+                "{before:?} {after:?}"
+            );
+            let along = (point - pulled).dot(camera.forward());
+            assert!(along > 0.001, "{along}");
+        }
+    }
+
+    #[test]
+    fn an_override_without_a_color_keeps_the_sky_and_a_see_through_grid() {
+        let scene = sky_scene();
+        let camera = CameraState::for_scene(&scene);
+        let grid = egui::Color32::from_rgba_unmultiplied(30, 30, 40, 140);
+        let only_grid = BackgroundOverride { color: None, grid };
+        assert_eq!(
+            backdrop(&scene, &camera, SIZE, Some(only_grid)),
+            backdrop(&scene, &camera, SIZE, None)
+        );
+        let [r, g, b, a] = grid_rgba(grid).map(|channel| channel * 255.);
+        // Premultiplied values would darken the line a second time when it blends.
+        assert!((r - 30.).abs() < 2. && (g - 30.).abs() < 2. && (b - 40.).abs() < 2.);
+        assert!((a - 140.).abs() < 0.01);
+    }
+
+    #[test]
+    fn the_sky_takes_a_perspective_camera() {
+        let scene = sky_scene();
+        let mut camera = CameraState::for_scene(&scene);
+        let (color, sky) = backdrop(&scene, &camera, SIZE, None);
+        assert_eq!(color, sky::HORIZON);
+        assert!(sky.is_some());
+        camera.orthographic = true;
+        let (color, sky) = backdrop(&scene, &camera, SIZE, None);
+        assert_eq!(color, sky::HORIZON);
+        assert!(sky.is_none());
+    }
+
+    fn grid_of(camera: &CameraState) -> Vec<Vertex> {
+        let mut vertices = Vec::new();
+        grid_lines(&mut vertices, camera, camera.kind, SIZE, None);
+        vertices
+    }
+
+    #[test]
+    fn an_orthographic_grid_lies_across_the_view_in_square_cells() {
+        let mut camera = CameraState::for_scene(&Scene::new("Grade", SceneKind::ThreeD));
+        camera.target = Vec3::new(0.4, 1., -0.3);
+        for (view, normal) in [
+            (camera::CameraView::Front, 2),
+            (camera::CameraView::Back, 2),
+            (camera::CameraView::Right, 0),
+            (camera::CameraView::Left, 0),
+            (camera::CameraView::Top, 1),
+            (camera::CameraView::Bottom, 1),
+        ] {
+            camera.apply_view(view);
+            let vertices = grid_of(&camera);
+            assert!(
+                vertices.iter().all(|v| v.position[normal] == 0.),
+                "{view:?}"
+            );
+            let axes: Vec<_> = (0..3).filter(|axis| *axis != normal).collect();
+            let spacing = |along: usize, across: usize| {
+                let mut values: Vec<f32> = vertices
+                    .chunks_exact(2)
+                    .filter(|l| l[0].position[across] != l[1].position[across])
+                    .map(|l| l[0].position[along])
+                    .collect();
+                values.sort_by(f32::total_cmp);
+                values.dedup();
+                values[1] - values[0]
+            };
+            let (a, b) = (spacing(axes[0], axes[1]), spacing(axes[1], axes[0]));
+            assert!((a - b).abs() < 1e-4 && a > 0., "{view:?}: {a} {b}");
+            // It covers the corners of the view.
+            let half = camera.orthographic_half_height() * SIZE[0] as f32 / SIZE[1] as f32;
+            let reach = vertices
+                .iter()
+                .map(|v| (Vec3::from(v.position) - camera.target)[axes[0]].abs())
+                .fold(0., f32::max);
+            assert!(reach > half, "{view:?}");
+        }
+    }
+
+    #[test]
+    fn a_leaning_orthographic_view_keeps_the_grid_of_a_far_piece_in_sight() {
+        let mut camera = CameraState::for_scene(&Scene::new("Grade", SceneKind::ThreeD));
+        camera.target = Vec3::new(0., 0., 60.);
+        camera.distance = 2.17;
+        camera.orthographic = true;
+        let vertices = grid_of(&camera);
+        let forward = camera.forward();
+        let seen = camera.target + forward * (-camera.target.z / forward.z);
+        // The lines of the grid are around what the middle of the view shows on it, in reach of
+        // the view however far the focus is.
+        let half = camera.orthographic_half_height();
+        for axis in [0, 1] {
+            let (low, high) = vertices
+                .iter()
+                .fold((f32::MAX, f32::MIN), |(low, high), v| {
+                    (low.min(v.position[axis]), high.max(v.position[axis]))
+                });
+            assert!(
+                low < seen[axis] - half && high > seen[axis] + half,
+                "{axis}"
+            );
+        }
+        let center = camera.world_to_screen(seen, SIZE).unwrap();
+        assert!((center[0] - SIZE[0] as f32 * 0.5).abs() < 1.);
+        assert!((center[1] - SIZE[1] as f32 * 0.5).abs() < 1.);
+        // In a ready-made view the focus is what the middle of the view shows.
+        camera.apply_view(camera::CameraView::Front);
+        camera.target = Vec3::new(3., -2., 60.);
+        let reach = grid_of(&camera)
+            .iter()
+            .map(|v| Vec3::from(v.position))
+            .fold(Vec3::splat(f32::MAX), Vec3::min);
+        assert_eq!(reach.z, 0.);
+        assert!(reach.x < 3. - half && reach.y < -2. - half);
+    }
+
+    #[test]
+    fn the_perspective_grid_stays_on_the_ground() {
+        let camera = CameraState::for_scene(&Scene::new("Grade", SceneKind::ThreeD));
+        assert!(grid_of(&camera).iter().all(|v| v.position[1] == 0.));
+    }
+
+    #[test]
+    fn translucent_pieces_sort_along_an_orthographic_view() {
+        let mut scene = Scene::new("Ordem", SceneKind::ThreeD);
+        let mut piece = |name: &str, z: f32| {
+            let mut entity = Entity::new(name, Some(Primitive::Cube));
+            entity.material.color[3] = 0.5;
+            entity.transform.position = [0., 0., z];
+            scene.entities.push(entity);
+        };
+        // Zoomed in, the eye is between them: by distance from it the order would flip.
+        piece("Perto", 30.);
+        piece("Longe", -20.);
+        let mut camera = CameraState::for_scene(&scene);
+        camera.target = Vec3::ZERO;
+        camera.apply_view(camera::CameraView::Front);
+        camera.distance = 1.;
+        let names: Vec<_> = prepare_scene(&scene, &camera)
+            .iter()
+            .map(|e| e.name.clone())
+            .collect();
+        assert_eq!(names, ["Longe", "Perto"]);
     }
 }

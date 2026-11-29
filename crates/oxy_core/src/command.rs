@@ -17,10 +17,12 @@ use crate::{
     graph::{self, Edge, Node, OperationDef, PortType, Reference},
     input_actions::{self, every_entity, every_holder},
     movement_presets::{self, MovementPreset, PresetCamera, PresetOptions},
+    painting::palette,
     physics3d::{CollisionGeometry, CollisionShape},
     script::{self, NameKind, ScriptRef, ScriptSources},
     spatial::{self, FitShape},
     surface::{self, SurfaceMaterial, SurfacePreset, VelocitySpace},
+    texture_cache::TextureCache,
     variables,
 };
 use glam::{Mat4, Vec3};
@@ -29,7 +31,19 @@ use serde_json::{Map, Value as Json, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
+mod studio;
 mod tree;
+pub use crate::studio::{
+    curve::{CurvePlane, CurvePoint, CurveShape, LineName as CurveLine},
+    keys::{KeyEdit, Keys},
+    mesh::{MeshEdit, PiecePlace},
+    paint::PaintStep,
+    select::Spec as SelectSpec,
+    shape::ShapeParameters,
+    texture::TextureEdit,
+    uv::UvEdit,
+};
+pub use studio::StudioCtx;
 pub(crate) use tree::follow_files;
 pub use tree::{Entry as TreeEntry, TreeView};
 
@@ -100,8 +114,14 @@ pub enum EntityKind {
     /// Empty object used to group others.
     Group,
     /// Parametric shape. 2D scenes take Rectangle, Circle and Sprite; 3D scenes the rest.
+    /// `segments` and `parameters` start it with other sides and parameters than its kind's
+    /// own, as set_shape takes them.
     Shape {
         shape: Primitive,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        segments: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parameters: Option<ShapeParameters>,
     },
     Camera,
     /// Game interface element: Text, Image, Button or Bar.
@@ -191,6 +211,17 @@ pub enum KeyInterpolation {
     Linear,
     /// Keeps this keyframe until the next one.
     Hold,
+    /// A curve through the keyframes with no corner at them ([`Interpolation::Smooth`]).
+    Smooth,
+}
+impl From<KeyInterpolation> for Interpolation {
+    fn from(value: KeyInterpolation) -> Self {
+        match value {
+            KeyInterpolation::Linear => Self::Linear,
+            KeyInterpolation::Hold => Self::Hold,
+            KeyInterpolation::Smooth => Self::Smooth,
+        }
+    }
 }
 /// The keyframes of one object in [`Command::SetClip`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -338,6 +369,11 @@ pub enum Command {
         window: Option<[u32; 2]>,
         #[serde(default)]
         fullscreen: Option<bool>,
+    },
+    /// The colours the project keeps for painting: the whole list, in order, each as
+    /// `#RRGGBB` or `#RRGGBBAA`. An empty list leaves the project without a palette.
+    SetPalette {
+        colors: Vec<String>,
     },
     CreateScene {
         name: String,
@@ -801,6 +837,134 @@ pub enum Command {
     DeleteVariable {
         variable: Id,
     },
+    /// Turns a ready-made 3D shape into an editable mesh of the same look, as the Estúdio's
+    /// "Converter em malha editável" (see [`crate::studio::shape::convert`]); a mesh already is
+    /// left as it is, with a note.
+    ConvertToMesh {
+        #[serde(default)]
+        scene: Option<Id>,
+        entity: Id,
+    },
+    /// Changes a ready-made shape: its kind, its sides and its parameters (see
+    /// [`crate::studio::shape::set_shape`]); what is left out stays.
+    SetShape {
+        #[serde(default)]
+        scene: Option<Id>,
+        entity: Id,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shape: Option<Primitive>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        segments: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parameters: Option<ShapeParameters>,
+    },
+    /// Edits the mesh of an object as the Estúdio's tools do (see
+    /// [`crate::studio::mesh::edit`]), on the components `select` names; a ready-made shape is
+    /// converted first. New faces get room in the atlas; when only a texture twice as large has
+    /// it, the edit is refused unless `grow_texture`, which makes that copy.
+    MeshEdit {
+        #[serde(default)]
+        scene: Option<Id>,
+        entity: Id,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        select: Option<SelectSpec>,
+        edit: MeshEdit,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        grow_texture: bool,
+    },
+    /// Separar em nova peça: the faces `select` names become a piece of their own (see
+    /// [`crate::pieces::separate`]).
+    SeparatePiece {
+        #[serde(default)]
+        scene: Option<Id>,
+        entity: Id,
+        select: SelectSpec,
+        #[serde(default)]
+        place: PiecePlace,
+    },
+    /// Unir peças: the others enter the mesh of the first (see [`crate::pieces::join`]).
+    JoinPieces {
+        #[serde(default)]
+        scene: Option<Id>,
+        ids: Vec<Id>,
+    },
+    /// Desenhar curva: `points` on the plane facing a ready view become a new mesh piece, a
+    /// Placa or a Torno (see [`crate::studio::curve::drawn`]), inside `parent` (with `loose`,
+    /// beside it) or at the root of the scene, as the Estúdio's Aplicar makes it.
+    CreateCurve {
+        #[serde(default)]
+        scene: Option<Id>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent: Option<Id>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        loose: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        plane: CurvePlane,
+        points: Vec<CurvePoint>,
+        #[serde(default)]
+        closed: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        segments: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mirror: Option<CurveLine>,
+        shape: CurveShape,
+    },
+    /// Edits the UVs of an object as the Estúdio's UV tab does (see [`crate::studio::uv::edit`]),
+    /// of the faces `select` names (every face without it; with `islands`, of the whole islands
+    /// they are in), in pixels of its texture. With `carry_paint` the painting of the faces that
+    /// move goes with them on the texture.
+    UvEdit {
+        #[serde(default)]
+        scene: Option<Id>,
+        entity: Id,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        select: Option<SelectSpec>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        islands: bool,
+        edit: UvEdit,
+        #[serde(default = "yes")]
+        carry_paint: bool,
+    },
+    /// Changes the texture an object shows, as the Estúdio's Textura menu does: a new one, an
+    /// independent copy, another size (see [`crate::studio::texture`]).
+    Texture {
+        #[serde(default)]
+        scene: Option<Id>,
+        entity: Id,
+        edit: TextureEdit,
+    },
+    /// Paints the texture of `entity` (or the texture `texture`, by ID or name) as the
+    /// Estúdio's Pintura tab does, `steps` in order (see [`crate::studio::paint::paint`]); with
+    /// `only_faces`, only the pixels those faces of the entity show change.
+    Paint {
+        #[serde(default)]
+        scene: Option<Id>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        entity: Option<Id>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        texture: Option<Id>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        only_faces: Option<SelectSpec>,
+        steps: Vec<PaintStep>,
+    },
+    /// Edits the keys of `entity`'s animation `clip` (ID or name) as the Estúdio's timeline
+    /// does (see [`crate::studio::keys::edit`]), on the keys `keys` names; `snap` puts moved,
+    /// stretched and recorded times on the frame grid.
+    EditKeys {
+        #[serde(default)]
+        scene: Option<Id>,
+        entity: Id,
+        clip: Id,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        keys: Option<Keys>,
+        edit: KeyEdit,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        snap: bool,
+    },
+}
+fn yes() -> bool {
+    true
 }
 impl Command {
     /// The command's name as written in JSON.
@@ -816,6 +980,7 @@ impl Command {
             Self::RenameProject { .. } => "Renomear projeto",
             Self::SetStartScene { .. } => "Escolher cena inicial",
             Self::SetGameSettings { .. } => "Configurar jogo exportado",
+            Self::SetPalette { .. } => "Mudar paleta de cores",
             Self::CreateScene { .. } => "Criar cena",
             Self::RenameScene { .. } => "Renomear cena",
             Self::DuplicateScene { .. } => "Duplicar cena",
@@ -868,6 +1033,16 @@ impl Command {
             Self::CreateVariable { .. } => "Criar variável do jogo",
             Self::UpdateVariable { .. } => "Editar variável do jogo",
             Self::DeleteVariable { .. } => "Excluir variável do jogo",
+            Self::ConvertToMesh { .. } => "Converter em malha",
+            Self::SetShape { .. } => "Mudar forma",
+            Self::MeshEdit { .. } => "Editar malha",
+            Self::SeparatePiece { .. } => "Separar em nova peça",
+            Self::JoinPieces { .. } => "Unir peças",
+            Self::CreateCurve { .. } => "Desenhar curva",
+            Self::UvEdit { .. } => "Editar UV",
+            Self::Texture { .. } => "Textura",
+            Self::Paint { .. } => "Pintar",
+            Self::EditKeys { .. } => "Editar quadros",
         }
     }
 }
@@ -897,6 +1072,24 @@ pub struct Applied {
     /// the object lacked.
     #[serde(skip)]
     pub attributes: Vec<String>,
+    /// What a command of the Estúdio left selected on a mesh, which `{"from": N}` of a later
+    /// command reads (see [`crate::studio::select`]) and the answer's `selections` tells.
+    #[serde(skip)]
+    pub selection: Option<LeftSelection>,
+    /// What a command of the Estúdio tells as it is, in the answer's `notes`: how many faces a
+    /// cut made, what a join kept, a shape already converted.
+    #[serde(skip)]
+    pub notes: Vec<String>,
+}
+
+/// The components a command left selected, on the mesh of one object.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LeftSelection {
+    /// The object's ID: component numbers are counted per mesh.
+    pub piece: Id,
+    /// Its name, as errors give it.
+    pub owner: String,
+    pub selection: crate::geometry::selection::Selection,
 }
 
 /// Which command of a batch, as errors and warnings name it: its index, counted from 0 as
@@ -932,7 +1125,8 @@ impl std::error::Error for CommandError {}
 
 /// Applies `commands` in order as one atomic batch. Commands without a scene use
 /// `default_scene`. On success the project is replaced; on failure it is unchanged. A project
-/// whose scripts a command needs takes [`apply_with_scripts`].
+/// whose scripts a command needs takes [`apply_with_scripts`], and one whose images a command
+/// paints [`apply_with_images`].
 pub fn apply(
     project: &mut Project,
     default_scene: &str,
@@ -943,16 +1137,88 @@ pub fn apply(
 
 /// [`apply`] with the project's scripts (see `persistence::load_scripts`), which attach_script
 /// attaches, reading what they declare. The commands of the project's tree that move files need
-/// the project's folder: see [`plan_with_files`].
+/// the project's folder: see [`plan_with_files`]. No image is at hand: a command that reads or
+/// changes pixels ([`needs_images`]) is refused.
 pub fn apply_with_scripts(
     project: &mut Project,
     default_scene: &str,
     commands: &[Command],
     scripts: &ScriptSources,
 ) -> Result<Vec<Applied>, CommandError> {
-    let (draft, applied) = plan(project, default_scene, commands, scripts, None)?;
+    apply_with_images(
+        project,
+        &mut TextureCache::default(),
+        default_scene,
+        commands,
+        scripts,
+    )
+}
+
+/// [`apply_with_scripts`] with the project's images, which the commands of the Estúdio read and
+/// paint (see [`needs_images`]): they change on a copy, which takes the place of `images` with
+/// the project's, only when the whole batch is applied. `images` should know where the
+/// project's files are ([`TextureCache::configure`]) to load the pixels a command reads.
+pub fn apply_with_images(
+    project: &mut Project,
+    images: &mut TextureCache,
+    default_scene: &str,
+    commands: &[Command],
+    scripts: &ScriptSources,
+) -> Result<Vec<Applied>, CommandError> {
+    apply_with_images_in(
+        project,
+        images,
+        &StudioCtx::default(),
+        default_scene,
+        commands,
+        scripts,
+    )
+}
+
+/// [`apply_with_images`] where `ctx` says.
+fn apply_with_images_in(
+    project: &mut Project,
+    images: &mut TextureCache,
+    ctx: &StudioCtx,
+    default_scene: &str,
+    commands: &[Command],
+    scripts: &ScriptSources,
+) -> Result<Vec<Applied>, CommandError> {
+    let (draft, drawn, applied) =
+        plan(project, images, ctx, default_scene, commands, scripts, None)?;
     *project = draft;
+    *images = drawn;
     Ok(applied)
+}
+
+/// Whether a command of `commands` reads or changes the pixels of the project's images: hosts
+/// on files load them only then ([`TextureCache::configure`]), and save the ones it painted.
+pub fn needs_images(commands: &[Command]) -> bool {
+    commands.iter().any(studio::needs_images)
+}
+
+/// Why `commands`, the setup of a test, are refused: the first that changes pixels (texture,
+/// paint, and uv_edit carrying the paint), which a test's copy of the project has no images to
+/// change, as `Comando 1 (paint, o 2º do lote): …`.
+pub fn refuse_painting(commands: &[Command]) -> Result<(), String> {
+    let painting = |command: &Command| {
+        matches!(
+            command,
+            Command::Texture { .. }
+                | Command::Paint { .. }
+                | Command::UvEdit {
+                    carry_paint: true,
+                    ..
+                }
+        )
+    };
+    match commands.iter().position(painting) {
+        Some(index) => Err(format!(
+            "{}: setup não pinta; use oxy_apply",
+            which(index, &commands[index].op())
+        )),
+        None => Ok(()),
+    }
 }
 
 /// Plans `commands` as [`apply`] would apply them, on `view`, the project's tree as read from
@@ -969,11 +1235,14 @@ pub fn plan_with_files(
 ) -> Result<(Project, Vec<Applied>), CommandError> {
     plan(
         project,
+        &TextureCache::default(),
+        &StudioCtx::default(),
         default_scene,
         commands,
         &ScriptSources::default(),
         Some(view),
     )
+    .map(|(draft, _, applied)| (draft, applied))
 }
 
 /// Whether `commands` need the folder of `project` read ([`TreeView`]): those of the tree
@@ -986,14 +1255,51 @@ pub fn needs_files(project: &Project, commands: &[Command]) -> bool {
             .any(|command| tree::needs_folder(command) || tree::handles(command, project))
 }
 
+/// How many commands of the Estúdio ([`studio::handles`]) one batch takes. Each is bounded on
+/// its own (a bevel by its time limit, a UV layout by the live texture side, the paints by their
+/// shared budget), but the editor runs a whole batch where it draws: this bounds the batch.
+/// Other commands are not counted, so the Library's batches, which the person makes as large as
+/// their selection, stay unlimited.
+pub const MAX_STUDIO_COMMANDS: usize = 500;
+
+/// Refuses `commands` up front, before anything runs, when they hold more commands of the
+/// Estúdio than [`MAX_STUDIO_COMMANDS`]: the error names the first one over the limit.
+fn refuse_long_studio_batch(commands: &[Command]) -> Result<(), CommandError> {
+    match commands
+        .iter()
+        .enumerate()
+        .filter(|(_, command)| studio::handles(command))
+        .nth(MAX_STUDIO_COMMANDS)
+    {
+        Some((index, command)) => Err(CommandError {
+            index,
+            op: command.op(),
+            message: format!(
+                "Um lote aceita até {MAX_STUDIO_COMMANDS} comandos do Estúdio; divida-o em \
+                 lotes menores"
+            ),
+        }),
+        None => Ok(()),
+    }
+}
+
+/// Plans `commands` on copies of `project` and its `images`, answered with what each command
+/// did when all of them apply. The commands of the Estúdio go their own way ([`studio`]), as
+/// the tree's do when the tree is read (`view`).
 fn plan(
     project: &Project,
+    images: &TextureCache,
+    ctx: &StudioCtx,
     default_scene: &str,
     commands: &[Command],
     scripts: &ScriptSources,
     mut view: Option<&mut TreeView>,
-) -> Result<(Project, Vec<Applied>), CommandError> {
+) -> Result<(Project, TextureCache, Vec<Applied>), CommandError> {
+    refuse_long_studio_batch(commands)?;
     let mut draft = project.clone();
+    // Images share their pixels until a command paints one (copy on write).
+    let mut drawn = images.clone();
+    ctx.painted.set(0);
     let mut applied: Vec<Applied> = Vec::with_capacity(commands.len());
     let mut checks: Vec<(usize, Check)> = Vec::new();
     // Nodes added without a position: (scene, object, node).
@@ -1042,6 +1348,8 @@ fn plan(
         let had = attach_target(&draft, &command, default_scene);
         let kinds = renaming(&command);
         let named = (!kinds.is_empty()).then(|| script::names_by_id(&draft, kinds));
+        let mut selection = None;
+        let mut notes = Vec::new();
         let created = match view.as_deref_mut() {
             Some(view) if tree::handles(&command, &draft) => {
                 tree::apply(&mut draft, &command, view).map(|lines| {
@@ -1049,6 +1357,20 @@ fn plan(
                     Vec::new()
                 })
             }
+            _ if studio::handles(&command) => studio::apply(
+                &mut draft,
+                &mut drawn,
+                ctx,
+                default_scene,
+                &command,
+                &applied,
+                &mut raised,
+            )
+            .map(|done| {
+                selection = done.selection;
+                notes = done.notes;
+                done.created
+            }),
             view => apply_one(
                 &mut draft,
                 default_scene,
@@ -1159,6 +1481,8 @@ fn plan(
             warnings,
             copies,
             attributes,
+            selection,
+            notes,
         });
     }
     lay_out(&mut draft, &unplaced);
@@ -1174,7 +1498,7 @@ fn plan(
     let scripts = view.as_deref().map_or(scripts, |view| &view.scripts);
     lint_attached(&draft, commands, scripts, &mut applied);
     warn_broken_citations(project, &draft, commands, scripts, &took, &mut applied);
-    Ok((draft, applied))
+    Ok((draft, drawn, applied))
 }
 
 /// The object an attach_script command attaches to, as (scene, object), with the attributes it
@@ -1400,12 +1724,18 @@ impl Check {
                 }
                 let e = level.entity(entity)?;
                 let shown = |v: [f32; 3]| format!("[{}, {}, {}]", v[0], v[1], v[2]);
+                // A mesh keeps its size in its vertices, its dimensions staying 1.
+                let measured = if e.mesh.is_some() {
+                    spatial::shape_size(e)
+                } else {
+                    e.dimensions
+                };
                 Some(format!(
                     "{} ({entity}) agora mede {}, mas o colisor de caixa continua com {}; no \
                      jogo, a colisão não acompanha a forma. Para ajustá-lo, use fit_collider \
                      {{\"entity\": \"{entity}\"}}",
                     e.name,
-                    shown(e.dimensions),
+                    shown(measured),
                     shown(*size)
                 ))
             }
@@ -1735,18 +2065,61 @@ pub fn apply_and_report(
     default_scene: &str,
     commands: &[Command],
 ) -> Result<Json, CommandError> {
-    apply_and_report_with_scripts(project, default_scene, commands, &ScriptSources::default())
+    apply_and_report_with_scripts(
+        project,
+        &mut TextureCache::default(),
+        default_scene,
+        commands,
+        &ScriptSources::default(),
+    )
 }
 
-/// [`apply_and_report`] with the project's scripts, as [`apply_with_scripts`] takes them.
+/// [`apply_and_report`] with the project's images and scripts, as [`apply_with_images`] takes
+/// them.
 pub fn apply_and_report_with_scripts(
     project: &mut Project,
+    images: &mut TextureCache,
+    default_scene: &str,
+    commands: &[Command],
+    scripts: &ScriptSources,
+) -> Result<Json, CommandError> {
+    apply_and_report_in(
+        project,
+        images,
+        &StudioCtx::default(),
+        default_scene,
+        commands,
+        scripts,
+    )
+}
+
+/// [`apply_and_report_with_scripts`] in the editor, live (see [`StudioCtx::live`]), for a
+/// project never saved.
+pub fn apply_and_report_live(
+    project: &mut Project,
+    images: &mut TextureCache,
+    default_scene: &str,
+    commands: &[Command],
+    scripts: &ScriptSources,
+) -> Result<Json, CommandError> {
+    let ctx = StudioCtx {
+        root: None,
+        live: true,
+        ..StudioCtx::default()
+    };
+    apply_and_report_in(project, images, &ctx, default_scene, commands, scripts)
+}
+
+fn apply_and_report_in(
+    project: &mut Project,
+    images: &mut TextureCache,
+    ctx: &StudioCtx,
     default_scene: &str,
     commands: &[Command],
     scripts: &ScriptSources,
 ) -> Result<Json, CommandError> {
     let before = batch_warnings(project);
-    let applied = apply_with_scripts(project, default_scene, commands, scripts)?;
+    let applied = apply_with_images_in(project, images, ctx, default_scene, commands, scripts)?;
     Ok(report(project, &applied, &before))
 }
 
@@ -1786,12 +2159,55 @@ impl From<FilesError> for String {
 /// changes. Nothing changes when anything fails, but when undoing the operations failed too:
 /// then the project follows the files that stayed moved ([`FilesError::kept`]). A batch that
 /// needs no file ([`needs_files`]) reads none, but the scripts when it renames or deletes a
-/// name they may give ([`renames_script_names`]), to warn of it.
+/// name they may give ([`renames_script_names`]), to warn of it. The project's `images` change
+/// with it, as [`apply_with_images`] changes them.
 pub fn apply_on_files(
     project: &mut Project,
+    images: &mut TextureCache,
     default_scene: &str,
     commands: &[Command],
     root: &std::path::Path,
+    known: &mut crate::persistence::KnownFiles,
+    label: &str,
+) -> Result<OnFiles, FilesError> {
+    apply_on_files_in(
+        project,
+        images,
+        default_scene,
+        commands,
+        (root, false),
+        known,
+        label,
+    )
+}
+
+/// [`apply_on_files`] in the editor, live (see [`StudioCtx::live`]).
+pub fn apply_on_files_live(
+    project: &mut Project,
+    images: &mut TextureCache,
+    default_scene: &str,
+    commands: &[Command],
+    root: &std::path::Path,
+    known: &mut crate::persistence::KnownFiles,
+    label: &str,
+) -> Result<OnFiles, FilesError> {
+    apply_on_files_in(
+        project,
+        images,
+        default_scene,
+        commands,
+        (root, true),
+        known,
+        label,
+    )
+}
+
+fn apply_on_files_in(
+    project: &mut Project,
+    images: &mut TextureCache,
+    default_scene: &str,
+    commands: &[Command],
+    (root, live): (&std::path::Path, bool),
     known: &mut crate::persistence::KnownFiles,
     label: &str,
 ) -> Result<OnFiles, FilesError> {
@@ -1800,6 +2216,11 @@ pub fn apply_on_files(
         kept: Vec::new(),
     };
     let before = batch_warnings(project);
+    let ctx = StudioCtx {
+        root: Some(root),
+        live,
+        ..StudioCtx::default()
+    };
     if !needs_files(project, commands) {
         // The scripts tell the names they give that the batch takes away, when they can be read.
         let scripts = if renames_script_names(commands) {
@@ -1807,16 +2228,34 @@ pub fn apply_on_files(
         } else {
             ScriptSources::default()
         };
-        let applied = apply_with_scripts(project, default_scene, commands, &scripts)
-            .map_err(|e| failed(e.to_string()))?;
+        let (draft, drawn, applied) = plan(
+            project,
+            images,
+            &ctx,
+            default_scene,
+            commands,
+            &scripts,
+            None,
+        )
+        .map_err(|e| failed(e.to_string()))?;
+        *project = draft;
+        *images = drawn;
         return Ok(OnFiles {
             report: report(project, &applied, &before),
             files: Vec::new(),
         });
     }
     let mut view = TreeView::read(root).map_err(|e| failed(e.to_string()))?;
-    let (draft, applied) = plan_with_files(project, default_scene, commands, &mut view)
-        .map_err(|e| failed(e.to_string()))?;
+    let (draft, drawn, applied) = plan(
+        project,
+        images,
+        &ctx,
+        default_scene,
+        commands,
+        &ScriptSources::default(),
+        Some(&mut view),
+    )
+    .map_err(|e| failed(e.to_string()))?;
     let files = view.files().to_vec();
     let ops: Vec<crate::fs_ops::Op> = files.iter().map(|file| file.forward()).collect();
     if let Err(error) = crate::journal::run(root, known, label, &ops) {
@@ -1831,6 +2270,7 @@ pub fn apply_on_files(
         });
     }
     *project = draft;
+    *images = drawn;
     let mut answer = report(project, &applied, &before);
     add_files(&mut answer, &files);
     Ok(OnFiles {
@@ -2006,7 +2446,9 @@ fn names_of<'a>(project: &Project, wanted: &HashSet<&'a str>) -> HashMap<&'a str
 /// [`batch_warnings`]) and what its commands left that the game takes otherwise than it may
 /// seem (see [`Check`]);
 /// `before` are the project's [`batch_warnings`] before the batch, which are not repeated (a
-/// shared name or key comes back only when the batch added an action to it).
+/// shared name or key comes back only when the batch added an action to it). The commands of
+/// the Estúdio add, by index, `selections` ({entity, mode, ids, through?}: what each left
+/// selected, which `{"from": N}` reads) and `notes` (what each tells as it is).
 pub fn report(project: &Project, applied: &[Applied], before: &[Warning]) -> Json {
     let wanted: HashSet<&str> = applied
         .iter()
@@ -2041,6 +2483,34 @@ pub fn report(project: &Project, applied: &[Applied], before: &[Warning]) -> Jso
         .collect();
     if !attributes.is_empty() {
         result["attributes_created"] = Json::Object(attributes);
+    }
+    let selections: Map<String, Json> = applied
+        .iter()
+        .enumerate()
+        .filter_map(|(index, a)| {
+            let left = a.selection.as_ref()?;
+            let mut told = json!({
+                "entity": left.piece,
+                "mode": crate::studio::select::mode_name(left.selection.mode),
+                "ids": left.selection.ids,
+            });
+            if left.selection.through {
+                told["through"] = json!(true);
+            }
+            Some((index.to_string(), told))
+        })
+        .collect();
+    if !selections.is_empty() {
+        result["selections"] = Json::Object(selections);
+    }
+    let notes: Map<String, Json> = applied
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| !a.notes.is_empty())
+        .map(|(index, a)| (index.to_string(), json!(a.notes)))
+        .collect();
+    if !notes.is_empty() {
+        result["notes"] = Json::Object(notes);
     }
     let known: HashSet<&str> = before
         .iter()
@@ -2953,7 +3423,11 @@ fn asset_kind(kind: AssetKind) -> (&'static str, &'static str, &'static str, &'s
 
 /// An asset of any kind by ID or, when no asset has that ID, by name (ignoring case); `kind`
 /// keeps only assets of that kind, telling apart a model and a sound that share a name.
-fn find_asset(project: &Project, asset: &str, kind: Option<AssetKind>) -> Result<Id, String> {
+pub(crate) fn find_asset(
+    project: &Project,
+    asset: &str,
+    kind: Option<AssetKind>,
+) -> Result<Id, String> {
     // Said as when the ID is of an asset of another kind.
     let other_kind = |found: &[&Asset], kind: AssetKind| {
         let kinds: BTreeSet<&str> = found.iter().map(|a| asset_kind(a.kind).1).collect();
@@ -3273,6 +3747,17 @@ fn apply_one(
                 game.fullscreen = *fullscreen;
             }
             game.validate()?;
+            Ok(vec![])
+        }
+        C::SetPalette { colors } => {
+            // Counted first: a list far too long is refused before each of its colours is read.
+            palette::check_count(colors.len())?;
+            let colors = colors
+                .iter()
+                .map(|text| palette::from_hex(text))
+                .collect::<Result<Vec<_>, _>>()?;
+            palette::validate(&colors)?;
+            project.palette = colors;
             Ok(vec![])
         }
         C::CreateScene { name, kind } => {
@@ -4195,6 +4680,17 @@ fn apply_one(
             variables::remove(project, &id)?;
             Ok(vec![])
         }
+        // Planned with the project's images (see `studio::apply`), never here.
+        C::ConvertToMesh { .. }
+        | C::SetShape { .. }
+        | C::MeshEdit { .. }
+        | C::SeparatePiece { .. }
+        | C::JoinPieces { .. }
+        | C::CreateCurve { .. }
+        | C::UvEdit { .. }
+        | C::Texture { .. }
+        | C::Paint { .. }
+        | C::EditKeys { .. } => Err(format!("{} é um comando do Estúdio", command.op())),
     }
 }
 
@@ -4436,7 +4932,11 @@ fn create_entity(
             return Ok(created);
         }
         EntityKind::Group => Entity::new(name.unwrap_or("Grupo"), None),
-        EntityKind::Shape { shape } => {
+        EntityKind::Shape {
+            shape,
+            segments,
+            parameters: given,
+        } => {
             if flat(*shape) != (scene_kind == SceneKind::TwoD) {
                 return Err(format!(
                     "A forma {shape:?} não pertence a uma cena {}",
@@ -4448,12 +4948,22 @@ fn create_entity(
                 ));
             }
             let mut e = Entity::new(name.unwrap_or(shape_label(*shape)), Some(*shape));
-            e.segments = match shape {
-                Primitive::Pyramid => 4,
-                Primitive::Sphere | Primitive::Circle => 16,
-                _ => 8,
-            };
-            e.primitive_parameters = Some(crate::geometry::primitives::Parameters::default());
+            use crate::geometry::primitives;
+            let parameters = primitives::Parameters::for_primitive(*shape);
+            e.segments = primitives::default_segments(*shape);
+            e.dimensions = primitives::default_dimensions(*shape, parameters);
+            e.primitive_parameters = Some(parameters);
+            // Other sides or parameters, as set_shape gives them (a torus' height follows its
+            // tube there too); what it would tell of a shape just made is nothing new.
+            if segments.is_some() || given.is_some_and(|given| !given.given().is_empty()) {
+                crate::studio::shape::set_shape(
+                    &mut e,
+                    scene_kind,
+                    None,
+                    *segments,
+                    given.as_ref(),
+                )?;
+            }
             e
         }
         EntityKind::Camera => {
@@ -4795,7 +5305,7 @@ fn place_model(
 }
 
 /// The index of `entity`'s animation `clip`, by ID or, failing that, by name (ignoring case).
-fn find_clip(entity: &Entity, clip: &str) -> Result<usize, String> {
+pub(crate) fn find_clip(entity: &Entity, clip: &str) -> Result<usize, String> {
     let wanted = clip.trim().to_lowercase();
     entity
         .clips
@@ -4920,10 +5430,10 @@ fn set_clip(
             keyframes.push(Keyframe {
                 time: key.time,
                 transform,
-                interpolation: match key.interpolation {
-                    Some(KeyInterpolation::Hold) => Interpolation::Hold,
-                    _ => Interpolation::Linear,
-                },
+                // Unknown names never get here: parsing refuses them, listing these.
+                interpolation: key
+                    .interpolation
+                    .map_or(Interpolation::Linear, Interpolation::from),
             });
         }
         keyframes.sort_by(|a, b| a.time.total_cmp(&b.time));
@@ -4976,7 +5486,7 @@ fn check_time(time: f32, duration: f32, what: &str) -> Result<(), String> {
     }
 }
 
-fn shape_label(shape: Primitive) -> &'static str {
+pub(crate) fn shape_label(shape: Primitive) -> &'static str {
     match shape {
         Primitive::Rectangle => "Retângulo",
         Primitive::Circle => "Círculo",
@@ -4988,6 +5498,10 @@ fn shape_label(shape: Primitive) -> &'static str {
         Primitive::Pyramid => "Pirâmide",
         Primitive::Cone => "Cone",
         Primitive::Tube => "Tubo",
+        Primitive::Torus => "Toro",
+        Primitive::Disc => "Disco",
+        Primitive::Icosphere => "Icosfera",
+        Primitive::BeveledCube => "Cubo chanfrado",
     }
 }
 fn ui_label(kind: UiKind) -> &'static str {

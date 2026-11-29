@@ -95,6 +95,12 @@ pub enum Primitive {
     Pyramid,
     Cone,
     Tube,
+    // The four below came after 0.7.0, without a new format: a project that uses one of them
+    // opens only in the versions that know it.
+    Torus,
+    Disc,
+    Icosphere,
+    BeveledCube,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Transform {
@@ -796,6 +802,15 @@ pub struct Project {
     pub variables: Vec<crate::variables::GameVariable>,
     #[serde(default, skip_serializing_if = "GameSettings::is_default")]
     pub game: GameSettings,
+    /// The colours kept for painting, in the person's order (see `crate::painting::palette`).
+    /// Left out of the document while empty: a project without a palette keeps its file, and one
+    /// with a palette opens only in the versions that know it.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        with = "crate::painting::palette::hex"
+    )]
+    pub palette: Vec<[u8; 4]>,
 }
 /// How the exported game opens: its name and its window. Left out of the document while every
 /// value is the default.
@@ -928,6 +943,7 @@ impl Project {
             surfaces: Vec::new(),
             variables: Vec::new(),
             game: GameSettings::default(),
+            palette: Vec::new(),
             input_bindings: BTreeMap::from([
                 ("mover_esquerda".into(), "A".into()),
                 ("mover_direita".into(), "D".into()),
@@ -1291,6 +1307,7 @@ pub fn validate_project(project: &Project) -> Result<(), String> {
         return Err("Projeto deve possuir identificador e nome".into());
     }
     project.game.validate()?;
+    crate::painting::palette::validate(&project.palette)?;
     if project.input_bindings.len() > 1024 || project.input_labels.len() > 1024 {
         return Err("Limite de 1024 ações de entrada excedido.".into());
     }

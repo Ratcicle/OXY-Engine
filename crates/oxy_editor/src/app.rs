@@ -13,12 +13,16 @@ mod home;
 mod library;
 mod logic;
 mod modeling;
+#[cfg(test)]
+pub(crate) use modeling::QaCurve;
 mod navigation;
 mod notices;
 mod physics;
 mod preferences;
 mod properties;
+mod reference_image;
 mod scenes;
+mod script_drop;
 mod script_status;
 mod script_watch;
 mod spatial_tools;
@@ -115,23 +119,45 @@ pub(crate) struct Rename {
 /// Viewport display options. Session state, not part of the project document.
 pub(crate) struct ViewOptions {
     pub(crate) grid: bool,
+    /// Keeps the grid on in the Studio's 3D view; off, it shows only during a move.
+    pub(crate) studio_grid: bool,
     pub(crate) snap_grid: bool,
     pub(crate) grid_size: f32,
     pub(crate) show_disabled_colliders: bool,
     pub(crate) view_global: bool,
     pub(crate) debug: bool,
+    pub(crate) studio_backdrop: StudioBackdrop,
+    /// How the Studio's 3D view draws the pieces: as the game does, without their painting or
+    /// as their edges alone.
+    pub(crate) studio_display: oxy_render::DisplayMode,
+    /// Draws the edges of the pieces over them in the Studio. Aramado shows them whatever this
+    /// says, and leaves it as it was.
+    pub(crate) studio_edges: bool,
+    /// The reference pictures of the Studio's ready-made views.
+    pub(crate) references: reference_image::ReferenceImages,
 }
 impl Default for ViewOptions {
     fn default() -> Self {
         Self {
             grid: true,
+            studio_grid: false,
             snap_grid: true,
             grid_size: 0.25,
             show_disabled_colliders: false,
             view_global: false,
             debug: false,
+            studio_backdrop: StudioBackdrop::Neutral,
+            studio_display: oxy_render::DisplayMode::Textured,
+            studio_edges: false,
+            references: Default::default(),
         }
     }
+}
+/// What the Studio's 3D view shows behind the piece.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StudioBackdrop {
+    Neutral,
+    Scene,
 }
 /// Who plays the test: the person, with their mouse and keyboard, or an AI agent through its
 /// channel, which never takes the mouse or reads the keyboard and plays on while the window is
@@ -340,7 +366,7 @@ enum Transition {
     Open(PathBuf),
     Recipe(PathBuf),
     /// A copy of a recipe in script, opened in the Cena with the first object that runs a script
-    /// selected, whose Scripts card shows it.
+    /// selected, whose Properties show it.
     ScriptRecipe(PathBuf),
     Laboratory(PathBuf),
     Close,
@@ -403,8 +429,6 @@ pub struct Editor {
     pending: Option<Transition>,
     allow_close: bool,
     pub(crate) scale: f32,
-    attribute_name: String,
-    attribute_type: u8,
     pub(crate) asset_ui: AssetUi,
     /// The Library's folders, filters, selection and dialogs.
     pub(crate) library: library::LibraryUi,
@@ -421,10 +445,10 @@ pub struct Editor {
     scan_forced: bool,
     /// Whether the window had the focus in the last frame.
     was_focused: bool,
-    /// What the Scripts card and the Hierarchy show of the attached scripts.
+    /// What the Properties and the Hierarchy show of the attached scripts.
     script_status: script_status::ScriptStatus,
-    /// The search of "+ Anexar script".
-    script_search: String,
+    /// A script dragged to an object, from the Library or from outside the engine.
+    script_drop: script_drop::ScriptDrop,
     /// The script open in the dock's code tab.
     code_view: Option<code_view::CodeView>,
     /// Which lines the Console shows.
@@ -473,6 +497,11 @@ impl Editor {
     }
     fn animating(&self) -> bool {
         self.tab == Tab::Studio && self.studio.tab == StudioTab::Animation
+    }
+    /// The egui context of the window, for what a step outside a `Ui` must tell it (the
+    /// system clipboard, a repaint).
+    pub(crate) fn egui_context(&self) -> &egui::Context {
+        &self.context
     }
     fn dock_mode(&self) -> usize {
         match self.tab {
@@ -576,8 +605,6 @@ impl Editor {
             pending: None,
             allow_close: false,
             scale,
-            attribute_name: String::new(),
-            attribute_type: 0,
             asset_ui: Default::default(),
             library: Default::default(),
             save_requested: false,
@@ -587,7 +614,7 @@ impl Editor {
             scan_forced: false,
             was_focused: true,
             script_status: Default::default(),
-            script_search: String::new(),
+            script_drop: Default::default(),
             code_view: None,
             console_show: Default::default(),
             console_errors: Default::default(),
@@ -660,7 +687,7 @@ impl Editor {
         self.asset_ui.thumbnail = None;
         self.library = Default::default();
         self.script_status = Default::default();
-        self.script_search.clear();
+        self.script_drop = Default::default();
         self.close_code();
         self.sync_textures();
     }
@@ -1187,11 +1214,15 @@ impl Editor {
         if self.mesh_operation_active() {
             return;
         }
-        if force && self.history.is_pending() {
-            if let Err(error) = self
-                .history
-                .commit(&self.state.project, &mut self.state.images)
-            {
+        if force
+            && let Some(committed) = modeling::close_pending_step(
+                &self.modeling,
+                &mut self.history,
+                &self.state.project,
+                &mut self.state.images,
+            )
+        {
+            if let Err(error) = committed {
                 self.log(error);
                 self.notice_last(false);
             }
@@ -1201,6 +1232,40 @@ impl Editor {
         }
         self.validate_last_mesh_operation();
     }
+    /// Runs `edit` as a step of the undo history of its own, named `label`: what was pending
+    /// before it is committed first. An edit that fails leaves the project and the images as
+    /// they were and answers why.
+    pub(crate) fn own_step<R>(
+        &mut self,
+        label: &str,
+        edit: impl FnOnce(&mut Self) -> Result<R, String>,
+    ) -> Result<R, String> {
+        if self.mesh_operation_active() {
+            return Err("Termine o gesto de modelagem ou pressione Esc antes.".into());
+        }
+        self.finish_history(true);
+        self.history
+            .begin(label, &self.state.project, &self.state.images);
+        match edit(self) {
+            Ok(value) => {
+                self.finish_history(true);
+                Ok(value)
+            }
+            Err(error) => {
+                self.history
+                    .cancel(&mut self.state.project, &mut self.state.images);
+                Err(error)
+            }
+        }
+    }
+    /// Starts a step of the undo named `label` for a gesture that edits the document while the
+    /// button is held: what was pending before it is committed first, and the step ends by
+    /// itself once the button goes up.
+    pub(crate) fn begin_gesture_step(&mut self, label: &str) {
+        self.finish_history(true);
+        self.history
+            .begin(label, &self.state.project, &self.state.images);
+    }
     fn undo(&mut self, redo: bool) {
         let _ = self.undo_step(redo);
     }
@@ -1209,13 +1274,30 @@ impl Editor {
         if self.cancel_box_selection() {
             return Ok(());
         }
+        // While drawing a curve the undo is the curve's own: its last step goes back, and with
+        // none left the tool is cancelled.
+        if self.curve_active() {
+            self.curve_undo(redo);
+            return Ok(());
+        }
         if self.cancel_mesh_operation() {
+            return Ok(());
+        }
+        // A drag of the UV tab still held: undoing lets go of it, as Esc does.
+        if self.cancel_uv_gesture() {
+            return Ok(());
+        }
+        // So with a drag of keys on the timeline.
+        if self.cancel_timeline_gesture() {
             return Ok(());
         }
         self.forget_last_mesh_operation();
         self.cancel_body_drag();
         self.cancel_spatial_drag();
         self.finish_history(true);
+        // A stroke still under the pointer ended with that step, and what it painted goes back:
+        // the next Shift+click has no line to draw from it.
+        self.studio.forget_stroke();
         // A step that moved files: what changed outside OXY is told first, and the walk then
         // follows the files OXY moves back. The test keeps the paths it started with.
         let files = self.history.next_has_files(redo);
@@ -1234,6 +1316,11 @@ impl Editor {
         // What the step moves, which the Library and the code tab follow once it is done.
         let moved = self.history.next_files(redo).to_vec();
         let root = self.project_root();
+        let loose = if redo {
+            self.loose_missing()
+        } else {
+            Vec::new()
+        };
         let disk = root.as_deref().map(|root| (root, &mut self.known_files));
         let result = if redo {
             self.history
@@ -1245,7 +1332,7 @@ impl Editor {
         if files {
             self.rebase_scan();
             // The files moved back, and the texts whose `require` the step rewrote went back
-            // too: the Scripts card, the Hierarchy and the code tab see them.
+            // too: the Properties, the Hierarchy and the code tab see them.
             self.script_status.look_again();
         }
         if let Err(error) = result {
@@ -1276,20 +1363,27 @@ impl Editor {
             }
             let scene = self.scene().clone();
             self.selection.retain_scene(&scene);
-            self.state
-                .images
-                .configure(&self.root(), &self.state.project);
-            let changed = self.history.last_texture_changes().to_vec();
-            for id in changed {
-                self.renderer.clear_texture_override(&id);
-                self.play.game_ui.clear_texture_override(&id);
-                if self.state.images.is_registered(&id) && self.ensure_texture(&id) {
-                    self.refresh_texture(&id);
-                }
-            }
-            self.asset_ui.thumbnail = None;
+            self.follow_loose_redo(&loose);
+            self.refresh_changed_textures();
         }
         Ok(())
+    }
+    /// Shows again the textures the last step of the history changed, done (an agent's batch),
+    /// undone or redone: the renderer and the game interface drop what they kept of them and
+    /// take the pixels the document has now.
+    pub(crate) fn refresh_changed_textures(&mut self) {
+        self.state
+            .images
+            .configure(&self.root(), &self.state.project);
+        let changed = self.history.last_texture_changes().to_vec();
+        for id in changed {
+            self.renderer.clear_texture_override(&id);
+            self.play.game_ui.clear_texture_override(&id);
+            if self.state.images.is_registered(&id) && self.ensure_texture(&id) {
+                self.refresh_texture(&id);
+            }
+        }
+        self.asset_ui.thumbnail = None;
     }
     /// Jogar: the person tests the open scene.
     fn start(&mut self) {
@@ -1838,6 +1932,8 @@ impl Editor {
 impl eframe::App for Editor {
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
         self.navigation_input(ctx, input);
+        // During a Transform drag with the edição proporcional, the wheel is the radius.
+        self.proportional_wheel(ctx, input);
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -1918,6 +2014,8 @@ impl eframe::App for Editor {
             if self.mesh_input_gesture_active() {
                 self.cancel_mesh_operation();
             }
+            // Only a point being dragged: the drawing stays.
+            self.cancel_curve_drag();
         }
         let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let body_cancelled = (escape
@@ -1928,11 +2026,21 @@ impl eframe::App for Editor {
             || self.pending_preferences.is_some())
             && self.cancel_body_drag();
         let camera_cancelled = (escape || !ctx.input(|i| i.focused)) && self.cancel_camera_drag();
-        let cancel_undo = self.mesh_operation_active()
+        // Desenhar curva reads Esc and the undo keys first: Ctrl+Z there undoes the last curve
+        // step, and while a card field has the focus both are the field's.
+        let drawing = self.curve_active();
+        let curve_keys = self.curve_keys(ctx);
+        let cancel_undo = !drawing
+            && self.mesh_operation_active()
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z));
-        let mesh_cancelled = (escape || cancel_undo)
-            && (self.cancel_box_selection() || self.cancel_mesh_operation());
+        let mesh_cancelled = curve_keys
+            || ((escape && !drawing || cancel_undo)
+                && (self.cancel_box_selection() || self.cancel_mesh_operation()));
+        // Esc lets go of a drag of the UV tab or of keys on the timeline; Ctrl+Z does the same
+        // on its way to the undo.
+        let uv_cancelled = escape && (self.cancel_uv_gesture() | self.cancel_timeline_gesture());
         let dialog_open = body_cancelled
+            || uv_cancelled
             || self.body_dragging()
             || camera_cancelled
             || self.camera_dragging()
@@ -1947,7 +2055,9 @@ impl eframe::App for Editor {
             || self.logic_ui.inputs
             || self.logic_ui.variables_open()
             || self.logic_ui.guide
-            || self.library.dialog_open();
+            || self.library.dialog_open()
+            || self.script_drop.dialog_open()
+            || self.studio.resizing();
         if dialog_open && self.play.capture {
             self.pause();
             oxy_render::input::release_cursor(ctx);
@@ -1961,6 +2071,16 @@ impl eframe::App for Editor {
             self.save_requested = true;
         }
         self.follow_library_focus(ctx);
+        // Apart from the keys below: a view can change in the middle of an armed operation.
+        if !dialog_open
+            && !self.navigation.active
+            && !self.play.capture
+            && ctx.input(|i| i.focused && !i.pointer.any_down())
+            && !crate::graph_ui::text_input_active(ctx)
+            && ctx.memory(|m| m.top_modal_layer().is_none())
+        {
+            self.studio_view_shortcuts(ctx);
+        }
         if !dialog_open
             && !self.navigation.active
             && !self.play.capture
@@ -1990,6 +2110,21 @@ impl eframe::App for Editor {
                 self.undo(true);
             }
             let animation = self.tab == Tab::Studio && self.studio.tab == StudioTab::Animation;
+            if animation && !self.playing() && !self.library_focused() {
+                self.animation_shortcuts(ctx);
+            }
+            // The keys of the Pintura tab, only while it shows and no dialog is over it. There
+            // E is the Borracha, so Girar keeps the key everywhere else.
+            let painting = self.painting_shown() && !self.library_focused();
+            if painting && ctx.memory(|m| m.top_modal_layer().is_none()) {
+                self.paint_shortcuts(ctx);
+            }
+            // The keys of the UV tab, in the same way. There R turns the selection a quarter
+            // and Ctrl+A selects on the image; both keep their meaning everywhere else.
+            let mapping = self.uv_shown() && !self.library_focused();
+            if mapping && ctx.memory(|m| m.top_modal_layer().is_none()) {
+                self.uv_shortcuts(ctx);
+            }
             if self.library_focused() {
                 // The last click was in the Library: its items take the keys.
                 self.library_keys(ctx);
@@ -2002,6 +2137,11 @@ impl eframe::App for Editor {
                 }
                 if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::D)) {
                     self.duplicate();
+                }
+                // Unir peças, as in the Hierarchy's menu; with fewer than two pieces selected it
+                // says what to select.
+                if ctx.input(modeling::pieces::join_key) {
+                    self.join_pieces();
                 }
                 if ctx.input(|i| i.key_pressed(egui::Key::F2)) {
                     self.begin_rename();
@@ -2033,11 +2173,11 @@ impl eframe::App for Editor {
                     self.set_spatial_tool(Tool::Object);
                     self.transform_ui.gizmo = Gizmo::Move;
                 }
-                if ctx.input(|i| i.key_pressed(egui::Key::E)) {
+                if ctx.input(|i| i.key_pressed(egui::Key::E)) && !painting {
                     self.set_spatial_tool(Tool::Object);
                     self.transform_ui.gizmo = Gizmo::Rotate;
                 }
-                if ctx.input(|i| i.key_pressed(egui::Key::R)) {
+                if ctx.input(|i| i.key_pressed(egui::Key::R)) && !mapping {
                     self.set_spatial_tool(Tool::Object);
                     self.transform_ui.gizmo = Gizmo::Scale;
                 }
@@ -2051,6 +2191,8 @@ impl eframe::App for Editor {
             self.history
                 .begin("Gesto de edição", &self.state.project, &self.state.images);
         }
+        self.script_drop_begin(ctx);
+        self.curve_step();
         self.toolbar(ctx);
         if !self.play.capture || !self.showing_game() {
             oxy_render::input::release_cursor(ctx);
@@ -2103,8 +2245,10 @@ impl eframe::App for Editor {
                 egui::CentralPanel::default().show(ctx, |ui| self.logic_view(ui));
             }
         }
+        self.script_drop_end(ctx);
         self.camera_preview_window(ctx);
         self.library_dialogs(ctx);
+        self.script_drop_dialog(ctx);
         self.fit_dialog(ctx);
         self.diagnostics_ui(ctx);
         self.project_dialogs(ctx);
@@ -2113,6 +2257,7 @@ impl eframe::App for Editor {
         self.logic_dialogs(ctx);
         self.mesh_help(ctx);
         self.mesh_creation_dialog(ctx);
+        self.texture_size_dialog(ctx);
         self.notices_ui(ctx);
         self.finish_navigation(ctx);
         if self.pending.is_some() {

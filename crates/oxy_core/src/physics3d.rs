@@ -534,6 +534,25 @@ impl PhysicsWorld {
         result.dedup();
         Ok(result)
     }
+    /// Whether the flat triangle `corners`, edges included and with no thickness, meets a
+    /// collider the options accept. A triangle with no area meets nothing.
+    pub fn triangle_overlaps(
+        &self,
+        corners: [Vec3; 3],
+        options: &QueryOptions,
+    ) -> Result<bool, String> {
+        let [a, b, c] = corners;
+        if !(a.is_finite() && b.is_finite() && c.is_finite()) {
+            return Err("Consulta: triângulo inválido.".into());
+        }
+        if (b - a).cross(c - a).length_squared() < 1e-12 {
+            return Ok(false);
+        }
+        let shape = SharedShape::triangle(vector(a), vector(b), vector(c));
+        Ok(!self
+            .overlaps_prepared(&shape, Quat::IDENTITY, Vec3::ZERO, options)?
+            .is_empty())
+    }
     pub fn move_capsule(
         &self,
         feet: Vec3,

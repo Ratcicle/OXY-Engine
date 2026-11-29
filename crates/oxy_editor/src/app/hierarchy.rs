@@ -15,8 +15,8 @@ pub(crate) fn entity_icon(e: &Entity) -> Icon {
         Icon::Person
     } else if let Some(primitive) = e.primitive {
         match primitive {
-            Primitive::Sphere | Primitive::Circle => Icon::Sphere,
-            Primitive::Plane | Primitive::Rectangle => Icon::Plane,
+            Primitive::Sphere | Primitive::Circle | Primitive::Icosphere => Icon::Sphere,
+            Primitive::Plane | Primitive::Rectangle | Primitive::Disc => Icon::Plane,
             Primitive::Sprite => Icon::Sprite,
             _ => Icon::Cube,
         }
@@ -91,11 +91,27 @@ impl Editor {
                         (Primitive::Pyramid, "Pirâmide"),
                         (Primitive::Cone, "Cone"),
                         (Primitive::Tube, "Tubo"),
+                        (Primitive::Torus, "Toro"),
+                        (Primitive::Disc, "Disco"),
+                        (Primitive::Icosphere, "Icosfera"),
+                        (Primitive::BeveledCube, "Cubo chanfrado"),
                     ]
                 };
                 for (primitive, name) in primitives {
                     if ui.button(name).clicked() {
                         self.create_primitive(primitive, name);
+                        ui.close();
+                    }
+                }
+                if self.tab == Tab::Studio && self.scene().kind == SceneKind::ThreeD {
+                    ui.separator();
+                    let reason = self.curve_refusal();
+                    let response = ui
+                        .add_enabled(reason.is_none(), egui::Button::new("Desenhar curva…"))
+                        .on_hover_text(modeling::CURVE_TIP)
+                        .on_disabled_hover_text(reason.unwrap_or_default());
+                    if response.clicked() {
+                        self.begin_curve();
                         ui.close();
                     }
                 }
@@ -388,6 +404,17 @@ impl Editor {
                     (Color32::TRANSPARENT, theme::TEXT)
                 };
                 ui.painter().rect_filled(rect, 4., fill);
+                // A script dragged over the row is attached to its object.
+                let target = super::script_drop::Target::Object(id.into());
+                if self.offer_drop(rect.intersect(ui.clip_rect()), target) {
+                    ui.painter().rect(
+                        rect,
+                        4.,
+                        theme::ACCENT_FILL,
+                        egui::Stroke::new(2., theme::ACCENT_BRIGHT),
+                        egui::StrokeKind::Inside,
+                    );
+                }
                 let icon_rect = Rect::from_center_size(
                     egui::pos2(rect.left() + 10., rect.center().y),
                     Vec2::splat(14.),
@@ -573,6 +600,19 @@ impl Editor {
         if ui.button("Excluir hierarquia").clicked() {
             self.delete();
             ui.close();
+        }
+        // With one object selected there is nothing to join it to.
+        use modeling::pieces::{JOIN_LABEL, JOIN_SHORTCUT, JOIN_TIP, join_offered};
+        if join_offered(self.selection.ids.len()) {
+            ui.separator();
+            if ui
+                .add(egui::Button::new(JOIN_LABEL).shortcut_text(JOIN_SHORTCUT))
+                .on_hover_text(JOIN_TIP)
+                .clicked()
+            {
+                self.join_pieces();
+                ui.close();
+            }
         }
     }
 

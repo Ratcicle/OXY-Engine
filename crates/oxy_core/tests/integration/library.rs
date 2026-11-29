@@ -127,6 +127,7 @@ impl Fixture {
         let start = project.start_scene.clone();
         let done = command::apply_on_files(
             &mut project,
+            &mut oxy_core::texture_cache::TextureCache::default(),
             &start,
             &parsed,
             &self.root,

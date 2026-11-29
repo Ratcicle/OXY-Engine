@@ -102,6 +102,84 @@ impl GeometryCache {
     }
 }
 
+/// The edges of a cached mesh as an indexed line list, in the coordinates of that mesh.
+pub(crate) struct GpuEdges {
+    pub vertices: wgpu::Buffer,
+    pub indices: wgpu::Buffer,
+    pub index_count: u32,
+    bytes: usize,
+}
+
+/// The lines of the pieces' edges, kept as the meshes are: built when a topology first shows
+/// its edges and found again by its key, never once a frame.
+#[derive(Default)]
+pub(crate) struct EdgeCache {
+    entries: VecDeque<(MeshKey, Arc<GpuEdges>)>,
+    bytes: usize,
+}
+
+impl EdgeCache {
+    pub fn get(
+        &mut self,
+        device: &wgpu::Device,
+        entity: &oxy_core::document::Entity,
+    ) -> (Arc<GpuEdges>, bool) {
+        let key = MeshKey::for_entity(entity).expect("Filtered geometry");
+        if let Some(index) = self.entries.iter().position(|(stored, _)| *stored == key) {
+            let entry = self.entries.remove(index).expect("Known cache entry");
+            let edges = Arc::clone(&entry.1);
+            self.entries.push_back(entry);
+            return (edges, true);
+        }
+        let lines = mesh::entity_edge_lines(entity);
+        // The pieces' pipelines read this stream; lines take neither its normals nor its UVs.
+        let vertices: Vec<_> = lines
+            .positions
+            .iter()
+            .map(|position| MeshVertex {
+                position: position.to_array(),
+                normal: [0., 1., 0.],
+                uv: [0.; 2],
+            })
+            .collect();
+        let bytes = std::mem::size_of_val(vertices.as_slice())
+            + std::mem::size_of_val(lines.indices.as_slice());
+        // A piece with no edge is never drawn, but its buffers may not be empty.
+        let nothing = [0u8; std::mem::size_of::<MeshVertex>()];
+        let gpu = Arc::new(GpuEdges {
+            vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("OXY cached edge vertices"),
+                contents: if vertices.is_empty() {
+                    &nothing[..]
+                } else {
+                    bytemuck::cast_slice(&vertices)
+                },
+                usage: wgpu::BufferUsages::VERTEX,
+            }),
+            indices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("OXY cached edge indices"),
+                contents: if lines.indices.is_empty() {
+                    &nothing[..8]
+                } else {
+                    bytemuck::cast_slice(&lines.indices)
+                },
+                usage: wgpu::BufferUsages::INDEX,
+            }),
+            index_count: lines.indices.len() as u32,
+            bytes,
+        });
+        const MAX_BYTES: usize = 64 * 1024 * 1024;
+        while !self.entries.is_empty()
+            && (self.entries.len() >= 64 || self.bytes + bytes > MAX_BYTES)
+        {
+            self.bytes -= self.entries.pop_front().expect("Non-empty cache").1.bytes;
+        }
+        self.entries.push_back((key, Arc::clone(&gpu)));
+        self.bytes += bytes;
+        (gpu, false)
+    }
+}
+
 pub(crate) struct DynamicBuffer {
     pub buffer: wgpu::Buffer,
     capacity: usize,

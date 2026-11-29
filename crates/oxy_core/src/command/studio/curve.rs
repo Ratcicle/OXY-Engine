@@ -1,0 +1,94 @@
+//! create_curve: the Estúdio's Desenhar curva for an agent. The points come as data instead of
+//! clicks, and [`crate::studio::curve`] turns them into the very piece the tool's Aplicar makes.
+use super::Done;
+use crate::{
+    command::{absent, scene_id, scene_mut},
+    document::{Id, Project, SceneKind},
+    studio::curve::{self as studio_curve, FLAT_DESTINATION, Request},
+};
+
+/// create_curve: see [`crate::command::Command::CreateCurve`].
+#[allow(clippy::too_many_arguments)]
+pub(super) fn create_curve(
+    project: &mut Project,
+    default: &str,
+    scene: &Option<Id>,
+    parent: Option<&Id>,
+    loose: bool,
+    name: Option<&str>,
+    request: Request,
+) -> Result<Done, String> {
+    let id = scene_id(project, scene, default)?;
+    let level = scene_mut(project, &id);
+    if level.kind == SceneKind::TwoD {
+        return Err("Desenhar curva é uma ferramenta do Estúdio, só nas cenas 3D".into());
+    }
+    let drawn = studio_curve::drawn(&request)?;
+    let (target, world) = match parent {
+        Some(open) => {
+            let piece = level.entity(open).ok_or_else(|| absent(open))?;
+            let owner = piece.name.clone();
+            let target =
+                studio_curve::destination(level, open, loose).ok_or_else(|| absent(open))?;
+            let world =
+                studio_curve::destination_world(level, open, loose).ok_or_else(|| absent(open))?;
+            // Which destinations can measure the piece: the refusal points only to one that
+            // works. An ancestor with no inverse flattens both, since `open`'s world matrix is
+            // its parent's times its own.
+            let works = |beside: bool| {
+                studio_curve::destination_world(level, open, beside)
+                    .is_some_and(studio_curve::measurable)
+            };
+            let flat = match (loose, works(false), works(true)) {
+                (true, true, _) => format!(
+                    "O objeto em que {owner} está tem escala zero; desenhe dentro de {owner} (sem \
+                     loose) ou com outro parent"
+                ),
+                (false, _, true) => {
+                    format!("{owner} tem escala zero; use loose: true ou outro parent")
+                }
+                _ => format!(
+                    "{owner} e o objeto em que ele está têm escala zero no mundo; desenhe com \
+                     outro parent ou sem parent"
+                ),
+            };
+            (target, Some((world, flat)))
+        }
+        None if loose => {
+            return Err(
+                "loose põe a peça nova ao lado do parent, sob o pai dele: diga o parent".into(),
+            );
+        }
+        None => (None, None),
+    };
+    let placed = match world {
+        Some((world, flat)) => studio_curve::make(&drawn, world).map_err(|error| {
+            if error == FLAT_DESTINATION {
+                flat
+            } else {
+                error
+            }
+        })?,
+        None => studio_curve::make(&drawn, glam::Mat4::IDENTITY)?,
+    };
+    let name = name.map(str::trim).filter(|n| !n.is_empty());
+    let entity = studio_curve::piece(name.unwrap_or(drawn.name), target, &placed);
+    let created = entity.id.clone();
+    let faces = placed.built.mesh.data().faces.len();
+    let level = scene_mut(project, &id);
+    level.entities.push(entity);
+    studio_curve::adopt_parent_source(level, &created);
+    let size = placed.built.size;
+    let metres = |v: f32| format!("{v:.2}").replace('.', ",");
+    Ok(Done {
+        created: vec![created],
+        selection: None,
+        notes: vec![format!(
+            "{} com {faces} faces, {} × {} × {} m (largura e altura no plano, e a profundidade)",
+            name.unwrap_or(drawn.name),
+            metres(size.x),
+            metres(size.y),
+            metres(size.z)
+        )],
+    })
+}

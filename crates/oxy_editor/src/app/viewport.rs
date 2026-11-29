@@ -43,17 +43,42 @@ pub(crate) fn frame_camera(
             }
         }
     }
-    if min.is_finite() && max.is_finite() {
-        camera.focus((min + max) * 0.5);
-        let aspect = size[0].max(1) as f32 / size[1].max(1) as f32;
-        let radius = ((max - min).length() * 0.5).max(0.25);
-        let vertical = camera.fov.to_radians() * 0.5;
-        let half_angle = vertical.min((vertical.tan() * aspect).atan());
-        camera.distance = (radius / half_angle.sin() * 1.25).clamp(0.1, 1000.);
-        camera.orthographic_size =
-            ((max.y - min.y).max((max.x - min.x) / aspect) * 0.65).clamp(0.5, 1000.);
-    } else {
+    if !frame_box(camera, min, max, size) {
         camera.focus(editing::selection_center(scene, selection));
+    }
+}
+
+/// Points the camera at the world box from `min` to `max` and takes all of it in, keeping its
+/// direction and projection. Answers false, with the camera untouched, for a box not finite.
+pub(crate) fn frame_box(camera: &mut CameraState, min: Vec3, max: Vec3, size: [u32; 2]) -> bool {
+    if !min.is_finite() || !max.is_finite() {
+        return false;
+    }
+    camera.focus((min + max) * 0.5);
+    let aspect = size[0].max(1) as f32 / size[1].max(1) as f32;
+    let radius = ((max - min).length() * 0.5).max(0.25);
+    let vertical = camera.fov.to_radians() * 0.5;
+    let half_angle = vertical.min((vertical.tan() * aspect).atan());
+    camera.distance = (radius / half_angle.sin() * 1.25).clamp(0.1, 1000.);
+    camera.orthographic_size =
+        ((max.y - min.y).max((max.x - min.x) / aspect) * 0.65).clamp(0.5, 1000.);
+    true
+}
+
+/// Frames the Studio's selection or, with nothing selected, the piece on its stage. Unlike
+/// [`frame_camera`] an empty selection does not restart the camera: an empty stage has nothing
+/// to frame, and the view and the projection stay until the person restores them.
+fn frame_studio(
+    camera: &mut CameraState,
+    scene: &Scene,
+    selection: &[Id],
+    focus: Option<&Id>,
+    size: [u32; 2],
+) {
+    if !selection.is_empty() {
+        frame_camera(camera, scene, selection, size);
+    } else if let Some(focus) = focus {
+        frame_camera(camera, scene, std::slice::from_ref(focus), size);
     }
 }
 
@@ -67,19 +92,36 @@ impl Editor {
             self.scene().clone()
         };
         if self.tab == Tab::Studio {
-            crate::studio::isolate(scene, self.studio.focus.as_deref())
+            let mut scene = crate::studio::isolate(scene, self.studio.focus.as_deref());
+            // What Desenhar curva would make, inside the piece it goes into.
+            if self.studio.tab == StudioTab::Model
+                && let Some(candidate) = self.curve_view_candidate()
+            {
+                scene.entities.push(candidate);
+            }
+            scene
         } else {
             scene
         }
     }
     pub(crate) fn frame_selection(&mut self) {
         let scene = self.view_scene();
-        frame_camera(
-            &mut self.camera,
-            &scene,
-            &self.selection.ids,
-            self.editor_size,
-        );
+        if self.tab == Tab::Studio {
+            frame_studio(
+                &mut self.camera,
+                &scene,
+                &self.selection.ids,
+                self.studio.focus.as_ref(),
+                self.editor_size,
+            );
+        } else {
+            frame_camera(
+                &mut self.camera,
+                &scene,
+                &self.selection.ids,
+                self.editor_size,
+            );
+        }
     }
 
     pub(super) fn focus_object_click(
@@ -137,7 +179,23 @@ impl Editor {
             (rect.width() * ui.ctx().pixels_per_point()).max(1.) as u32,
             (rect.height() * ui.ctx().pixels_per_point()).max(1.) as u32,
         ];
-        self.renderer.show_grid = self.view.grid;
+        self.renderer.show_grid = self.grid_shown();
+        self.renderer.hide_selection_behind = self.studio_box_is_solid();
+        // Only around this render: previews, tests and captures keep the scene's background,
+        // draw the pieces as the game does and show no reference picture.
+        self.renderer
+            .set_background_override(self.studio_backdrop());
+        self.renderer.display = self.studio_display();
+        self.renderer.reference = self.studio_reference();
+        let animating = self.tab == Tab::Studio && self.studio.tab == StudioTab::Animation;
+        if animating {
+            self.renderer.ghosts = self.animation_ghosts();
+        }
+        // The result of a curve over its picture: faint faces and its edges over everything.
+        if let Some(ghost) = self.curve_ghost(&scene) {
+            self.renderer.see_through.push(ghost.piece.clone());
+            self.renderer.ghosts.push(ghost);
+        }
         let texture = self.renderer.render(
             &self.render_state,
             &self.state.project,
@@ -148,6 +206,12 @@ impl Editor {
             self.selected.clone(),
             self.view.debug,
         );
+        self.renderer.set_background_override(None);
+        self.renderer.hide_selection_behind = false;
+        self.renderer.display = Default::default();
+        self.renderer.reference = None;
+        self.renderer.ghosts.clear();
+        self.renderer.see_through.clear();
         ui.painter().image(
             texture,
             rect,
@@ -155,6 +219,13 @@ impl Editor {
             Color32::WHITE,
         );
         self.navigation_notice(ui, rect);
+        let dragged = self
+            .dragged_script()
+            .map(|script| format!("Arrastando {script}"));
+        // The status line is worked out here, from the state the tools start the frame with,
+        // and painted after them: it sits over what they draw (a curve's middle line across
+        // the view, a ring, a handle), never under it.
+        let mut chip: Option<(Color32, String, std::borrow::Cow<'static, str>)> = None;
         if self.tab == Tab::Studio && self.studio.focus.is_none() {
             crate::widgets::empty_state(
                 ui,
@@ -164,79 +235,146 @@ impl Editor {
                 "Escolha um objeto na Cena ou crie uma peça em + Objeto.",
                 |_| {},
             );
+        } else if let Some(title) = dragged {
+            // While a script is dragged the status line says where it can be dropped.
+            chip = Some((
+                crate::theme::ACCENT_BRIGHT,
+                title,
+                super::script_drop::HINT.into(),
+            ));
         } else if self.tab == Tab::Studio {
+            if self.studio.tab == StudioTab::Model {
+                // The weights the ring, the dots and the status line show, before the line.
+                self.proportional_frame(ui.ctx());
+            }
             let (dot, title, hint) = match self.studio.tab {
                 StudioTab::Model => self.model_status(),
-                StudioTab::Paint => self.paint_status(),
-                StudioTab::Animation => self.animation_status(),
+                StudioTab::Uv => self.uv_status(),
+                StudioTab::Paint => {
+                    let (dot, title, hint) = self.paint_status();
+                    (dot, title, hint.into())
+                }
+                StudioTab::Animation => {
+                    let (dot, title, hint) = self.animation_status();
+                    (dot, title, hint.into())
+                }
             };
-            crate::widgets::viewport_chip(ui, rect, dot, &title, hint);
+            chip = Some((dot, title, hint));
         }
-        if blocked {
-            return;
+        if !blocked {
+            self.viewport_tools(ui, &scene, rect, size, &response, painting);
+            self.viewport_drop(ui, &scene, rect, size);
         }
+        if let Some((dot, title, hint)) = chip {
+            crate::widgets::viewport_chip(ui, rect, dot, &title, &hint);
+        }
+        if animating {
+            self.note_animation_viewport(rect);
+            if !blocked {
+                self.draw_animation_trail(ui, rect, size);
+            }
+        }
+        self.orientation_widget(ui, rect, !blocked);
+    }
+    /// What the tools do over the viewport this frame: picking, handles, painting and selection.
+    fn viewport_tools(
+        &mut self,
+        ui: &mut egui::Ui,
+        scene: &Scene,
+        rect: Rect,
+        size: [u32; 2],
+        response: &egui::Response,
+        painting: bool,
+    ) {
         let point = ui
             .input(|i| i.pointer.interact_pos())
-            .filter(|p| rect.contains(*p) && !self.navigation.active);
+            .filter(|p| self.viewport_free_at(rect, *p) && !self.navigation.active);
         let object_point = point.filter(|_| !self.components_active());
         let pick = object_point.and_then(|p| {
             oxy_render::pick(
-                &scene,
+                scene,
                 &self.camera,
                 size,
                 [p.x - rect.min.x, p.y - rect.min.y],
             )
         });
-        let ui_pick = object_point.and_then(|p| oxy_render::pick_ui(&scene, rect, p));
+        let ui_pick = object_point.and_then(|p| oxy_render::pick_ui(scene, rect, p));
+        // In the Studio the box of the selected piece would only cover what is being edited. It
+        // shows with its own tool, or with Colisores in Visualização.
+        let boxed: &[Id] =
+            if self.tab == Tab::Studio && self.spatial.mode != Tool::Collider && !self.view.debug {
+                &[]
+            } else {
+                &self.selection.ids
+            };
         let overlays = self.renderer.draw_colliders(
             ui,
-            &scene,
+            scene,
             &self.camera,
             rect,
-            &self.selection.ids,
+            boxed,
             self.view.show_disabled_colliders,
         );
         let contour_pick = point.and_then(|p| overlays.pick(p, &self.selection.ids));
-        let body_owned = !painting && self.body_handles(ui, &scene, rect);
-        let camera_owned = !painting && !body_owned && self.camera_guides(ui, &scene, rect);
+        let body_owned = !painting && self.body_handles(ui, scene, rect);
+        let camera_owned = !painting && !body_owned && self.camera_guides(ui, scene, rect);
         let handle_owned =
-            body_owned || camera_owned || (!painting && self.spatial_handles(ui, &scene, rect));
-        if !painting && !handle_owned && self.mesh_viewport(ui, &scene, rect, &response) {
+            body_owned || camera_owned || (!painting && self.spatial_handles(ui, scene, rect));
+        if !painting && !handle_owned && self.mesh_viewport(ui, scene, rect, response) {
             return;
         }
-        if painting {
-            self.draw_paint_faces(ui, rect, &scene);
+        if painting && self.studio.tab == StudioTab::Uv {
+            // The UV tab shows the piece beside its texture: a click on a face selects it there.
+            if self.uv_lights_faces() {
+                self.draw_paint_faces(ui, rect, scene);
+            }
+            if response.clicked() && !egui::Popup::is_any_open(ui.ctx()) {
+                match pick.as_ref() {
+                    Some(hit) if self.selected.as_ref() == Some(&hit.entity) => {
+                        self.uv_piece_click(hit.face, hit.uv, ui.input(|i| i.modifiers));
+                    }
+                    Some(hit) => self.select(Some(hit.entity.clone())),
+                    None => {}
+                }
+            }
+            self.studio.hover_uv = None;
+        } else if painting {
+            self.draw_paint_faces(ui, rect, scene);
             // A press that closes an open menu must not paint under it.
             if ui.input(|i| i.pointer.primary_pressed()) && response.hovered() {
                 self.studio.stroke_blocked = egui::Popup::is_any_open(ui.ctx());
+                // Alt picks a colour and Shift draws a line, for the whole gesture.
+                self.studio.begin_gesture(ui.input(|i| i.modifiers), false);
             }
             if (response.dragged_by(egui::PointerButton::Primary) || response.clicked())
                 && !self.studio.stroke_blocked
-                && let Some(hit) = pick.as_ref()
             {
-                if self.selected.as_ref() == Some(&hit.entity) {
-                    if self.paint_selecting() {
-                        if response.clicked() {
-                            self.select_paint_face(
-                                hit.face,
-                                hit.uv,
-                                ui.input(|i| i.modifiers.ctrl),
-                            );
+                match pick.as_ref() {
+                    Some(hit) if self.selected.as_ref() == Some(&hit.entity) => {
+                        if self.paint_selecting() {
+                            if response.clicked() {
+                                self.select_paint_face(
+                                    hit.face,
+                                    hit.uv,
+                                    ui.input(|i| i.modifiers.ctrl),
+                                );
+                            }
+                        } else {
+                            self.paint_on_surface(hit);
                         }
-                    } else {
-                        self.paint_at_uv(hit.uv);
                     }
-                } else if response.clicked() {
-                    self.select(Some(hit.entity.clone()));
+                    Some(hit) if response.clicked() => self.select(Some(hit.entity.clone())),
+                    // Off the piece the stroke stops, and starts again where the pointer returns.
+                    _ => self.end_stroke_line(),
                 }
             }
+            self.studio.hover_uv = None;
             if let Some(hit) = &pick
                 && self.selected.as_ref() == Some(&hit.entity)
             {
                 self.studio.hover_uv = Some(hit.uv);
                 if let Some(p) = point {
-                    ui.painter()
-                        .circle_stroke(p, 8., egui::Stroke::new(1., Color32::WHITE));
+                    self.draw_brush_on_surface(ui, rect, hit, p);
                 }
             }
         } else {
@@ -261,7 +399,7 @@ impl Editor {
                     }
                 });
             }
-            self.selection_outlines(ui, &scene, rect, size);
+            self.selection_outlines(ui, scene, rect, size);
             if self.spatial.mode == Tool::Object
                 && !handle_owned
                 && !self
@@ -276,7 +414,7 @@ impl Editor {
             let clicks = self.play.game_ui.draw_authoring(
                 ui,
                 &self.state.project,
-                &scene,
+                scene,
                 &self.root(),
                 rect,
             );
@@ -364,8 +502,18 @@ impl Editor {
                 .world_to_screen(pivot + world_axis, size)
                 .map(|p| rect.min + Vec2::from(p) - origin)
                 .unwrap_or(Vec2::ZERO);
-            let direction = if !uniform && projected.length() > 0.1 {
-                projected.normalized()
+            // Along an orthographic view an axis has nowhere to be dragged: it would move the
+            // piece unseen. It still turns the piece.
+            let along_view = !uniform && self.camera.along_orthographic_view(world_axis);
+            if along_view && self.transform_ui.gizmo != Gizmo::Rotate {
+                continue;
+            }
+            let on_screen = self
+                .camera
+                .orthographic_axis_direction(world_axis)
+                .map_or(projected, Vec2::from);
+            let direction = if !uniform && !along_view && on_screen.length() > 0.1 {
+                on_screen.normalized()
             } else {
                 Vec2::new(0.7, -0.7)
             };
@@ -402,9 +550,10 @@ impl Editor {
                     _ => None,
                 })
             });
-            if let Some(pos) =
-                pressed.filter(|p| Rect::from_center_size(endpoint, Vec2::splat(22.)).contains(*p))
-            {
+            if let Some(pos) = pressed.filter(|p| {
+                Rect::from_center_size(endpoint, Vec2::splat(22.)).contains(*p)
+                    && self.viewport_free_at(rect, *p)
+            }) {
                 if uniform && ui.input(|i| i.modifiers.alt) {
                     self.warn("Alt em Escalar exige escolher a alça X, Y ou Z.");
                     continue;
@@ -518,11 +667,12 @@ impl Editor {
         }
     }
 
-    /// A pose from the gizmo: a draft in the Animation, otherwise the object's transform, its
-    /// keyframes following when its own animations move it.
+    /// A pose from the gizmo: a draft in the Animation (a key at the cursor with Gravar ao
+    /// mover on), otherwise the object's transform, its keyframes following when its own
+    /// animations move it.
     pub(crate) fn apply_pose(&mut self, id: &str, transform: Transform) {
         if self.tab == Tab::Studio && self.studio.tab == StudioTab::Animation {
-            self.set_animation_draft_transform(id, transform);
+            self.pose_animation_piece(id, transform);
         } else {
             editing::set_local_transform(self.scene_mut(), id, transform);
         }
@@ -595,6 +745,39 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn framing_with_nothing_selected_in_the_studio_keeps_the_view_and_finds_the_piece() {
+        let mut scene = Scene::new("Estúdio", SceneKind::ThreeD);
+        let mut piece = Entity::new("Peça", Some(Primitive::Cube));
+        piece.transform.position = [7., 3., -2.];
+        let focus = piece.id.clone();
+        scene.entities.push(piece);
+        let mut base = CameraState::for_scene(&scene);
+        base.apply_view(oxy_render::CameraView::Top);
+
+        let mut framed = base.clone();
+        frame_studio(&mut framed, &scene, &[], Some(&focus), [800, 600]);
+        assert!(framed.target.abs_diff_eq(Vec3::new(7., 3., -2.), 1e-5));
+        assert!(framed.orthographic);
+        assert_eq!((framed.yaw, framed.pitch), (base.yaw, base.pitch));
+
+        // An empty stage has nothing to frame.
+        let mut left = base.clone();
+        frame_studio(&mut left, &scene, &[], None, [800, 600]);
+        assert_eq!(left.target, base.target);
+        assert_eq!(left.distance, base.distance);
+        assert!(left.orthographic);
+        assert_eq!((left.yaw, left.pitch), (base.yaw, base.pitch));
+
+        // The selection comes first.
+        let mut other = Entity::new("Outra", Some(Primitive::Cube));
+        other.transform.position = [-4., 0., 0.];
+        let selected = other.id.clone();
+        scene.entities.push(other);
+        let mut chosen = base.clone();
+        frame_studio(&mut chosen, &scene, &[selected], Some(&focus), [800, 600]);
+        assert!(chosen.target.abs_diff_eq(Vec3::new(-4., 0., 0.), 1e-5));
+    }
     #[test]
     fn focus_frames_hierarchy_in_portrait_and_landscape_2d_and_3d() {
         for kind in [SceneKind::TwoD, SceneKind::ThreeD] {

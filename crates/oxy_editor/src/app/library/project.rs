@@ -344,7 +344,7 @@ impl Editor {
                                 Some(kind) => {
                                     paint_icon(ui, icon, *kind, Color32::from_rgb(180, 180, 182))
                                 }
-                                None => paint_braces(ui, icon, theme::ACCENT_BRIGHT),
+                                None => icons::braces(ui.painter(), icon, theme::ACCENT_BRIGHT),
                             }
                             ui.label(with_folders(text, theme::TEXT));
                             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {

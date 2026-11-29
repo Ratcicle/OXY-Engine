@@ -104,6 +104,64 @@ pub fn delete(
     }
     EditableMesh::new(data)
 }
+/// Bends the selected folded faces along their other diagonal. Only the order of their corner
+/// list changes: positions, UVs, edges and the outline stay as they are.
+pub fn swap_diagonal(mesh: &EditableMesh, selection: &Selection) -> Result<EditableMesh, String> {
+    if selection.mode != Mode::Face || selection.ids.is_empty() {
+        return Err("Selecione as faces dobradas para trocar a diagonal.".into());
+    }
+    let ids: HashSet<_> = selection.ids.iter().copied().collect();
+    let triangles = |mesh: &EditableMesh, face: u32| {
+        let corners = &mesh.face(face).unwrap().corners;
+        let mut found: Vec<_> = mesh
+            .prepared()
+            .triangles
+            .iter()
+            .filter(|t| t.face == face)
+            .map(|t| {
+                let mut vertices = t.corners.map(|i| corners[i].vertex);
+                vertices.sort_unstable();
+                vertices
+            })
+            .collect();
+        found.sort_unstable();
+        found
+    };
+    let mut data = mesh.data().clone();
+    let mut candidates = Vec::new();
+    let mut any_folded = false;
+    for face in &mut data.faces {
+        if !ids.contains(&face.id) || !mesh.prepared().folded.contains(&face.id) {
+            continue;
+        }
+        any_folded = true;
+        let points: Vec<Vec3> = face
+            .corners
+            .iter()
+            .map(|c| mesh.position(c.vertex).unwrap())
+            .collect();
+        if let &[_, second, _, _] = super::triangulate::real_corners(&points)?.as_slice() {
+            face.corners.rotate_left(second);
+            candidates.push(face.id);
+        }
+    }
+    if candidates.is_empty() {
+        return Err(if any_folded {
+            "Só faces de quatro cantos têm outra diagonal. Triangule a face para controlar onde ela dobra."
+        } else {
+            "Nenhuma face selecionada está dobrada: numa face plana, a diagonal não muda a forma."
+        }
+        .into());
+    }
+    let swapped = EditableMesh::new(data)?;
+    if candidates
+        .iter()
+        .all(|&face| triangles(mesh, face) == triangles(&swapped, face))
+    {
+        return Err("Estas faces só podem dobrar na diagonal atual.".into());
+    }
+    Ok(swapped)
+}
 pub fn triangulate(mesh: &EditableMesh, selection: &Selection) -> Result<EditableMesh, String> {
     if selection.mode != Mode::Face || selection.ids.is_empty() {
         return Err("Selecione as faces a triangular.".into());

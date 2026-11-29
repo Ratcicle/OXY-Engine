@@ -1064,6 +1064,27 @@ pub fn keep_agent_copies(
     project: &Project,
     kept: &mut HashSet<PathBuf>,
 ) -> Result<Vec<String>, PersistenceError> {
+    keep_agent_copies_with(file, project, &TextureCache::default(), kept).map(|copies| copies.files)
+}
+
+/// What [`keep_agent_copies_with`] answers: the copies, from the project's folder.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AgentCopies {
+    /// The project file's copy first, then the models', as [`keep_agent_copies`] answers them.
+    pub files: Vec<String>,
+    /// The copies of the PNGs the save of the painted `images` replaces.
+    pub textures: Vec<String>,
+}
+
+/// [`keep_agent_copies`], also keeping the PNG of every texture whose pixels `images` changed
+/// (dirty, see [`TextureCache::is_dirty`]) and that the save will write over, as it is on the
+/// disk, the same way: `.oxy/agente/<path>.bak`, once per session, in the same transaction.
+pub fn keep_agent_copies_with(
+    file: &Path,
+    project: &Project,
+    images: &TextureCache,
+    kept: &mut HashSet<PathBuf>,
+) -> Result<AgentCopies, PersistenceError> {
     let root = file.parent().unwrap_or(Path::new("."));
     let mut originals: Vec<(String, Vec<u8>)> = Vec::new();
     match fs::read(file) {
@@ -1092,6 +1113,20 @@ pub fn keep_agent_copies(
             }
         }
     }
+    // The project file and the models come first, then the textures.
+    let files = originals.len();
+    for asset in &project.assets {
+        if asset.kind != AssetKind::Texture || !images.is_dirty(&asset.id) {
+            continue;
+        }
+        let Ok(target) = resolve_asset_path(root, &asset.path) else {
+            continue;
+        };
+        // A new image has no file to write over.
+        if let Ok(disk) = fs::read(&target) {
+            originals.push((asset.path.clone(), disk));
+        }
+    }
     let mut writes = Vec::new();
     let mut taken = Vec::new();
     let mut copies = Vec::new();
@@ -1108,7 +1143,11 @@ pub fn keep_agent_copies(
         transaction_write(writes)?;
     }
     kept.extend(taken);
-    Ok(copies)
+    let textures = copies.split_off(files);
+    Ok(AgentCopies {
+        files: copies,
+        textures,
+    })
 }
 
 /// An asset of `kind` as messages name it with its article: "a imagem", "o som", "o modelo".

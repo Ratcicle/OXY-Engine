@@ -3,6 +3,13 @@ use oxy_core::document::{Layout, Value};
 
 const DOOR: &str = "scripts/porta.luau";
 const BROKEN: &str = "scripts/quebrado.luau";
+const COUNT: &str = "Pista/contagem.luau";
+/// A script at the project's root, and the file of the same name outside it.
+const LIFE: &str = "vida.luau";
+const LIFE_INSIDE: &str = "-- dentro\nlocal M = {}\nM.attributes = { Vida = 3 }\nreturn M\n";
+const LIFE_OUTSIDE: &str = "-- fora\nreturn {}\n";
+/// A script outside the project, which a drop copies into it.
+const SPIN: &str = "local M = {}\nM.attributes = { Velocidade = 90 }\nreturn M\n";
 /// The door of the code tab's flow: it prints at line 3 and fails at line 6 every step.
 const VIEWED: &str = "local Porta = {}\nfunction Porta.on_start(self)\n    print(\"Porta pronta\")\nend\n\
                       function Porta.on_step(self)\n    self.attr.Nada = 1\nend\nreturn Porta\n";
@@ -15,16 +22,29 @@ impl NativeQa {
         if label.starts_with("sc7_view") {
             return self.check_code_view(label);
         }
-        let door = self
-            .editor
-            .scene()
-            .entities
-            .iter()
-            .find(|e| e.name == "Porta")
-            .ok_or("Porta sumiu")?
-            .clone();
+        let object = |name: &str| {
+            self.editor
+                .scene()
+                .entities
+                .iter()
+                .find(|e| e.name == name)
+                .cloned()
+                .ok_or_else(|| format!("{name} sumiu"))
+        };
+        let (door, floor) = (object("Porta")?, object("Chão")?);
         let paths: Vec<&str> = door.scripts.iter().map(|s| s.path.as_str()).collect();
+        let floor_paths: Vec<&str> = floor.scripts.iter().map(|s| s.path.as_str()).collect();
         let visible = |text: &str| self.surface.texts.iter().any(|t| t.text == text);
+        let starts = |text: &str| self.surface.texts.iter().any(|t| t.text.starts_with(text));
+        let told = |line: &str| self.editor.console.messages.iter().any(|m| m == line);
+        let root = self
+            .editor
+            .path
+            .as_deref()
+            .and_then(Path::parent)
+            .ok_or("O projeto não tem pasta")?
+            .to_owned();
+        let read = |path: &str| std::fs::read_to_string(root.join(path)).unwrap_or_default();
         let undo = self.editor.qa_undo_label();
         let undo_is = |expected: &str| {
             if undo == Some(expected) {
@@ -33,52 +53,76 @@ impl NativeQa {
                 Err(format!("Desfazer nomeia {undo:?}, não {expected}"))
             }
         };
+        // What a script dragged now would be attached to when dropped: the object, or the
+        // Properties panel (none), and how the labels name it.
+        let lands = |object: Option<&Id>, name: &str| {
+            let shown = self.editor.qa_drop_shown();
+            if shown == Some((object.map(String::as_str), name)) {
+                Ok(())
+            } else {
+                Err(format!("O arrasto cairia em {shown:?}, não em {name}"))
+            }
+        };
+        let shows = |texts: &[&str]| {
+            texts.iter().try_for_each(|text| {
+                if visible(text) {
+                    Ok(())
+                } else {
+                    Err(format!("A janela não mostra {text}"))
+                }
+            })
+        };
         match label {
             "sc7_empty" => {
-                if !door.scripts.is_empty() || !visible("Nenhum script.") {
-                    return Err("O cartão Scripts não diz que a Porta não tem scripts".into());
+                if !door.scripts.is_empty() {
+                    return Err("A Porta começa com scripts".into());
+                }
+                // Not the bare word "Scripts": it is the name of this project, in the title bar.
+                for gone in ["+ Anexar script", "Nenhum script."] {
+                    if visible(gone) {
+                        return Err(format!("As Propriedades ainda mostram {gone}"));
+                    }
                 }
                 if self.surface.texts.iter().any(|t| t.text.starts_with("{ }")) {
                     return Err("A Hierarquia marcou { } num objeto sem scripts".into());
                 }
             }
-            "sc7_menu" => {
-                for text in [
-                    "Buscar script…",
-                    "scripts",
-                    "porta",
-                    "quebrado",
-                    "Pista",
-                    "contagem",
-                ] {
-                    if !visible(text) {
-                        return Err(format!("+ Anexar script não lista {text}"));
-                    }
+            "sc7_drag_row" => {
+                lands(Some(&door.id), "Porta")?;
+                shows(&["Arrastando porta.luau"])?;
+                if !starts("Soltar anexa") || !visible(" a Porta") {
+                    return Err(
+                        "O rótulo no ponteiro não diz Soltar anexa porta.luau a Porta".into(),
+                    );
+                }
+            }
+            "sc7_cancelled" => {
+                if !door.scripts.is_empty() || undo == Some("Anexar script") {
+                    return Err("Esc não cancelou o arrasto do script".into());
+                }
+                if self.editor.qa_drop_shown().is_some() || visible("Arrastando porta.luau") {
+                    return Err("O arrasto cancelado continua na tela".into());
                 }
             }
             "sc7_attached" => {
                 if paths != [DOOR] || !door.scripts[0].enabled {
-                    return Err(format!("Anexar pela lista deixou {paths:?}"));
+                    return Err(format!("Soltar na linha da Hierarquia deixou {paths:?}"));
                 }
                 if door.attributes.get("Aberta") != Some(&Value::Bool(false)) {
                     return Err("Anexar não criou o atributo declarado Aberta".into());
                 }
                 undo_is("Anexar script")?;
-                for text in [
-                    "{ } 1",
-                    "porta.luau",
-                    "Usado por 1 objeto · ",
-                    "sem erros",
-                    "pedido por porta.luau",
-                ] {
-                    if !visible(text) {
-                        return Err(format!("O cartão ou a Hierarquia não mostram {text}"));
+                // The card of the script opens with its attribute.
+                shows(&["{ } 1", "Atributos (porta.luau)", "Aberta"])?;
+                for gone in ["sem erros", "Usado por 1 objeto · ", "Ligado"] {
+                    if visible(gone) {
+                        return Err(format!("O cartão do script ainda mostra {gone}"));
                     }
                 }
             }
             "sc7_off" => {
                 if door.scripts.first().is_none_or(|s| s.enabled) {
-                    return Err("O interruptor Ligado não desligou o script".into());
+                    return Err("O interruptor do cartão não desligou o script".into());
                 }
                 undo_is("Desligar script")?;
             }
@@ -87,37 +131,73 @@ impl NativeQa {
                     return Err("Ctrl+Z não religou o script".into());
                 }
             }
+            "sc7_drag_panel" => {
+                lands(None, "Porta")?;
+                shows(&["Arrastando quebrado.luau", "Solte para anexar a Porta"])?;
+            }
             "sc7_failing" => {
                 if paths != [DOOR, BROKEN] {
                     return Err(format!("O segundo script não foi anexado: {paths:?}"));
                 }
-                if !visible("{ } 2 !") {
-                    return Err("A Hierarquia não marcou o erro do script com !".into());
-                }
-                if !visible("1 erro na linha 2") {
-                    return Err("O cartão não diz a linha do erro de quebrado.luau".into());
+                // A script without attributes is a line, with how it fails under its name.
+                shows(&[
+                    "{ } 2 !",
+                    "quebrado.luau",
+                    "sem atributos",
+                    "1 erro na linha 2",
+                ])?;
+            }
+            "sc7_drag_already" => {
+                if self.editor.qa_drop_shown().is_some() || visible("Solte para anexar a Porta") {
+                    return Err("O painel oferece anexar um script que a Porta já tem".into());
                 }
             }
-            "sc7_moved" => {
+            "sc7_already" => {
+                if paths != [DOOR, BROKEN] || !told("quebrado.luau já está anexado a Porta.") {
+                    return Err(format!("Soltar de novo não avisou: {paths:?}"));
+                }
+                undo_is("Anexar script")?;
+            }
+            "sc7_moved" | "sc7_card_down" => {
                 if paths != [BROKEN, DOOR] {
-                    return Err(format!("Mover para cima deixou {paths:?}"));
+                    return Err(format!("Mover deixou {paths:?}"));
                 }
                 undo_is("Reordenar scripts")?;
             }
-            "sc7_code" => {
-                if self.editor.qa_code_view() != Some((BROKEN, 2)) {
+            "sc7_order" => {
+                if paths != [DOOR, BROKEN] {
+                    return Err(format!("Mover de volta deixou {paths:?}"));
+                }
+                undo_is("Reordenar scripts")?;
+            }
+            "sc7_code" | "sc7_card_code" => {
+                let expected = if label == "sc7_code" {
+                    (BROKEN, 2)
+                } else {
+                    (DOOR, 1)
+                };
+                if self.editor.qa_code_view() != Some(expected) {
                     return Err(format!(
-                        "Ver código abriu {:?}, não quebrado.luau na linha 2",
+                        "Ver código abriu {:?}, não {expected:?}",
                         self.editor.qa_code_view()
                     ));
                 }
-                if !visible("Somente leitura") || !visible(BROKEN) {
-                    return Err("A aba do código não mostra o caminho somente leitura".into());
-                }
+                shows(&["Somente leitura", expected.0])?;
             }
             "sc7_code_closed" => {
                 if self.editor.qa_code_view().is_some() || visible("Somente leitura") {
                     return Err("Fechar código não fechou a aba".into());
+                }
+            }
+            "sc7_line_off" => {
+                if door.scripts.get(1).is_none_or(|s| s.enabled) {
+                    return Err("O interruptor da linha não desligou o script".into());
+                }
+                undo_is("Desligar script")?;
+            }
+            "sc7_line_on" => {
+                if door.scripts.get(1).is_none_or(|s| !s.enabled) {
+                    return Err("Ctrl+Z não religou o script da linha".into());
                 }
             }
             "sc7_detached" => {
@@ -128,14 +208,139 @@ impl NativeQa {
                 if !visible("{ } 1") || visible("{ } 1 !") {
                     return Err("A Hierarquia não voltou a { } 1 sem erro".into());
                 }
+            }
+            "sc7_detach_undone" => {
+                if paths != [DOOR, BROKEN] {
+                    return Err(format!(
+                        "Ctrl+Z não devolveu o script desanexado: {paths:?}"
+                    ));
+                }
+            }
+            "sc7_card_detached" => {
+                if paths != [BROKEN] {
+                    return Err(format!("Desanexar pelo cartão deixou {paths:?}"));
+                }
+                undo_is("Remover script")?;
+                // The attribute stays, in the card of those no attached script declares.
                 if !door.attributes.contains_key("Aberta") {
                     return Err("Desanexar tirou o atributo declarado".into());
                 }
+                if !visible("Atributos") || visible("Atributos (porta.luau)") {
+                    return Err("O atributo sem script não foi para o cartão Atributos".into());
+                }
             }
-            "sc7_detach_undone" => {
-                if paths != [BROKEN, DOOR] {
+            "sc7_drag_scene" => {
+                lands(Some(&floor.id), "Chão")?;
+                shows(&["Arrastando contagem.luau"])?;
+                if !starts("Soltar anexa") || !visible(" a Chão") {
+                    return Err(
+                        "O rótulo no ponteiro não diz Soltar anexa contagem.luau a Chão".into(),
+                    );
+                }
+            }
+            "sc7_scene_attached" => {
+                if floor_paths != [COUNT] || paths != [DOOR, BROKEN] {
                     return Err(format!(
-                        "Ctrl+Z não devolveu o script desanexado: {paths:?}"
+                        "Soltar na cena deixou {floor_paths:?} no Chão e {paths:?} na Porta"
+                    ));
+                }
+                undo_is("Anexar script")?;
+                // The object dropped on is selected, and its line shows.
+                if self.editor.selected.as_ref() != Some(&floor.id) {
+                    return Err("Soltar no objeto da cena não o selecionou".into());
+                }
+                shows(&["contagem.luau", "sem atributos"])?;
+            }
+            "sc7_outside_hover" => {
+                lands(Some(&door.id), "Porta")?;
+                shows(&[
+                    "Arrastando girar.luau",
+                    "Solte para anexar a Porta",
+                    "Copiado para a pasta do projeto.",
+                ])?;
+            }
+            "sc7_outside_dropped" => {
+                if read("girar.luau") != SPIN {
+                    return Err("O arquivo de fora não foi copiado para a pasta do projeto".into());
+                }
+                if paths != [DOOR, BROKEN, "girar.luau"] {
+                    return Err(format!("O arquivo copiado não foi anexado: {paths:?}"));
+                }
+                if door.attributes.get("Velocidade") != Some(&Value::Number(90.)) {
+                    return Err("Anexar o arquivo de fora não criou Velocidade".into());
+                }
+                undo_is("Anexar script")?;
+                if self.editor.selected.as_ref() != Some(&door.id) {
+                    return Err("Soltar na linha da Porta não a selecionou".into());
+                }
+                if !told("girar.luau foi copiado para a pasta do projeto.") {
+                    return Err("O Console não registrou a cópia".into());
+                }
+                shows(&["Atributos (girar.luau)", "Velocidade"])?;
+            }
+            "sc7_clash" | "sc7_clash_again" => {
+                if !self.editor.qa_drop_dialog() {
+                    return Err("O nome repetido não abriu o diálogo".into());
+                }
+                shows(&[
+                    "Já existe vida.luau na pasta do projeto",
+                    "Anexar o que já existe",
+                    "Cancelar",
+                ])?;
+                // Until the person answers, nothing changes.
+                let attached = if label == "sc7_clash" {
+                    paths.contains(&LIFE)
+                } else {
+                    floor_paths.contains(&LIFE)
+                };
+                if read(LIFE) != LIFE_INSIDE || attached {
+                    return Err("O diálogo aberto já mudou o arquivo ou o objeto".into());
+                }
+            }
+            "sc7_clash_attached" => {
+                if self.editor.qa_drop_dialog() || paths != [DOOR, BROKEN, "girar.luau", LIFE] {
+                    return Err(format!("Anexar o que já existe deixou {paths:?}"));
+                }
+                if read(LIFE) != LIFE_INSIDE {
+                    return Err("O arquivo do projeto foi substituído pelo de fora".into());
+                }
+                if door.attributes.get("Vida") != Some(&Value::Number(3.)) {
+                    return Err("O script que já existia não criou Vida".into());
+                }
+            }
+            "sc7_clash_cancelled" => {
+                if self.editor.qa_drop_dialog() || floor_paths != [COUNT] {
+                    return Err(format!("Cancelar deixou {floor_paths:?} no Chão"));
+                }
+                if read(LIFE) != LIFE_INSIDE {
+                    return Err("Cancelar mudou o arquivo do projeto".into());
+                }
+            }
+            "sc7_refused" => {
+                if !told("Só se importam arquivos .luau, .png e .wav, não notas.txt.") {
+                    return Err("O arquivo que não é script não foi recusado com aviso".into());
+                }
+                if root.join("notas.txt").exists() || floor_paths != [COUNT] {
+                    return Err("O arquivo recusado mudou o projeto".into());
+                }
+            }
+            "sc7_library_copy" => {
+                if read("extra.luau") != SPIN {
+                    return Err("Soltar na Biblioteca não copiou o arquivo".into());
+                }
+                let attached = self
+                    .editor
+                    .scene()
+                    .entities
+                    .iter()
+                    .any(|e| e.scripts.iter().any(|s| s.path == "extra.luau"));
+                if attached {
+                    return Err("Soltar na Biblioteca anexou o script a um objeto".into());
+                }
+                if self.editor.qa_library_selection() != ["extra.luau"] {
+                    return Err(format!(
+                        "A Biblioteca selecionou {:?}",
+                        self.editor.qa_library_selection()
                     ));
                 }
             }
@@ -144,7 +349,7 @@ impl NativeQa {
         Ok(())
     }
 
-    /// The checks of the code tab's flow: opened from the card and from a Console error, the
+    /// The checks of the code tab's flow: opened from the script's menu and from a Console error, the
     /// line asked for highlighted, a reload while it shows, the file deleted, and the seal of a
     /// graph of nodes.
     fn check_code_view(&mut self, label: &str) -> Result<(), String> {
@@ -278,13 +483,15 @@ impl NativeQa {
 }
 
 #[test]
-#[ignore = "Real native WGPU Scripts card, Hierarchy mark and code tab; RawInput only"]
+#[ignore = "Real native WGPU scripts in the Properties, dropped from the Library and from outside; RawInput only"]
 #[cfg(target_os = "windows")]
 fn native_scripts_card() {
     use winit::platform::windows::EventLoopBuilderExtWindows;
     let output = oxy_core::qa::output_dir("v0.7/scripts-card");
     std::fs::create_dir_all(&output).unwrap();
-    let root = std::env::temp_dir().join(format!("oxy-scripts-card-{}", new_id()));
+    // The project's folder and, beside it, the files another program drags in.
+    let base = std::env::temp_dir().join(format!("oxy-scripts-card-{}", new_id()));
+    let root = base.join("projeto");
     for (path, text) in [
         (
             DOOR,
@@ -292,7 +499,12 @@ fn native_scripts_card() {
              self.attr.Aberta = false\nend\nreturn Porta\n",
         ),
         (BROKEN, "local M = {\nreturn M\n"),
-        ("Pista/contagem.luau", "return {}\n"),
+        (COUNT, "return {}\n"),
+        (LIFE, LIFE_INSIDE),
+        ("../fora/girar.luau", SPIN),
+        ("../fora/extra.luau", SPIN),
+        ("../fora/vida.luau", LIFE_OUTSIDE),
+        ("../fora/notas.txt", "Não é um script.\n"),
     ] {
         let file = root.join(path);
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -300,20 +512,24 @@ fn native_scripts_card() {
     }
     let path = root.join("project.oxy.json");
     let mut project = oxy_core::editing::blank_project("Scripts", SceneKind::ThreeD).unwrap();
-    project.scenes[0]
-        .entities
-        .push(oxy_core::document::Entity::new("Porta", None));
+    // A project in folders: one of the old layout keeps its notice over the end of the dock.
+    project.layout = Layout::Tree;
+    project.scenes[0].entities.extend([
+        oxy_core::document::Entity::new("Porta", None),
+        // At the origin, where the flow drops a script on it in the scene view.
+        oxy_core::document::Entity::new("Chão", Some(oxy_core::document::Primitive::Cube)),
+    ]);
     oxy_core::persistence::save_project(&path, &project).unwrap();
     let report = Arc::new(Mutex::new(Report::default()));
     let shared = report.clone();
     let artifacts = output.clone();
     eframe::run_native(
-        "OXY Engine — QA cartão Scripts",
+        "OXY Engine — QA scripts nas Propriedades",
         eframe::NativeOptions {
             persist_window: false,
             renderer: eframe::Renderer::Wgpu,
             viewport: egui::ViewportBuilder::default()
-                .with_title("OXY Engine — QA cartão Scripts")
+                .with_title("OXY Engine — QA scripts nas Propriedades")
                 .with_inner_size([1440., 900.])
                 .with_active(false),
             event_loop_builder: Some(Box::new(|b| {
@@ -324,33 +540,61 @@ fn native_scripts_card() {
         Box::new(move |cc| {
             let mut qa = NativeQa::new(cc, path, artifacts, shared);
             qa.actions = VecDeque::from([
+                Action::Wait(6),
+                // Every script of the project in one list, tall enough for all of them.
+                Action::DockHeight(300.),
+                Action::Click("Todos os recursos"),
                 Action::SelectEntity("Porta"),
                 Action::Wait(4),
                 Action::Check("sc7_empty"),
-                Action::Click("+ Anexar script"),
+                // Dragged from the Library over a row of the Hierarchy; Esc cancels.
+                Action::DragHold("Recurso: porta", "Objeto: Porta"),
                 Action::Wait(4),
-                Action::Check("sc7_menu"),
-                Action::Screenshot("scripts-attach-menu.png"),
-                Action::Click("porta"),
+                Action::Check("sc7_drag_row"),
+                Action::Screenshot("scripts-drag-row.png"),
+                Action::Key(Key::Escape, false),
+                Action::Wait(3),
+                Action::Release,
+                Action::Wait(3),
+                Action::Check("sc7_cancelled"),
+                // Dropped on the row: attached, and its card opens.
+                Action::DragHold("Recurso: porta", "Objeto: Porta"),
+                Action::Wait(4),
+                Action::Release,
                 Action::Wait(4),
                 Action::Check("sc7_attached"),
                 Action::Screenshot("scripts-card.png"),
-                Action::Click("porta.luau ligado"),
+                Action::ClickControl("porta.luau ligado"),
                 Action::Wait(2),
                 Action::Check("sc7_off"),
                 Action::Key(Key::Z, true),
                 Action::Wait(2),
                 Action::Check("sc7_on"),
-                Action::Click("+ Anexar script"),
+                // Dropped on the Properties panel: a script without attributes is a line, and
+                // this one fails.
+                Action::DragHold("Recurso: quebrado", "Painel de Propriedades"),
                 Action::Wait(4),
-                Action::Click("quebrado"),
+                Action::Check("sc7_drag_panel"),
+                Action::Screenshot("scripts-drag-panel.png"),
+                Action::Release,
                 Action::Wait(6),
                 Action::Check("sc7_failing"),
                 Action::Screenshot("scripts-error.png"),
-                Action::Click("Mais ações de quebrado.luau"),
+                // Dropped again: nothing changes, and the notices say why.
+                Action::DragHold("Recurso: quebrado", "Painel de Propriedades"),
+                Action::Wait(4),
+                Action::Check("sc7_drag_already"),
+                Action::Release,
+                Action::Wait(4),
+                Action::Check("sc7_already"),
+                // The menu of the line: each of its actions.
+                Action::ClickControl("Mais ações de quebrado.luau"),
+                Action::Wait(2),
                 Action::Click("Mover para cima"),
                 Action::Wait(2),
                 Action::Check("sc7_moved"),
+                Action::ClickControl("Mais ações de quebrado.luau"),
+                Action::Wait(2),
                 Action::Click("Ver código"),
                 Action::Wait(4),
                 Action::Check("sc7_code"),
@@ -358,13 +602,98 @@ fn native_scripts_card() {
                 Action::Click("Fechar código"),
                 Action::Wait(2),
                 Action::Check("sc7_code_closed"),
-                Action::Click("Mais ações de quebrado.luau"),
+                Action::ClickControl("Mais ações de quebrado.luau"),
+                Action::Wait(2),
+                Action::Click("Mover para baixo"),
+                Action::Wait(2),
+                Action::Check("sc7_order"),
+                Action::ClickControl("quebrado.luau ligado"),
+                Action::Wait(2),
+                Action::Check("sc7_line_off"),
+                Action::Key(Key::Z, true),
+                Action::Wait(2),
+                Action::Check("sc7_line_on"),
+                // The menu of the card: the same actions.
+                Action::ClickControl("Mais ações de porta.luau"),
+                Action::Wait(2),
+                Action::Click("Mover para baixo"),
+                Action::Wait(2),
+                Action::Check("sc7_card_down"),
+                Action::ClickControl("Mais ações de porta.luau"),
+                Action::Wait(2),
+                Action::Click("Mover para cima"),
+                Action::Wait(2),
+                Action::Check("sc7_order"),
+                Action::ClickControl("Mais ações de porta.luau"),
+                Action::Wait(2),
+                Action::Click("Ver código"),
+                Action::Wait(4),
+                Action::Check("sc7_card_code"),
+                Action::Click("Fechar código"),
+                Action::Wait(2),
+                Action::Check("sc7_code_closed"),
+                Action::ClickControl("Mais ações de quebrado.luau"),
+                Action::Wait(2),
                 Action::Click("Desanexar"),
                 Action::Wait(4),
                 Action::Check("sc7_detached"),
                 Action::Key(Key::Z, true),
                 Action::Wait(2),
                 Action::Check("sc7_detach_undone"),
+                Action::ClickControl("Mais ações de porta.luau"),
+                Action::Wait(2),
+                Action::Click("Desanexar"),
+                Action::Wait(4),
+                Action::Check("sc7_card_detached"),
+                Action::Key(Key::Z, true),
+                Action::Wait(2),
+                Action::Check("sc7_detach_undone"),
+                // Dropped on an object in the scene view: the object is selected.
+                Action::DragHoldWorld("Recurso: contagem", [0., 0., 0.]),
+                Action::Wait(4),
+                Action::Check("sc7_drag_scene"),
+                Action::Screenshot("scripts-drag-scene.png"),
+                Action::Release,
+                Action::Wait(4),
+                Action::Check("sc7_scene_attached"),
+                // A file dragged in from another program: copied into the project and attached.
+                Action::HoverFile("../fora/girar.luau", "Objeto: Porta"),
+                Action::Wait(4),
+                Action::Check("sc7_outside_hover"),
+                Action::Screenshot("scripts-outside.png"),
+                Action::DropFile,
+                Action::Wait(6),
+                Action::Check("sc7_outside_dropped"),
+                // The project has a script of that name: nothing is replaced, and a dialog asks.
+                Action::HoverFile("../fora/vida.luau", "Painel de Propriedades"),
+                Action::Wait(4),
+                Action::DropFile,
+                Action::Wait(4),
+                Action::Check("sc7_clash"),
+                Action::Screenshot("scripts-outside-clash.png"),
+                Action::Click("Anexar o que já existe"),
+                Action::Wait(4),
+                Action::Check("sc7_clash_attached"),
+                // The same file dropped on the object in the scene view, and Cancelar.
+                Action::HoverFileWorld("../fora/vida.luau", [0., 0., 0.]),
+                Action::Wait(4),
+                Action::DropFile,
+                Action::Wait(4),
+                Action::Check("sc7_clash_again"),
+                Action::Click("Cancelar"),
+                Action::Wait(4),
+                Action::Check("sc7_clash_cancelled"),
+                // What is no script is refused; a script dropped on the Library is only copied.
+                Action::HoverFile("../fora/notas.txt", "Painel de Propriedades"),
+                Action::Wait(4),
+                Action::DropFile,
+                Action::Wait(4),
+                Action::Check("sc7_refused"),
+                Action::HoverFile("../fora/extra.luau", "Painel da Biblioteca"),
+                Action::Wait(4),
+                Action::DropFile,
+                Action::Wait(6),
+                Action::Check("sc7_library_copy"),
             ]);
             Ok(Box::new(qa))
         }),
@@ -379,9 +708,9 @@ fn native_scripts_card() {
         report.screenshots
     );
     std::fs::write(output.join("native-scripts-card.txt"), &text).unwrap();
-    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(&base);
     assert!(report.done && report.error.is_none(), "{text}");
-    assert_eq!(report.screenshots.len(), 4, "{text}");
+    assert_eq!(report.screenshots.len(), 8, "{text}");
 }
 
 #[test]
@@ -437,6 +766,9 @@ fn native_scripts_viewer() {
             qa.actions = VecDeque::from([
                 Action::SelectEntity("Porta"),
                 Action::Wait(4),
+                // Ver código is in the menu of the script's line.
+                Action::ClickControl("Mais ações de porta.luau"),
+                Action::Wait(2),
                 Action::Click("Ver código"),
                 Action::Wait(4),
                 Action::Check("sc7_view_card"),

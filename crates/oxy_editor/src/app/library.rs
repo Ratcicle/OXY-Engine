@@ -12,13 +12,13 @@ mod drag;
 mod model;
 mod project;
 
+pub(crate) use drag::LibraryDrag;
 pub(crate) use model::{Key, Kind, ScriptFacts};
 pub(crate) use project::agent_note_line;
 
 use super::*;
 use crate::icons::{self, Icon};
 use crate::theme;
-use drag::LibraryDrag;
 use egui::{Align, RichText, UiBuilder};
 use model::{Item, Library, Sources, State};
 use oxy_core::{
@@ -50,7 +50,7 @@ const UNSAVED: &str = "Salve o projeto para organizar pastas.";
 const OLD_LAYOUT: &str =
     "Salve o projeto para organizar em pastas; a OXY renomeia os arquivos e guarda um backup.";
 /// Why what edits the scene waits.
-const EDIT_DURING_TEST: &str = "Pare o teste para editar a cena.";
+pub(crate) const EDIT_DURING_TEST: &str = "Pare o teste para editar a cena.";
 /// Why the project's root is neither renamed, moved nor deleted.
 const ROOT: &str = "A raiz do projeto não muda de nome nem sai do lugar.";
 /// Why an item whose file is missing is not renamed.
@@ -186,7 +186,7 @@ fn paint_icon(ui: &egui::Ui, rect: Rect, kind: Kind, color: Color32) {
         Kind::Sound => Icon::Sound,
         Kind::Model => Icon::Cube,
         Kind::Script => {
-            paint_braces(ui, rect, color);
+            icons::braces(ui.painter(), rect, color);
             return;
         }
     };
@@ -196,27 +196,6 @@ fn paint_icon(ui: &egui::Ui, rect: Rect, kind: Kind, color: Color32) {
         icon,
         color,
     );
-}
-
-/// The "{ }" of a script, drawn as lines: two braces around the center of `rect`.
-fn paint_braces(ui: &egui::Ui, rect: Rect, color: Color32) {
-    let c = rect.center();
-    let stroke = egui::Stroke::new(1.3, color);
-    for side in [-1., 1.] {
-        let column = c.x + side * 3.6;
-        let end = column - side * 1.8;
-        let tip = column + side * 1.6;
-        let points = vec![
-            egui::pos2(end, c.y - 5.5),
-            egui::pos2(column, c.y - 4.6),
-            egui::pos2(column, c.y - 1.2),
-            egui::pos2(tip, c.y),
-            egui::pos2(column, c.y + 1.2),
-            egui::pos2(column, c.y + 4.6),
-            egui::pos2(end, c.y + 5.5),
-        ];
-        ui.painter().add(egui::Shape::line(points, stroke));
-    }
 }
 
 impl Editor {
@@ -1929,6 +1908,11 @@ impl Editor {
                 }
             }
         });
+        if library {
+            // A file dragged in from outside and dropped on the Library is copied or imported.
+            self.offer_library_drop(shown.response.rect);
+            crate::icons::register_qa_at(ctx, "Painel da Biblioteca", shown.response.rect);
+        }
         // Measured as drawn, whatever the dock's height: the next frames keep room for rows.
         if let Some(rows) = self.library.rows_top {
             self.library.chrome = Some(rows - shown.response.rect.top());

@@ -2708,6 +2708,27 @@ pub fn run_with_scripts(
     scripts: Arc<ScriptSources>,
     request: &SimulationRequest,
 ) -> Result<(SimulationReport, Runtime), String> {
+    run_with_images(
+        project,
+        scripts,
+        &mut crate::texture_cache::TextureCache::default(),
+        request,
+    )
+}
+
+/// `run_with_scripts` with the project's `images`, which the setup's Estúdio commands measure
+/// by: a mesh edit gives its new faces room on the piece's texture, and a UV edit that leaves
+/// the paint lays the faces out in its pixels. The setup changes `images` in place, as the copy
+/// of the project it runs on, so a capture of the run draws the textures it made (an atlas grown
+/// for new faces, a separated piece's copy): pass a cache of your own, never one whose pixels must
+/// stay as they are. Without the images those commands on a painted piece say which texture they
+/// cannot read (see [`command::needs_images`]). A refused setup leaves `images` as it was.
+pub fn run_with_images(
+    project: &Project,
+    scripts: Arc<ScriptSources>,
+    images: &mut crate::texture_cache::TextureCache,
+    request: &SimulationRequest,
+) -> Result<(SimulationReport, Runtime), String> {
     if !request.seconds.is_finite() || request.seconds <= 0. || request.seconds > MAX_SECONDS {
         return Err(format!(
             "Informe uma duração entre 0 e {MAX_SECONDS} segundos"
@@ -2766,8 +2787,15 @@ pub fn run_with_scripts(
     let applied = if request.setup.is_empty() {
         Vec::new()
     } else {
-        command::apply_with_scripts(copy.to_mut(), &default_scene, &request.setup, &scripts)
-            .map_err(|e| format!("Preparação (setup): {e}"))?
+        command::refuse_painting(&request.setup).map_err(|e| format!("Preparação (setup): {e}"))?;
+        command::apply_with_images(
+            copy.to_mut(),
+            images,
+            &default_scene,
+            &request.setup,
+            &scripts,
+        )
+        .map_err(|e| format!("Preparação (setup): {e}"))?
     };
     let start = asked.unwrap_or_else(|| copy.start_scene.clone());
     if copy.scene(&start).is_none() {

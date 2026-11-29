@@ -118,3 +118,203 @@ pub fn allocate(
         expansion,
     })
 }
+
+/// The largest side of an atlas, the same one [`allocate`] grows to.
+pub const MAX_SIDE: u32 = 8192;
+/// Pixels left between two images on a sheet: each one's border is repeated one pixel out.
+pub const SHEET_GUTTER: u32 = 2;
+
+/// Where whole images go on one shared image.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sheet {
+    pub size: [u32; 2],
+    /// The top-left corner of each image, in the order they were given.
+    pub places: Vec<[u32; 2]>,
+}
+
+/// Places images of `sizes` on one sheet, whole and unchanged, with a gutter between them. The
+/// first one stays at the corner, as [`allocate`] keeps existing pixels at (0,0); the others
+/// go in rows beside and below it, the tallest first. The sheet is as large as the rows need,
+/// about as wide as it is tall, and never past [`MAX_SIDE`].
+pub fn sheet(sizes: &[[u32; 2]]) -> Result<Sheet, String> {
+    let too_large = || {
+        format!(
+            "As pinturas juntas passariam do limite de {MAX_SIDE} pixels de uma textura. Una \
+             menos peças de cada vez, ou use texturas menores nelas."
+        )
+    };
+    let Some(&first) = sizes.first() else {
+        return Err("Nenhuma imagem para juntar.".into());
+    };
+    if sizes.iter().flatten().any(|side| *side == 0) {
+        return Err("Uma das texturas não tem pixels.".into());
+    }
+    if sizes.iter().flatten().any(|side| *side > MAX_SIDE) {
+        return Err(too_large());
+    }
+    let area: u64 = sizes
+        .iter()
+        .map(|[width, height]| u64::from(width + SHEET_GUTTER) * u64::from(height + SHEET_GUTTER))
+        .sum();
+    let widest = sizes.iter().map(|size| size[0]).max().unwrap_or(first[0]);
+    let across = widest.max((area as f64).sqrt().ceil() as u32);
+    let mut order: Vec<usize> = (1..sizes.len()).collect();
+    order.sort_by(|a, b| sizes[*b][1].cmp(&sizes[*a][1]).then(a.cmp(b)));
+    let mut places = vec![[0, 0]; sizes.len()];
+    let mut size = first;
+    let (mut x, mut y, mut row) = (first[0] + SHEET_GUTTER, 0u32, first[1]);
+    for index in order {
+        let [width, height] = sizes[index];
+        if x + width > across {
+            y = y.saturating_add(row + SHEET_GUTTER);
+            x = 0;
+            row = 0;
+        }
+        places[index] = [x, y];
+        row = row.max(height);
+        size = [size[0].max(x + width), size[1].max(y.saturating_add(row))];
+        x += width + SHEET_GUTTER;
+        if size[1] > MAX_SIDE {
+            return Err(too_large());
+        }
+    }
+    if size[0] > MAX_SIDE {
+        return Err(too_large());
+    }
+    Ok(Sheet { size, places })
+}
+
+/// Where rectangles of `sizes` pixels go on an image of `size` that already has `taken` pixels
+/// (row after row from the top, as [`footprint`] lists them): each one whole, inside the image
+/// and never closer than `gutter` pixels to a taken pixel or to another rectangle; the border of
+/// the image needs no gutter. The tallest go first, as on a [`sheet`], each to the first free
+/// place found row after row from the top-left corner. Answers the top-left corner of each, in
+/// the order they were given, or nothing when one of them has no room.
+///
+/// It keeps three bytes for each pixel of the image while it runs, and each rectangle walks the
+/// free stretches of the rows above its place: quick on an image with room, at worst the
+/// pixels of the image times the height of the rectangle on one that is nearly full.
+pub fn place(
+    size: [u32; 2],
+    taken: &[bool],
+    sizes: &[[u32; 2]],
+    gutter: u32,
+) -> Option<Vec<[u32; 2]>> {
+    let (width, height) = (size[0] as usize, size[1] as usize);
+    // A stretch of free pixels is counted in 16 bits.
+    if width == 0 || height == 0 || width > usize::from(u16::MAX) || taken.len() != width * height {
+        return None;
+    }
+    let gutter = gutter as usize;
+    // Every pixel within the gutter of a taken one, across and then down.
+    let mut across = vec![false; taken.len()];
+    for (index, _) in taken.iter().enumerate().filter(|(_, taken)| **taken) {
+        let (x, row) = (index % width, index - index % width);
+        across[row + x.saturating_sub(gutter)..=row + (x + gutter).min(width - 1)].fill(true);
+    }
+    let mut blocked = vec![false; taken.len()];
+    for (index, _) in across.iter().enumerate().filter(|(_, taken)| **taken) {
+        let (x, y) = (index % width, index / width);
+        for row in y.saturating_sub(gutter)..=(y + gutter).min(height - 1) {
+            blocked[row * width + x] = true;
+        }
+    }
+    drop(across);
+    // The free pixels from each one to the right, itself included, and the longest of each row.
+    let mut free = vec![0u16; taken.len()];
+    let mut widest = vec![0u16; height];
+    let count = |blocked: &[bool], free: &mut [u16], widest: &mut [u16], y: usize| {
+        let (mut run, mut most) = (0u16, 0u16);
+        for x in (0..width).rev() {
+            run = if blocked[y * width + x] { 0 } else { run + 1 };
+            free[y * width + x] = run;
+            most = most.max(run);
+        }
+        widest[y] = most;
+    };
+    for y in 0..height {
+        count(&blocked, &mut free, &mut widest, y);
+    }
+    let mut order: Vec<usize> = (0..sizes.len()).collect();
+    order.sort_by(|a, b| {
+        (sizes[*b][1], sizes[*b][0])
+            .cmp(&(sizes[*a][1], sizes[*a][0]))
+            .then(a.cmp(b))
+    });
+    let mut places = vec![[0, 0]; sizes.len()];
+    // Where the last rectangle went: one of the same size has no room before it either.
+    let mut last: Option<([u32; 2], usize, usize)> = None;
+    for index in order {
+        let (wide, tall) = (sizes[index][0] as usize, sizes[index][1] as usize);
+        if wide == 0 || tall == 0 || wide > width || tall > height {
+            return None;
+        }
+        let (mut x, mut y) = match last {
+            Some((same, x, y)) if same == sizes[index] => (x, y),
+            _ => (0, 0),
+        };
+        let (x, y) = loop {
+            if y + tall > height {
+                return None;
+            }
+            if usize::from(widest[y]) >= wide {
+                let mut found = false;
+                while x + wide <= width && !found {
+                    // A row that ends short of the rectangle sends it past the pixel in the way.
+                    match (y..y + tall)
+                        .map(|row| usize::from(free[row * width + x]))
+                        .find(|run| *run < wide)
+                    {
+                        Some(run) => x += run + 1,
+                        None => found = true,
+                    }
+                }
+                if found {
+                    break (x, y);
+                }
+            }
+            x = 0;
+            y += 1;
+        };
+        places[index] = [x as u32, y as u32];
+        last = Some((sizes[index], x, y));
+        for row in y.saturating_sub(gutter)..(y + tall + gutter).min(height) {
+            blocked[row * width + x.saturating_sub(gutter)
+                ..row * width + (x + wide + gutter).min(width)]
+                .fill(true);
+            count(&blocked, &mut free, &mut widest, row);
+        }
+    }
+    Some(places)
+}
+
+/// The pixels of an image of `size` that the faces of `mesh` show: those whose centre is inside
+/// one of its triangles on the image. Row after row, from the top.
+pub fn footprint(mesh: &EditableMesh, size: [u32; 2]) -> Vec<bool> {
+    let [width, height] = size;
+    let mut covered = vec![false; width as usize * height as usize];
+    let scale = Vec2::new(width as f32, height as f32);
+    for triangle in &mesh.prepared().triangles {
+        let face = mesh.face(triangle.face).expect("Validated face");
+        let [a, b, c] = triangle
+            .corners
+            .map(|i| Vec2::from(face.corners[i].uv) * scale);
+        let turn = (b - a).perp_dot(c - a);
+        if turn.abs() < 1e-12 {
+            continue;
+        }
+        let min = a.min(b).min(c).floor().max(Vec2::ZERO);
+        let max = a.max(b).max(c).ceil().min(scale);
+        for y in min.y as u32..max.y as u32 {
+            for x in min.x as u32..max.x as u32 {
+                let p = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
+                let u = (p - a).perp_dot(c - a) / turn;
+                let v = (b - a).perp_dot(p - a) / turn;
+                if u >= 0. && v >= 0. && u + v <= 1. {
+                    covered[(y * width + x) as usize] = true;
+                }
+            }
+        }
+    }
+    covered
+}

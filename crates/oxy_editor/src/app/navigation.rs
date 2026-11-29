@@ -21,7 +21,8 @@ pub(super) struct Navigation {
     owner: Option<(Id, Tab, StudioTab)>,
     pointer: Option<Pos2>,
     held: HashSet<Key>,
-    // Repeats/releases belonging to a finished gesture must not become editor shortcuts.
+    // Repeats/releases belonging to a finished gesture must not become editor shortcuts. A key
+    // stays here until its key-up: winit reports every repeat as a new press.
     consumed: HashSet<Key>,
     look: Vec2,
     wheel: f32,
@@ -36,6 +37,14 @@ fn multiplier(m: Modifiers) -> f32 {
         (true, false) => 4.,
         (false, true) => 0.25,
         _ => 1.,
+    }
+}
+/// Notches of one wheel event, up positive: a mouse gives whole lines, a touchpad points, about
+/// 40 of them a notch, so its steps come in fractions.
+pub(super) fn wheel_steps(unit: egui::MouseWheelUnit, delta: Vec2, pixels_per_point: f32) -> f32 {
+    match unit {
+        egui::MouseWheelUnit::Line | egui::MouseWheelUnit::Page => delta.y,
+        egui::MouseWheelUnit::Point => delta.y * pixels_per_point / 40.,
     }
 }
 fn scroll_speed(speed: f32, steps: f32) -> f32 {
@@ -76,7 +85,13 @@ impl Navigation {
         let mut priority_pointer = false;
         input.events.retain(|event| {
             match event {
-                Event::WindowFocused(false) | Event::PointerGone => self.stop(),
+                Event::WindowFocused(false) => {
+                    self.stop();
+                    // The key-ups go to the other window now. Leaving with the pointer is not
+                    // the same: the keyboard still reports to this one.
+                    self.consumed.clear();
+                }
+                Event::PointerGone => self.stop(),
                 Event::PointerMoved(pos) => {
                     if self.active {
                         if !over_viewport(*pos) {
@@ -128,10 +143,7 @@ impl Navigation {
                     has_relative = true;
                 }
                 Event::MouseWheel { unit, delta, .. } if self.active => {
-                    self.wheel += match unit {
-                        egui::MouseWheelUnit::Line | egui::MouseWheelUnit::Page => delta.y,
-                        egui::MouseWheelUnit::Point => delta.y * pixels_per_point / 40.,
-                    };
+                    self.wheel += wheel_steps(*unit, *delta, pixels_per_point);
                     return false;
                 }
                 Event::Key {
@@ -140,9 +152,6 @@ impl Navigation {
                     repeat,
                     ..
                 } => {
-                    if *pressed && !repeat && !self.active {
-                        self.consumed.remove(key);
-                    }
                     let was_consumed = self.consumed.contains(key);
                     if !pressed {
                         self.held.remove(key);
@@ -220,7 +229,8 @@ impl Editor {
             || self.play.capture
             || self.modeling.creation.is_some()
             || self.modeling.help
-            || self.mesh_operation_active()
+            // Drawing a curve leaves the wheel, the pan and the fly free, to trace a picture.
+            || modeling::operation_blocks_navigation(&self.modeling)
             || self.transform_ui.gizmo_drag.is_some()
             || self.spatial_active_drag()
             || self.camera_dragging()
