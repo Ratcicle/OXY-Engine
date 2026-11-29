@@ -268,12 +268,16 @@ pub fn located_bevel(refusal: bevel::Refusal, mode: Mode) -> String {
             named(many)
         )),
     }
-    match &refusal.clears {
-        Some(width) => text.push_str(&format!(
+    // A width the bevel checked to pass needs no warning; the clip's is an estimate.
+    match (&refusal.clears, refusal.fits) {
+        (Some(width), Some(_)) => text.push_str(&format!(
+            "; para não alcançá-lo, a largura vai até cerca de {width}."
+        )),
+        (Some(width), None) => text.push_str(&format!(
             "; para não alcançá-lo, a largura vai até cerca de {width} (outras quinas ainda podem \
              limitar)."
         )),
-        None => text.push('.'),
+        (None, _) => text.push('.'),
     }
     text
 }

@@ -1,24 +1,28 @@
 //! Convex edge/corner bevels with circular profiles. This module holds what every bevel
 //! shares: the entry points, the refusals and the preconditions, checked in a fixed order
-//! before anything is cut, and the closing of the result. The rounding itself is done by
-//! clipping the piece with the planes of each profile (`clip`).
+//! before anything is cut, the choice of the path and the closing of the result, with the
+//! safety net both paths pass.
+//!
+//! Two paths round (mapas/estudio/arredondar/desenho.md): the strips (`ends` analyses each end,
+//! `strips` builds, `checks` checks) for chains and loops of edges whose ends they know how to
+//! finish, and the clip of before (`clip`) for vertices, knots of three or more edges and the
+//! ends the strips do not build. The path depends on the selection and the shape of the piece
+//! only, never on the width.
 use super::{
-    ComponentId as Id, EditableMesh,
+    ComponentId as Id, EditableMesh, MeshData,
     operations::Output,
     pair,
     selection::{Mode, Selection},
 };
 use glam::Vec3;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::time::{Duration, Instant};
 
+mod checks;
 mod clip;
-// The analysis of the strips (mapas/estudio/arredondar/desenho.md, stage 2): only its tests use
-// it until the strips are built and the route chosen (stage 3).
-#[allow(dead_code)]
 mod ends;
-#[allow(dead_code)]
 mod fan;
+mod strips;
 
 /// How long the editor's preview may take before it stops and refuses. The cost is the number
 /// of profile planes times the size of the piece, at a per-face price that changes tenfold
@@ -31,6 +35,16 @@ pub const PREVIEW_LIMIT: Duration = Duration::from_millis(200);
 pub const SEGMENTS: std::ops::RangeInclusive<u32> = 1..=16;
 const REACH: &str = "O arredondamento alcançaria outro vértice. Reduza a largura.";
 const JUNCTION: &str = "O arredondamento não fecha de forma limpa nesta junção. Reduza a largura ou triangule as faces em volta da quina.";
+/// The clip refused a selection that also has an end only the strips round.
+const MIXED: &str = "Esta seleção junta três ou mais arestas num canto e também passa por uma quina côncava ou por uma borda que continua quase reta. Arredonde primeiro as arestas do contorno, sem as que se cruzam nos cantos, e depois as outras, em outra operação.";
+/// A face the strips redo would pass the most corners a face may have.
+const CORNERS: &str = "O arredondamento deixaria uma face com mais de 512 cantos. Use menos segmentos ou arredonde menos arestas em volta dessa face.";
+/// The strips would overlap themselves; `fits` is the widest width checked to pass.
+fn overlap(fits: &str) -> String {
+    format!(
+        "Largura excessiva: use no máximo {fits} unidade(s) nesta seleção para evitar sobreposição."
+    )
+}
 fn relative_scale(mesh: &EditableMesh, surface: &HashSet<Id>) -> f32 {
     let (min, max) = mesh
         .data()
@@ -60,12 +74,15 @@ pub struct Refusal {
     pub component: Option<Id>,
     /// The vertex of the piece its rounding would reach.
     pub reached: Option<Id>,
-    /// When the vertex it would reach is one the bevel itself makes: the selected edges or
-    /// vertices whose rounding makes it.
+    /// When the vertex it would reach is one the bevel itself makes, or the strips of other
+    /// selected edges are what it would overlap: those selected edges or vertices.
     pub reached_from: Vec<Id>,
     /// About the widest bevel that keeps clear of that vertex, written by [`below`]: only for a
     /// vertex of the piece (`reached`), since one the bevel makes moves with the width.
     pub clears: Option<String>,
+    /// A width checked to pass, when the bevel found one: the number that `clears` or the
+    /// message shows. None where the width offered is an estimate (the clip's).
+    pub fits: Option<f32>,
 }
 impl From<String> for Refusal {
     fn from(message: String) -> Self {
@@ -75,6 +92,7 @@ impl From<String> for Refusal {
             reached: None,
             reached_from: Vec::new(),
             clears: None,
+            fits: None,
         }
     }
 }
@@ -192,11 +210,173 @@ pub fn apply_detailed(
         protected_vertices,
         tolerance,
     };
-    let mut data = clip::cut(mesh, selection, width, segments, &piece, &clock)?;
+    let analysis = ends::Analysis::new(mesh, selection, segments)?;
+    if analysis.route == ends::Route::Strips {
+        let (data, owners) = by_strips(mesh, &analysis, width, &piece, &surface, &clock)?;
+        return close(mesh, selection, data, &piece, &owners);
+    }
+    // When the clip refuses a selection with a knot that also has an end only the strips round,
+    // the refusal says to split the selection (desenho.md 2.3): nothing the clip accepts changes.
+    let mixed = |refusal: Refusal| {
+        let timed = refusal.message == too_slow(clock.limit.unwrap_or_default());
+        if timed || refusal.message.starts_with("Largura excessiva") || !analysis.has_knot() {
+            return refusal;
+        }
+        match analysis
+            .at(mesh, f64::from(width), f64::from(tolerance))
+            .strips_only
+        {
+            Some(edge) => {
+                let mut refusal = Refusal::from(MIXED);
+                refusal.component = Some(edge);
+                refusal
+            }
+            None => refusal,
+        }
+    };
+    let data = clip::cut(mesh, selection, width, segments, &piece, &clock).map_err(mixed)?;
+    close(mesh, selection, data, &piece, &BTreeMap::new()).map_err(mixed)
+}
+/// Rounds by strips: the analysis at `width`, the construction and the checks; when they stop,
+/// the refusal of the first thing that stopped them, with the widest width checked to pass.
+fn by_strips(
+    mesh: &EditableMesh,
+    analysis: &ends::Analysis,
+    width: f32,
+    piece: &Piece,
+    surface: &HashSet<Id>,
+    clock: &Clock,
+) -> Result<(MeshData, BTreeMap<Id, Id>), Refusal> {
+    let tolerance = f64::from(piece.tolerance);
+    let lattice = checks::Lattice::new(mesh, surface);
+    let attempt = |width: f32| -> Result<strips::Built, Failure> {
+        clock.check().map_err(Failure::Slow)?;
+        let plan = analysis.at(mesh, f64::from(width), tolerance);
+        if !plan.limits.is_empty() {
+            return Err(Failure::Limits(plan.limits));
+        }
+        let limits = checks::slices(analysis, &plan, &lattice, tolerance);
+        if !limits.is_empty() {
+            return Err(Failure::Limits(limits));
+        }
+        let built = strips::build(mesh, analysis, &plan)?;
+        match checks::simple(mesh, &built, 10. * tolerance) {
+            Some(limit) => Err(Failure::Limits(vec![limit])),
+            None => Ok(built),
+        }
+    };
+    let limits = match attempt(width) {
+        Ok(built) => return Ok(strips::assemble(mesh, &built)?),
+        Err(Failure::Slow(refusal) | Failure::Refused(refusal)) => return Err(refusal),
+        Err(Failure::Limits(limits)) => limits,
+    };
+    let offer = offer(&attempt, width, &limits)?;
+    let first = &limits[0];
+    let mut refusal = Refusal::from(REACH);
+    refusal.component = Some(first.component);
+    match (first.kind, offer) {
+        (ends::LimitKind::Overlap, Some((fits, text))) => {
+            refusal.message = overlap(&text);
+            refusal.reached_from = first.others.clone();
+            refusal.fits = Some(fits);
+        }
+        // No width passes: nothing to offer, and no number to write.
+        (ends::LimitKind::Overlap, None) => refusal.reached_from = first.others.clone(),
+        (ends::LimitKind::Reach, offer) => {
+            refusal.reached = first.reached;
+            if let Some((fits, text)) = offer {
+                refusal.fits = Some(fits);
+                refusal.clears = Some(text);
+            }
+        }
+    }
+    Err(refusal)
+}
+/// Why the strips stopped at one width.
+enum Failure {
+    /// Past the time limit.
+    Slow(Refusal),
+    /// For a reason no width changes.
+    Refused(Refusal),
+    /// Past these limits; the first one is the one the refusal tells.
+    Limits(Vec<ends::Limit>),
+}
+/// The widest width below `width` that `attempt` lets through, as [`below`] writes it, and that
+/// number: first the least width the `limits` let through, then, while another cause stops it,
+/// the lesser of the two, up to four times; then a bisection, because a slide that no longer
+/// fits turns its end into a step and the limits are not monotonic. None when no width passes.
+fn offer(
+    attempt: &impl Fn(f32) -> Result<strips::Built, Failure>,
+    width: f32,
+    limits: &[ends::Limit],
+) -> Result<Option<(f32, String)>, Refusal> {
+    let least = |limits: &[ends::Limit], under: f32| {
+        limits
+            .iter()
+            .filter_map(|l| l.fits)
+            .filter(|f| f.is_finite() && *f > 0. && *f < f64::from(under))
+            .reduce(f64::min)
+    };
+    let mut ceiling = width;
+    let mut next = least(limits, width);
+    for _ in 0..4 {
+        let Some(fits) = next else {
+            break;
+        };
+        let text = below(fits as f32);
+        let candidate: f32 = text.parse().unwrap_or(0.);
+        if !(candidate > 0. && candidate < ceiling) {
+            break;
+        }
+        match attempt(candidate) {
+            Ok(_) => return Ok(Some((candidate, text))),
+            Err(Failure::Slow(refusal)) => return Err(refusal),
+            Err(Failure::Refused(_)) => {
+                ceiling = candidate;
+                next = None;
+            }
+            Err(Failure::Limits(more)) => {
+                ceiling = candidate;
+                next = least(&more, candidate);
+            }
+        }
+    }
+    let (mut low, mut high) = (0f64, f64::from(ceiling));
+    let mut best = None;
+    let mut tried = None;
+    for _ in 0..24 {
+        let middle = (low + high) * 0.5;
+        let text = below(middle as f32);
+        let candidate: f32 = text.parse().unwrap_or(0.);
+        if candidate <= 0. || tried == Some(candidate) {
+            break;
+        }
+        tried = Some(candidate);
+        match attempt(candidate) {
+            Ok(_) => {
+                best = Some((candidate, text));
+                low = middle;
+            }
+            Err(Failure::Slow(refusal)) => return Err(refusal),
+            Err(_) => high = middle,
+        }
+    }
+    Ok(best)
+}
+/// The closing of either path: what no face uses any more goes, the edges are completed, and
+/// the safety net checks the result. `owners` tells, for a face the strips made or redid, the
+/// selected edge whose rounding did it.
+fn close(
+    mesh: &EditableMesh,
+    selection: &Selection,
+    mut data: MeshData,
+    piece: &Piece,
+    owners: &BTreeMap<Id, Id>,
+) -> Result<Output, Refusal> {
     let Piece {
         loose_edges,
         protected_vertices,
-        ..
+        tolerance,
     } = piece;
     let old_faces = mesh
         .data()
@@ -225,13 +405,23 @@ pub fn apply_detailed(
     data.edges
         .retain(|e| loose_edges.contains(&e.id) || used_edges.contains(&pair(e.vertices)));
     data.complete_edges()?;
-    let mesh = EditableMesh::new(data)?;
-    if mesh.prepared().incident_faces.iter().any(|f| f.len() == 1) {
+    let result = EditableMesh::new(data)?;
+    if result
+        .prepared()
+        .incident_faces
+        .iter()
+        .any(|f| f.len() == 1)
+    {
         return Err(Refusal::from(
             "A seleção não produziu uma junção fechada; a malha original foi preservada.",
         ));
     }
-    let new_faces = mesh
+    if let Err(face) = checks::sound(mesh, &result, f64::from(*tolerance)) {
+        let mut refusal = Refusal::from(JUNCTION);
+        refusal.component = owners.get(&face).copied();
+        return Err(refusal);
+    }
+    let new_faces = result
         .data()
         .faces
         .iter()
@@ -239,7 +429,7 @@ pub fn apply_detailed(
         .map(|f| f.id)
         .collect::<Vec<_>>();
     Ok(Output {
-        mesh,
+        mesh: result,
         selection: Selection {
             mode: Mode::Face,
             ids: new_faces.clone(),
@@ -270,5 +460,115 @@ impl Clock {
             Some(limit) if self.start.elapsed() >= limit => Err(too_slow(limit).into()),
             _ => Ok(()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::document::Primitive;
+    use crate::geometry::{
+        curve::{self, Curve, Fill, Plate, Point, Shape, Side},
+        primitives::{self, Parameters},
+    };
+    use glam::{Mat4, Vec2};
+
+    fn plate(points: &[(f32, f32)], thickness: f32) -> EditableMesh {
+        let curve = Curve {
+            points: points
+                .iter()
+                .map(|&(x, y)| Point {
+                    at: Vec2::new(x, y),
+                    corner: true,
+                })
+                .collect(),
+            closed: true,
+            segments: 1,
+            mirror: None,
+        };
+        let shape = Shape::Plate(Plate {
+            thickness,
+            side: Side::Center,
+            smooth_walls: true,
+            fill: Fill::Single,
+        });
+        curve::build(&curve, &shape, Mat4::IDENTITY).unwrap().mesh
+    }
+
+    /// The safety net is for the clip: by strips, a fin or a face out of its plane would be a
+    /// defect of the construction (desenho.md 5.3). Every edge alone and every pair at one
+    /// vertex that goes to the strips, at widths from a sliver to past the room.
+    #[test]
+    fn the_strips_never_meet_the_safety_net() {
+        let pieces = [
+            primitives::generate(Primitive::Cube, 8, Parameters::default()).unwrap(),
+            primitives::generate(Primitive::Cylinder, 16, Parameters::default()).unwrap(),
+            plate(
+                &[
+                    (0., 0.),
+                    (0.6, 0.),
+                    (0.6, 0.2),
+                    (0.2, 0.2),
+                    (0.2, 0.6),
+                    (0., 0.6),
+                ],
+                0.1,
+            ),
+            plate(&[(0., 0.), (1., 0.), (1., 0.9), (0.9, 1.), (0., 1.)], 0.2),
+            plate(
+                &[
+                    (0.38, 0.2),
+                    (0.7, 0.2),
+                    (0.7, 0.8),
+                    (0.38, 0.8),
+                    (0.38, 0.7),
+                    (0.6, 0.7),
+                    (0.6, 0.3),
+                    (0.38, 0.3),
+                ],
+                0.1,
+            ),
+        ];
+        let mut strips = 0;
+        for mesh in &pieces {
+            let edges: Vec<Id> = mesh.data().edges.iter().map(|e| e.id).collect();
+            let mut selections: Vec<Vec<Id>> = edges.iter().map(|&e| vec![e]).collect();
+            for (i, &a) in edges.iter().enumerate() {
+                for &b in &edges[i + 1..] {
+                    let [ea, eb] = [a, b].map(|e| mesh.edge(e).unwrap().vertices);
+                    if ea.iter().any(|v| eb.contains(v)) {
+                        selections.push(vec![a, b]);
+                    }
+                }
+            }
+            for ids in selections {
+                let selection = Selection {
+                    mode: Mode::Edge,
+                    ids,
+                    through: false,
+                };
+                let routed = ends::Analysis::new(mesh, &selection, 1)
+                    .is_ok_and(|a| a.route == ends::Route::Strips);
+                if !routed {
+                    continue;
+                }
+                for width in [0.003, 0.03, 0.15, 0.5] {
+                    for segments in [1, 4] {
+                        strips += 1;
+                        if let Err(refusal) =
+                            apply_detailed(mesh, &selection, width, segments, None)
+                        {
+                            assert!(
+                                refusal.message != JUNCTION && !refusal.message.contains("fechada"),
+                                "{:?} at {width}/{segments}: {}",
+                                selection.ids,
+                                refusal.message
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        assert!(strips > 500, "{strips}");
     }
 }

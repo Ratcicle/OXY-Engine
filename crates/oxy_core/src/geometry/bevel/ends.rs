@@ -15,7 +15,7 @@ use super::{
         ComponentId as Id, EditableMesh,
         selection::{Mode, Selection},
     },
-    Refusal,
+    Refusal, clip,
     fan::{self, Fan, point},
 };
 use glam::{DVec2, DVec3};
@@ -63,7 +63,8 @@ pub(super) struct Frame {
     pub normals: [DVec3; 2],
     /// Into each face, perpendicular to the edge.
     pub inward: [DVec3; 2],
-    /// Between the two normals.
+    /// Between the two normals (read by the tests).
+    #[allow(dead_code)]
     pub angle: f64,
     /// The points of the profile, from the edge, at unit width: on the circle tangent to both
     /// faces one unit from the edge, from `inward[0]` (k = 0, on A) to `inward[1]` (k = s, on
@@ -76,6 +77,11 @@ pub(super) struct Frame {
 impl Frame {
     /// The frame of `edge`. None when the clip refuses the edge itself: loose, flat or concave.
     fn new(mesh: &EditableMesh, id: Id, edge: usize, segments: u32) -> Option<Self> {
+        // The clip's own test, in f32, first: an edge it refuses stays its to refuse, with the
+        // message of today, even where f64 normals would tell flat or concave otherwise.
+        if !clip::rounds(mesh, edge) {
+            return None;
+        }
         let [(first, _), (second, _)] = mesh.prepared().incident_faces[edge][..] else {
             return None;
         };
@@ -240,6 +246,8 @@ pub(super) struct Leg {
     pub at: DVec3,
     /// The edge it slides along and how far, at unit width; none for a point inside the face.
     pub on: Option<(usize, f64)>,
+    /// Which point of the first section it is.
+    pub point: usize,
 }
 
 /// How one vertex of the selection ends, at one width.
@@ -261,6 +269,8 @@ pub(super) struct End {
     /// The face that takes the arc of a slide.
     pub far: Option<usize>,
     pub why: Option<StepWhy>,
+    /// For a join, which point of the first section each point of the second one is.
+    pub welds: Vec<usize>,
 }
 
 impl End {
@@ -325,12 +335,13 @@ impl Side {
     fn slides(&self) -> bool {
         (SLIDE_MIN..=SLIDE_MAX).contains(&self.angle)
     }
-    fn leg(&self) -> Leg {
+    fn leg(&self, point: usize) -> Leg {
         let length = slide(self.angle);
         Leg {
             face: self.face,
             at: self.direction * length,
             on: Some((self.edge, length)),
+            point,
         }
     }
     /// Why a side that does not slide steps.
@@ -641,6 +652,8 @@ impl Analysis {
     /// The vertices and faces the strips add with `plan`, as casos.md counts them: each end
     /// adds the points of its section, less the vertex when it goes, and each strip adds its
     /// faces, one per segment, and each step its closing face.
+    // The plan for the card and the agents (stage 5) reports these; the tests check them now.
+    #[allow(dead_code)]
     pub(super) fn counts(&self, plan: &Plan) -> (isize, isize) {
         let s = self.segments as isize;
         let steps = plan.ends.iter().filter(|e| e.keeps_vertex()).count() as isize;
@@ -648,6 +661,11 @@ impl Analysis {
             plan.ends.len() as isize * s + steps,
             self.frames.len() as isize * s + steps,
         )
+    }
+
+    /// Whether three or more selected edges meet at some vertex.
+    pub(super) fn has_knot(&self) -> bool {
+        self.touched.iter().any(|t| matches!(t.shape, Shape::Knot))
     }
 
     /// The selected edges that end at `vertex`.
@@ -685,11 +703,12 @@ impl Analysis {
                 sections: vec![section],
                 far,
                 why,
+                welds: Vec::new(),
             }
         };
         if slides == [true, true] {
             let (face, normal) = lone.far.expect("both sides slide only with a face beyond");
-            let legs = lone.sides.iter().map(Side::leg).collect();
+            let legs = vec![lone.sides[0].leg(0), lone.sides[1].leg(s)];
             return Ok(end(Kind::Slide, normal, legs, Some(face), None));
         }
         let step = usize::from(slides[0]);
@@ -710,8 +729,9 @@ impl Analysis {
         let toward = frame.leaving(touched.vertex);
         let mut legs = Vec::with_capacity(2);
         for (x, side) in lone.sides.iter().enumerate() {
+            let point = if x == 0 { 0 } else { s };
             if slides[x] {
-                legs.push(side.leg());
+                legs.push(side.leg(point));
                 continue;
             }
             // Along an edge square to the rounded one, the perpendicular is the slide that did
@@ -732,6 +752,7 @@ impl Analysis {
                 face: side.face,
                 at: side.inward,
                 on: None,
+                point,
             });
         }
         let Some(mut normal) = legs[0].at.cross(legs[1].at).try_normalize() else {
@@ -860,10 +881,13 @@ impl Analysis {
                 fits,
             });
         }
+        let second = &self.frames[join.frames[1]];
+        let s = self.segments as usize;
         let wall = |face| Leg {
             face,
             at: join.direction * join.slide,
             on: Some((join.between, join.slide)),
+            point: first.counted_from(join.cap, s),
         };
         Ok(End {
             vertex: touched.vertex,
@@ -878,6 +902,7 @@ impl Analysis {
                     face: join.cap,
                     at: join.meet,
                     on: None,
+                    point: first.counted_from(join.cap, 0),
                 },
                 wall(join.walls[0]),
                 wall(join.walls[1]),
@@ -885,6 +910,9 @@ impl Analysis {
             sections: join.sections.to_vec(),
             far: None,
             why: None,
+            welds: (0..=s)
+                .map(|j| first.counted_from(join.cap, second.counted_from(join.cap, j)))
+                .collect(),
         })
     }
 }

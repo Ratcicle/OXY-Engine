@@ -269,6 +269,41 @@ fn inset_bevel_and_cuts_are_the_core_calls() {
         json!({"type": "bevel", "width": 0.1, "segments": 3}),
         |mesh, s| bevel::apply(mesh, s.unwrap(), 0.1, 3).unwrap(),
     );
+    // The inner arm of an L drawn as a plate: it slides on its convex end and steps on the
+    // concave one, by strips.
+    let mut project = editing::blank_project("Estúdio", SceneKind::ThreeD).unwrap();
+    apply(
+        &mut project,
+        json!([{"op": "create_curve", "name": "L", "plane": {"view": "front"}, "closed": true,
+                "points": [{"at": [0, 0], "corner": true}, {"at": [0.6, 0], "corner": true},
+                           {"at": [0.6, 0.2], "corner": true}, {"at": [0.2, 0.2], "corner": true},
+                           {"at": [0.2, 0.6], "corner": true}, {"at": [0, 0.6], "corner": true}],
+                "shape": {"type": "plate", "thickness": 0.1}}]),
+    )
+    .unwrap();
+    let (mesh, _) = source(&project, "L", None);
+    let (min, max) = mesh.prepared().bounds.unwrap();
+    let at = |x: f32, y: f32| Vec3::new(min.x + x, min.y + y, max.z);
+    let near = |id: u32, p: Vec3| mesh.position(id).unwrap().distance(p) < 1e-4;
+    let arm = mesh
+        .data()
+        .edges
+        .iter()
+        .find(|e| {
+            let [a, b] = e.vertices;
+            (near(a, at(0.6, 0.2)) && near(b, at(0.2, 0.2)))
+                || (near(b, at(0.6, 0.2)) && near(a, at(0.2, 0.2)))
+        })
+        .expect("the inner arm")
+        .id;
+    let report = same_as_core(
+        &mut project,
+        "L",
+        Some(json!({"mode": "edge", "ids": [arm]})),
+        json!({"type": "bevel", "width": 0.02, "segments": 2}),
+        |mesh, s| bevel::apply(mesh, s.unwrap(), 0.02, 2).unwrap(),
+    );
+    assert_eq!(report["selections"]["0"]["mode"], "face", "{report}");
     let mut project = with_shape("Cube", "Caixa");
     let mut notes = Vec::new();
     let report = same_as_core(

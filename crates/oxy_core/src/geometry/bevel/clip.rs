@@ -52,6 +52,19 @@ fn convex(mesh: &EditableMesh, edge: usize) -> bool {
     let inward = face_normal(mesh, second).cross(to - from);
     face_normal(mesh, first).dot(inward) < 0.
 }
+/// Whether the clip rounds `edge` itself: between two faces, neither flat nor folded back, and
+/// convex. The same test as `cut`, in the same f32.
+pub(super) fn rounds(mesh: &EditableMesh, edge: usize) -> bool {
+    let uses = &mesh.prepared().incident_faces[edge];
+    if uses.len() != 2 {
+        return false;
+    }
+    let angle = face_normal(mesh, uses[0].0)
+        .dot(face_normal(mesh, uses[1].0))
+        .clamp(-1., 1.)
+        .acos();
+    (0.001..=std::f32::consts::PI - 0.001).contains(&angle) && convex(mesh, edge)
+}
 fn face_normal(mesh: &EditableMesh, fi: usize) -> Vec3 {
     mesh.prepared().face_normals[fi]
 }

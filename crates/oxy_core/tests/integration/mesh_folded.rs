@@ -531,7 +531,10 @@ fn a_regular_face_of_many_sides_folds() {
 
 #[test]
 fn a_detail_finer_than_the_rounding_of_a_position_still_folds() {
-    let (rounded, top) = cube_with_rounded_top(1e-4, 16);
+    // Corners rounded 1e-4 wide with 2 segments: sides of 8e-5 on a face 1 across. (With 16
+    // segments, sides of 1e-5 leave corners the triangulation takes for straight; the clip used
+    // to merge them into its tolerance, the strips keep every segment.)
+    let (rounded, top) = cube_with_rounded_top(1e-4, 2);
     let raised = edit::transform(
         &rounded,
         &select(

@@ -1619,11 +1619,16 @@ edge}} | {mode, linked: [ids]} | {vertex_pairs: [[a, b]…]} | {from: N} (what c
 batch left selected on the same object, told in the answer's selections) | {any: [specs]}, each \
 with through?). edit, tagged by type: extrude {distance, direction?: normal|x|y|z|[x, y, z], \
 space?: local|world, per_face?}; inset {size (percent of the face kept inside), depth?, \
-individual?}; bevel {width, segments?: 1..16} (edges or vertices; a refusal names the selected \
-edge or vertex that stops it, the vertex it would reach and, when that vertex is one of the \
-piece's own (not one the bevel makes), about the widest width that clears it, and a width over \
-the room is answered with the most that fits, rounded down; other \
-corners may still limit); loop_cut {edge, count?, slide?: -1..1} and knife {segments: [{face, \
+individual?}; bevel {width, segments?: 1..16} (edges or vertices; chains and loops of edges \
+round on concave corners too, and an edge whose neighbour goes on nearly straight, turns in or \
+is too short for the slide ends in a flat step there: select the following edges of a curve too \
+for a continuous rounding; a selection where three or more edges meet at a corner and that also \
+has such an end is refused, asking to round it in two operations; a refusal names the selected \
+edge or vertex that stops it, the vertex it would reach or the selected edges whose rounding it \
+would overlap and, when that vertex is one of the piece's own (not one the bevel makes), about \
+the widest width that clears it, and a width over the room is answered with the most that fits, \
+rounded down: checked to pass for chains and loops of edges, an estimate where vertices or three \
+or more edges at a corner are rounded, which other corners may still limit); loop_cut {edge, count?, slide?: -1..1} and knife {segments: [{face, \
 from: {edge, factor}, to: {edge, factor}}]} (no select): one path, each segment across its \
 face from where the last one ended, on an adjacent face, and each face crossed once per \
 command; separate cuts are separate mesh_edit commands, in one batch if you like (read the new \

@@ -177,6 +177,29 @@ fn more_than_64_components_round_in_one_operation() {
 }
 
 #[test]
+fn a_whole_rim_rounds_at_a_real_width_within_the_preview() {
+    // The strips: a loop of welded corners, at a width a person would use, not one kept below
+    // the turn of the rim as the clip needed.
+    let mesh = cylinder(128, 1);
+    let rim = top_rim(&mesh);
+    assert_eq!(rim.len(), 128);
+    let selection = Selection {
+        mode: Mode::Edge,
+        ids: rim,
+        through: false,
+    };
+    let start = Instant::now();
+    let out = bevel::apply_within(&mesh, &selection, 0.05, 3, Some(bevel::PREVIEW_LIMIT)).unwrap();
+    assert!(
+        start.elapsed() < bevel::PREVIEW_LIMIT,
+        "{:?}",
+        start.elapsed()
+    );
+    crate::bevel_checks::clean(&out.mesh);
+    assert_eq!(crate::bevel_checks::delta(&mesh, &out.mesh), (384, 384));
+}
+
+#[test]
 fn a_preview_past_its_limit_stops_with_a_refusal() {
     // eight corners at 8 segments on a cube cut 16 times each way: about 0.6 s whole
     let mesh = dense_cube(16);

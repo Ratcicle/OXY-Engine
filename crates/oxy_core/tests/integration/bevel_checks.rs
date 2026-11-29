@@ -104,11 +104,16 @@ pub fn r_c(p: Vec3) -> f32 {
     Vec2::new(p.x - 0.37, p.y - 0.51).length()
 }
 pub fn volume(mesh: &EditableMesh) -> f32 {
+    volume64(mesh) as f32
+}
+/// [`volume`] in `f64`: a step a few thousandths wide on a piece of volume near 1 takes less away
+/// than an `f32` volume tells apart.
+pub fn volume64(mesh: &EditableMesh) -> f64 {
     mesh.prepared()
         .triangles
         .iter()
         .map(|t| {
-            let [a, b, c] = mesh.triangle_points(t);
+            let [a, b, c] = mesh.triangle_points(t).map(|p| p.as_dvec3());
             a.dot(b.cross(c)) / 6.
         })
         .sum()

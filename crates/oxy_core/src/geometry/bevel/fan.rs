@@ -197,6 +197,8 @@ impl Fan {
         self.spokes.iter().position(|s| s.face == face)
     }
     /// The spoke whose edge is `edge`.
+    // The sectors (stage 4) use these two.
+    #[allow(dead_code)]
     pub(super) fn of_edge(&self, edge: usize) -> Option<usize> {
         self.spokes.iter().position(|s| s.edge == edge)
     }
@@ -210,6 +212,7 @@ impl Fan {
     }
     /// The runs of coplanar faces around the vertex, as the spoke each one starts at (its edge
     /// is not flat) and how many faces it has. A fan with no fold at all is one sector.
+    #[allow(dead_code)]
     pub(super) fn sectors(&self) -> Vec<(usize, usize)> {
         let count = self.spokes.len();
         let starts: Vec<usize> = (0..count).filter(|&i| !self.spokes[i].flat).collect();
