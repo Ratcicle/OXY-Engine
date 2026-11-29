@@ -31,9 +31,9 @@ use std::f64::consts::{PI, TAU};
 /// [`super::STRAIGHT_DEGREES`] from straight, as Blender's `BEVEL_EPSILON_ANG`, on both sides.
 const SLIDE_MIN: f64 = super::STRAIGHT_DEGREES * PI / 180.;
 const SLIDE_MAX: f64 = PI - SLIDE_MIN;
-/// The least a rounded edge may cross the plane its end lies in (|m·d|): below it the section
-/// carried along the edge onto the plane runs off far away.
-const CROSSING: f64 = 0.1;
+// The least a rounded edge may cross the plane its end lies in (|m·d|), shared with the
+// catalog.
+use super::CROSSING;
 /// How far from perpendicular to the rounded edge the edge beside a step may be and still be
 /// the one its leg slides along.
 const PERPENDICULAR: f64 = 1e-4;

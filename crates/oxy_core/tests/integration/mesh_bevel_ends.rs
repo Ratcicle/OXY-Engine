@@ -15,7 +15,7 @@ use oxy_core::{
         *,
     },
 };
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const REACH: &str = "O arredondamento alcançaria outro vértice. Reduza a largura.";
 const CONCAVE: &str =
@@ -1587,8 +1587,14 @@ fn an_edge_a_loop_cut_split_rounds_whole() {
 // Stage 5: the plan for the card and the agents.
 
 fn plan(mesh: &EditableMesh, ids: &[u32], width: f32, segments: u32) -> bevel::Plan {
-    bevel::plan(mesh, &selection(Mode::Edge, ids.to_vec()), width, segments)
-        .unwrap_or_else(|r| panic!("{} ids at {width}/{segments}: {}", ids.len(), r.message))
+    bevel::plan(
+        mesh,
+        &selection(Mode::Edge, ids.to_vec()),
+        width,
+        segments,
+        None,
+    )
+    .unwrap_or_else(|r| panic!("{} ids at {width}/{segments}: {}", ids.len(), r.message))
 }
 /// Whether `ids` round at `width`.
 fn takes(mesh: &EditableMesh, ids: &[u32], width: f32, segments: u32) -> bool {
@@ -1685,15 +1691,42 @@ fn plan_reports_steps_and_the_widest_width() {
     // By the clip, the estimate of its rule of 45 %, as its refusal shows it.
     let cube = cube();
     let corner = vertex_at(&cube, Vec3::splat(0.5));
-    let clipped = bevel::plan(&cube, &selection(Mode::Vertex, vec![corner]), 0.1, 2).unwrap();
+    let clipped = bevel::plan(&cube, &selection(Mode::Vertex, vec![corner]), 0.1, 2, None).unwrap();
     assert_eq!(clipped.route, bevel::Route::Cuts);
     assert!(clipped.steps.is_empty());
     assert_eq!(clipped.max_width, Some(0.4499));
     // The plan refuses what no width changes, as the bevel does.
-    let refusal = bevel::plan(&cube, &selection(Mode::Vertex, vec![corner]), 0., 2).unwrap_err();
+    let refusal =
+        bevel::plan(&cube, &selection(Mode::Vertex, vec![corner]), 0., 2, None).unwrap_err();
     assert_eq!(
         refusal.message,
         "Use largura positiva e de 1 a 16 segmentos."
+    );
+    assert!(!clipped.stopped);
+}
+/// The plan stops searching for the widest width once it has run for its limit, and still
+/// tells the route and the steps; the bevel that notes its steps tells the same ones as the
+/// plan, without that search.
+#[test]
+fn plan_stops_its_search_at_the_limit() {
+    let l = plate(&L_PLATE, 1, 0.1);
+    let arm = edge_at(&l, at(0.6, 0.2, 0.05), at(0.2, 0.2, 0.05));
+    let arm_only = selection(Mode::Edge, vec![arm]);
+    let whole = bevel::plan(&l, &arm_only, 0.02, 1, None).unwrap();
+    assert!(!whole.stopped);
+    assert!(whole.max_width.is_some(), "{whole:?}");
+    let cut = bevel::plan(&l, &arm_only, 0.02, 1, Some(Duration::ZERO)).unwrap();
+    assert!(cut.stopped);
+    assert_eq!(cut.max_width, None);
+    assert_eq!((cut.route, &cut.steps), (whole.route, &whole.steps));
+    let (output, steps) = bevel::apply_with_steps(&l, &arm_only, 0.02, 1, None).unwrap();
+    assert_eq!(steps, whole.steps);
+    assert_eq!(
+        output.mesh.data(),
+        bevel::apply_detailed(&l, &arm_only, 0.02, 1, None)
+            .unwrap()
+            .mesh
+            .data()
     );
 }
 /// The edges of the top rim of a cylinder.

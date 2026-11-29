@@ -320,7 +320,7 @@ fn inset_bevel_and_cuts_are_the_core_calls() {
         ids: vec![arm],
         through: false,
     };
-    let plan = bevel::plan(&mesh, &arm_only, 0.02, 2).unwrap();
+    let plan = bevel::plan(&mesh, &arm_only, 0.02, 2, None).unwrap();
     assert_eq!(
         plan.steps,
         vec![bevel::Step {

@@ -153,7 +153,7 @@ fn plan_row(name: &str, mesh: &EditableMesh, ids: &[u32], segments: u32, width: 
     let mut widest = None;
     for _ in 0..3 {
         let start = Instant::now();
-        widest = bevel::plan(mesh, &selection, width, segments)
+        widest = bevel::plan(mesh, &selection, width, segments, None)
             .ok()
             .and_then(|p| p.max_width);
         samples.push(start.elapsed().as_secs_f64() * 1000.);

@@ -40,6 +40,14 @@ pub const PREVIEW_LIMIT: Duration = Duration::from_millis(200);
 /// How near straight, in degrees, the outline beside the end of a rounded edge may go on for
 /// the strips to end it in a step rather than slide onto the edge beside it.
 pub const STRAIGHT_DEGREES: f64 = 2.;
+/// The least a rounded edge may cross the plane its end lies in, as the sine of the angle
+/// between them (|m·d|): below it the section carried along the edge onto the plane runs off
+/// far away, so an end whose face beyond runs that near along the edge steps instead.
+const CROSSING: f64 = 0.1;
+/// [`CROSSING`] in degrees (about 5.7°), for the catalog: the other half of "nearly straight".
+pub fn crossing_degrees() -> f64 {
+    CROSSING.asin().to_degrees()
+}
 /// How many segments a bevel takes.
 pub const SEGMENTS: std::ops::RangeInclusive<u32> = 1..=16;
 const REACH: &str = "O arredondamento alcançaria outro vértice. Reduza a largura.";
@@ -155,6 +163,29 @@ pub fn apply_detailed(
     segments: u32,
     limit: Option<Duration>,
 ) -> Result<Output, Refusal> {
+    rounded(mesh, selection, width, segments, limit, false).map(|(output, _)| output)
+}
+/// [`apply_detailed`] with the ends that stepped, as [`Plan::steps`] tells them, for the notes
+/// to agents: read from the analysis the bevel already made, so they cost no search of the
+/// widest width and stay within `limit` but for one pass over the selected edges.
+pub fn apply_with_steps(
+    mesh: &EditableMesh,
+    selection: &Selection,
+    width: f32,
+    segments: u32,
+    limit: Option<Duration>,
+) -> Result<(Output, Vec<Step>), Refusal> {
+    rounded(mesh, selection, width, segments, limit, true)
+}
+/// The bevel of [`apply_detailed`], with the ends that step when `noted`.
+fn rounded(
+    mesh: &EditableMesh,
+    selection: &Selection,
+    width: f32,
+    segments: u32,
+    limit: Option<Duration>,
+    noted: bool,
+) -> Result<(Output, Vec<Step>), Refusal> {
     let clock = Clock {
         start: Instant::now(),
         limit,
@@ -163,7 +194,13 @@ pub fn apply_detailed(
     let analysis = ends::Analysis::new(mesh, selection, segments)?;
     if analysis.route == ends::Route::Strips {
         let strips = Strips::new(mesh, selection, &analysis, &piece, &surface, clock);
-        return strips.round(width);
+        let output = strips.round(width)?;
+        let steps = if noted {
+            steps_at(mesh, &analysis, width, piece.tolerance)
+        } else {
+            Vec::new()
+        };
+        return Ok((output, steps));
     }
     let tolerance = piece.tolerance;
     // When the clip refuses a selection with a knot that also has an end only the strips round,
@@ -186,7 +223,8 @@ pub fn apply_detailed(
         }
     };
     let data = clip::cut(mesh, selection, width, segments, &piece, &clock).map_err(mixed)?;
-    close(mesh, selection, data, &piece, &BTreeMap::new()).map_err(mixed)
+    let output = close(mesh, selection, data, &piece, &BTreeMap::new()).map_err(mixed)?;
+    Ok((output, Vec::new()))
 }
 /// The preconditions every bevel checks first, in this order, and what they found about the
 /// piece: the rest of [`Piece`] and the surface (the vertices some face uses).
@@ -290,21 +328,32 @@ pub struct Plan {
     pub steps: Vec<Step>,
     /// The widest width the bevel takes, the same whatever width is asked. By the strips it is
     /// checked to round; by the clip it is the estimate of its rule of 45 % of the shortest
-    /// edge at each corner, which other corners may still limit. None when no width rounds.
+    /// edge at each corner, which other corners may still limit. None when no width rounds, or
+    /// when the search ran past its time limit ([`Plan::stopped`]).
     pub max_width: Option<f32>,
+    /// The search of the widest width ran past the time limit of [`plan`]: `max_width` is None
+    /// and says nothing about the widths that round.
+    pub stopped: bool,
 }
 /// The plan of rounding `selection` at `width` with `segments`: the route, the ends that step
 /// and the widest width. Refused as the bevel is when no width changes the refusal: the
 /// preconditions, and a junction the strips cannot close. A width past the room is no refusal
 /// here, since the plan tells the widest one. It costs the analysis and, by the strips, the
 /// search of the widest width, which builds the bevel once or a few times: the card asks for it
-/// when the selection or the segments change, not on every frame.
+/// when the selection or the segments change, not on every frame. That search stops once the
+/// plan has run for `limit` (as a bevel does, from the start of the plan) and then tells no
+/// widest width; the route and the steps, which cost the analysis only, are always told.
 pub fn plan(
     mesh: &EditableMesh,
     selection: &Selection,
     width: f32,
     segments: u32,
+    limit: Option<Duration>,
 ) -> Result<Plan, Refusal> {
+    let clock = Clock {
+        start: Instant::now(),
+        limit,
+    };
     let (piece, surface) = prepare(mesh, selection, width, segments)?;
     let analysis = ends::Analysis::new(mesh, selection, segments)?;
     if analysis.route != ends::Route::Strips {
@@ -312,10 +361,31 @@ pub fn plan(
             route: Route::Cuts,
             steps: Vec::new(),
             max_width: clip::widest(mesh, selection, &piece),
+            stopped: false,
         });
     }
-    let at = analysis.at(mesh, f64::from(width), f64::from(piece.tolerance));
-    let steps = at
+    let steps = steps_at(mesh, &analysis, width, piece.tolerance);
+    let strips = Strips::new(mesh, selection, &analysis, &piece, &surface, clock);
+    let max_width = strips.widest();
+    // A width found was checked by a whole bevel that started within the limit (once the
+    // clock runs out every later step stops), so only an empty answer can be a stopped one.
+    let stopped = max_width.is_none() && strips.clock.check().is_err();
+    Ok(Plan {
+        route: Route::Strips,
+        steps,
+        max_width,
+        stopped,
+    })
+}
+/// The ends that step at `width` by the strips, in the order the selection first reaches them.
+fn steps_at(
+    mesh: &EditableMesh,
+    analysis: &ends::Analysis,
+    width: f32,
+    tolerance: f32,
+) -> Vec<Step> {
+    analysis
+        .at(mesh, f64::from(width), f64::from(tolerance))
         .ends
         .iter()
         .filter(|end| end.kind == ends::Kind::Step)
@@ -326,17 +396,7 @@ pub fn plan(
                 why: end.why?,
             })
         })
-        .collect();
-    let clock = Clock {
-        start: Instant::now(),
-        limit: None,
-    };
-    let strips = Strips::new(mesh, selection, &analysis, &piece, &surface, clock);
-    Ok(Plan {
-        route: Route::Strips,
-        steps,
-        max_width: strips.widest(),
-    })
+        .collect()
 }
 /// How far, in radians, the fold of an edge that goes on along a curve may differ from the
 /// fold of the edge before it.

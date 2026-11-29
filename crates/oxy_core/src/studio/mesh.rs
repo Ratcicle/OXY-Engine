@@ -282,7 +282,8 @@ pub fn located_bevel(refusal: bevel::Refusal, mode: Mode) -> String {
     text
 }
 
-/// The note an agent reads for a rounded edge that ends in a step, from [`bevel::plan`]: which
+/// The note an agent reads for a rounded edge that ends in a step, from
+/// [`bevel::apply_with_steps`] (the same steps as [`bevel::plan`]): which
 /// edge, at which vertex, why, and what makes the rounding go on.
 pub fn step_note(step: &bevel::Step) -> String {
     let why = match step.why {
@@ -936,13 +937,12 @@ pub fn edit(
             }
         }
         MeshEdit::Bevel { width, segments } => {
-            let output =
-                bevel::apply_detailed(mesh, &selection, *width, *segments, Some(BEVEL_LIMIT))
+            // The steps come from the bevel's own analysis: the notes never search for the
+            // widest width, so BEVEL_LIMIT bounds the whole edit.
+            let (output, steps) =
+                bevel::apply_with_steps(mesh, &selection, *width, *segments, Some(BEVEL_LIMIT))
                     .map_err(|refusal| located_bevel(refusal, selection.mode))?;
-            // The plan of a bevel that rounded refuses nothing the bevel did not.
-            if let Ok(plan) = bevel::plan(mesh, &selection, *width, *segments) {
-                notes.extend(plan.steps.iter().map(step_note));
-            }
+            notes.extend(steps.iter().map(step_note));
             output
         }
         MeshEdit::LoopCut { edge, count, slide } => {
