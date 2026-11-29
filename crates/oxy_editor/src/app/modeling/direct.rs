@@ -630,7 +630,7 @@ impl Editor {
                     base: if p.operation == Operation::Inset {
                         [p.inner_size, 0., 0.]
                     } else {
-                        p.values
+                        p.handle_base()
                     },
                     plane_origin: center,
                     plane_normal: normal,
@@ -1043,18 +1043,24 @@ fn parameters(
                     ));
                 },
             );
-            // After the width, so that the fields keep their place (E1).
+            // After the width, so that the fields keep their place (E1). The line takes one
+            // auto id whether it shows or not: new segments may make it come or go, and the
+            // Segmentos field after it must keep its id through that, or it loses its drag.
             if let Some(max) = p.bevel_max() {
                 let shown = super::rounding::written(max, step);
-                if super::rounding::same_width(controls.values[0], max, step) {
-                    ui.label(
-                        egui::RichText::new(format!("No máximo desta seleção: {shown}."))
-                            .size(12.)
-                            .color(crate::theme::HIGHLIGHT),
-                    );
-                } else {
-                    hint(ui, &format!("Até {shown} nesta seleção."));
-                }
+                ui.push_id("bevel_widest", |ui| {
+                    if super::rounding::same_width(controls.values[0], max, step) {
+                        ui.label(
+                            egui::RichText::new(format!("No máximo desta seleção: {shown}."))
+                                .size(12.)
+                                .color(crate::theme::HIGHLIGHT),
+                        );
+                    } else {
+                        hint(ui, &format!("Até {shown} nesta seleção."));
+                    }
+                });
+            } else {
+                ui.skip_ahead_auto_ids(1);
             }
             property_row_with(
                 ui,
@@ -1363,7 +1369,9 @@ fn refusal_rows(
     ui.colored_label(crate::theme::WARNING, error);
     if let Some(width) = p.bevel_use().filter(|_| armed) {
         let label = format!("Usar {}", super::rounding::written(width, p.width_step()));
-        if ui.button(label).clicked() {
+        let response = ui.button(label);
+        crate::icons::register_qa(ui, "Usar a largura", response.rect);
+        if response.clicked() {
             controls.values[0] = width;
             edit.changed = true;
             edit.used = true;
@@ -1597,6 +1605,68 @@ mod tests {
         );
         assert!(controls.values[0] > 0.05, "Largura did not follow the drag");
         assert_eq!(controls.count, 3, "The drag moved to Segmentos");
+    }
+
+    #[test]
+    fn dragging_segments_stays_on_segments_when_the_widest_line_disappears() {
+        let mut with_line = super::super::rounding::tests::small_plate();
+        with_line.values[0] = 0.02;
+        with_line.count = 3;
+        assert!(with_line.bevel_max().is_some());
+        // New segments may leave the plan without a widest width: the line goes away.
+        let mut without_line = with_line.clone();
+        without_line.plan = None;
+        let mut controls = Controls::from(&with_line);
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let frame = |p: &Preview, controls: &mut Controls, events: Vec<egui::Event>| {
+            card(&ctx, p, controls, events).1
+        };
+        let output = frame(&with_line, &mut controls, vec![]);
+        let texts = painted(&output);
+        assert!(texts.iter().any(|(t, _)| t.starts_with("Até")), "{texts:?}");
+        let start = texts
+            .iter()
+            .find(|(t, _)| t == "3")
+            .unwrap_or_else(|| panic!("Segmentos: {texts:?}"))
+            .1;
+        let press = egui::Event::PointerButton {
+            pos: start,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(
+            &with_line,
+            &mut controls,
+            vec![egui::Event::PointerMoved(start), press],
+        );
+        // The drag starts with the line, then the line goes away under it.
+        let mut reached = 0;
+        for step in 1..=4 {
+            let position = start + egui::vec2(step as f32 * 10., 0.);
+            let p = if step == 1 { &with_line } else { &without_line };
+            frame(p, &mut controls, vec![egui::Event::PointerMoved(position)]);
+            if step == 1 {
+                reached = controls.count;
+            }
+        }
+        frame(
+            &without_line,
+            &mut controls,
+            vec![egui::Event::PointerButton {
+                pos: start + egui::vec2(40., 0.),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(reached > 3, "Segmentos did not follow the drag: {reached}");
+        assert!(
+            controls.count > reached,
+            "Segmentos lost the drag when the line went away: {} after {reached}",
+            controls.count
+        );
     }
 
     /// Every text a frame painted, with the middle of where it sits.

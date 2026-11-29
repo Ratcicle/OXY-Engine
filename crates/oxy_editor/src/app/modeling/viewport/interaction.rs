@@ -15,12 +15,13 @@ impl Editor {
                 self.viewport_free_at(rect, p) && ui.ctx().layer_id_at(p) == Some(ui.layer_id())
             });
         // A card with Cancelar and Aplicar keeps its preview: only its buttons, Enter and Esc
-        // end it, never a click in the scene.
+        // end it, never a click in the scene. So does a refused Arredondar, or one "Usar" left
+        // on a width that passes.
         let waiting = self
             .modeling
             .preview
             .as_ref()
-            .is_some_and(Preview::waits_for_apply);
+            .is_some_and(Preview::holds_card);
         // A same-layer gizmo must not hide the initial Ctrl press from selection.
         // Popups/notices live on other layers and continue to own their pointer.
         if self.components_active()

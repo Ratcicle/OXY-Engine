@@ -55,6 +55,68 @@ impl NativeQa {
                     return Err(format!("Arredondamento com quatro segmentos: {faces}"));
                 }
             }
+            "m5_bevel_refused" => {
+                let bevel = self
+                    .editor
+                    .qa_bevel()
+                    .ok_or("O cartão Arredondar deveria continuar aberto na recusa")?;
+                let shown =
+                    |part: &str| self.surface.texts.iter().any(|t| t.text.starts_with(part));
+                if !pending
+                    || history != self.initial_entities
+                    || bevel.width != 1.5
+                    || bevel.error.is_none()
+                    || !bevel.holds_refusal
+                    || !bevel.holds_card
+                    || bevel.gesture
+                    || bevel.needs_space
+                    || !bevel.shows_source
+                    || bevel.refusal_logged
+                    || bevel.widest.is_none()
+                    || bevel.offered != bevel.widest
+                    || !shown("Usar ")
+                    || !shown("Até ")
+                {
+                    return Err(format!(
+                        "Recusa do Arredondar: largura {}, erro {:?}, segura {}/{}, gesto {}, cópia {}, fonte {}, aviso {}, máximo {:?}, Usar {:?}, histórico {history}",
+                        bevel.width,
+                        bevel.error,
+                        bevel.holds_refusal,
+                        bevel.holds_card,
+                        bevel.gesture,
+                        bevel.needs_space,
+                        bevel.shows_source,
+                        bevel.refusal_logged,
+                        bevel.widest,
+                        bevel.offered
+                    ));
+                }
+            }
+            "m5_bevel_used" => {
+                let bevel = self
+                    .editor
+                    .qa_bevel()
+                    .ok_or("O cartão Arredondar deveria continuar aberto depois de Usar")?;
+                // The widest width passes; on this painted cube it may still ask for the copy.
+                if !pending
+                    || history != self.initial_entities
+                    || bevel.widest != Some(bevel.width)
+                    || bevel.error.is_some() && !bevel.needs_space
+                    || bevel.holds_refusal
+                    || !bevel.holds_card
+                    || bevel.gesture
+                {
+                    return Err(format!(
+                        "Usar do Arredondar: largura {}, máximo {:?}, erro {:?}, segura {}/{}, gesto {}, histórico {history}",
+                        bevel.width,
+                        bevel.widest,
+                        bevel.error,
+                        bevel.holds_refusal,
+                        bevel.holds_card,
+                        bevel.gesture
+                    ));
+                }
+            }
             "m5_vertex" => {
                 if pending || faces <= 10 {
                     return Err(format!(
@@ -174,6 +236,25 @@ fn native_cut_bevel_workflow() {
                 Action::ComponentClick([0.5, 0., 0.5], false),
                 Action::Chord(Key::B, Modifiers::SHIFT),
                 Action::EditValue("Segmentos", "4"),
+                Action::EditValue("Largura", "0.05"),
+                // A width past the room, after a frame that asked for the copy of the texture,
+                // keeps the card open on its refusal, with the piece as it was.
+                Action::EditValue("Largura", "1.5"),
+                Action::Wait(3),
+                Action::Check("m5_bevel_refused"),
+                Action::Screenshot("bevel-refused.png"),
+                // A click in the scene leaves the card as it is.
+                Action::WorldClick([-0.5, 0.5, -0.5]),
+                Action::Wait(3),
+                Action::Check("m5_bevel_refused"),
+                // "Usar" puts the widest width in Largura and previews it, without applying;
+                // a click in the scene leaves that too.
+                Action::ClickControl("Usar a largura"),
+                Action::Wait(3),
+                Action::Check("m5_bevel_used"),
+                Action::WorldClick([-0.5, 0.5, -0.5]),
+                Action::Wait(3),
+                Action::Check("m5_bevel_used"),
                 Action::EditValue("Largura", "0.05"),
                 Action::Click("Criar cópia ampliada (2×)"),
                 Action::Check("m5_bevel"),

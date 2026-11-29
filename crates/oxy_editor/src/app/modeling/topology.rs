@@ -163,6 +163,9 @@ impl Editor {
             return;
         };
         let result = (|| {
+            // Only a texture that must grow asks for the copy: any other refusal, the bevel's
+            // among them, leaves no flag of an earlier frame behind.
+            preview.needs_space = false;
             let output = match preview.operation {
                 Operation::Loop => cuts::loop_cut(
                     &preview.source,
@@ -216,7 +219,6 @@ impl Editor {
                 | Operation::Solidify => preview.reshape(),
                 _ => unreachable!(),
             }?;
-            preview.needs_space = false;
             let size = preview.texture.as_ref().map(|(_, size)| *size);
             let fitted = match studio_mesh::fit_new_faces(&output, size, preview.allow_expansion) {
                 Ok(fitted) => fitted,

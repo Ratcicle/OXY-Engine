@@ -26,6 +26,28 @@ impl Preview {
         self.drag = None;
         true
     }
+    /// A card that only its buttons, Enter and Esc end, never a click in the scene: one that
+    /// waits for Aplicar, a refused Arredondar, and an Arredondar left on a width that passes
+    /// by "Usar", with no gesture going on.
+    pub(super) fn holds_card(&self) -> bool {
+        self.waits_for_apply()
+            || self.holds_refusal()
+            || self.operation == Operation::Bevel
+                && self.started
+                && self.drag.is_none()
+                && !self.numeric_edit
+    }
+    /// The values a drag of the handle starts from: a refused width past the widest starts at
+    /// the widest, so that pulling the handle back moves it at once.
+    pub(super) fn handle_base(&self) -> [f32; 3] {
+        let mut base = self.values;
+        if self.operation == Operation::Bevel
+            && let Some(max) = self.bevel_max()
+        {
+            base[0] = base[0].min(max);
+        }
+        base
+    }
     /// The step of the Largura field and of the handle: finer on a piece whose box, on its
     /// longest side in its own space, is under 1.
     pub(super) fn width_step(&self) -> f32 {
@@ -50,7 +72,7 @@ impl Preview {
         } else {
             self.width_step()
         };
-        self.plan = bevel::plan(
+        let mut plan = bevel::plan(
             &self.source,
             &self.selection,
             width,
@@ -58,6 +80,27 @@ impl Preview {
             Some(bevel::PREVIEW_LIMIT),
         )
         .ok();
+        // The clip's widest width is an estimate: other corners, a valence or the time may still
+        // refuse it. The card offers it only once the width it would show has passed.
+        if let Some(plan) = plan.as_mut()
+            && plan.route == bevel::Route::Cuts
+            && let Some(max) = plan.max_width
+        {
+            let passes = floor_to(max, self.width_step()).is_some_and(|shown| {
+                bevel::apply_within(
+                    &self.source,
+                    &self.selection,
+                    shown,
+                    self.count,
+                    Some(bevel::PREVIEW_LIMIT),
+                )
+                .is_ok()
+            });
+            if !passes {
+                plan.max_width = None;
+            }
+        }
+        self.plan = plan;
     }
     /// The widest width of the selection, rounded down to the field's step. None when no width
     /// rounds, or when the search ran out of time and says nothing about it.
@@ -70,16 +113,19 @@ impl Preview {
         self.bevel_max()
             .is_some_and(|max| same_width(self.values[0], max, self.width_step()))
     }
-    /// The width "Usar" offers under a refusal: the widest of the selection when known, or the
-    /// one the refusal checked to pass, rounded down to the step. None without a width that
-    /// passes.
+    /// The width "Usar" offers under a refusal of the bevel itself: the widest of the selection
+    /// when known, or the one the refusal checked to pass, rounded down to the step. None
+    /// without a width that passes, when the bevel passed and a later step failed (the texture,
+    /// which no width fixes), and when it would offer the width refused.
     pub(super) fn bevel_use(&self) -> Option<f32> {
         if !self.holds_refusal() {
             return None;
         }
+        let refusal = self.refusal.as_ref()?;
         let step = self.width_step();
         self.bevel_max()
-            .or_else(|| floor_to(self.refusal.as_ref()?.fits?, step))
+            .or_else(|| floor_to(refusal.fits?, step))
+            .filter(|&width| !same_width(width, self.values[0], step))
     }
     /// What the status line says of a refused bevel or of the handle held at its widest.
     pub(super) fn bevel_status(&self) -> Option<&'static str> {
@@ -88,8 +134,11 @@ impl Preview {
         } else if self.holds_refusal() {
             Some(if self.bevel_use().is_some() {
                 "largura recusada · Usar ajusta · Esc cancela"
-            } else {
+            } else if self.refusal.is_some() {
                 "largura recusada · ajuste a largura ou Esc cancela"
+            } else {
+                // The bevel passed and the texture or the piece refused it.
+                "prévia recusada · ajuste os valores ou Esc cancela"
             })
         } else if self.drag.is_some() && self.at_bevel_max() {
             Some("a alça parou no máximo desta seleção · solte para aplicar · Esc cancela")
@@ -111,6 +160,55 @@ impl Preview {
             let message = refusal.message.clone();
             self.refusal = Some(refusal);
             message
+        })
+    }
+}
+
+/// What native QA reads of an Arredondar card in preview.
+#[cfg(test)]
+pub(crate) struct QaBevel {
+    pub(crate) width: f32,
+    pub(crate) widest: Option<f32>,
+    /// The width "Usar" offers.
+    pub(crate) offered: Option<f32>,
+    pub(crate) error: Option<String>,
+    pub(crate) holds_refusal: bool,
+    /// A click in the scene leaves the card as it is.
+    pub(crate) holds_card: bool,
+    /// The field or the handle is in a gesture, which losing the window's focus cancels.
+    pub(crate) gesture: bool,
+    pub(crate) needs_space: bool,
+    /// The piece shows the mesh before the operation, with its selection.
+    pub(crate) shows_source: bool,
+    /// The Console has a message with the refusal, as a notice or "Operação cancelada".
+    pub(crate) refusal_logged: bool,
+}
+#[cfg(test)]
+impl Editor {
+    pub(crate) fn qa_bevel(&self) -> Option<QaBevel> {
+        let p = self.modeling.preview.as_ref()?;
+        if p.operation != Operation::Bevel {
+            return None;
+        }
+        let shows_source = self
+            .scene()
+            .entity(&p.entity)
+            .is_some_and(|e| e.mesh.as_ref() == Some(&p.source))
+            && self.modeling.selection == p.selection;
+        Some(QaBevel {
+            width: p.values[0],
+            widest: p.bevel_max(),
+            offered: p.bevel_use(),
+            error: p.error.clone(),
+            holds_refusal: p.holds_refusal(),
+            holds_card: p.holds_card(),
+            gesture: p.drag.is_some() || p.numeric_edit,
+            needs_space: p.needs_space,
+            shows_source,
+            refusal_logged: p
+                .error
+                .as_ref()
+                .is_some_and(|error| self.console.messages.iter().any(|m| m.contains(error))),
         })
     }
 }
@@ -348,7 +446,9 @@ pub(super) mod tests {
         let fits = p.refusal.as_ref().and_then(|r| r.fits);
         assert_eq!(p.bevel_use(), fits.and_then(|f| floor_to(f, STEP)));
         // Without any width that passes there is no button.
-        p.refusal = None;
+        if let Some(refusal) = p.refusal.as_mut() {
+            refusal.fits = None;
+        }
         assert_eq!(p.bevel_use(), None);
         assert_eq!(
             p.bevel_status(),
@@ -364,5 +464,130 @@ pub(super) mod tests {
         p.error = p.bevel().err();
         assert_eq!(p.error, None);
         assert!(!p.holds_refusal() && p.blocked().is_none());
+    }
+
+    #[test]
+    fn the_handle_of_a_refused_width_starts_at_the_widest_and_pulls_back_at_once() {
+        let mut p = small_plate();
+        let max = p.bevel_max().unwrap();
+        let step = p.width_step();
+        p.values[0] = 0.15;
+        p.error = p.bevel().err();
+        assert!(p.keep_refusal());
+        let base = p.handle_base();
+        assert_eq!(base[0], max);
+        // On the press the width is the widest, and the first pull inward reduces it.
+        assert_eq!(handle_width(base[0], 0., Some(step), p.bevel_max()), max);
+        let back = handle_width(base[0], -0.01, Some(step), p.bevel_max());
+        assert!(same_width(back, max - 0.01, step), "{back} {max}");
+        // A width under the widest starts where it is.
+        p.values[0] = 0.02;
+        assert_eq!(p.handle_base()[0], 0.02);
+        // Without a widest width nothing holds it.
+        p.values[0] = 0.15;
+        p.plan = None;
+        assert_eq!(p.handle_base()[0], 0.15);
+    }
+
+    #[test]
+    fn a_click_in_the_scene_never_ends_a_held_bevel_card() {
+        let mut p = cube_edge();
+        // "Usar" left a width that passes, with no gesture going on.
+        p.values[0] = p.bevel_max().unwrap();
+        p.error = p.bevel().err();
+        assert_eq!(p.error, None);
+        assert!(p.holds_card());
+        // While the field or the handle is in a gesture, the gesture ends it as before.
+        p.numeric_edit = true;
+        assert!(!p.holds_card());
+        p.numeric_edit = false;
+        let mut armed = p.clone();
+        armed.started = false;
+        assert!(!armed.holds_card(), "nothing chosen yet");
+        // A refused width holds it whatever the gesture.
+        p.values[0] = 1.5;
+        p.numeric_edit = true;
+        p.error = p.bevel().err();
+        assert!(p.holds_refusal() && p.holds_card());
+        // Another operation that does not wait for Aplicar does not.
+        let mut extrude = p.clone();
+        extrude.operation = Operation::Extrude;
+        extrude.numeric_edit = false;
+        assert!(!extrude.holds_card());
+    }
+
+    #[test]
+    fn usar_offers_no_width_where_the_width_is_not_what_refused() {
+        // The bevel passed and the texture refused it: no width fixes that.
+        let mut p = cube_edge();
+        p.values[0] = 0.05;
+        p.error = p.bevel().err();
+        assert_eq!(p.error, None);
+        p.error = Some("Textura não carregada; cancele e abra a pintura para recarregar.".into());
+        assert!(p.holds_refusal() && p.refusal.is_none());
+        assert!(p.bevel_max().is_some());
+        assert_eq!(p.bevel_use(), None);
+        assert_eq!(
+            p.bevel_status(),
+            Some("prévia recusada · ajuste os valores ou Esc cancela")
+        );
+        // Nor does it offer the width it refused.
+        let mut p = cube_edge();
+        let max = p.bevel_max().unwrap();
+        p.values[0] = 1.5;
+        p.error = p.bevel().err();
+        assert!(p.refusal.is_some());
+        p.values[0] = max;
+        assert_eq!(p.bevel_use(), None);
+        assert_eq!(
+            p.bevel_status(),
+            Some("largura recusada · ajuste a largura ou Esc cancela")
+        );
+    }
+
+    #[test]
+    fn the_clip_estimate_is_no_widest_width_when_it_is_refused() {
+        // The apex of a pyramid meets more edges than the clip rounds: its rule of 45 % gives a
+        // width, but no width passes.
+        let source = primitives::generate(Primitive::Pyramid, 8, Default::default()).unwrap();
+        let apex = source
+            .data()
+            .vertices
+            .iter()
+            .max_by(|a, b| a.position[1].total_cmp(&b.position[1]))
+            .unwrap()
+            .id;
+        let selection = Components {
+            mode: Mode::Vertex,
+            ids: vec![apex],
+            through: false,
+        };
+        let mut p = Preview::sample(source, selection, Operation::Bevel);
+        p.started = true;
+        p.count = 2;
+        p.refresh_plan();
+        let plan = p.plan.as_ref().expect("the apex plans");
+        assert_eq!(plan.route, bevel::Route::Cuts);
+        assert_eq!(plan.max_width, None);
+        assert_eq!(p.bevel_max(), None);
+        p.values[0] = 0.2;
+        p.error = p.bevel().err();
+        assert!(p.holds_refusal());
+        assert_eq!(p.bevel_use(), None);
+        // A cube's corner, which the clip takes, keeps its widest width.
+        let source = primitives::generate(Primitive::Cube, 8, Default::default()).unwrap();
+        let corner = source.data().vertices[0].id;
+        let selection = Components {
+            mode: Mode::Vertex,
+            ids: vec![corner],
+            through: false,
+        };
+        let mut p = Preview::sample(source, selection, Operation::Bevel);
+        p.started = true;
+        p.count = 2;
+        p.refresh_plan();
+        let max = p.bevel_max().expect("a cube corner rounds");
+        p.values[0] = max;
+        assert!(p.bevel().is_ok());
     }
 }
