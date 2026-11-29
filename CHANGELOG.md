@@ -2,7 +2,7 @@
 
 Resumo de cada versão. Os relatórios completos, com testes, capturas e medições, ficam em [`docs/`](docs/); as capturas de versões anteriores continuam acessíveis pelas tags do repositório.
 
-## 0.7.1 — data a definir
+## 0.7.1 — 2026-11-29
 
 - **A versão do Estúdio:** Modelagem, Pintura, UV e Animação chegam perto das ferramentas do Blockbench, que serve só de referência de comportamento, e os agentes de IA passam a modelar, pintar e editar os quadros das animações pelo MCP, com as mesmas regras do editor. Tudo o que muda uma peça, uma textura ou uma animação é um passo de Ctrl+Z, com a malha, as UVs e os pixels juntos.
 - **Vistas do Estúdio:** em cenas 3D, o menu **Visualização** ganha **Vista**, com **Perspectiva** ou **Ortográfica** e as vistas prontas **Frente**, **Trás**, **Direita**, **Esquerda**, **Topo** e **Base** (**Alt+1** a **Alt+6**; **Alt+0** alterna a projeção). Girar a câmera sai da vista pronta, também na ortográfica, e a linha de status diz a projeção e a vista.
