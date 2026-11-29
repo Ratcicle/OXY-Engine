@@ -53,6 +53,8 @@ pub fn section() -> Json {
             "forms": select::FORMS,
             "fields": select::KEYS,
             "where": {
+                "modes": select::MODES,
+                "normal_of_edges_and_vertices": "those on a face within `within` of normal",
                 "fields": ["normal", "within", "box", "space"],
                 "within_degrees": [0, 180],
                 "within_default": select::DEFAULT_WITHIN,
@@ -158,6 +160,7 @@ pub fn section() -> Json {
             "top_default": read::TOP,
             "top_max": read::MAX_TOP,
             "overlaps_max": read::MAX_OVERLAPS,
+            "folded_faces_listed_max": read::MAX_FOLDED_LISTED,
             "palette_max": palette::MAX_COLORS,
         },
     })

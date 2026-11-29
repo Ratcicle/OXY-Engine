@@ -8,10 +8,13 @@
 //! - `{"mode":"face","ids":[3,7]}`: those components, in that order;
 //! - `{"mode":"face","all":true}`: every component of the mode, in document order;
 //! - `{"mode":"face","where":{"normal":[0,1,0],"within":15,"box":{"min":[..],"max":[..]},
-//!   "space":"local"}}`: the faces whose normal is within `within` degrees of `normal` (1° when
-//!   left out; faces only) and whose middle lies in `box` (a face's middle is the mean of its
-//!   corners, an edge's its midpoint, a vertex is its own), measured in the mesh (`local`, the
-//!   default) or in the scene (`world`);
+//!   "space":"local"}}`: the components whose middle lies in `box` (a face's middle is the mean
+//!   of its corners, an edge's its midpoint, a vertex is its own) and, with `normal`, that face
+//!   it within `within` degrees (1° when left out): a face by its own normal, an edge or a
+//!   vertex by lying on such a face; measured in the mesh (`local`, the default) or in the scene
+//!   (`world`);
+//! - `{"folded":true}`: the faces whose corners leave their plane, which the mesh bends along a
+//!   diagonal, in document order;
 //! - `{"loop":12}` and `{"ring":12}`: the edge loop and the edge ring through edge 12;
 //! - `{"face_loop":{"face":4,"edge":9}}`: the strip of quads crossing side 9 of face 4;
 //! - `{"mode":"face","linked":[4]}`: every component of the pieces those ones touch;
@@ -21,7 +24,8 @@
 //!   covers the specs that name none, and its specs number at most [`MAX_JOINED`], counted
 //!   across every level.
 //!
-//! The loop, ring and pair forms are edges and `face_loop` is faces, so those need no mode.
+//! The loop, ring and pair forms are edges and `face_loop` and `folded` are faces, so those need
+//! no mode.
 use crate::geometry::{
     ComponentId, EditableMesh, pair,
     selection::{self, Mode, Selection},
@@ -34,7 +38,7 @@ use std::collections::HashSet;
 /// How far a face's normal may turn from `where.normal` when `within` is left out, in degrees.
 pub const DEFAULT_WITHIN: f32 = 1.;
 /// The fields a spec may have.
-pub const KEYS: [&str; 12] = [
+pub const KEYS: [&str; 13] = [
     "mode",
     "ids",
     "all",
@@ -44,12 +48,13 @@ pub const KEYS: [&str; 12] = [
     "face_loop",
     "linked",
     "vertex_pairs",
+    "folded",
     "from",
     "any",
     "through",
 ];
 /// The forms; a spec has exactly one.
-pub const FORMS: [&str; 10] = [
+pub const FORMS: [&str; 11] = [
     "ids",
     "all",
     "where",
@@ -58,6 +63,7 @@ pub const FORMS: [&str; 10] = [
     "face_loop",
     "linked",
     "vertex_pairs",
+    "folded",
     "from",
     "any",
 ];
@@ -100,6 +106,8 @@ pub enum Form {
     },
     Linked(Vec<ComponentId>),
     VertexPairs(Vec<[ComponentId; 2]>),
+    /// The faces the mesh bends along a diagonal, their corners out of one plane.
+    Folded,
     /// The index of an earlier command of the batch.
     From(usize),
     Any(Vec<Spec>),
@@ -223,6 +231,7 @@ impl Spec {
             Form::FaceLoop { face, edge } => ("face_loop", json!({"face": face, "edge": edge})),
             Form::Linked(ids) => ("linked", json!(ids)),
             Form::VertexPairs(pairs) => ("vertex_pairs", json!(pairs)),
+            Form::Folded => ("folded", json!(true)),
             Form::From(index) => ("from", json!(index)),
             Form::Any(specs) => (
                 "any",
@@ -249,6 +258,12 @@ impl Spec {
     /// mesh, in the order the form gives.
     pub fn resolve(&self, mesh: &EditableMesh, context: &Context) -> Result<Selection, String> {
         let selection = self.gather(mesh, context)?;
+        if selection.ids.is_empty() && self.form == Form::Folded {
+            return Err(format!(
+                "A malha de {} não tem faces dobradas: todas têm os cantos num plano só",
+                context.owner
+            ));
+        }
         if selection.ids.is_empty() {
             let (_, none, ..) = nouns(selection.mode);
             return Err(format!(
@@ -317,6 +332,7 @@ impl Spec {
                 }
                 (unique(edges), false)
             }
+            Form::Folded => (folded_faces(mesh), false),
             Form::From(index) => {
                 let earlier = earlier(*index, context)?;
                 if let Some(wanted) = self.mode
@@ -493,6 +509,10 @@ fn parse(
             }
             Form::VertexPairs(read)
         }
+        "folded" => match item {
+            Json::Bool(true) => Form::Folded,
+            _ => return Err(format!("folded só aceita true; veio {}", short(item))),
+        },
         "from" => Form::From(
             item.as_u64()
                 .and_then(|index| usize::try_from(index).ok())
@@ -531,7 +551,7 @@ fn parse(
     };
     let implied = match &form {
         Form::Loop(_) | Form::Ring(_) | Form::VertexPairs(_) => Some(Mode::Edge),
-        Form::FaceLoop { .. } => Some(Mode::Face),
+        Form::FaceLoop { .. } | Form::Folded => Some(Mode::Face),
         Form::Any(specs) => {
             let mut known = specs.iter().filter_map(|spec| spec.mode);
             let first = known.next();
@@ -573,13 +593,6 @@ fn parse(
         return Err(format!(
             "A seleção com {key} precisa de mode: \"face\", \"edge\" ou \"vertex\""
         ));
-    }
-    if let Form::Where(Filter {
-        normal: Some(_), ..
-    }) = form
-        && mode != Some(Mode::Face)
-    {
-        return Err("O filtro normal de where só vale para faces (mode \"face\")".into());
     }
     Ok(Spec {
         mode,
@@ -842,29 +855,15 @@ fn matching(mesh: &EditableMesh, mode: Mode, filter: &Filter, world: Mat4) -> Ve
         })
     };
     let position = |id: ComponentId| mesh.position(id).unwrap_or_default();
-    match mode {
-        Mode::Object => vec![],
-        Mode::Vertex => data
-            .vertices
-            .iter()
-            .filter(|vertex| inside(place(Vec3::from(vertex.position))))
-            .map(|vertex| vertex.id)
-            .collect(),
-        Mode::Edge => data
-            .edges
-            .iter()
-            .filter(|edge| {
-                let [a, b] = edge.vertices.map(position);
-                inside(place((a + b) / 2.))
-            })
-            .map(|edge| edge.id)
-            .collect(),
-        Mode::Face => {
-            // Normals turn with the inverse transpose, so a stretched piece keeps them square to
-            // its faces. The cofactor matrix is that times the determinant: the same directions
-            // at any size, a tiny piece included, with no inverse to fail. A mirrored piece has a
-            // negative determinant, which the sign undoes so normals still point out; the faces
-            // a flattened piece squashes to nothing have no normal and are left out.
+    // Which faces face `normal`, by index; all of them without one. Normals turn with the
+    // inverse transpose, so a stretched piece keeps them square to its faces. The cofactor
+    // matrix is that times the determinant: the same directions at any size, a tiny piece
+    // included, with no inverse to fail. A mirrored piece has a negative determinant, which the
+    // sign undoes so normals still point out; the faces a flattened piece squashes to nothing
+    // have no normal and are left out.
+    let facing: Vec<bool> = match filter.normal {
+        None => vec![true; data.faces.len()],
+        Some(wanted) => {
             let linear = Mat3::from_mat4(world);
             let [c0, c1, c2] = [linear.x_axis, linear.y_axis, linear.z_axis];
             let cofactor = Mat3::from_cols(c1.cross(c2), c2.cross(c0), c0.cross(c1));
@@ -874,29 +873,97 @@ fn matching(mesh: &EditableMesh, mode: Mode, filter: &Filter, world: Mat4) -> Ve
                 cofactor
             };
             let cosine = (filter.within + ANGLE_SLACK).min(180.).to_radians().cos();
-            data.faces
+            prepared
+                .face_normals
                 .iter()
-                .enumerate()
-                .filter(|(index, face)| {
-                    let faces_right = filter.normal.is_none_or(|wanted| {
-                        let local = prepared.face_normals[*index];
-                        let normal = match filter.space {
-                            Space::Local => local,
-                            Space::World => turn * local,
-                        };
-                        normal
-                            .try_normalize()
-                            .is_some_and(|normal| normal.dot(wanted) >= cosine)
-                    });
-                    faces_right && {
-                        let sum: Vec3 = face.corners.iter().map(|c| position(c.vertex)).sum();
-                        inside(place(sum / face.corners.len().max(1) as f32))
-                    }
+                .map(|&local| {
+                    let normal = match filter.space {
+                        Space::Local => local,
+                        Space::World => turn * local,
+                    };
+                    normal
+                        .try_normalize()
+                        .is_some_and(|normal| normal.dot(wanted) >= cosine)
                 })
-                .map(|(_, face)| face.id)
                 .collect()
         }
+    };
+    // With a normal, an edge or a vertex counts when it lies on a face that faces it: the
+    // sides and the corners of those faces.
+    let on_facing = |mode: Mode| -> Option<HashSet<ComponentId>> {
+        filter.normal?;
+        let mut found = HashSet::new();
+        for (face, _) in data
+            .faces
+            .iter()
+            .zip(&facing)
+            .filter(|(_, facing)| **facing)
+        {
+            let corners = &face.corners;
+            for (i, corner) in corners.iter().enumerate() {
+                match mode {
+                    Mode::Vertex => {
+                        found.insert(corner.vertex);
+                    }
+                    _ => {
+                        let next = corners[(i + 1) % corners.len()].vertex;
+                        if let Some(&index) = prepared.edge_pairs.get(&pair([corner.vertex, next]))
+                        {
+                            found.insert(data.edges[index].id);
+                        }
+                    }
+                }
+            }
+        }
+        Some(found)
+    };
+    match mode {
+        Mode::Object => vec![],
+        Mode::Vertex => {
+            let on = on_facing(Mode::Vertex);
+            data.vertices
+                .iter()
+                .filter(|vertex| on.as_ref().is_none_or(|on| on.contains(&vertex.id)))
+                .filter(|vertex| inside(place(Vec3::from(vertex.position))))
+                .map(|vertex| vertex.id)
+                .collect()
+        }
+        Mode::Edge => {
+            let on = on_facing(Mode::Edge);
+            data.edges
+                .iter()
+                .filter(|edge| on.as_ref().is_none_or(|on| on.contains(&edge.id)))
+                .filter(|edge| {
+                    let [a, b] = edge.vertices.map(position);
+                    inside(place((a + b) / 2.))
+                })
+                .map(|edge| edge.id)
+                .collect()
+        }
+        Mode::Face => data
+            .faces
+            .iter()
+            .zip(&facing)
+            .filter(|(face, facing)| {
+                **facing && {
+                    let sum: Vec3 = face.corners.iter().map(|c| position(c.vertex)).sum();
+                    inside(place(sum / face.corners.len().max(1) as f32))
+                }
+            })
+            .map(|(face, _)| face.id)
+            .collect(),
     }
+}
+
+/// The faces `mesh` bends along a diagonal, their corners out of one plane, in document order.
+pub fn folded_faces(mesh: &EditableMesh) -> Vec<ComponentId> {
+    let folded = &mesh.prepared().folded;
+    mesh.data()
+        .faces
+        .iter()
+        .map(|face| face.id)
+        .filter(|id| folded.contains(id))
+        .collect()
 }
 
 #[cfg(test)]

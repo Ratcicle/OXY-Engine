@@ -3,6 +3,7 @@
 //! tests. Captures can carry the game interface and the editor's collider view, and look
 //! through a free camera.
 use super::*;
+use glam::Quat;
 pub use oxy_core::studio::shot::Highlighted;
 use oxy_core::{character::GameCameraPose, collision::Aabb, runtime::Runtime};
 use std::{
@@ -363,10 +364,16 @@ pub enum ShotView {
     /// Orthographic and level, across the bounds: along -Z (+X to the right), or along -X
     /// (-Z to the right) when they are deeper than wide, so their long side spans the image.
     Side(Aabb),
-    /// Orthographic from one of the six ready-made views of the editor, framing the bounds, as
-    /// the Estúdio's Frente, Topo… show them: right and up in the image are
-    /// [`CameraView::screen_axes`].
-    Ortho { direction: CameraView, bounds: Aabb },
+    /// Orthographic from one of the six ready-made views of the editor, framing the bounds with
+    /// a margin of [`ORTHO_MARGIN`] and at least [`ORTHO_MIN_HEIGHT`] high, as the Estúdio's
+    /// Frente, Topo… show them: right and up in the image are [`CameraView::screen_axes`]
+    /// turned by `turn`, and the bounds are measured along the scene's axes turned by it (see
+    /// [`framed_bounds_turned`]); the identity is the scene's own axes.
+    Ortho {
+        direction: CameraView,
+        bounds: Aabb,
+        turn: Quat,
+    },
     /// Perspective around the centre of the bounds, as the editor's orbit: `yaw` degrees around
     /// +Y from the front (+Z; 90 looks from +X), `pitch` degrees above the horizon, `fov` degrees
     /// high, far enough for the whole bounds to fit the image.
@@ -380,6 +387,25 @@ pub enum ShotView {
 
 /// The steepest pitch an orbit takes, in degrees: past it, up in the image is no longer sure.
 pub const MAX_ORBIT_PITCH: f32 = 89.;
+/// The vertical fields of view the free and orbit views take, in degrees; a value outside is
+/// held at the nearest end.
+pub const FOV_DEGREES: std::ops::RangeInclusive<f32> = 10.0..=150.0;
+/// How much wider than the framed box an ortho view is, on its longer side in the image.
+pub const ORTHO_MARGIN: f32 = 1.08;
+/// The least an ortho view shows from bottom to top, in metres (scene units): a point or a
+/// sliver still gets a picture with some room around it.
+pub const ORTHO_MIN_HEIGHT: f32 = 0.01;
+
+/// A field of view held to [`FOV_DEGREES`].
+pub fn held_fov(fov: f32) -> f32 {
+    fov.clamp(*FOV_DEGREES.start(), *FOV_DEGREES.end())
+}
+
+/// Half the height an ortho view shows for a box whose half extents are `across` and `up` in
+/// the image, in an image `aspect` times wider than high.
+fn ortho_half_height(across: f32, up: f32, aspect: f32) -> f32 {
+    (up.max(across / aspect) * ORTHO_MARGIN).max(ORTHO_MIN_HEIGHT * 0.5)
+}
 
 impl ShotView {
     /// The camera for an image of `size` pixels of the running scene. In 2D scenes top and
@@ -420,22 +446,30 @@ impl ShotView {
                 let pose = GameCameraPose {
                     position: *eye,
                     rotation: look_rotation(*target - *eye),
-                    fov: fov.clamp(10., 150.),
+                    fov: held_fov(*fov),
                     hidden: Vec::new(),
                 };
                 (pose, None)
             }
-            Self::Ortho { direction, bounds } if scene.kind == SceneKind::ThreeD => {
+            Self::Ortho {
+                direction,
+                bounds,
+                turn,
+            } if scene.kind == SceneKind::ThreeD => {
+                if !turn.is_finite() || !turn.is_normalized() {
+                    return Err("A rotação da vista precisa ser uma rotação válida".into());
+                }
                 let center = (bounds.min + bounds.max) * 0.5;
                 let half = (bounds.max - bounds.min) * 0.5;
                 let [right, up] = direction.screen_axes();
                 let (across, upward) = (half.dot(right).abs(), half.dot(up).abs());
                 let mut camera = CameraState::for_scene(scene);
-                camera.target = center;
+                camera.target = *turn * center;
                 camera.apply_view(*direction);
                 camera.fov = 60.;
-                let height = upward.max(across / aspect) * 1.08 + 0.25;
+                let height = ortho_half_height(across, upward, aspect);
                 camera.distance = height / (camera.fov.to_radians() * 0.5).tan();
+                camera.turn_view(*turn);
                 camera.worlds = worlds;
                 return Ok(camera);
             }
@@ -444,6 +478,11 @@ impl ShotView {
                     "Cenas 2D só têm a vista de frente (direction=front); veio {}",
                     direction.name()
                 ));
+            }
+            Self::Ortho { turn, .. } if !turn.abs_diff_eq(Quat::IDENTITY, 1e-7) => {
+                return Err(
+                    "Cenas 2D mostram o plano da cena sem girar a vista; tire align".into(),
+                );
             }
             Self::Orbit {
                 bounds,
@@ -463,7 +502,7 @@ impl ShotView {
                 camera.target = center;
                 camera.yaw = yaw.to_radians();
                 camera.pitch = pitch.clamp(-MAX_ORBIT_PITCH, MAX_ORBIT_PITCH).to_radians();
-                camera.fov = fov.clamp(10., 150.);
+                camera.fov = held_fov(*fov);
                 camera.orthographic = false;
                 // The narrower of the two angles of view must hold the sphere around the
                 // bounds.
@@ -496,7 +535,11 @@ impl ShotView {
         if let Some((across, up)) = framed {
             // The kind only picks the projection here; the scene keeps its own pipeline.
             camera.kind = SceneKind::TwoD;
-            camera.orthographic_size = up.max(across / aspect) * 1.08 + 0.25;
+            camera.orthographic_size = if matches!(self, Self::Ortho { .. }) {
+                ortho_half_height(across, up, aspect)
+            } else {
+                up.max(across / aspect) * 1.08 + 0.25
+            };
         }
         camera.worlds = worlds;
         Ok(camera)
@@ -528,6 +571,12 @@ fn look_rotation(forward: Vec3) -> glam::Quat {
 /// object with geometry, hidden ones included. Groups, cameras, interface elements and
 /// objects squashed to nothing add nothing.
 pub fn framed_bounds(scene: &Scene, ids: &[Id]) -> Result<Aabb, String> {
+    framed_bounds_turned(scene, ids, Quat::IDENTITY)
+}
+
+/// [`framed_bounds`] measured along the scene's axes turned by `turn`, as
+/// [`oxy_core::spatial::visual_bounds_turned`]: what an ortho view turned by `turn` frames.
+pub fn framed_bounds_turned(scene: &Scene, ids: &[Id], turn: Quat) -> Result<Aabb, String> {
     let view = oxy_core::scene_view::SceneView::new(scene);
     let mut targets = Vec::new();
     if ids.is_empty() {
@@ -552,7 +601,7 @@ pub fn framed_bounds(scene: &Scene, ids: &[Id]) -> Result<Aabb, String> {
     if targets.is_empty() {
         return Err("Nada com forma para enquadrar".into());
     }
-    oxy_core::spatial::visual_bounds(scene, &targets)
+    oxy_core::spatial::visual_bounds_turned(&view, &targets, turn)
 }
 
 /// The sides a capture may have, in pixels.
@@ -926,9 +975,13 @@ mod tests {
             })
         };
         for direction in CameraView::ALL {
-            let camera = ShotView::Ortho { direction, bounds }
-                .camera(scene, None, size)
-                .unwrap();
+            let camera = ShotView::Ortho {
+                direction,
+                bounds,
+                turn: Quat::IDENTITY,
+            }
+            .camera(scene, None, size)
+            .unwrap();
             assert_eq!(camera.kind, SceneKind::ThreeD, "{direction:?}");
             assert!(camera.orthographic_3d(), "{direction:?}");
             assert!(
@@ -955,10 +1008,11 @@ mod tests {
         let front = ShotView::Ortho {
             direction: CameraView::Front,
             bounds,
+            turn: Quat::IDENTITY,
         }
         .camera(scene, None, size)
         .unwrap();
-        assert!((front.orthographic_half_height() - (1.5 * 1.08 + 0.25)).abs() < 1e-4);
+        assert!((front.orthographic_half_height() - 1.5 * ORTHO_MARGIN).abs() < 1e-4);
 
         let orbit = |yaw: f32, pitch: f32, fov: f32| {
             ShotView::Orbit {
@@ -993,6 +1047,7 @@ mod tests {
         let front = ShotView::Ortho {
             direction: CameraView::Front,
             bounds,
+            turn: Quat::IDENTITY,
         }
         .camera(plane, None, size)
         .unwrap();
@@ -1000,13 +1055,23 @@ mod tests {
             front.forward().abs_diff_eq(Vec3::NEG_Z, 1e-4),
             "the 2D plane"
         );
+        assert!((front.orthographic_size - 1.5 * ORTHO_MARGIN).abs() < 1e-4);
         let error = ShotView::Ortho {
             direction: CameraView::Top,
             bounds,
+            turn: Quat::IDENTITY,
         }
         .camera(plane, None, size)
         .unwrap_err();
         assert!(error.contains("frente"), "{error}");
+        let error = ShotView::Ortho {
+            direction: CameraView::Front,
+            bounds,
+            turn: Quat::from_rotation_z(0.3),
+        }
+        .camera(plane, None, size)
+        .unwrap_err();
+        assert!(error.contains("align"), "{error}");
         assert!(
             ShotView::Orbit {
                 bounds,
@@ -1021,11 +1086,126 @@ mod tests {
         assert!(
             ShotView::Ortho {
                 direction: CameraView::Front,
-                bounds
+                bounds,
+                turn: Quat::IDENTITY,
             }
             .is_modeling()
         );
         assert!(!ShotView::Top(bounds).is_modeling());
+    }
+
+    /// The pistol of the agent's log: a slide 0.195 long, 0.03 high and 0.028 deep, alone in
+    /// front of a stand a metre high. The ortho view used to add a quarter of a metre around
+    /// whatever it framed, so the slide took a fifth of the image and the stand came in too.
+    #[test]
+    fn ortho_frames_a_small_piece_tightly_and_turns_with_it() {
+        let mut project = level(SceneKind::ThreeD);
+        let scene = &mut project.scenes[0];
+        scene.entities.clear();
+        let yaw = 19.4f32.to_radians();
+        let mut stand = Entity::new("Suporte", Some(Primitive::Cube));
+        stand.dimensions = [0.22, 1., 0.16];
+        stand.transform.position = [0., 0.5, 0.];
+        let mut slide = Entity::new("Ferrolho", Some(Primitive::Cube));
+        slide.dimensions = [0.195, 0.03, 0.028];
+        slide.transform.position = [0., 1.2, 0.];
+        slide.transform.rotation = [0., yaw, 0.];
+        let slide_id = slide.id.clone();
+        scene.entities.extend([stand, slide]);
+        let scene = &project.scenes[0];
+        let size = [1024, 640];
+        let aspect = 1024. / 640.;
+
+        let bounds = framed_bounds(scene, std::slice::from_ref(&slide_id)).unwrap();
+        let front = ShotView::Ortho {
+            direction: CameraView::Front,
+            bounds,
+            turn: Quat::IDENTITY,
+        }
+        .camera(scene, None, size)
+        .unwrap();
+        let width = front.orthographic_half_height() * 2. * aspect;
+        // Turned 19.4°, the slide spans 0.195 cos + 0.028 sin across the front view.
+        let across = 0.195 * yaw.cos() + 0.028 * yaw.sin();
+        assert!(
+            (width - across * ORTHO_MARGIN).abs() < 1e-4,
+            "{width} for {across}"
+        );
+        // The stand's top, 0.2 m below, stays out of the picture.
+        assert!(
+            front
+                .world_to_screen(Vec3::new(0., 1.0, 0.), size)
+                .is_none_or(|[_, y]| y > 640.)
+        );
+
+        // Turned with the slide, the view meets it square: its full length across, and its
+        // own -Z as the view direction.
+        let turn = Quat::from_rotation_y(yaw);
+        let bounds = framed_bounds_turned(scene, std::slice::from_ref(&slide_id), turn).unwrap();
+        assert!(
+            ((bounds.max.x - bounds.min.x) - 0.195).abs() < 1e-5,
+            "{bounds:?}"
+        );
+        assert!(
+            ((bounds.max.z - bounds.min.z) - 0.028).abs() < 1e-5,
+            "{bounds:?}"
+        );
+        let square = ShotView::Ortho {
+            direction: CameraView::Front,
+            bounds,
+            turn,
+        }
+        .camera(scene, None, size)
+        .unwrap();
+        assert!(square.orthographic_3d());
+        assert!(
+            square.forward().abs_diff_eq(turn * Vec3::NEG_Z, 1e-5),
+            "{}",
+            square.forward()
+        );
+        assert!(
+            square.right().abs_diff_eq(turn * Vec3::X, 1e-5),
+            "{}",
+            square.right()
+        );
+        let width = square.orthographic_half_height() * 2. * aspect;
+        assert!((width - 0.195 * ORTHO_MARGIN).abs() < 1e-4, "{width}");
+        // The slide's two ends sit on the image's middle row, the margin's width in from the
+        // edges.
+        let world = scene.world_matrix(&slide_id).unwrap();
+        let ends = [-0.0975, 0.0975].map(|x| {
+            square
+                .world_to_screen(world.transform_point3(Vec3::new(x, 0., 0.)), size)
+                .unwrap()
+        });
+        let margin = 1024. * (1. - 1. / ORTHO_MARGIN) / 2.;
+        assert!((ends[0][0] - margin).abs() < 0.5, "{ends:?}");
+        assert!((ends[1][0] - (1024. - margin)).abs() < 0.5, "{ends:?}");
+        assert!((ends[0][1] - 320.).abs() < 0.5, "{ends:?}");
+        // From the top, turned, the slide's +X still runs right.
+        let top = ShotView::Ortho {
+            direction: CameraView::Top,
+            bounds,
+            turn,
+        }
+        .camera(scene, None, size)
+        .unwrap();
+        assert!(top.forward().abs_diff_eq(Vec3::NEG_Y, 1e-5));
+        assert!(top.right().abs_diff_eq(turn * Vec3::X, 1e-5));
+
+        // A point is still framed, in a view a centimetre high.
+        let dot = Aabb::from_center_half(Vec3::ONE, Vec3::ZERO);
+        let tiny = ShotView::Ortho {
+            direction: CameraView::Front,
+            bounds: dot,
+            turn: Quat::IDENTITY,
+        }
+        .camera(scene, None, size)
+        .unwrap();
+        assert!((tiny.orthographic_half_height() * 2. - ORTHO_MIN_HEIGHT).abs() < 1e-6);
+        assert_eq!(held_fov(7.), 10.);
+        assert_eq!(held_fov(200.), 150.);
+        assert_eq!(held_fov(45.), 45.);
     }
 
     #[test]
