@@ -333,6 +333,8 @@ pub(super) struct Preview {
     /// where the last refusal stopped the bevel.
     plan: Option<oxy_core::geometry::bevel::Plan>,
     refusal: Option<oxy_core::geometry::bevel::Refusal>,
+    /// Arredondar: the ends of the last preview that passed which close in a step.
+    steps: Vec<oxy_core::geometry::bevel::Step>,
 }
 #[derive(Clone)]
 struct Drag {
@@ -399,6 +401,7 @@ impl Preview {
             proportional: proportional::Gesture::off(),
             plan: None,
             refusal: None,
+            steps: Vec::new(),
         }
     }
     /// A preview on a piece of its own, for the tests of the cards and of what they compute.

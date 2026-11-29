@@ -14,6 +14,7 @@ impl NativeQa {
         let (_, _, pending, history) = self.editor.qa_mesh_info();
         match label {
             "atlas_amendment" => self.editor.qa_atlas_amendment()?,
+            "bevel_inner_arm" => self.click_inner_arm()?,
             "base" => {
                 self.base = Some(self.editor.state.clone());
                 self.initial_entities = history;

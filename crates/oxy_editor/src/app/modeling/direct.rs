@@ -276,6 +276,7 @@ impl Editor {
         let p = self.modeling.preview.as_mut().unwrap();
         p.error = None;
         p.refusal = None;
+        p.steps.clear();
         p.needs_space = false;
         p.previous = p.values;
         self.modeling.selection = selection;
@@ -418,6 +419,7 @@ impl Editor {
             for note in &candidate.notes {
                 crate::widgets::hint(ui, note);
             }
+            step_rows(ui, candidate, &mut edit);
             if candidate.needs_space || candidate.allow_expansion {
                 crate::widgets::hint(
                     ui,
@@ -474,6 +476,9 @@ impl Editor {
             if edit.changed {
                 self.update_mesh_preview();
             }
+            if edit.whole_curve {
+                self.select_whole_curve();
+            }
             // A card that waits for Aplicar is not applied by the end of an edit, only by
             // Enter. While it is refused Enter leaves it open: the reason is on the card.
             let (waits, ready) = self.modeling.preview.as_ref().map_or((false, false), |p| {
@@ -482,6 +487,19 @@ impl Editor {
             if edit.ended && !waits || enter && ready {
                 self.confirm_mesh_operation();
             }
+        } else if edit.whole_curve {
+            // The last operation again, on the whole curve: in preview, applied by Aplicar or
+            // Enter as one step with it.
+            let last = self.modeling.last_operation.as_ref().unwrap();
+            let mut candidate = last.source.clone();
+            candidate.amendment = Some(last.command);
+            let added = candidate.select_whole_curve();
+            let total = candidate.selection.ids.len();
+            if added > 0 {
+                self.modeling.preview = Some(candidate);
+                self.update_mesh_preview();
+            }
+            self.inform(super::rounding::whole_curve_text(added, total));
         } else if edit.changed {
             // A real adjustment needs its own mutable preview and rollback state.
             let mut candidate = self
@@ -505,6 +523,19 @@ impl Editor {
                 self.confirm_mesh_operation();
             }
         }
+    }
+    /// "Selecionar a curva toda" on the Arredondar in preview: the selection of its source goes
+    /// on along the curves, and the plan and the preview follow it.
+    fn select_whole_curve(&mut self) {
+        let Some(p) = self.modeling.preview.as_mut() else {
+            return;
+        };
+        let added = p.select_whole_curve();
+        let total = p.selection.ids.len();
+        if added > 0 {
+            self.update_mesh_preview();
+        }
+        self.inform(super::rounding::whole_curve_text(added, total));
     }
     /// Constant-screen-size operation handle; displacement comes from a world ray
     /// intersecting a plane through the source selection, never screen pixels as units.
@@ -723,6 +754,8 @@ struct Edit {
     invalid: bool,
     /// "Usar" chose the width: a change to preview, no gesture to end.
     used: bool,
+    /// "Selecionar a curva toda" was clicked.
+    whole_curve: bool,
 }
 /// UI values have no mesh, pixels, graph, component arrays or gesture ownership. The edição
 /// proporcional is kept flat, so the whole stays within 32 bytes: a nested `Reach` would bring
@@ -1367,6 +1400,9 @@ fn refusal_rows(
         return;
     };
     ui.colored_label(crate::theme::WARNING, error);
+    if let Some(hint) = p.refusal_hint() {
+        crate::widgets::hint(ui, hint);
+    }
     if let Some(width) = p.bevel_use().filter(|_| armed) {
         let label = format!("Usar {}", super::rounding::written(width, p.width_step()));
         let response = ui.button(label);
@@ -1376,6 +1412,25 @@ fn refusal_rows(
             edit.changed = true;
             edit.used = true;
         }
+    }
+}
+/// The note of the ends of an Arredondar that close in a step, in the place of the notes, and
+/// the button that selects the rest of the curves they stop on.
+fn step_rows(ui: &mut egui::Ui, p: &Preview, edit: &mut Edit) {
+    let Some(note) = p.step_note() else {
+        return;
+    };
+    crate::widgets::hint(ui, &note);
+    let button = egui::Button::new("Selecionar a curva toda")
+        .fill(crate::theme::BG_HEADER)
+        .min_size(egui::vec2(ui.available_width(), 28.));
+    let response = ui.add(button).on_hover_text(
+        "Soma à seleção as arestas que seguem a mesma curva até as quinas, para o arredondamento \
+         acompanhar a curva sem degrau.",
+    );
+    crate::icons::register_qa(ui, "Selecionar a curva toda", response.rect);
+    if response.clicked() {
+        edit.whole_curve = true;
     }
 }
 /// Aplicar and Cancelar of a card in preview: Some(true) to apply, Some(false) to cancel.
@@ -1777,6 +1832,7 @@ mod tests {
                     parameters_scope(ui, |ui| {
                         parameters(ui, p, controls, &mut edit, false);
                     });
+                    step_rows(ui, p, &mut edit);
                     refusal_rows(ui, p, true, controls, &mut edit);
                     action = footer(ui, p);
                 });
@@ -1805,7 +1861,82 @@ mod tests {
         let (mut edit, action, _) = refusal_card(ctx, p, controls, vec![button(false)]);
         edit.changed |= first.changed;
         edit.used |= first.used;
+        edit.whole_curve |= first.whole_curve;
         (edit, action.or(act))
+    }
+
+    #[test]
+    fn a_step_shows_its_note_and_the_whole_curve_button_under_the_fields() {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let p = super::super::rounding::tests::inner_arm();
+        assert_eq!(p.error, None);
+        let mut controls = Controls::from(&p);
+        refusal_card(&ctx, &p, &mut controls, vec![]);
+        let (_, _, output) = refusal_card(&ctx, &p, &mut controls, vec![]);
+        let texts = painted(&output);
+        let at = |label: &str| {
+            texts
+                .iter()
+                .find(|(text, _)| text == label)
+                .unwrap_or_else(|| panic!("{label}: {texts:?}"))
+                .1
+        };
+        let segments = at("Segmentos");
+        let note = at("1 ponta termina em degrau: a borda volta para dentro depois dela.");
+        let button = at("Selecionar a curva toda");
+        let apply = at("Aplicar");
+        assert!(segments.y < note.y && note.y < button.y && button.y < apply.y);
+        // The button asks for the whole curve; it neither applies nor ends a gesture.
+        let (edit, action) = press_and_release(&ctx, &p, &mut controls, button);
+        assert_eq!(action, None);
+        assert!(edit.whole_curve && !edit.changed && !edit.ended);
+        // With the whole curve there is no step, no note and no button.
+        let mut whole = p.clone();
+        whole.select_whole_curve();
+        whole.error = whole.bevel().err();
+        assert_eq!(whole.error, None);
+        refusal_card(&ctx, &whole, &mut controls, vec![]);
+        let (_, _, output) = refusal_card(&ctx, &whole, &mut controls, vec![]);
+        let texts = painted(&output);
+        assert!(
+            !texts
+                .iter()
+                .any(|(t, _)| t.contains("degrau") || t == "Selecionar a curva toda"),
+            "{texts:?}"
+        );
+    }
+
+    #[test]
+    fn the_red_hint_sits_between_the_refusal_and_usar() {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let mut p = super::super::rounding::tests::small_plate();
+        p.values[0] = 0.3;
+        p.error = p.bevel().err();
+        assert!(p.keep_refusal());
+        let hint = p.refusal_hint().expect("the refusal marks an edge");
+        let mut controls = Controls::from(&p);
+        refusal_card(&ctx, &p, &mut controls, vec![]);
+        let (_, _, output) = refusal_card(&ctx, &p, &mut controls, vec![]);
+        let texts = painted(&output);
+        let at = |label: &str| {
+            texts
+                .iter()
+                .find(|(text, _)| text == label)
+                .unwrap_or_else(|| panic!("{label}: {texts:?}"))
+                .1
+        };
+        let refusal = at(p.error.as_deref().unwrap());
+        let red = at(hint);
+        let usar = texts
+            .iter()
+            .find(|(t, _)| t.starts_with("Usar "))
+            .expect("a width passes")
+            .1;
+        assert!(refusal.y < red.y && red.y < usar.y);
+        // No id in what the card says.
+        assert!(!hint.chars().any(|c| c.is_ascii_digit()), "{hint}");
     }
 
     #[test]

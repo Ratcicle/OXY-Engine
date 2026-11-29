@@ -251,6 +251,7 @@ impl Editor {
         }
         // Before the gizmo, which stays on top of the line.
         self.draw_fold_lines(ui, &view, rect, &mesh, world);
+        self.draw_bevel_refusal(ui, &view, rect);
         self.draw_proportional(ui, &view, rect, &mesh, world);
         let reserve_box = ctrl_press || self.modeling.selection_gesture.is_some();
         let gizmo_owned = !reserve_box && self.mesh_gizmo(ui, rect, &mesh, world);
