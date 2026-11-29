@@ -150,11 +150,13 @@ pub fn fins(mesh: &EditableMesh) -> (usize, usize) {
     }
     (folded, shared.values().filter(|&&n| n >= 2).count())
 }
-/// The face pairs of [`fins`] that share their edges only because one flat region was split
-/// in two along a path through vertices on no other edge: the two faces lie in one plane, face
-/// the same way, and the shared edges chain through vertices of valence 2. The clip of today
-/// leaves these where it fills the floor at the foot of a rounded edge with two or more
-/// segments (one fill a plane, the second fill keeping a vertex that only the first needed).
+/// The face pairs of [`fins`] that share their edges only because one region was split in two
+/// along a path through vertices on no other edge: the shared edges chain through vertices of
+/// valence 2, and the two faces either lie in one plane facing the same way or meet along a
+/// straight line. The clip of today leaves the first where it fills the floor at the foot of a
+/// rounded edge with two or more segments (one fill a plane, the second fill keeping a vertex
+/// that only the first needed), and the second where a closing face meets a cap along an edge
+/// it cut in pieces (desvios.md 3.13).
 pub fn split_faces(mesh: &EditableMesh) -> usize {
     let prepared = mesh.prepared();
     let mut valence = BTreeMap::<u32, usize>::new();
@@ -189,13 +191,52 @@ pub fn split_faces(mesh: &EditableMesh) -> usize {
                 .filter(|&(_, &n)| n == 2)
                 .map(|(&v, _)| v)
                 .collect();
-            na.dot(nb) > 1. - 1e-6
-                && na.dot(offset).abs() <= 1e-5 * scale(mesh)
-                && ends.values().filter(|&&n| n == 1).count() == 2
+            let tips: Vec<Vec3> = ends
+                .iter()
+                .filter(|&(_, &n)| n == 1)
+                .map(|(&v, _)| mesh.position(v).unwrap())
+                .collect();
+            let path = tips.len() == 2
                 && inner.len() == edges.len() - 1
-                && inner.iter().all(|v| valence[v] == 2)
+                && inner.iter().all(|v| valence[v] == 2);
+            let coplanar = na.dot(nb) > 1. - 1e-6 && na.dot(offset).abs() <= 1e-5 * scale(mesh);
+            let straight = || {
+                let line = (tips[1] - tips[0]).normalize_or_zero();
+                line != Vec3::ZERO
+                    && inner.iter().all(|&v| {
+                        let r = mesh.position(v).unwrap() - tips[0];
+                        (r - line * r.dot(line)).length() <= 1e-4 * scale(mesh)
+                    })
+            };
+            path && (coplanar || straight())
         })
         .count()
+}
+/// [`clean_but_split`] for a piece that already had folded edges (a corner sharper than about
+/// 11°): the result may keep them, but no more.
+pub fn clean_but_split_from(
+    before: &EditableMesh,
+    mesh: &EditableMesh,
+    euler_characteristic: isize,
+) -> usize {
+    clean_folding(mesh, euler_characteristic, fins(before).0)
+}
+/// The checks of [`clean_but_split`], with at most `had` folded edges.
+fn clean_folding(mesh: &EditableMesh, euler_characteristic: isize, had: usize) -> usize {
+    assert!(manifold(mesh), "an edge is not on exactly two faces");
+    assert!(oriented(mesh), "two faces walk an edge the same way");
+    assert_eq!(euler(mesh), euler_characteristic, "V − E + F");
+    let (folded, shared) = fins(mesh);
+    assert!(folded <= had, "fins: {folded} faces folded, {had} before");
+    let split = split_faces(mesh);
+    assert_eq!(shared, split, "fins: face pairs sharing two or more edges");
+    let flat = planarity_all(mesh);
+    assert!(
+        flat <= 1e-5 * scale(mesh),
+        "a face leaves its plane by {flat}"
+    );
+    assert_eq!(self_intersections(mesh), 0, "triangles cross each other");
+    split
 }
 /// The farthest any corner of `faces` lies from its face's plane (by Newell's normal). In `f64`
 /// and relative to the first corner, as the core's `triangulate` does: in `f32` from absolute
@@ -344,20 +385,7 @@ pub fn clean_with_euler(mesh: &EditableMesh, euler_characteristic: isize) {
 /// leaves on the floor at the foot of a rounded edge, and says how many there are: the tests
 /// that meet them pin the number (mapas/estudio/arredondar/desvios.md, etapa 0).
 pub fn clean_but_split(mesh: &EditableMesh, euler_characteristic: isize) -> usize {
-    assert!(manifold(mesh), "an edge is not on exactly two faces");
-    assert!(oriented(mesh), "two faces walk an edge the same way");
-    assert_eq!(euler(mesh), euler_characteristic, "V − E + F");
-    let (folded, shared) = fins(mesh);
-    assert_eq!(folded, 0, "fins: faces folded back onto each other");
-    let split = split_faces(mesh);
-    assert_eq!(shared, split, "fins: face pairs sharing two or more edges");
-    let flat = planarity_all(mesh);
-    assert!(
-        flat <= 1e-5 * scale(mesh),
-        "a face leaves its plane by {flat}"
-    );
-    assert_eq!(self_intersections(mesh), 0, "triangles cross each other");
-    split
+    clean_folding(mesh, euler_characteristic, 0)
 }
 /// Positions of the vertices of `after` that `before` does not have.
 pub fn new_vertices(before: &EditableMesh, after: &EditableMesh) -> Vec<Vec3> {

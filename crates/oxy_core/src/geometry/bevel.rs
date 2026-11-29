@@ -37,6 +37,10 @@ const REACH: &str = "O arredondamento alcançaria outro vértice. Reduza a largu
 const JUNCTION: &str = "O arredondamento não fecha de forma limpa nesta junção. Reduza a largura ou triangule as faces em volta da quina.";
 /// The clip refused a selection that also has an end only the strips round.
 const MIXED: &str = "Esta seleção junta três ou mais arestas num canto e também passa por uma quina côncava ou por uma borda que continua quase reta. Arredonde primeiro as arestas do contorno, sem as que se cruzam nos cantos, e depois as outras, em outra operação.";
+/// The strips reach a vertex at the width asked and at every width below it.
+const NO_WIDTH: &str = "O arredondamento não fecha nesta ponta com esta largura nem com uma menor. Selecione também a aresta vizinha nessa ponta, para as duas se juntarem na quina.";
+/// The width asked is under the least distance the strips keep between two points.
+const SMALL: &str = "A largura é pequena demais para esta peça: o arredondamento não fecha nesta ponta. Use uma largura maior.";
 /// A face the strips redo would pass the most corners a face may have.
 const CORNERS: &str = "O arredondamento deixaria uma face com mais de 512 cantos. Use menos segmentos ou arredonde menos arestas em volta dessa face.";
 /// The strips would overlap themselves; `fits` is the widest width checked to pass.
@@ -212,8 +216,7 @@ pub fn apply_detailed(
     };
     let analysis = ends::Analysis::new(mesh, selection, segments)?;
     if analysis.route == ends::Route::Strips {
-        let (data, owners) = by_strips(mesh, &analysis, width, &piece, &surface, &clock)?;
-        return close(mesh, selection, data, &piece, &owners);
+        return by_strips(mesh, selection, &analysis, width, &piece, &surface, &clock);
     }
     // When the clip refuses a selection with a knot that also has an end only the strips round,
     // the refusal says to split the selection (desenho.md 2.3): nothing the clip accepts changes.
@@ -237,19 +240,21 @@ pub fn apply_detailed(
     let data = clip::cut(mesh, selection, width, segments, &piece, &clock).map_err(mixed)?;
     close(mesh, selection, data, &piece, &BTreeMap::new()).map_err(mixed)
 }
-/// Rounds by strips: the analysis at `width`, the construction and the checks; when they stop,
-/// the refusal of the first thing that stopped them, with the widest width checked to pass.
+/// Rounds by strips: the analysis at `width`, the construction, the checks and the closing;
+/// when they stop, the refusal of the first thing that stopped them, with the widest width
+/// checked to pass, closing included.
 fn by_strips(
     mesh: &EditableMesh,
+    selection: &Selection,
     analysis: &ends::Analysis,
     width: f32,
     piece: &Piece,
     surface: &HashSet<Id>,
     clock: &Clock,
-) -> Result<(MeshData, BTreeMap<Id, Id>), Refusal> {
+) -> Result<Output, Refusal> {
     let tolerance = f64::from(piece.tolerance);
     let lattice = checks::Lattice::new(mesh, surface);
-    let attempt = |width: f32| -> Result<strips::Built, Failure> {
+    let attempt = |width: f32| -> Result<Output, Failure> {
         clock.check().map_err(Failure::Slow)?;
         let plan = analysis.at(mesh, f64::from(width), tolerance);
         if !plan.limits.is_empty() {
@@ -260,13 +265,17 @@ fn by_strips(
             return Err(Failure::Limits(limits));
         }
         let built = strips::build(mesh, analysis, &plan)?;
-        match checks::simple(mesh, &built, 10. * tolerance) {
-            Some(limit) => Err(Failure::Limits(vec![limit])),
-            None => Ok(built),
+        if let Some(limit) = checks::simple(mesh, &built, 10. * tolerance) {
+            return Err(Failure::Limits(vec![limit]));
         }
+        // A width offered is one the whole bevel takes: the triangulation and the safety net
+        // of the closing refuse some that pass the checks above.
+        let (data, owners) =
+            strips::assemble(mesh, &built).map_err(|m| Failure::Refused(m.into()))?;
+        close(mesh, selection, data, piece, &owners).map_err(Failure::Refused)
     };
     let limits = match attempt(width) {
-        Ok(built) => return Ok(strips::assemble(mesh, &built)?),
+        Ok(output) => return Ok(output),
         Err(Failure::Slow(refusal) | Failure::Refused(refusal)) => return Err(refusal),
         Err(Failure::Limits(limits)) => limits,
     };
@@ -284,13 +293,28 @@ fn by_strips(
         (ends::LimitKind::Overlap, None) => refusal.reached_from = first.others.clone(),
         (ends::LimitKind::Reach, offer) => {
             refusal.reached = first.reached;
-            if let Some((fits, text)) = offer {
-                refusal.fits = Some(fits);
-                refusal.clears = Some(text);
+            match offer {
+                Some((fits, text)) => {
+                    refusal.fits = Some(fits);
+                    refusal.clears = Some(text);
+                }
+                // Reducing the width would not help: the end fails at every width below this
+                // one, or this one is already under the least distance the bevel keeps.
+                None => refusal.message = no_width(width, 10. * tolerance),
             }
         }
     }
     Err(refusal)
+}
+/// The refusal of a selection that reaches a vertex at `width` and at every width below it:
+/// past `gap` (the least distance the bevel keeps between points), an end that closes at none,
+/// and under it, a width too small for the piece.
+fn no_width(width: f32, gap: f64) -> String {
+    if f64::from(width) <= gap {
+        SMALL.into()
+    } else {
+        NO_WIDTH.into()
+    }
 }
 /// Why the strips stopped at one width.
 enum Failure {
@@ -301,12 +325,12 @@ enum Failure {
     /// Past these limits; the first one is the one the refusal tells.
     Limits(Vec<ends::Limit>),
 }
-/// The widest width below `width` that `attempt` lets through, as [`below`] writes it, and that
+/// The widest width below `width` that `attempt` rounds, as [`below`] writes it, and that
 /// number: first the least width the `limits` let through, then, while another cause stops it,
 /// the lesser of the two, up to four times; then a bisection, because a slide that no longer
 /// fits turns its end into a step and the limits are not monotonic. None when no width passes.
 fn offer(
-    attempt: &impl Fn(f32) -> Result<strips::Built, Failure>,
+    attempt: &impl Fn(f32) -> Result<Output, Failure>,
     width: f32,
     limits: &[ends::Limit],
 ) -> Result<Option<(f32, String)>, Refusal> {
@@ -528,6 +552,10 @@ mod tests {
                 ],
                 0.1,
             ),
+            // Corners of 5.7° and 4.6°: folded edges the piece already has beside the faces
+            // the strips redo.
+            plate(&[(0., 0.), (1., 0.), (0., 0.1)], 0.1),
+            plate(&[(0., 0.), (1., 0.), (0., 4.6f32.to_radians().tan())], 0.1),
         ];
         let mut strips = 0;
         for mesh in &pieces {
@@ -570,5 +598,63 @@ mod tests {
             }
         }
         assert!(strips > 500, "{strips}");
+    }
+
+    fn edge_at(mesh: &EditableMesh, a: Vec3, b: Vec3) -> Id {
+        let near = |v: Id, p: Vec3| mesh.position(v).unwrap().distance(p) < 1e-4;
+        mesh.data()
+            .edges
+            .iter()
+            .find(|e| {
+                let [u, v] = e.vertices;
+                (near(u, a) && near(v, b)) || (near(u, b) && near(v, a))
+            })
+            .map(|e| e.id)
+            .expect("an edge there")
+    }
+
+    /// A sharp edge the piece already has, beside a face the bevel redoes, is no fin of the
+    /// bevel's: a ramp with a tip of 8.5° rounds its other edges and corners by either path,
+    /// and the acute plate its edge across from the 5.7° corner.
+    #[test]
+    fn a_blade_the_piece_had_is_no_fin() {
+        let ramp = plate(&[(0., 0.), (1., 0.), (1., 0.15)], 1.);
+        let v = Vec3::new;
+        let routes = |mesh: &EditableMesh, mode: Mode, ids: Vec<Id>, width: f32| {
+            for segments in [1, 3] {
+                let selection = Selection {
+                    mode,
+                    ids: ids.clone(),
+                    through: false,
+                };
+                let route = ends::Analysis::new(mesh, &selection, segments).map(|a| a.route);
+                if let Err(refusal) = apply_detailed(mesh, &selection, width, segments, None) {
+                    panic!(
+                        "{ids:?} at {width}/{segments} ({route:?}): {}",
+                        refusal.message
+                    );
+                }
+            }
+        };
+        for ids in [
+            vec![edge_at(&ramp, v(1., 0.15, -0.5), v(1., 0.15, 0.5))],
+            vec![edge_at(&ramp, v(1., 0., -0.5), v(1., 0., 0.5))],
+            vec![edge_at(&ramp, v(1., 0., 0.5), v(1., 0.15, 0.5))],
+        ] {
+            routes(&ramp, Mode::Edge, ids, 0.02);
+        }
+        let corner = ramp
+            .data()
+            .vertices
+            .iter()
+            .find(|p| Vec3::from(p.position).distance(v(1., 0., 0.5)) < 1e-4)
+            .unwrap()
+            .id;
+        routes(&ramp, Mode::Vertex, vec![corner], 0.02);
+        let acute = plate(&[(0., 0.), (1., 0.), (0., 0.1)], 0.1);
+        let top = edge_at(&acute, v(0., 0.1, 0.05), v(0., 0., 0.05));
+        for width in [0.001, 0.003, 0.01] {
+            routes(&acute, Mode::Edge, vec![top], width);
+        }
     }
 }

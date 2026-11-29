@@ -20,6 +20,8 @@ use std::time::Instant;
 const REACH: &str = "O arredondamento alcançaria outro vértice. Reduza a largura.";
 const CONCAVE: &str =
     "Uma aresta selecionada é côncava: arredondar aceita quinas que apontam para fora da peça.";
+const NO_WIDTH: &str = "O arredondamento não fecha nesta ponta com esta largura nem com uma menor. Selecione também a aresta vizinha nessa ponta, para as duas se juntarem na quina.";
+const SMALL: &str = "A largura é pequena demais para esta peça: o arredondamento não fecha nesta ponta. Use uma largura maior.";
 const MIXED: &str = "Esta seleção junta três ou mais arestas num canto e também passa por uma quina côncava ou por uma borda que continua quase reta. Arredonde primeiro as arestas do contorno, sem as que se cruzam nos cantos, e depois as outras, em outra operação.";
 
 /// The handle of the mug as it was drawn (07-asa.json): a C of smooth arcs, 0.1 thick.
@@ -435,6 +437,15 @@ fn tube_and_floor_ends_keep_their_counts() {
             m.triangle_points(&m.prepared().triangles[i])
         });
     assert!(down.is_none(), "the hole stays open");
+    // G5 on the rim inside the top cap, by the clip (its radial edges are flat): from two
+    // segments on, the closing faces meet the cap along a radial edge the clip cut in pieces,
+    // a straight path through vertices of valence 2 and no fin (desvios.md 3.13).
+    let r = 0.375 * std::f32::consts::FRAC_1_SQRT_2;
+    let rim = edge_at(&tube, at(0., 0.5, 0.375), at(r, 0.5, r));
+    for (segments, split) in [(1u32, 0), (3, 2)] {
+        let out = rounds(&tube, Mode::Edge, &[rim], 0.02, segments);
+        assert_eq!(clean_but_split(&out.mesh, 0), split, "{segments}");
+    }
     // G7: an upright of the risen block ends on the floor around it, which keeps its size.
     // From two segments on, the clip fills that floor with a face a plane, and the second
     // one keeps a vertex of valence 2 on the side it shares with the floor: one pair of
@@ -840,6 +851,43 @@ fn a_knot_with_a_concave_end_says_to_split() {
     assert_eq!((refusal.reached, refusal.clears), (None, None));
 }
 #[test]
+fn an_end_no_width_closes_says_so() {
+    // A cap edge ending on the bottom of a sharp V notch (36.9°): the plane of its step fails
+    // at every width, so the refusal does not say to reduce it (desvios.md 3.13).
+    let notch = |bottom: f32| {
+        plate(
+            &[
+                (-0.5, -0.5, true),
+                (0.5, -0.5, true),
+                (0.5, 0.5, true),
+                (0.1, 0.5, true),
+                (0., bottom, true),
+                (-0.1, 0.5, true),
+                (-0.5, 0.5, true),
+            ],
+            1,
+            0.1,
+        )
+    };
+    let sharp = notch(0.2);
+    let into_sharp = edge_at(&sharp, at(0.1, 0.5, 0.05), at(0., 0.2, 0.05));
+    for width in [0.1, 0.01, 0.001] {
+        let refusal = refused(&sharp, Mode::Edge, &[into_sharp], width, 2);
+        assert_eq!(refusal.message, NO_WIDTH, "{width}");
+        assert_eq!(refusal.component, Some(into_sharp));
+        assert_eq!((refusal.clears, refusal.fits), (None, None));
+    }
+    // Under the least distance the bevel keeps (1.4e-4 here), a wider notch that rounds at
+    // 0.001 says the width is too small.
+    let wide = notch(0.4);
+    let into_wide = edge_at(&wide, at(0.1, 0.5, 0.05), at(0., 0.4, 0.05));
+    rounds(&wide, Mode::Edge, &[into_wide], 0.001, 2);
+    for (mesh, edge) in [(&sharp, into_sharp), (&wide, into_wide)] {
+        let refusal = refused(mesh, Mode::Edge, &[edge], 0.0001, 2);
+        assert_eq!(refusal.message, SMALL);
+    }
+}
+#[test]
 fn every_offered_width_passes() {
     // Each refusal for width offers one that rounds, or is refused for something else.
     let handle = plate(&SMOOTH_C, 3, 0.1);
@@ -1093,6 +1141,17 @@ fn every_bevel_of_the_pieces_is_clean_or_offers_what_passes() {
         nearly_flat(true).0,
         nearly_flat(false).0,
         primitives::generate(Primitive::Cylinder, 16, Parameters::default()).unwrap(),
+        // Corners of 5.7° and 4.6°, whose folded edges the piece already has.
+        plate(&[(0., 0., true), (1., 0., true), (0., 0.1, true)], 1, 0.1),
+        plate(
+            &[
+                (0., 0., true),
+                (1., 0., true),
+                (0., 4.6f32.to_radians().tan(), true),
+            ],
+            1,
+            0.1,
+        ),
     ];
     let mut rounded = 0;
     let mut failures = Vec::new();
@@ -1119,7 +1178,7 @@ fn every_bevel_of_the_pieces_is_clean_or_offers_what_passes() {
                             let euler = euler(mesh);
                             let check =
                                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                    clean_but_split(&out.mesh, euler)
+                                    clean_but_split_from(mesh, &out.mesh, euler)
                                 }));
                             if !matches!(check, Ok(0)) {
                                 failures.push(format!("{ids:?} at {width}/{segments}: unclean"));

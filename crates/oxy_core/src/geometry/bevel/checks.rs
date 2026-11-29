@@ -291,8 +291,11 @@ fn apart(a: [DVec2; 2], b: [DVec2; 2]) -> f64 {
 
 /// The safety net, after `result` is written from `source`: among the faces that changed or are
 /// new, no fin (two faces folded onto each other, or two faces sharing two or more edges that
-/// are not one flat region split along a path through vertices on no other edge) and no face out
-/// of its plane by more than ten times `tolerance`. The face that fails, if one does.
+/// are not one region split along a path through vertices on no other edge) and no face out of
+/// its plane by more than ten times `tolerance`. A fold or a shared pair the piece already had
+/// is not one the bevel made: two faces it kept in their planes, which already folded or shared
+/// two or more edges in `source` (a blade-like corner beside a face it redid). The face that
+/// fails, if one does.
 pub(super) fn sound(
     source: &EditableMesh,
     result: &EditableMesh,
@@ -318,6 +321,7 @@ pub(super) fn sound(
             .entry(face)
             .or_insert_with(|| fan::face_normal(result, face))
     };
+    let mut before: Option<Before> = None;
     let mut shared = BTreeMap::<(usize, usize), Vec<usize>>::new();
     for (edge, uses) in result.prepared().incident_faces.iter().enumerate() {
         let [(a, _), (b, _)] = uses[..] else {
@@ -326,10 +330,21 @@ pub(super) fn sound(
         if !(changed[a] || changed[b]) {
             continue;
         }
-        if normal(a).dot(normal(b)) < -0.98 {
+        let (na, nb) = (normal(a), normal(b));
+        let folded = na.dot(nb) < -0.98;
+        let pair = (a.min(b), a.max(b));
+        // The source is read only for what would fail: a fold, or a second shared edge.
+        if (folded || shared.contains_key(&pair))
+            && before
+                .get_or_insert_with(|| Before::new(source))
+                .had([faces[a].id, faces[b].id], [na, nb])
+        {
+            continue;
+        }
+        if folded {
             return Err(faces[if changed[a] { a } else { b }].id);
         }
-        shared.entry((a.min(b), a.max(b))).or_default().push(edge);
+        shared.entry(pair).or_default().push(edge);
     }
     let mut valence: Option<BTreeMap<Id, usize>> = None;
     for (&(a, b), edges) in &shared {
@@ -345,16 +360,7 @@ pub(super) fn sound(
             }
             count
         });
-        if !split(
-            result,
-            a,
-            b,
-            edges,
-            valence,
-            normal(a),
-            normal(b),
-            tolerance,
-        ) {
+        if !split(result, [a, b], edges, valence, tolerance) {
             return Err(faces[if changed[a] { a } else { b }].id);
         }
     }
@@ -375,23 +381,68 @@ pub(super) fn sound(
     Ok(())
 }
 
-/// Whether faces `a` and `b`, sharing `edges`, are one flat region split in two: in one plane,
-/// facing the same way, along a path whose inner vertices are on no other edge. The clip leaves
-/// these where it fills the floor at the foot of a rounded edge (desvios.md 0.1).
-#[allow(clippy::too_many_arguments)]
+/// The pairs of faces of the source that fold onto each other or share two or more edges, by
+/// their ids, with their normals.
+struct Before {
+    pairs: BTreeMap<(Id, Id), [DVec3; 2]>,
+}
+
+impl Before {
+    fn new(source: &EditableMesh) -> Self {
+        let faces = &source.data().faces;
+        let mut normals: BTreeMap<usize, DVec3> = BTreeMap::new();
+        let mut normal = |face: usize| {
+            *normals
+                .entry(face)
+                .or_insert_with(|| fan::face_normal(source, face))
+        };
+        let mut count = BTreeMap::<(usize, usize), usize>::new();
+        let mut pairs = BTreeMap::new();
+        for uses in &source.prepared().incident_faces {
+            let [(a, _), (b, _)] = uses[..] else {
+                continue;
+            };
+            let (a, b) = (a.min(b), a.max(b));
+            let shared = count.entry((a, b)).or_default();
+            *shared += 1;
+            let (na, nb) = (normal(a), normal(b));
+            if *shared >= 2 || na.dot(nb) < -0.98 {
+                let (ia, ib) = (faces[a].id, faces[b].id);
+                let key = if ia <= ib { (ia, ib) } else { (ib, ia) };
+                let normals = if ia <= ib { [na, nb] } else { [nb, na] };
+                pairs.insert(key, normals);
+            }
+        }
+        Self { pairs }
+    }
+    /// Whether the faces `ids`, now facing `normals`, are a pair the source had, still in the
+    /// planes they had there.
+    fn had(&self, ids: [Id; 2], normals: [DVec3; 2]) -> bool {
+        let (key, normals) = if ids[0] <= ids[1] {
+            ((ids[0], ids[1]), normals)
+        } else {
+            ((ids[1], ids[0]), [normals[1], normals[0]])
+        };
+        self.pairs
+            .get(&key)
+            .is_some_and(|old| (0..2).all(|i| old[i].dot(normals[i]) > 1. - 1e-6))
+    }
+}
+
+/// Whether faces `pair`, sharing `edges`, are one region split in two along a path whose inner
+/// vertices are on no other edge: in one plane and facing the same way, where the clip fills
+/// the floor at the foot of a rounded edge (desvios.md 0.1), or along a straight line, an edge
+/// cut into pieces between two planes (desvios.md 3.13). Two faces in one plane facing opposite
+/// ways fold, which the caller refuses first.
 fn split(
     mesh: &EditableMesh,
-    a: usize,
-    b: usize,
+    pair: [usize; 2],
     edges: &[usize],
     valence: &BTreeMap<Id, usize>,
-    na: DVec3,
-    nb: DVec3,
     tolerance: f64,
 ) -> bool {
     let faces = &mesh.data().faces;
-    let offset =
-        fan::point(mesh, faces[b].corners[0].vertex) - fan::point(mesh, faces[a].corners[0].vertex);
+    let [a, b] = pair;
     let mut ends = BTreeMap::<Id, usize>::new();
     for &e in edges {
         for v in mesh.data().edges[e].vertices {
@@ -403,9 +454,28 @@ fn split(
         .filter(|&(_, &n)| n == 2)
         .map(|(&v, _)| v)
         .collect();
-    na.dot(nb) > 1. - 1e-6
-        && na.dot(offset).abs() <= tolerance
-        && ends.values().filter(|&&n| n == 1).count() == 2
+    let tips: Vec<DVec3> = ends
+        .iter()
+        .filter(|&(_, &n)| n == 1)
+        .map(|(&v, _)| fan::point(mesh, v))
+        .collect();
+    if !(tips.len() == 2
         && inner.len() == edges.len() - 1
-        && inner.iter().all(|v| valence.get(v) == Some(&2))
+        && inner.iter().all(|v| valence.get(v) == Some(&2)))
+    {
+        return false;
+    }
+    let (na, nb) = (fan::face_normal(mesh, a), fan::face_normal(mesh, b));
+    let offset =
+        fan::point(mesh, faces[b].corners[0].vertex) - fan::point(mesh, faces[a].corners[0].vertex);
+    if na.dot(nb) > 1. - 1e-6 && na.dot(offset).abs() <= tolerance {
+        return true;
+    }
+    let Some(line) = (tips[1] - tips[0]).try_normalize() else {
+        return false;
+    };
+    inner.iter().all(|&v| {
+        let r = fan::point(mesh, v) - tips[0];
+        r.reject_from_normalized(line).length() <= 10. * tolerance
+    })
 }
