@@ -2471,23 +2471,51 @@ fn a_texture_under_a_colour_that_tints_it_is_warned() {
     .unwrap();
     let piece = report["created"]["0"][0]["id"].as_str().unwrap().to_owned();
     let warnings = report["warnings"].as_array().unwrap();
+    // The prose names the piece, never by its ID; the command ready to paste names it too, since
+    // the name is that piece's alone in the scene.
     assert_eq!(
         warnings,
-        &[json!(format!(
-            "Comando 2 (set_material, o 3º do lote): Armação ({piece}) mostra a textura Pistola \
-             - armação sob a cor [0.45, 0.7, 0.8, 1] do material, que a tinge: cada pixel sai \
-             multiplicado por essa cor. Para ver a textura como ela é, use set_material \
-             {{\"entity\": \"{piece}\", \"color\": [1, 1, 1, 1]}}"
-        ))]
+        &[json!(
+            "Comando 2 (set_material, o 3º do lote): Armação mostra a textura Pistola - armação \
+             sob a cor [0.45, 0.7, 0.8, 1] do material, que a tinge: cada pixel sai multiplicado \
+             por essa cor. Para ver a textura como ela é, use set_material {\"entity\": \
+             \"Armação\", \"color\": [1, 1, 1, 1]}"
+        )]
     );
+    assert!(!warnings[0].as_str().unwrap().contains(&piece));
     // The command it gives shows the texture as it is.
     let report = command::apply_and_report(
         &mut project,
         &scene,
-        &batch(json!({"op": "set_material", "entity": piece, "color": [1, 1, 1, 1]})),
+        &batch(json!({"op": "set_material", "entity": "Armação", "color": [1, 1, 1, 1]})),
     )
     .unwrap();
     assert_eq!(report, json!({"created": {}}));
+    assert_eq!(
+        project.scenes[0].entity(&piece).unwrap().material.color,
+        [1.; 4]
+    );
+    // Two pieces of one name: the prose still names it, and only the ready command takes the
+    // exact reference, which the name no longer is.
+    let report = command::apply_and_report(
+        &mut project,
+        &scene,
+        &batch(json!([
+            {"op": "create_entity", "kind": {"type": "shape", "shape": "Cube"}, "name": "Armação"},
+            {"op": "set_material", "entity": "$0", "color": [0.5, 0.5, 0.5, 1.0]},
+            {"op": "set_material", "entity": "$0", "texture": "Pistola - armação"},
+        ])),
+    )
+    .unwrap();
+    let twin = report["created"]["0"][0]["id"].as_str().unwrap().to_owned();
+    let warning = report["warnings"][0].as_str().unwrap();
+    assert!(
+        warning.contains(": Armação mostra a textura Pistola - armação sob")
+            && warning.ends_with(&format!(
+                "use set_material {{\"entity\": \"{twin}\", \"color\": [1, 1, 1, 1]}}"
+            )),
+        "{warning}"
+    );
     // On white, with the colour in the same command or changed later in the batch, no warning.
     for commands in [
         json!({"op": "set_material", "entity": piece, "texture": texture}),

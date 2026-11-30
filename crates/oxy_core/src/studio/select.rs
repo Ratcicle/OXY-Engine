@@ -791,7 +791,13 @@ fn exists(mesh: &EditableMesh, mode: Mode, id: ComponentId) -> bool {
     }
 }
 
-fn present(mesh: &EditableMesh, mode: Mode, id: ComponentId, owner: &str) -> Result<(), String> {
+/// Refuses `id` unless the mesh of `owner` has that component, as the selection says it.
+pub(crate) fn present(
+    mesh: &EditableMesh,
+    mode: Mode,
+    id: ComponentId,
+    owner: &str,
+) -> Result<(), String> {
     if exists(mesh, mode, id) {
         Ok(())
     } else {

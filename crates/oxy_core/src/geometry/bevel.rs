@@ -56,6 +56,14 @@ const JUNCTION: &str = "O arredondamento não fecha de forma limpa nesta junçã
 const MIXED: &str = "Esta seleção junta três ou mais arestas num canto e também passa por uma quina côncava ou por uma borda que continua quase reta. Arredonde primeiro as arestas do contorno, sem as que se cruzam nos cantos, e depois as outras, em outra operação.";
 /// The strips reach a vertex at the width asked and at every width below it.
 const NO_WIDTH: &str = "O arredondamento não fecha nesta ponta com esta largura nem com uma menor. Selecione também a aresta vizinha nessa ponta, para as duas se juntarem na quina.";
+/// The strips of two selected edges overlap at the width asked and at every width below it.
+const NO_ROOM: &str = "Nenhuma largura passa nesta seleção: o arredondamento de uma aresta se sobreporia ao de outra com esta largura e com qualquer uma menor. Arredonde essas arestas em operações separadas.";
+/// The clip reaches, at every width, a vertex in line with the rounded edge beyond its end.
+const NO_WIDTH_LINE: &str = "Nenhuma largura passa nesta seleção: a quina segue reta além da ponta de uma aresta, e o arredondamento dela alcançaria o vértice seguinte com qualquer largura. Arredonde as arestas que seguem em linha numa operação, sem as que se cruzam nos cantos, e as outras em outra.";
+/// The clip reaches, at every width, a vertex as far out as the selected edge itself.
+const NO_WIDTH_EDGE: &str = "Nenhuma largura passa nesta seleção: o arredondamento de uma aresta alcançaria outro vértice com qualquer largura, porque esse vértice fica tão para fora da peça quanto a própria quina. Tire essa aresta da seleção, ou mova ou dissolva o vértice.";
+/// The clip reaches, at every width, a vertex as far out as the selected vertex itself.
+const NO_WIDTH_VERTEX: &str = "Nenhuma largura passa nesta seleção: o arredondamento de um vértice alcançaria outro vértice com qualquer largura, porque o outro fica tão para fora da peça quanto o próprio canto. Tire da seleção o vértice que o alcança, ou mova ou dissolva o outro.";
 /// The width asked is under the least distance the strips keep between two points.
 const SMALL: &str = "A largura é pequena demais para esta peça: o arredondamento não fecha nesta ponta. Use uma largura maior.";
 /// A face the strips redo would pass the most corners a face may have.
@@ -108,7 +116,8 @@ pub struct Refusal {
     /// vertex of the piece (`reached`), since one the bevel makes moves with the width.
     pub clears: Option<String>,
     /// A width checked to pass, when the bevel found one: the number that `clears` or the
-    /// message shows. None where the width offered is an estimate (the clip's).
+    /// message shows. None where the width offered is an estimate: the clip's width that keeps
+    /// clear of a vertex, and its rule of 45 % when checking it ran out of time.
     pub fits: Option<f32>,
     /// For the clip's estimate of the widest width: the edge of the piece whose length sets it
     /// (45 % of it), the shortest at the corners of `component`, and that length.
@@ -232,9 +241,35 @@ fn rounded(
             None => refusal,
         }
     };
-    let data = clip::cut(mesh, selection, width, segments, &piece, &clock).map_err(mixed)?;
-    let output = close(mesh, selection, data, &piece, &BTreeMap::new()).map_err(mixed)?;
-    Ok((output, Vec::new()))
+    let attempt = |width: f32| {
+        let data = clip::cut(mesh, selection, width, segments, &piece, &clock).map_err(mixed)?;
+        close(mesh, selection, data, &piece, &BTreeMap::new()).map_err(mixed)
+    };
+    let mut refusal = match attempt(width) {
+        Ok(output) => return Ok((output, Vec::new())),
+        Err(refusal) => refusal,
+    };
+    // The rule of 45 % of the shortest edge stops a width before anything is cut, and offers
+    // the widest one it lets through. That width is checked here, so that a refusal never offers
+    // one another check refuses: when it passes, the number is no longer an estimate; when it
+    // does not, its refusal is the one that tells what to change (a width under it, or none).
+    if refusal.message.starts_with("Largura excessiva")
+        && let Some((offered, text)) = clip::offered(mesh, selection, &piece)
+        && offered < width
+    {
+        match attempt(offered) {
+            Ok(_) => {
+                refusal.message = overlap(&text);
+                refusal.fits = Some(offered);
+            }
+            Err(other) if other.message != too_slow(clock.limit.unwrap_or_default()) => {
+                return Err(other);
+            }
+            // Out of time: the estimate stays, said as one.
+            Err(_) => {}
+        }
+    }
+    Err(refusal)
 }
 /// The preconditions every bevel checks first, in this order, and what they found about the
 /// piece: the rest of [`Piece`] and the surface (the vertices some face uses).
@@ -525,7 +560,10 @@ impl<'a> Strips<'a> {
                 refusal.fits = Some(fits);
             }
             // No width passes: nothing to offer, and no number to write.
-            (ends::LimitKind::Overlap, None) => refusal.reached_from = first.others.clone(),
+            (ends::LimitKind::Overlap, None) => {
+                refusal.message = NO_ROOM.into();
+                refusal.reached_from = first.others.clone();
+            }
             (ends::LimitKind::Reach, offer) => {
                 refusal.reached = first.reached;
                 match offer {

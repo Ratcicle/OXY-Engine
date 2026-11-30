@@ -3,8 +3,8 @@
 //! they find their object, its texture and its faces (`{"from": N}` included).
 use super::{Done, earlier, shared_note, texture_name};
 use crate::{
-    command::{Applied, StudioCtx, entity_mut, find_asset, scene_id, scene_mut, tree},
-    document::{AssetKind, Id, Layout, Project},
+    command::{Applied, StudioCtx, entity_mut, find_texture, scene_id, scene_mut, tree},
+    document::{Id, Layout, Project},
     geometry::{ComponentId, EditableMesh, selection::Mode},
     painting::palette,
     studio::{
@@ -197,10 +197,7 @@ pub(super) fn paint(
             if only_faces.is_some() {
                 return Err("only_faces escolhe faces de uma peça: use entity".into());
             }
-            (
-                find_asset(project, texture, Some(AssetKind::Texture))?,
-                None,
-            )
+            (find_texture(project, texture, "texture")?, None)
         }
         (Some(entity), None) => {
             let level = scene_mut(project, &id);

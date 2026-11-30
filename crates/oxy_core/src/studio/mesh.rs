@@ -1020,6 +1020,8 @@ pub fn edit(
             output
         }
         MeshEdit::LoopCut { edge, count, slide } => {
+            // The Estúdio's message asks to point at an edge; an agent named one by number.
+            super::select::present(mesh, Mode::Edge, *edge, piece.name)?;
             let cut = cuts::loop_cut(mesh, *edge, *count, *slide)?;
             notes = cut.notes;
             notes.extend(loop_cut_note(mesh, *edge, *count, *slide));
@@ -1033,6 +1035,17 @@ pub fn edit(
                 return Err(format!(
                     "knife aceita até {MAX_KNIFE_SEGMENTS} segmentos por edição"
                 ));
+            }
+            for (i, s) in segments.iter().enumerate() {
+                let named = [
+                    (Mode::Face, s.face),
+                    (Mode::Edge, s.from.edge),
+                    (Mode::Edge, s.to.edge),
+                ];
+                for (mode, id) in named {
+                    super::select::present(mesh, mode, id, piece.name)
+                        .map_err(|e| format!("{e} (segmento {i} do knife)"))?;
+                }
             }
             let segments: Vec<Segment> = segments
                 .iter()

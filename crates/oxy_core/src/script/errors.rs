@@ -327,6 +327,22 @@ pub(crate) fn closest<'a>(
         .map(|(_, candidate)| candidate)
 }
 
+/// The first `count` of `candidates`, the closest to `name` first (ignoring case), for a
+/// refusal that lists a few names to choose from.
+pub(crate) fn by_closeness<'a>(
+    name: &str,
+    candidates: impl IntoIterator<Item = &'a str>,
+    count: usize,
+) -> Vec<&'a str> {
+    let name = name.trim().to_lowercase();
+    let mut sorted: Vec<(usize, &str)> = candidates
+        .into_iter()
+        .map(|candidate| (distance(&name, &candidate.to_lowercase()), candidate))
+        .collect();
+    sorted.sort();
+    sorted.into_iter().take(count).map(|(_, c)| c).collect()
+}
+
 /// Edit distance with swaps of neighbours (optimal string alignment).
 fn distance(a: &str, b: &str) -> usize {
     let a: Vec<char> = a.chars().collect();

@@ -611,6 +611,13 @@ fn a_texture_is_made_with_the_name_and_in_the_folder_given() {
             json!({"type": "create", "size": [4, 4], "name": "Pistola\u{a0}cano"}),
             "use \"Pistola cano\"",
         ),
+        // The name the spaces join into is taken: the free one it numbers to is offered.
+        (
+            json!({"type": "create", "size": [4, 4], "name": "Pistola  -  ferrolho"}),
+            "Nome de textura inválido: \"Pistola  -  ferrolho\" tem espaços repetidos ou \
+             especiais, que o nome do arquivo junta num espaço comum só; \"Pistola - ferrolho\" \
+             já está em uso; use \"Pistola - ferrolho 2\", que está livre",
+        ),
         // The default name's path is checked too: 159 bytes of folder and 23 of file.
         (
             json!({"type": "create", "size": [4, 4],
@@ -629,6 +636,14 @@ fn a_texture_is_made_with_the_name_and_in_the_folder_given() {
         assert!(error.contains(refusal), "{error}");
         assert_eq!((session.project.clone(), files(root)), before, "{error}");
     }
+    // The name offered for the joined spaces passes.
+    session
+        .run(
+            json!([{"op": "texture", "entity": "Caixa", "edit": {"type": "create",
+                     "size": [4, 4], "name": "Pistola - ferrolho 2"}}]),
+        )
+        .unwrap();
+    session.undo().unwrap();
     // A file taken in the folder is refused with a free name there.
     put(root, "Pistola/Livre.png", &png(9));
     let error = session

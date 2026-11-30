@@ -227,9 +227,24 @@ fn given_name(
         // called otherwise than the agent said, so the name is refused with the one it takes.
         let fitted = crate::names::fitted_name(&name, "Imagem");
         if fitted != name {
+            // The joined name may be taken too: the one offered is the free one it numbers to,
+            // a search that ends, since the joined name is one the file keeps as it is.
+            let (free, _) = persistence::new_asset_file_in(
+                project,
+                root,
+                id,
+                &fitted,
+                AssetKind::Texture,
+                folder,
+            );
+            let offer = if free == fitted {
+                format!("use \"{fitted}\"")
+            } else {
+                format!("\"{fitted}\" já está em uso; use \"{free}\", que está livre")
+            };
             return Err(invalid(format!(
                 "\"{name}\" tem espaços repetidos ou especiais, que o nome do arquivo junta num \
-                 espaço comum só; use \"{fitted}\""
+                 espaço comum só; {offer}"
             )));
         }
         let path = crate::journal::join(folder, &format!("{name}.png"));

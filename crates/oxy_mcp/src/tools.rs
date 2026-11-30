@@ -1486,7 +1486,9 @@ empties it
 - set_transform {entity, position?, rotation? (degrees), scale?, move_tracks?}: keyframes that \
 animate the object follow it (a moved platform keeps its path around its new place) when \
 move_tracks is true; by default when its own animations move it. set_visible {entity, visible}; \
-set_material {entity, color?: [r,g,b,a] 0-1, texture?: asset ID, clear_texture?} (the colour \
+set_material {entity, color?: [r,g,b,a] 0-1, texture?: a texture by name (any case), by the \
+path of its file or by ID, clear_texture?} (a name two textures share is refused with their \
+files; one no texture has, with the closest names; the colour \
 tints the texture, multiplying each pixel; texture create gives a white material, a texture \
 given here keeps the colour, and one not white is warned unless color comes with it)
 - set_clip {entity, clip?, name, duration (s), looping?, tracks: [{target?: \"self\" (default) or \
@@ -1659,15 +1661,19 @@ concave end, the refusal is replaced by one asking to round it in two operations
 names the selected edge or vertex that stops it, the vertex it would reach or the selected \
 edges whose rounding it would overlap and, when that vertex is one of the piece's own (not one \
 the bevel makes), about the widest width that clears it; a width over the room is answered with \
-the most that fits, rounded down: checked to pass by the strips, an estimate by the clip (45% \
-of the shortest edge at a selected corner, for the whole selection: the refusal names the \
-selected edge or vertex at that corner and the shortest edge, with its length), which other corners may \
-still limit; an end the strips close at no smaller width says so instead); \
+the most that fits, rounded down: checked to pass by the strips; by the clip, 45% of the \
+shortest edge at a selected corner, for the whole selection (the refusal names the selected \
+edge or vertex at that corner and the shortest edge, with its length), checked too, and when \
+that width is refused the refusal is that width's own; a selection no width rounds (an end the \
+strips close at no smaller width, strips that overlap at every width, or a clipped edge whose \
+corner goes on in line past its end, which reaches the next vertex at every width) is refused \
+saying so and what to change, never asking for a smaller width); \
 loop_cut {edge, count?, slide?: -1..1} (cut i, 0 to count - 1, crosses edge at (i + 1 + 0.95 \
 x slide) / (count + 1) of it from its first vertex toward its second, as oxy_studio lists them, \
 and the ring alike: one cut and slide 0.5 is at 0.7375, not halfway to the end; the notes say \
 where) and knife {segments: [{face, \
-from: {edge, factor}, to: {edge, factor}}]} (no select): the knife is one path, each segment across its \
+from: {edge, factor}, to: {edge, factor}}]} (no select; an edge or face the mesh lacks is \
+refused by its number, as select does): the knife is one path, each segment across its \
 face from where the last one ended, on an adjacent face, and each face crossed once per \
 command; separate cuts are separate mesh_edit commands, in one batch if you like (read the new \
 ids with {from: N} or oxy_studio). Of a face cut in two, the part from the cut point that \
@@ -1741,14 +1747,15 @@ made when missing, as save_model's; default the root; an old project: on files t
 organizes it first, answered as converted; live, folder is refused until the person saves it, \
 and in a project never saved), written when the project is saved; a name another texture has \
 (any case) or whose file is taken is refused with a free one, one with repeated or special \
-spaces with the name its file would take, and a file path over 180 bytes, the default name's \
+spaces with the name its file would take (the next free one when that is taken), and a file \
+path over 180 bytes, the default name's \
 too); copy (the entity shows \
 an independent copy of its texture; created: it); resize {size: [w, h] (1..8192), mode?: \
 stretch|canvas, anchor?: top_left|top|top_right|left|center|right|bottom_left|bottom|\
 bottom_right, allow_loss?: false} (stretch keeps every UV; canvas keeps the pixels where they are \
 and gives every piece that shows the texture the UVs that keep its look, refusing a change that \
 cuts what a face shows unless allow_loss).
-- paint {entity | texture (ID or name), only_faces? (a select of the entity's faces: only the \
+- paint {entity | texture (name, file path or ID), only_faces? (a select of the entity's faces: only the \
 pixels they show change), steps}: the Estúdio's Pintura tab, up to 64 steps in one undo step, \
 tagged by type: stroke {points (up to 4096), space?: pixels|uv|face, face? (for space face), \
 brush: {radius (0.5..2048 px), shape?: round|square, opacity?: 0..1 (1), softness?: 0..1 (0)}, \
@@ -1815,7 +1822,7 @@ once, as oxy_apply says: .oxy/backup or project.oxy.json.schema-N.….backup.jso
 (images), seconds (sounds), applied_to?, in_place?, warning? (a name taken from a file named \
 like an ID: give it one the person knows with rename_asset)}; with paths, {imported: [one such entry per \
 file, in the order of \
-paths]}. Use the asset ID in set_material texture, an interface element's ui.texture \
+paths]}. Use the asset's name or ID in set_material texture, its ID in an interface element's ui.texture \
 (update_entity) or the asset parameter of an action.sound (once), action.sound_loop or \
 action.sound_stop node.";
 
@@ -5277,7 +5284,7 @@ mod tests {
             "— atlas ampliado",
             "uv_edit {entity, select? (faces; every face without it), islands?: false, edit",
             "texture {entity, edit}",
-            "paint {entity | texture (ID or name), only_faces?",
+            "paint {entity | texture (name, file path or ID), only_faces?",
             "setup in oxy_simulate and oxy_screenshot does not paint",
             "edit_keys {entity (the model that owns the animation), clip (ID or name), keys?",
             "split_long_turns",
@@ -8460,18 +8467,45 @@ mod tests {
             ),
             "{error}"
         );
+        // The texture by its name, as objects are; the warning names the piece, never by its
+        // ID, in the prose and in the ready command.
         let shown = apply(json!([
-            {"op": "texture", "entity": "Armação", "edit": {"type": "create", "size": [64, 64]}},
+            {"op": "texture", "entity": "Armação", "edit": {"type": "create", "size": [64, 64],
+             "name": "Pistola - armação"}},
             {"op": "set_material", "entity": "Armação", "color": [0.45, 0.7, 0.8, 1]},
-            {"op": "set_material", "entity": "Armação", "texture": "$0"},
+            {"op": "set_material", "entity": "Armação", "texture": "Pistola - armação"},
         ]))
         .unwrap();
         let warnings = shown["warnings"].to_string();
         assert!(
-            warnings.contains("Comando 2 (set_material, o 3º do lote): Armação (")
-                && warnings.contains("que a tinge")
-                && warnings.contains("\\\"color\\\": [1, 1, 1, 1]"),
+            warnings.contains(
+                "Comando 2 (set_material, o 3º do lote): Armação mostra a textura Pistola - \
+                 armação sob a cor"
+            ) && warnings.contains("que a tinge")
+                && warnings.contains(
+                    "use set_material {\\\"entity\\\": \\\"Armação\\\", \\\"color\\\": [1, 1, 1, \
+                     1]}"
+                ),
             "{shown}"
+        );
+        let error = apply(json!([
+            {"op": "set_material", "entity": "Armação", "texture": "Pistola - armacao"},
+        ]))
+        .unwrap_err();
+        assert!(
+            error.contains(
+                "A textura \"Pistola - armacao\" não existe no projeto; texture aceita o nome, o \
+                 caminho do arquivo ou o ID de uma textura."
+            ) && error.contains("Pistola - armação"),
+            "{error}"
+        );
+        let error = apply(json!([
+            {"op": "mesh_edit", "entity": "Armação", "edit": {"type": "loop_cut", "edge": 4242}},
+        ]))
+        .unwrap_err();
+        assert!(
+            error.contains("A aresta 4242 não existe na malha de Armação"),
+            "{error}"
         );
         std::fs::remove_dir_all(dir).unwrap();
     }

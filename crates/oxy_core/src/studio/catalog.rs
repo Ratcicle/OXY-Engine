@@ -128,6 +128,8 @@ pub fn section() -> Json {
             "create_side": [1, texture::MAX_NEW_SIDE],
             "create_fields": texture::CREATE_FIELDS,
             "create_name_default": "Pintura <side> · <piece> (<w>×<h> when not square)",
+            "referenced_by": ["name (any case)", "file path", "ID"],
+            "referenced_in": ["set_material.texture", "paint.texture", "oxy_studio.texture"],
             "resize_side": [1, resize::MAX_SIDE],
             "resize_modes": variants::<texture::ResizeMode>(),
             "anchors": variants::<texture::AnchorName>(),
@@ -241,6 +243,10 @@ mod tests {
             .unwrap();
         assert!((reach - 0.95).abs() < 1e-6);
         assert_eq!(studio["texture"]["resize_side"], json!([1, 8192]));
+        assert_eq!(
+            studio["texture"]["referenced_by"],
+            json!(["name (any case)", "file path", "ID"])
+        );
         assert_eq!(studio["paint"]["brush_radius"], json!([0.5, 2048.0]));
         assert_eq!(studio["batch_commands_max"], json!(500));
         // The fields listed take whole pixels, a fraction refused; a stroke's points take one.

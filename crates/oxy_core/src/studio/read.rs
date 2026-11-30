@@ -12,8 +12,8 @@ use crate::{
         pose::{self, pose_at},
         sample_clip,
     },
-    command::{find_asset, find_clip},
-    document::{AssetKind, Entity, Id, Project, Scene},
+    command::{find_clip, find_texture},
+    document::{Entity, Id, Project, Scene},
     geometry::{
         ComponentId, EditableMesh, Shading, pair,
         selection::{Mode, Selection},
@@ -868,7 +868,7 @@ fn texture(
                 entity.name
             )
         })?,
-        (None, Some(text)) => find_asset(project, text, Some(AssetKind::Texture))?,
+        (None, Some(text)) => find_texture(project, text, "texture")?,
         (None, None) => unreachable!("checked by Query::parse"),
     };
     let name = texture_name(project, &id);

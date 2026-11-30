@@ -355,7 +355,9 @@ fn the_width_a_refusal_offers_is_below_the_limit() {
     assert_eq!(bevel::below(0.45), "0.4499");
     assert_eq!(bevel::below(0.00005), "0.00004");
     let mesh = cube();
-    // The clip (three edges meet at the corner): 45 % of the shortest edge around, an estimate.
+    // The clip (three edges meet at the corner): 45 % of the shortest edge around, an estimate
+    // the refusal checks before it offers it, so that it says it without "other corners may
+    // still limit" once it passed.
     let corner = mesh.data().vertices[0].id;
     let three: Vec<u32> = mesh
         .data()
@@ -371,17 +373,11 @@ fn the_width_a_refusal_offers_is_below_the_limit() {
             .unwrap();
     assert_eq!(
         refusal.message,
-        "Largura excessiva: use no máximo 0,4499 unidade(s) nesta seleção para evitar sobreposição; outras quinas ainda podem limitar."
+        "Largura excessiva: use no máximo 0,4499 unidade(s) nesta seleção para evitar sobreposição."
     );
-    assert_eq!(refusal.fits, None);
-    let offered = bevel::apply(&mesh, &selection(Mode::Edge, three), 0.4499, 2);
-    let offered = offered.err();
-    assert!(
-        offered
-            .as_ref()
-            .is_none_or(|e| !e.starts_with("Largura excessiva")),
-        "{offered:?}"
-    );
+    assert_eq!(refusal.fits, Some(0.4499));
+    let out = bevel::apply(&mesh, &selection(Mode::Edge, three), 0.4499, 2).unwrap();
+    closed(&out.mesh);
     // The strips: two opposite edges of the top face slide toward each other along its other
     // two edges, which are 1 long. The most that fits leaves the margin of ten tolerances
     // between them, and it was checked to pass.
@@ -588,9 +584,10 @@ fn the_clip_names_the_corner_and_the_short_edge_that_limit_the_width() {
     assert_eq!(
         refusal.message,
         "Largura excessiva: use no máximo 0,0636 unidade(s) nesta seleção para evitar \
-         sobreposição; outras quinas ainda podem limitar."
+         sobreposição."
     );
     assert_eq!(refusal.component, Some(short));
+    assert_eq!(refusal.fits, Some(0.0636));
     let (edge, length) = refusal.shortest.unwrap();
     assert_eq!(edge, short);
     assert!((length - 0.1f32.hypot(0.1)).abs() < 1e-4, "{length}");
@@ -598,19 +595,12 @@ fn the_clip_names_the_corner_and_the_short_edge_that_limit_the_width() {
         studio::mesh::located_bevel(refusal, Mode::Edge),
         format!(
             "Largura excessiva: use no máximo 0,0636 unidade(s) nesta seleção para evitar \
-             sobreposição; outras quinas ainda podem limitar. Quem bloqueia é a aresta {short} \
-             da seleção, que mede 0,1414 unidade(s) e é a mais curta junto dela: a largura vai \
-             até 45% dela."
+             sobreposição. Quem bloqueia é a aresta {short} da seleção, que mede 0,1414 \
+             unidade(s) e é a mais curta junto dela: a largura vai até 45% dela."
         )
     );
-    // The width offered passes the rule at every corner of the selection.
-    let offered = bevel::apply(&chamfered, &mixed, 0.0636, 2).err();
-    assert!(
-        offered
-            .as_ref()
-            .is_none_or(|e| !e.starts_with("Largura excessiva")),
-        "{offered:?}"
-    );
+    // The width offered was checked: it rounds the whole selection.
+    closed(&bevel::apply(&chamfered, &mixed, 0.0636, 2).unwrap().mesh);
     // A vertex: the short edge beside it limits it.
     let vertex = bevel_checks::vertex_at(&chamfered, Vec3::new(1., 0.9, 0.1));
     let refusal = bevel::apply_detailed(
@@ -627,7 +617,7 @@ fn the_clip_names_the_corner_and_the_short_edge_that_limit_the_width() {
         studio::mesh::located_bevel(refusal, Mode::Vertex),
         format!(
             "Largura excessiva: use no máximo 0,0636 unidade(s) nesta seleção para evitar \
-             sobreposição; outras quinas ainda podem limitar. Quem bloqueia é o vértice {vertex} \
+             sobreposição. Quem bloqueia é o vértice {vertex} \
              da seleção, limitado pela aresta {short}, a mais curta junto dele, que mede 0,1414 \
              unidade(s): a largura vai até 45% dela."
         )
