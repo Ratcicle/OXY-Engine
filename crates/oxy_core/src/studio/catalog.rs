@@ -80,6 +80,10 @@ pub fn section() -> Json {
             "loop_cut_position": "cut i (0 to count - 1) crosses the edge at (i + 1 + \
                 loop_cut_slide_reach x slide) / (count + 1) of it, from its first vertex (as \
                 oxy_studio lists it) toward its second",
+            "component_ids": "an edit that adds or removes components (bevel, loop_cut, knife, \
+                extrude, dissolve...) renumbers the mesh: ids read before it name other \
+                components after it, also later in the same batch. Chain with {\"from\": N}, \
+                or find them again with where, loop or ring",
             "knife_segments_max": mesh::MAX_KNIFE_SEGMENTS,
             "merge_at": variants::<mesh::MergeAt>(),
             "axes": variants::<mesh::AxisName>(),

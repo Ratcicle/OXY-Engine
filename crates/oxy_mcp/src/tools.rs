@@ -1490,7 +1490,8 @@ set_material {entity, color?: [r,g,b,a] 0-1, texture?: a texture by name (any ca
 path of its file or by ID, clear_texture?} (a name two textures share is refused with their \
 files; one no texture has, with the closest names; the colour \
 tints the texture, multiplying each pixel; texture create gives a white material, a texture \
-given here keeps the colour, and one not white is warned unless color comes with it)
+given here keeps the colour, and one not white is warned unless color comes with it; \
+update_entity's material.texture warns the same unless the patch gives material.color)
 - set_clip {entity, clip?, name, duration (s), looping?, tracks: [{target?: \"self\" (default) or \
 the ID of a piece under entity, keyframes: [{time, position?, rotation? (degrees), scale?, \
 interpolation?: linear|hold|smooth}]}], events?: [{time, name}]}: creates an animation of entity \

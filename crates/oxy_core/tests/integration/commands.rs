@@ -2529,6 +2529,37 @@ fn a_texture_under_a_colour_that_tints_it_is_warned() {
         let report = command::apply_and_report(&mut project, &scene, &batch(commands)).unwrap();
         assert_eq!(report, json!({"created": {}}));
     }
+    // update_entity's material.texture warns the same way, unless the patch gives the colour.
+    let report = command::apply_and_report(
+        &mut project,
+        &scene,
+        &batch(json!([
+            {"op": "set_material", "entity": piece, "color": [0.45, 0.7, 0.8, 1.0], "clear_texture": true},
+            {"op": "update_entity", "entity": piece,
+             "patch": {"material": {"texture": "Pistola - armação"}}},
+        ])),
+    )
+    .unwrap();
+    let warning = report["warnings"][0].as_str().unwrap();
+    assert!(
+        warning.starts_with("Comando 1 (update_entity, o 2º do lote): Armação mostra a textura")
+            && warning.ends_with(&format!(
+                "use set_material {{\"entity\": \"{piece}\", \"color\": [1, 1, 1, 1]}}"
+            ))
+            && !warning.split("Para ver").next().unwrap().contains(&piece),
+        "{warning}"
+    );
+    let report = command::apply_and_report(
+        &mut project,
+        &scene,
+        &batch(json!([
+            {"op": "set_material", "entity": piece, "clear_texture": true},
+            {"op": "update_entity", "entity": piece,
+             "patch": {"material": {"texture": texture, "color": [0.45, 0.7, 0.8, 1.0]}}},
+        ])),
+    )
+    .unwrap();
+    assert_eq!(report, json!({"created": {}}));
 }
 
 #[test]

@@ -1716,8 +1716,8 @@ enum Check {
         path: String,
         callbacks: Vec<&'static str>,
     },
-    /// set_material gave an object `texture` without a colour, and the material kept `color`,
-    /// which is not white and tints every pixel of it.
+    /// set_material (or update_entity's material.texture) gave an object `texture` without a
+    /// colour, and the material kept `color`, which is not white and tints every pixel of it.
     TintedTexture {
         scene: Id,
         entity: Id,
@@ -4535,6 +4535,20 @@ fn apply_one(
                 checks.push(Check::StaleGeneratedCollider {
                     scene: id.clone(),
                     entity: entity.clone(),
+                });
+            }
+            // As in set_material: a texture given without a colour, under a material colour
+            // that is not white, is tinted by it.
+            if let Some(Json::String(texture)) =
+                patch.get("material").and_then(|m| m.get("texture"))
+                && patch["material"].get("color").is_none()
+                && e.material.color[..3] != [1., 1., 1.]
+            {
+                checks.push(Check::TintedTexture {
+                    scene: id.clone(),
+                    entity: entity.clone(),
+                    texture: texture.clone(),
+                    color: e.material.color,
                 });
             }
             let resized = !near(e.dimensions, dimensions);
