@@ -2,7 +2,7 @@
 
 Resumo de cada versão. Os relatórios completos, com testes, capturas e medições, ficam em [`docs/`](docs/); as capturas de versões anteriores continuam acessíveis pelas tags do repositório.
 
-## 0.7.2 — data a definir
+## 0.7.2 — 2026-11-30
 
 - **Os atritos do MCP:** um agente montou uma pistola pintada e animada só pelo MCP, e o que travou o trabalho dele foi corrigido. O formato continua `schema_version 6`.
 - **Capturas** (`oxy_screenshot`):

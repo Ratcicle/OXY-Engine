@@ -114,6 +114,8 @@ Cada jogo constrói sistemas que o seguinte reaproveita. Combate, IA e animaçã
 
    **Arredondar refeito** (28 e 29/11/2026): cadeias e laços de arestas construídos como faixas, com quinas côncavas, pontas em degrau e o cartão que fica aberto na recusa. Fica para uma fase seguinte: a mesma construção para os vértices e os cantos com três ou mais arestas, que ainda arredondam pelo caminho antigo.
 
+   **0.7.2** (lançada em 30/11/2026): os atritos que um agente encontrou ao montar uma pistola pintada e animada só pelo MCP, nas capturas, na seleção, nas leituras, nas mensagens, no Arredondar e nos comandos de textura e de curva.
+
    Decidido em 10/11/2026: os pacotes 2 a 6 entram antes da rede, nesta ordem.
 7. **0.8: rede e parkour online.** Corrida em tempo real com colisão entre jogadores. Ferramentas genéricas, que o FPS e o Shadow Duel reaproveitam:
    - servidor com autoridade sobre a física: um `oxy-server` sem janela, sobre a simulação headless, e o mesmo servidor rodando dentro do jogo de quem hospeda;
