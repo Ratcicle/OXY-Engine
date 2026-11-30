@@ -2,6 +2,30 @@
 
 Resumo de cada versão. Os relatórios completos, com testes, capturas e medições, ficam em [`docs/`](docs/); as capturas de versões anteriores continuam acessíveis pelas tags do repositório.
 
+## 0.7.2 — data a definir
+
+- **Os atritos do MCP:** um agente montou uma pistola pintada e animada só pelo MCP, e o que travou o trabalho dele foi corrigido. O formato continua `schema_version 6`.
+- **Capturas** (`oxy_screenshot`):
+  - a vista `ortho` enquadra os `ids` com 8% de folga, sem o quarto de metro que sobrava em volta: uma peça de 0,2 m enche a imagem, e o que está fora da caixa não entra. As vistas `top` e `side` continuam como eram;
+  - `align` faz os eixos da vista `ortho` seguirem a rotação de um objeto, e um grupo girado aparece de frente, sem encurtar (só em cenas 3D);
+  - um `fov` fora de 10 a 150 ou um `pitch` da órbita fora de -89 a 89 vira o extremo mais perto, e a resposta diz isso em `warnings`.
+- **Seleção e leituras:** o `oxy_studio` com `what: "mesh"` lista as faces dobradas, e o `select` ganha `{"folded": true}`, que pega todas elas. O `where` com `normal` vale também para vértices e arestas.
+- **Mensagens:**
+  - um comando que não pode ser lido diz o caminho do campo errado (`em steps[5].from[0]`), também no `setup` das capturas e das simulações, e como escrever um inteiro dado com ponto decimal;
+  - o UV automático com uma `density` que não cabe diz o que as ilhas pedem, a maior delas e a maior densidade que cabe;
+  - uma textura dada a um material que não é branco avisa que a cor a tinge, com o comando pronto que deixa o material branco, sem mostrar IDs no texto;
+  - um `loop_cut` ou `knife` num componente que a malha não tem diz qual (`A aresta 42 não existe na malha de Caixa`).
+- **Arredondar** (`mesh_edit bevel` e o cartão do Estúdio):
+  - a recusa diz qual aresta ou vértice da seleção limita a largura, e qual aresta da peça o limita;
+  - a largura que ela oferece é experimentada antes, e o **Usar** do cartão oferece só uma que passa;
+  - numa seleção em que nenhuma largura passa, a recusa diz isso e o que mudar, em vez de pedir uma largura menor que também seria recusada.
+- **Comandos:**
+  - o `texture create` aceita `name` e `folder`, com a pasta criada na hora;
+  - o `create_curve` aceita `plane.space: "parent"`, que desenha no espaço do objeto em que a peça entra, e avisa quando o pai está girado e o plano é o da cena;
+  - a textura do `set_material`, do `paint`, do `oxy_studio` e do `material.texture` e do `ui.texture` do `update_entity` vem pelo nome, pelo caminho do arquivo ou pelo ID.
+- **Documentos:** a regra de onde cai o `loop_cut` com `slide`, os campos de pixels inteiros e os números que mudam depois de uma edição de malha estão escritos na descrição das ferramentas, no `oxy_catalog` com `studio: true` e em [Agentes de IA (MCP)](docs/agentes-mcp.md).
+- **Mudanças de uso:** uma captura `ortho` sai mais fechada na peça; para ver o que está em volta, passe esses objetos nos `ids`. Depois de atualizar, abra uma conversa nova com o agente para ele carregar as descrições novas.
+
 ## 0.7.1 — 2026-11-29
 
 - **A versão do Estúdio:** Modelagem, Pintura, UV e Animação chegam perto das ferramentas do Blockbench, que serve só de referência de comportamento, e os agentes de IA passam a modelar, pintar e editar os quadros das animações pelo MCP, com as mesmas regras do editor. Tudo o que muda uma peça, uma textura ou uma animação é um passo de Ctrl+Z, com a malha, as UVs e os pixels juntos.
