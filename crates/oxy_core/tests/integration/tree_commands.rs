@@ -599,6 +599,24 @@ fn a_texture_is_made_with_the_name_and_in_the_folder_given() {
             json!({"type": "create", "size": [4, 4], "folder": "notas.txt"}),
             "notas.txt não é uma pasta do projeto",
         ),
+        // The file's name would join the spaces: refused with the one it takes, and the folder
+        // is not made.
+        (
+            json!({"type": "create", "size": [4, 4], "name": "Pistola -  cano",
+                   "folder": "Cano"}),
+            "Nome de textura inválido: \"Pistola -  cano\" tem espaços repetidos ou especiais, \
+             que o nome do arquivo junta num espaço comum só; use \"Pistola - cano\"",
+        ),
+        (
+            json!({"type": "create", "size": [4, 4], "name": "Pistola\u{a0}cano"}),
+            "use \"Pistola cano\"",
+        ),
+        // The default name's path is checked too: 159 bytes of folder and 23 of file.
+        (
+            json!({"type": "create", "size": [4, 4],
+                   "folder": format!("{}/{}", "a".repeat(80), "b".repeat(78))}),
+            "Não dá para criar a textura: o caminho",
+        ),
     ] {
         let result = session.run(json!([{"op": "texture", "entity": "Caixa", "edit": edit}]));
         if refusal.is_empty() {

@@ -410,6 +410,42 @@ fn under_a_turned_parent_the_plane_may_be_the_parents_and_the_worlds_is_told() {
     for (a, b) in world_vertices(&alone, id).iter().zip(&reference) {
         assert!(a.distance(*b) < 1e-6);
     }
+    // A parent only mirrored, on whichever axes, is not turned: glam reads a mirror on y or z
+    // as a half turn, and one on x as none. Mirrored and turned, it is.
+    for (scale, rotation, turned) in [
+        ([-1., 1., 1.], [0., 0., 0.], false),
+        ([1., -1., 1.], [0., 0., 0.], false),
+        ([1., 1., -2.], [0., 0., 0.], false),
+        ([-1., -1., -1.], [0., 0., 0.], false),
+        ([1., -1., 1.], [0., 30., 0.], true),
+        ([1., 1., 1.], [0., 0., 180.], true),
+    ] {
+        let mut mirrored = blank();
+        let report = apply(
+            &mut mirrored,
+            json!([
+                {"op": "create_entity", "kind": {"type": "group"}, "name": "Espelho"},
+                {"op": "set_transform", "entity": "$0", "rotation": rotation, "scale": scale},
+            ]),
+        )
+        .unwrap();
+        assert!(report["created"]["0"][0]["id"].is_string());
+        let report = apply(&mut mirrored, json!([curve("Espelho", None)])).unwrap();
+        let notes = report["notes"]["0"].as_array().unwrap();
+        assert_eq!(
+            notes.len() == 2,
+            turned,
+            "scale {scale:?}, rotation {rotation:?}: {report}"
+        );
+        if turned {
+            assert!(
+                notes[1]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("Espelho está girado")
+            );
+        }
+    }
 }
 
 #[test]

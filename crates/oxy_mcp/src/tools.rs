@@ -1712,7 +1712,8 @@ true} turns an open profile drawn on one side of the axis (an end on it closes b
 closed outline beside it; no mirror. The new mesh piece goes inside parent, with loose: true \
 beside it (under parent's parent), else at the root of the scene, lying where it was drawn, with \
 no rotation of its own (under a turned parent a plane of the world leaves it tilted in the parent, \
-which set_transform cannot undo: the notes say so, and space parent draws along the parent), \
+which set_transform cannot undo: the notes say so, a parent only mirrored not counting as \
+turned, and space parent draws along the parent), \
 pivot at the plate's middle (on the middle line) or on the lathe's axis at its lower end; \
 a piece inside a piece of a model joins that model. created: the piece, named Placa or Torneado \
 unless name; notes: its faces and size. Only in 3D scenes.
@@ -1736,8 +1737,12 @@ separate_overlaps are refused on a texture over 2048 pixels a side.
 color?: #RRGGBB(AA), name?, folder?} (a new image the entity shows under a white material; \
 created: it, named name or else \"Pintura <w>×<h> · <entity>\", or \"Pintura <side> · \
 <entity>\" when square; in a project in folders its file is <folder>/<name>.png (folder: a path, \
-made when missing, as save_model's; default the root), written when the project is saved; a \
-name another texture has (any case) or whose file is taken is refused with a free one); copy (the entity shows \
+made when missing, as save_model's; default the root; an old project: on files the batch \
+organizes it first, answered as converted; live, folder is refused until the person saves it, \
+and in a project never saved), written when the project is saved; a name another texture has \
+(any case) or whose file is taken is refused with a free one, one with repeated or special \
+spaces with the name its file would take, and a file path over 180 bytes, the default name's \
+too); copy (the entity shows \
 an independent copy of its texture; created: it); resize {size: [w, h] (1..8192), mode?: \
 stretch|canvas, anchor?: top_left|top|top_right|left|center|right|bottom_left|bottom|\
 bottom_right, allow_loss?: false} (stretch keeps every UV; canvas keeps the pixels where they are \

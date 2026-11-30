@@ -170,7 +170,27 @@ pub fn create_texture_as(
     };
     let name = match given {
         Some(given) => given_name(project, root, &id, given, folder)?,
-        None => format!("Pintura {side} · {}", piece.name),
+        None => {
+            let name = format!("Pintura {side} · {}", piece.name);
+            // The name made here passes as a file's, but not always its whole path.
+            if project.layout == crate::document::Layout::Tree {
+                let (_, path) = persistence::new_asset_file_in(
+                    project,
+                    root,
+                    &id,
+                    &name,
+                    AssetKind::Texture,
+                    folder,
+                );
+                crate::names::check_path(&path).map_err(|why| {
+                    format!(
+                        "Não dá para criar a textura: {why}; um nome (name) ou uma pasta mais \
+                         curtos cabem"
+                    )
+                })?;
+            }
+            name
+        }
     };
     let image = PaintImage::new(size[0], size[1], color)?;
     adopt(project, images, root, &id, (&name, folder), image);
@@ -201,24 +221,38 @@ fn given_name(
 ) -> Result<String, String> {
     let invalid = |why: String| format!("Nome de textura inválido: {why}");
     let name = crate::names::check_name(given).map_err(invalid)?;
-    // The name the file would take, numbered when it is taken.
-    let file = |name: &str| {
-        persistence::new_asset_file_in(project, root, id, name, AssetKind::Texture, folder)
-    };
-    let (fitted, path) = file(&name);
-    if project.layout == crate::document::Layout::Tree {
+    let tree = project.layout == crate::document::Layout::Tree;
+    if tree {
+        // The file's name joins repeated or special spaces into one; the texture would be
+        // called otherwise than the agent said, so the name is refused with the one it takes.
+        let fitted = crate::names::fitted_name(&name, "Imagem");
+        if fitted != name {
+            return Err(invalid(format!(
+                "\"{name}\" tem espaços repetidos ou especiais, que o nome do arquivo junta num \
+                 espaço comum só; use \"{fitted}\""
+            )));
+        }
+        let path = crate::journal::join(folder, &format!("{name}.png"));
         crate::names::check_path(&path).map_err(invalid)?;
     }
+    // In the tree layout, the name the file takes, numbered while a texture has it or its file
+    // is taken: free of both.
+    let (free, _) =
+        persistence::new_asset_file_in(project, root, id, &name, AssetKind::Texture, folder);
     let other = texture_named(project, &name);
-    if other.is_none() && fitted == name {
+    if other.is_none() && free == name {
         return Ok(name);
     }
-    let suggested = (2..)
-        .map(|n: usize| format!("{name} {n}"))
-        .find(|candidate| {
-            file(candidate).0 == *candidate && texture_named(project, candidate).is_none()
-        })
-        .expect("a free name");
+    let suggested = if tree {
+        free
+    } else {
+        // The old layout keeps the name apart from the file: only the other textures' names
+        // count, and there are as many as the project has.
+        (2..)
+            .map(|n: usize| numbered(&name, n))
+            .find(|candidate| texture_named(project, candidate).is_none())
+            .expect("a free name")
+    };
     Err(match other {
         Some(other) => format!(
             "Já existe uma textura chamada \"{}\"; escolha outro nome com name (\"{suggested}\" \
@@ -231,6 +265,16 @@ fn given_name(
             crate::journal::join(folder, &format!("{name}.png"))
         ),
     })
+}
+
+/// `name` with the number `n` after it, cut before the number to stay a valid name.
+fn numbered(name: &str, n: usize) -> String {
+    let number = format!(" {n}");
+    let kept: String = name
+        .chars()
+        .take(crate::names::MAX_NAME_CHARS - number.chars().count())
+        .collect();
+    format!("{}{number}", kept.trim_end_matches(['.', ' ']))
 }
 
 /// Criar cópia independente: `entity` of the scene `scene` shows from now on a copy of the

@@ -11,6 +11,26 @@ use crate::{
 /// the world lies tilted in it.
 const TURNED: f32 = 1e-4;
 
+/// Whether `matrix` turns what it carries: its axes, the scale taken out, leave the world's. A
+/// mirror alone (a negative scale on one axis or more) only reverses some of them and turns
+/// nothing, on whichever axes it is: glam's decomposition would read a mirror on Y or Z as a
+/// half turn and one on X as none. A flat matrix turns nothing here; the drawing refuses it.
+fn turns(matrix: &glam::Mat4) -> bool {
+    let mirrored = matrix.determinant() < 0.;
+    [matrix.x_axis, matrix.y_axis, matrix.z_axis]
+        .into_iter()
+        .zip([glam::Vec3::X, glam::Vec3::Y, glam::Vec3::Z])
+        .any(|(axis, world)| {
+            let axis = axis.truncate().normalize_or_zero();
+            if axis == glam::Vec3::ZERO {
+                return false;
+            }
+            // The sine of the angle between them, exact for the small ones.
+            let apart = axis.cross(world).length() > TURNED;
+            apart || (!mirrored && axis.dot(world) < 0.)
+        })
+}
+
 /// create_curve: see [`crate::command::Command::CreateCurve`].
 #[allow(clippy::too_many_arguments)]
 pub(super) fn create_curve(
@@ -75,8 +95,7 @@ pub(super) fn create_curve(
         match request.plane.space {
             PlaneSpace::Parent => drawn.frame = drawn.frame.within(*matrix),
             PlaneSpace::World => {
-                let (_, rotation, _) = matrix.to_scale_rotation_translation();
-                if rotation.is_finite() && rotation.angle_between(glam::Quat::IDENTITY) > TURNED {
+                if turns(matrix) {
                     told.push(format!(
                         "{into} está girado, e o plano foi o da cena: dentro de {into}, a peça \
                          fica inclinada como foi desenhada, sem rotação própria que um \

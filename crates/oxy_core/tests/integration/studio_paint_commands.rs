@@ -528,7 +528,50 @@ fn a_new_texture_takes_its_name_anywhere_and_its_folder_with_the_projects_folder
         assert!(refused.contains(why), "{layout:?}: {refused}");
         // An empty folder is the root.
         run(&mut project, &mut images, create(json!({"folder": " / "}))).unwrap();
+        // A name of the longest taken again: the free one is cut before its number, as the
+        // file's would be, instead of searching forever for one longer than a name may be.
+        let longest = "Ç".repeat(80);
+        run(&mut project, &mut images, create(json!({"name": longest}))).unwrap();
+        let refused = run(&mut project, &mut images, create(json!({"name": longest}))).unwrap_err();
+        assert!(
+            refused.contains(&format!("(\"{} 2\" está livre)", "Ç".repeat(78))),
+            "{layout:?}: {refused}"
+        );
+        // Spaces the file's name would join are refused in folders only; the old layout keeps
+        // the name apart from the file.
+        let spaced = run(
+            &mut project,
+            &mut images,
+            create(json!({"name": "Pele  dupla"})),
+        );
+        match layout {
+            Layout::Legacy => assert!(spaced.is_ok()),
+            Layout::Tree => assert!(spaced.unwrap_err().contains("use \"Pele dupla\"")),
+        }
     }
+    // The default name's whole path is checked: a piece called long enough makes it pass 180
+    // bytes, in folders.
+    let (mut project, mut images, _) = painted();
+    project.layout = Layout::Tree;
+    let scene = &mut project.scenes[0];
+    let outra = scene
+        .entities
+        .iter()
+        .position(|e| e.name == "Outra")
+        .unwrap();
+    scene.entities[outra].name = "\u{1F642}".repeat(70);
+    let refused = run(
+        &mut project,
+        &mut images,
+        json!([{"op": "texture", "entity": "\u{1F642}".repeat(70),
+                "edit": {"type": "create", "size": [4, 4]}}]),
+    )
+    .unwrap_err();
+    assert!(
+        refused.contains("Não dá para criar a textura: o caminho")
+            && refused.contains("é longo demais"),
+        "{refused}"
+    );
     let parsed = command::parse(&json!([{"op": "texture", "entity": "Outra", "edit": {
         "type": "create", "size": [4, 4], "name": "Pele nova", "folder": "Pistola/Texturas"}}]))
     .unwrap();
