@@ -3,7 +3,9 @@
 //! they find their object, its texture and its faces (`{"from": N}` included).
 use super::{Done, earlier, shared_note, texture_name};
 use crate::{
-    command::{Applied, StudioCtx, entity_mut, find_texture, scene_id, scene_mut, tree},
+    command::{
+        Applied, CREATE_ONE, StudioCtx, entity_mut, find_texture, scene_id, scene_mut, tree,
+    },
     document::{Id, Layout, Project},
     geometry::{ComponentId, EditableMesh, selection::Mode},
     painting::palette,
@@ -16,10 +18,6 @@ use crate::{
     },
     texture_cache::TextureCache,
 };
-
-/// What tells an agent how to give a piece a texture.
-const CREATE_ONE: &str = "crie uma com {\"op\": \"texture\", \"edit\": {\"type\": \"create\", \
-    \"size\": [256, 256]}}";
 
 /// texture: see [`crate::command::Command::Texture`].
 pub(super) fn texture(

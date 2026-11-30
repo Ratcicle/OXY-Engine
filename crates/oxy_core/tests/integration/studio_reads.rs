@@ -407,6 +407,25 @@ fn texture_reads_pixels_boxes_palettes_and_the_colour_of_each_face() {
     .unwrap();
     assert_eq!(whole["image"]["pixels"], SIZE[0] * SIZE[1]);
     assert!(whole.get("entity").is_none());
+    // By the path of its file, as set_material and paint take it; a text no texture has says
+    // what the field takes and the textures there are.
+    let by_path = read(
+        &project,
+        &images,
+        json!({"what": "texture", "texture": "Pele.png"}),
+    )
+    .unwrap();
+    assert_eq!(by_path, whole);
+    assert_eq!(
+        read(
+            &project,
+            &images,
+            json!({"what": "texture", "texture": "Pelle"})
+        )
+        .unwrap_err(),
+        "A textura \"Pelle\" não existe no projeto; texture aceita o nome, o caminho do arquivo \
+         ou o ID de uma textura. Texturas: Pele"
+    );
 }
 
 #[test]

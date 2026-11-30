@@ -129,7 +129,13 @@ pub fn section() -> Json {
             "create_fields": texture::CREATE_FIELDS,
             "create_name_default": "Pintura <side> · <piece> (<w>×<h> when not square)",
             "referenced_by": ["name (any case)", "file path", "ID"],
-            "referenced_in": ["set_material.texture", "paint.texture", "oxy_studio.texture"],
+            "referenced_in": [
+                "set_material.texture",
+                "update_entity.patch.material.texture",
+                "update_entity.patch.ui.texture",
+                "paint.texture",
+                "oxy_studio.texture"
+            ],
             "resize_side": [1, resize::MAX_SIDE],
             "resize_modes": variants::<texture::ResizeMode>(),
             "anchors": variants::<texture::AnchorName>(),

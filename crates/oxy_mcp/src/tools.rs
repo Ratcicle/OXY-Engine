@@ -1556,7 +1556,9 @@ keyframes is refused (keyframes keep radians; set_clip takes degrees). The colli
 and mask (the groups it meets) as bits or as a list of the collision group names oxy_project \
 lists, any case, or \"all\": {\"physics3d\": {\"filter\": {\"category\": [\"Áreas\"], \"mask\": \
 [\"Personagens\"]}}} is stored as category 4 and mask 2; an unknown name is refused with the \
-groups. oxy_entity shows category_groups and mask_groups beside the bits
+groups. oxy_entity shows category_groups and mask_groups beside the bits. material.texture \
+and ui.texture take a texture as set_material does: by name (any case), by the path of its \
+file or by ID, stored as its ID
 - add_node {entity, operation, position?: [x,y], params?, links?: [[from_node, from_port, \
 to_port], …]}: links wires the new node's inputs as it is added, each from an output of a node \
 the object already has (\"$N\" too), as in links: [[\"$3\", \"exec\", \"exec\"], [\"$5\", \
@@ -1665,9 +1667,13 @@ the most that fits, rounded down: checked to pass by the strips; by the clip, 45
 shortest edge at a selected corner, for the whole selection (the refusal names the selected \
 edge or vertex at that corner and the shortest edge, with its length), checked too, and when \
 that width is refused the refusal is that width's own; a selection no width rounds (an end the \
-strips close at no smaller width, strips that overlap at every width, or a clipped edge whose \
-corner goes on in line past its end, which reaches the next vertex at every width) is refused \
-saying so and what to change, never asking for a smaller width); \
+strips close at no smaller width, strips that overlap at the width asked and at every narrower \
+width the search tries, which says to round those edges apart, a clipped edge whose \
+corner goes on in line past its end, which reaches the next vertex at every width, or a clipped \
+edge or vertex that reaches a vertex as far out as its own corner, where the refusal says to \
+take it out of the selection or to move or dissolve that vertex) is refused saying so and what \
+to change, never asking for a smaller width, once narrower widths, each half the last, were \
+tried: the first that rounds is offered instead, checked); \
 loop_cut {edge, count?, slide?: -1..1} (cut i, 0 to count - 1, crosses edge at (i + 1 + 0.95 \
 x slide) / (count + 1) of it from its first vertex toward its second, as oxy_studio lists them, \
 and the ring alike: one cut and slide 0.5 is at 0.7375, not halfway to the end; the notes say \
@@ -1822,8 +1828,8 @@ once, as oxy_apply says: .oxy/backup or project.oxy.json.schema-N.….backup.jso
 (images), seconds (sounds), applied_to?, in_place?, warning? (a name taken from a file named \
 like an ID: give it one the person knows with rename_asset)}; with paths, {imported: [one such entry per \
 file, in the order of \
-paths]}. Use the asset's name or ID in set_material texture, its ID in an interface element's ui.texture \
-(update_entity) or the asset parameter of an action.sound (once), action.sound_loop or \
+paths]}. Use the asset's name or ID in set_material texture and in an interface element's \
+ui.texture (update_entity), its ID in the asset parameter of an action.sound (once), action.sound_loop or \
 action.sound_stop node.";
 
 const SCRIPTS_DESCRIPTION: &str = "Luau scripts: the .luau files in any folder of the project \

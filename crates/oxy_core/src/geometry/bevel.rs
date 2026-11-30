@@ -56,8 +56,13 @@ const JUNCTION: &str = "O arredondamento não fecha de forma limpa nesta junçã
 const MIXED: &str = "Esta seleção junta três ou mais arestas num canto e também passa por uma quina côncava ou por uma borda que continua quase reta. Arredonde primeiro as arestas do contorno, sem as que se cruzam nos cantos, e depois as outras, em outra operação.";
 /// The strips reach a vertex at the width asked and at every width below it.
 const NO_WIDTH: &str = "O arredondamento não fecha nesta ponta com esta largura nem com uma menor. Selecione também a aresta vizinha nessa ponta, para as duas se juntarem na quina.";
-/// The strips of two selected edges overlap at the width asked and at every width below it.
-const NO_ROOM: &str = "Nenhuma largura passa nesta seleção: o arredondamento de uma aresta se sobreporia ao de outra com esta largura e com qualquer uma menor. Arredonde essas arestas em operações separadas.";
+/// The strips of two selected edges overlap at the width asked, and the search below it found
+/// no width that rounds. The search is not a proof (a slide that stops fitting makes a step that
+/// may round again further down), so the message says what was tried, not that none passes.
+const NO_ROOM: &str = "O arredondamento de uma aresta se sobreporia ao de outra com esta largura, e nenhuma largura menor experimentada passou. Arredonde essas arestas em operações separadas.";
+/// How many narrower widths, each half the last, a refusal that says no width passes tries
+/// before saying it.
+const NARROWER: usize = 12;
 /// The clip reaches, at every width, a vertex in line with the rounded edge beyond its end.
 const NO_WIDTH_LINE: &str = "Nenhuma largura passa nesta seleção: a quina segue reta além da ponta de uma aresta, e o arredondamento dela alcançaria o vértice seguinte com qualquer largura. Arredonde as arestas que seguem em linha numa operação, sem as que se cruzam nos cantos, e as outras em outra.";
 /// The clip reaches, at every width, a vertex as far out as the selected edge itself.
@@ -224,7 +229,9 @@ fn rounded(
     let tolerance = piece.tolerance;
     // When the clip refuses a selection with a knot that also has an end only the strips round,
     // the refusal says to split the selection (desenho.md 2.3): nothing the clip accepts changes.
-    let mixed = |refusal: Refusal| {
+    // Whether an end is one only the strips round depends on the width, so it is read at the
+    // width the clip ran at, the one asked or the one the rule of 45 % offers.
+    let mixed = |refusal: Refusal, width: f32| {
         let timed = refusal.message == too_slow(clock.limit.unwrap_or_default());
         if timed || refusal.message.starts_with("Largura excessiva") || !analysis.has_knot() {
             return refusal;
@@ -242,13 +249,17 @@ fn rounded(
         }
     };
     let attempt = |width: f32| {
-        let data = clip::cut(mesh, selection, width, segments, &piece, &clock).map_err(mixed)?;
-        close(mesh, selection, data, &piece, &BTreeMap::new()).map_err(mixed)
+        let data = clip::cut(mesh, selection, width, segments, &piece, &clock)
+            .map_err(|refusal| mixed(refusal, width))?;
+        close(mesh, selection, data, &piece, &BTreeMap::new())
+            .map_err(|refusal| mixed(refusal, width))
     };
     let mut refusal = match attempt(width) {
         Ok(output) => return Ok((output, Vec::new())),
         Err(refusal) => refusal,
     };
+    let slow = too_slow(clock.limit.unwrap_or_default());
+    let mut at = width;
     // The rule of 45 % of the shortest edge stops a width before anything is cut, and offers
     // the widest one it lets through. That width is checked here, so that a refusal never offers
     // one another check refuses: when it passes, the number is no longer an estimate; when it
@@ -257,19 +268,89 @@ fn rounded(
         && let Some((offered, text)) = clip::offered(mesh, selection, &piece)
         && offered < width
     {
-        match attempt(offered) {
-            Ok(_) => {
-                refusal.message = overlap(&text);
-                refusal.fits = Some(offered);
+        match checked_offer(refusal, offered, &text, attempt(offered).map(|_| ()), &slow) {
+            Ok(refusal) => return Err(refusal),
+            Err(other) => {
+                refusal = other;
+                at = offered;
             }
-            Err(other) if other.message != too_slow(clock.limit.unwrap_or_default()) => {
-                return Err(other);
-            }
-            // Out of time: the estimate stays, said as one.
-            Err(_) => {}
         }
     }
-    Err(refusal)
+    Err(narrower(&attempt, refusal, at, 10. * tolerance, &slow))
+}
+/// The refusal of the rule of 45 % once the width it offers, `offered` (`text` as [`below`]
+/// writes it), was tried (`tried`): Ok with the refusal to give, the width offered checked
+/// when it rounded, or the estimate, said as one, when trying it ran out of time (`slow`); Err
+/// with the refusal of the width offered, which is the one that tells what to change.
+fn checked_offer(
+    mut refusal: Refusal,
+    offered: f32,
+    text: &str,
+    tried: Result<(), Refusal>,
+    slow: &str,
+) -> Result<Refusal, Refusal> {
+    match tried {
+        Ok(()) => {
+            refusal.message = overlap(text);
+            refusal.fits = Some(offered);
+            Ok(refusal)
+        }
+        Err(other) if other.message != slow => Err(other),
+        Err(_) => Ok(refusal),
+    }
+}
+/// A refusal of the clip at `width` that says no width passes, said only once narrower widths,
+/// each half the last down to `least` (the least distance the bevel keeps between points), were
+/// refused too: the clip finds that a vertex stays above the corner's planes at every width,
+/// but a cut at a narrower width may no longer meet the face that holds it. The first narrower
+/// width that rounds is offered instead, checked, as the width that keeps clear of the vertex;
+/// out of time (`slow`), the refusal says so. Any other refusal stays as it is.
+fn narrower(
+    attempt: &impl Fn(f32) -> Result<Output, Refusal>,
+    mut refusal: Refusal,
+    width: f32,
+    least: f32,
+    slow: &str,
+) -> Refusal {
+    if ![NO_WIDTH_LINE, NO_WIDTH_EDGE, NO_WIDTH_VERTEX].contains(&refusal.message.as_str()) {
+        return refusal;
+    }
+    let found = halving(width, least, |w| match attempt(w) {
+        Ok(_) => Ok(true),
+        Err(other) if other.message == slow => Err(other),
+        Err(_) => Ok(false),
+    });
+    match found {
+        Ok(Some((fits, text))) => {
+            refusal.message = REACH.into();
+            refusal.clears = Some(text);
+            refusal.fits = Some(fits);
+            refusal
+        }
+        Ok(None) => refusal,
+        Err(slow) => slow,
+    }
+}
+/// The first of up to [`NARROWER`] widths, each half the last below `width` and over `least`,
+/// that `rounds` (true when the bevel passes at it), and that number as [`below`] writes it.
+/// None when it refuses them all; Err with what `rounds` gave when it ran out of time.
+fn halving(
+    width: f32,
+    least: f32,
+    mut rounds: impl FnMut(f32) -> Result<bool, Refusal>,
+) -> Result<Option<(f32, String)>, Refusal> {
+    let mut candidate = width;
+    for _ in 0..NARROWER {
+        let text = below(candidate * 0.5);
+        candidate = text.parse().unwrap_or(0.);
+        if candidate <= least {
+            break;
+        }
+        if rounds(candidate)? {
+            return Ok(Some((candidate, text)));
+        }
+    }
+    Ok(None)
 }
 /// The preconditions every bevel checks first, in this order, and what they found about the
 /// piece: the rest of [`Piece`] and the surface (the vertices some face uses).
@@ -549,7 +630,19 @@ impl<'a> Strips<'a> {
             Err(Failure::Slow(refusal) | Failure::Refused(refusal)) => return Err(refusal),
             Err(Failure::Limits(limits)) => limits,
         };
-        let offer = offer(&|w| self.attempt(w), width, &limits)?;
+        let offer = match offer(&|w| self.attempt(w), width, &limits)? {
+            // The search goes down from the least width the limits let through, and a slide that
+            // stops fitting makes a step that may round again: before saying that no width
+            // passes, the widths each half the last below the one asked are tried too.
+            None => halving(width, 10. * self.piece.tolerance, |w| {
+                match self.attempt(w) {
+                    Ok(_) => Ok(true),
+                    Err(Failure::Slow(refusal)) => Err(refusal),
+                    Err(_) => Ok(false),
+                }
+            })?,
+            found => found,
+        };
         let first = &limits[0];
         let mut refusal = Refusal::from(REACH);
         refusal.component = Some(first.component);
@@ -1028,5 +1121,87 @@ mod tests {
         for width in [0.001, 0.003, 0.01] {
             routes(&acute, Mode::Edge, vec![top], width);
         }
+    }
+    /// The width the rule of 45 % offers is tried before it is offered: passing, it is offered
+    /// as checked; refused, the refusal is that width's own; out of time, the estimate stays,
+    /// said as one.
+    #[test]
+    fn the_width_the_rule_of_45_offers_is_checked_unless_time_runs_out() {
+        let slow = too_slow(PREVIEW_LIMIT);
+        let estimate = || {
+            let mut refusal = Refusal::from(
+                "Largura excessiva: use no máximo 0,0636 unidade(s) nesta seleção para evitar \
+                 sobreposição; outras quinas ainda podem limitar.",
+            );
+            refusal.component = Some(3);
+            refusal
+        };
+        let passed = checked_offer(estimate(), 0.0636, "0.0636", Ok(()), &slow).unwrap();
+        assert_eq!(passed.message, overlap("0.0636"));
+        assert_eq!((passed.fits, passed.component), (Some(0.0636), Some(3)));
+        let refused = checked_offer(
+            estimate(),
+            0.0636,
+            "0.0636",
+            Err(Refusal::from(NO_WIDTH_LINE)),
+            &slow,
+        )
+        .unwrap_err();
+        assert_eq!(refused.message, NO_WIDTH_LINE);
+        let timed = checked_offer(
+            estimate(),
+            0.0636,
+            "0.0636",
+            Err(Refusal::from(slow.as_str())),
+            &slow,
+        )
+        .unwrap();
+        assert_eq!(timed.message, estimate().message);
+        assert!(
+            timed
+                .message
+                .ends_with("outras quinas ainda podem limitar.")
+        );
+        assert_eq!(timed.fits, None);
+    }
+    /// Before a refusal says no width passes, the widths each half the last are tried, down to
+    /// the least distance the bevel keeps: the first that rounds is the one offered, and running
+    /// out of time stops the search with that refusal.
+    #[test]
+    fn narrower_widths_are_tried_before_saying_none_passes() {
+        let mut tried = Vec::new();
+        let found = halving(0.08, 0.001, |w| {
+            tried.push(w);
+            Ok(w < 0.015)
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(tried.len(), 3, "{tried:?}");
+        assert!(tried.windows(2).all(|w| w[1] <= w[0] * 0.5), "{tried:?}");
+        assert_eq!(found.0, tried[2]);
+        assert!(found.0 < 0.015 && found.1.parse::<f32>().unwrap() == found.0);
+        let mut tried = Vec::new();
+        let none = halving(0.08, 0.001, |w| {
+            tried.push(w);
+            Ok(false)
+        })
+        .unwrap();
+        assert_eq!(none, None);
+        assert!(
+            tried.iter().all(|w| *w > 0.001) && tried.len() == 6,
+            "{tried:?}"
+        );
+        let slow = too_slow(PREVIEW_LIMIT);
+        let mut tried = 0;
+        let stopped = halving(0.08, 0.001, |_| {
+            tried += 1;
+            if tried == 2 {
+                Err(Refusal::from(slow.as_str()))
+            } else {
+                Ok(false)
+            }
+        })
+        .unwrap_err();
+        assert_eq!((stopped.message, tried), (slow, 2));
     }
 }

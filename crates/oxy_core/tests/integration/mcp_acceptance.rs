@@ -273,3 +273,187 @@ fn a_texture_is_taken_by_name_or_by_its_file() {
     );
     assert_eq!(project, before);
 }
+
+fn texture(name: &str, path: &str) -> Asset {
+    Asset {
+        id: new_id(),
+        name: name.into(),
+        path: path.into(),
+        kind: AssetKind::Texture,
+        model: None,
+    }
+}
+
+/// The ready command of the tinted-texture warning names the object by name and, in a project
+/// of several scenes, its scene: without it, pasted into a batch of another scene, the name
+/// would find another object of that name there and whiten it instead of the tinted one.
+#[test]
+fn the_ready_command_of_a_tinted_texture_names_its_scene() {
+    let mut project = editing::blank_project("Pistola", SceneKind::ThreeD).unwrap();
+    project.scenes[0].name = "Pista".into();
+    project.scenes.push(Scene::new("Menu", SceneKind::ThreeD));
+    project.assets.push(texture(
+        "Pistola - armação",
+        "Pistola/Pistola - armação.png",
+    ));
+    apply(
+        &mut project,
+        json!([
+            {"op": "create_entity", "kind": {"type": "shape", "shape": "Cube"}, "name": "Armação"},
+            {"op": "create_entity", "scene": "Menu", "kind": {"type": "shape", "shape": "Cube"},
+             "name": "Armação"},
+            {"op": "set_material", "scene": "Menu", "entity": "Armação",
+             "color": [0.45, 0.7, 0.8, 1]},
+        ]),
+    )
+    .unwrap();
+    let report = apply(
+        &mut project,
+        json!([{"op": "set_material", "scene": "Menu", "entity": "Armação",
+                "texture": "Pistola - armação"}]),
+    )
+    .unwrap();
+    let warning = report["warnings"][0].as_str().unwrap();
+    assert!(
+        warning.starts_with("Comando 0 (set_material, o 1º do lote): Armação mostra a textura"),
+        "{warning}"
+    );
+    let (_, ready) = warning.split_once("use set_material ").unwrap();
+    assert_eq!(
+        ready,
+        "{\"scene\": \"Menu\", \"entity\": \"Armação\", \"color\": [1, 1, 1, 1]}"
+    );
+    // Pasted as it is into a batch of the first scene, it whitens the tinted one.
+    let mut command: Json = serde_json::from_str(ready).unwrap();
+    command["op"] = json!("set_material");
+    apply(&mut project, json!([command])).unwrap();
+    let color = |scene: usize| project.scenes[scene].entities[0].material.color;
+    assert_eq!(color(1), [1., 1., 1., 1.]);
+    assert_ne!(
+        color(0),
+        color(1),
+        "the object of the first scene keeps its colour"
+    );
+    // A scene two share a name with is named by its ID, the only exact reference left.
+    project.scenes.push(Scene::new("Menu", SceneKind::ThreeD));
+    let menu = project.scenes[1].id.clone();
+    apply(
+        &mut project,
+        json!([{"op": "set_material", "scene": menu, "entity": "Armação",
+                "color": [0.45, 0.7, 0.8, 1]}]),
+    )
+    .unwrap();
+    let report = apply(
+        &mut project,
+        json!([{"op": "set_material", "scene": menu, "entity": "Armação",
+                "texture": "Pistola - armação"}]),
+    )
+    .unwrap();
+    let warning = report["warnings"][0].as_str().unwrap();
+    assert!(
+        warning.ends_with(&format!(
+            "use set_material {{\"scene\": \"{}\", \"entity\": \"Armação\", \"color\": [1, 1, \
+             1, 1]}}",
+            menu
+        )),
+        "{warning}"
+    );
+}
+
+/// update_entity's patch takes the textures of material.texture and ui.texture as set_material
+/// does, by name or by the path of the file, and stores their IDs; null still clears.
+#[test]
+fn update_entity_takes_a_texture_by_name() {
+    let mut project = editing::blank_project("Pistola", SceneKind::ThreeD).unwrap();
+    let frame = texture("Pistola - armação", "Pistola/Pistola - armação.png");
+    project.assets.push(frame.clone());
+    apply(
+        &mut project,
+        json!([
+            {"op": "create_entity", "kind": {"type": "shape", "shape": "Cube"}, "name": "Armação"},
+            {"op": "create_entity", "kind": {"type": "ui", "element": "Image"}, "name": "Mira"},
+            {"op": "update_entity", "entity": "Armação",
+             "patch": {"material": {"texture": "pistola - armação"}}},
+            {"op": "update_entity", "entity": "Mira",
+             "patch": {"ui": {"texture": "Pistola/Pistola - armação.png"}}},
+        ]),
+    )
+    .unwrap();
+    let named = |project: &Project, name: &str| {
+        project.scenes[0]
+            .entities
+            .iter()
+            .find(|e| e.name == name)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(
+        named(&project, "Armação").material.texture,
+        Some(frame.id.clone())
+    );
+    let mira = named(&project, "Mira");
+    assert_eq!(mira.ui.unwrap().texture, Some(frame.id.clone()));
+    let before = project.clone();
+    let error = apply(
+        &mut project,
+        json!([{"op": "update_entity", "entity": "Mira",
+                "patch": {"ui": {"texture": "Pistola - armacao"}}}]),
+    )
+    .unwrap_err();
+    assert_eq!(
+        error,
+        "Comando 0 (update_entity, o 1º do lote): A textura \"Pistola - armacao\" não existe no \
+         projeto; ui.texture aceita o nome, o caminho do arquivo ou o ID de uma textura. \
+         Texturas: Pistola - armação. Nada foi alterado."
+    );
+    assert_eq!(project, before);
+    apply(
+        &mut project,
+        json!([{"op": "update_entity", "entity": "Mira", "patch": {"ui": {"texture": null}}}]),
+    )
+    .unwrap();
+    assert_eq!(named(&project, "Mira").ui.unwrap().texture, None);
+}
+
+/// A texture no asset has, in a project without textures, gets the command that creates one;
+/// in a project of many, the closest five names and how many more there are.
+#[test]
+fn a_texture_that_does_not_exist_says_what_there_is() {
+    let mut project = editing::blank_project("Pistola", SceneKind::ThreeD).unwrap();
+    apply(
+        &mut project,
+        json!([{"op": "create_entity", "kind": {"type": "shape", "shape": "Cube"},
+                "name": "Armação"}]),
+    )
+    .unwrap();
+    let error = apply(
+        &mut project,
+        json!([{"op": "set_material", "entity": "Armação", "texture": "Metal"}]),
+    )
+    .unwrap_err();
+    assert_eq!(
+        error,
+        "Comando 0 (set_material, o 1º do lote): A textura \"Metal\" não existe: o projeto não \
+         tem texturas; crie uma com {\"op\": \"texture\", \"edit\": {\"type\": \"create\", \
+         \"size\": [256, 256]}}, ou importe um PNG com oxy_import. Nada foi alterado."
+    );
+    for name in [
+        "Metal 1", "Metal 2", "Metal 3", "Metal 4", "Metal 5", "Madeira", "Pedra",
+    ] {
+        project
+            .assets
+            .push(texture(name, &format!("Texturas/{name}.png")));
+    }
+    let error = apply(
+        &mut project,
+        json!([{"op": "set_material", "entity": "Armação", "texture": "Metal"}]),
+    )
+    .unwrap_err();
+    assert!(
+        error.contains(
+            "texture aceita o nome, o caminho do arquivo ou o ID de uma textura. As de nome mais \
+             parecido: Metal 1, Metal 2, Metal 3, Metal 4, Metal 5 (e mais 2)."
+        ),
+        "{error}"
+    );
+}

@@ -2036,7 +2036,7 @@ impl Check {
                 Some(format!(
                     "{} mostra a textura {image} sob a cor [{r}, {g}, {b}, {a}] do material, que \
                      a tinge: cada pixel sai multiplicado por essa cor. Para ver a textura como \
-                     ela é, use set_material {{\"entity\": {}, \"color\": [1, 1, 1, {a}]}}",
+                     ela é, use set_material {{{}, \"color\": [1, 1, 1, {a}]}}",
                     e.name,
                     ready_reference(project, level, e)
                 ))
@@ -3268,14 +3268,25 @@ fn resolve_names(command: &Command, project: &Project, default: &str) -> Result<
     serde_json::from_value(value).map_err(|e| e.to_string())
 }
 
-/// How the ready command of a warning names `e`, an object of `scene`, as a JSON string: by its
-/// name when [`resolve_names`] takes that name for it (no other object of the scene has it and
-/// no object of the project has it as its ID), else by its ID, the only exact reference left.
+/// How the ready command of a warning names `e`, an object of `scene`: its `entity` field, by
+/// the object's name when [`resolve_names`] takes that name for it (no other object of the scene
+/// has it and no object of the project has it as its ID), else by its ID, the only exact
+/// reference left; and, in a project of several scenes, a `scene` field before it, since a
+/// command without one looks in the batch's scene, which may hold another object of that name
+/// (by the scene's name when [`Project::find_scene`] takes it for that scene, else its ID).
 fn ready_reference(project: &Project, scene: &Scene, e: &Entity) -> String {
     let name = e.name.trim();
     let is_id = project.scenes.iter().any(|s| s.entity(name).is_some());
     let unique = !name.is_empty() && !is_id && scene.entities_named(name).len() == 1;
-    Json::String(if unique { name } else { e.id.as_str() }.to_owned()).to_string()
+    let entity = Json::String(if unique { name } else { e.id.as_str() }.to_owned());
+    if project.scenes.len() < 2 {
+        return format!("\"entity\": {entity}");
+    }
+    let named = project
+        .find_scene(&scene.name, "scene")
+        .is_ok_and(|found| found.id == scene.id);
+    let level = Json::String(if named { &scene.name } else { &scene.id }.clone());
+    format!("\"scene\": {level}, \"entity\": {entity}")
 }
 
 /// The scene of a command: `scene` by its ID or name, `default` when absent.
@@ -3493,6 +3504,10 @@ fn asset_kind(kind: AssetKind) -> (&'static str, &'static str, &'static str, &'s
     }
 }
 
+/// What tells an agent how to give a piece a texture, when it has none or the project has none.
+pub(crate) const CREATE_ONE: &str = "crie uma com {\"op\": \"texture\", \"edit\": {\"type\": \
+    \"create\", \"size\": [256, 256]}}";
+
 /// How many names a refusal of a texture no asset has lists, the closest first.
 const TEXTURES_LISTED: usize = 5;
 
@@ -3518,8 +3533,8 @@ pub(crate) fn find_texture(project: &Project, texture: &str, field: &str) -> Res
         .collect();
     if names.is_empty() {
         return Err(format!(
-            "A textura \"{}\" não existe: o projeto não tem texturas; crie uma com texture e \
-             edit create, ou importe um PNG com oxy_import",
+            "A textura \"{}\" não existe: o projeto não tem texturas; {CREATE_ONE}, ou importe \
+             um PNG com oxy_import",
             texture.trim()
         ));
     }
@@ -4484,7 +4499,7 @@ fn apply_one(
             patch,
         } => {
             let id = scene_id(project, scene, default)?;
-            let patch = filter_bits(project, patch)?;
+            let patch = texture_refs(project, &filter_bits(project, patch)?)?;
             let scene = scene_mut(project, &id);
             let fitted = box_fit(scene, entity);
             let e = entity_mut(scene, entity)?;
@@ -5666,6 +5681,19 @@ fn merge_patch(target: &mut Json, patch: &Json) {
 /// character body's.
 pub(crate) const FILTERS: [&[&str]; 2] =
     [&["physics3d", "filter"], &["character3d", "body", "filter"]];
+
+/// `patch` with the textures it gives (`material.texture`, `ui.texture`) by name or by the path
+/// of their file replaced with their IDs, as set_material takes them; null clears and stays.
+fn texture_refs(project: &Project, patch: &Json) -> Result<Json, String> {
+    let mut patch = patch.clone();
+    for owner in ["material", "ui"] {
+        if let Some(Json::String(texture)) = patch.get_mut(owner).and_then(|o| o.get_mut("texture"))
+        {
+            *texture = find_texture(project, texture, &format!("{owner}.texture"))?;
+        }
+    }
+    Ok(patch)
+}
 
 /// `patch` with the category and mask of its collision filters given as group names turned
 /// into the bits they stand for, and bits checked.
