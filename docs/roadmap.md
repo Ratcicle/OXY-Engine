@@ -1,18 +1,18 @@
 # Roadmap da OXY Engine
 
-Plano combinado em 11/10/2026, depois do lançamento da 0.4.2, reordenado em 17/10/2026, quando a camada de scripts entrou antes da rede, e ampliado em 07 e 08/11/2026, com o Estúdio antes da rede e a versão Mundo depois dela. Ele guia as próximas versões a partir dos jogos que a engine precisa suportar. Atualize este arquivo quando uma etapa terminar ou a ordem mudar.
+Plano combinado em 11/10/2026, depois do lançamento da 0.4.2, reordenado em 17/10/2026, quando a camada de scripts entrou antes da rede, e ampliado em 07 e 08/11/2026, com o Estúdio antes da rede e a versão Mundo depois dela, e reordenado de novo em 30/11/2026: a 0.7.3 junta as pendências, o Mundo vem antes do jogo, o FPS virou um jogo de tiro em terceira pessoa inspirado no modo Zombies, e a rede foi para a 0.10, como o modo cooperativo desse jogo. Ele guia as próximas versões a partir dos jogos que a engine precisa suportar. Atualize este arquivo quando uma etapa terminar ou a ordem mudar.
 
 ## Jogos-alvo
 
 | Jogo | Complexidade | O que exige da engine |
 | --- | --- | --- |
-| Parkour e plataforma | simples | ciclo de jogo completo: menu, fases, transição de cenas, cronômetro, melhor tempo salvo, pausa, som, exportação |
-| FPS em arena fechada | simples | disparo por raio, vida e dano, inimigos com busca de caminho, ondas, HUD de combate |
+| Parkour e plataforma (protótipo concluído na 0.6 e reescrito em Luau na 0.7) | simples | ciclo de jogo completo: menu, fases, transição de cenas, cronômetro, melhor tempo salvo, pausa, som, exportação |
+| Tiro em terceira pessoa, inspirado no modo Zombies | médio | uma área só com um lugar para proteger, armas, disparo por raio, vida e dano, ondas de inimigos com busca de caminho, HUD de combate; depois, cooperativo online |
 | Automação e gerenciamento de recursos, com bases e tower defense | médio/avançado | centenas de entidades, grade de construção, economia, muita interface, busca de caminho em escala; aqui otimização passa a valer a pena |
 | Shadow Duel, port para dentro da engine | avançado (lógica) | núcleo de regras e IAs em Rust, cartas como dados, determinismo, modo online, interface 2D de cartas |
 | RPG de ação / soulslike | avançado | mistura de animações, máquinas de estado de combate, trava de alvo, estamina, inimigos com padrões |
 
-Cada jogo constrói sistemas que o seguinte reaproveita. Combate, IA e animação passam pelo FPS antes de chegar ao soulslike.
+Cada jogo constrói sistemas que o seguinte reaproveita. Combate, IA e animação passam pelo jogo de tiro antes de chegar ao soulslike.
 
 ## Ordem
 
@@ -58,7 +58,7 @@ Cada jogo constrói sistemas que o seguinte reaproveita. Combate, IA e animaçã
 
    Do lado do MCP, durante a 0.6 entraram as melhorias que o uso real pediu: iniciar e parar o teste no editor sem tomar o mouse da pessoa, um bot que segue um caminho (também em cenas abertas depois do menu, esperando plataformas), interface do jogo desenhada nas capturas, lógica compacta com layout legível, colisores a partir da forma da peça, salvar ao vivo opcional (preferência própria, desligada), criar projetos e exportar o jogo, cenas e objetos pelo nome em todas as ferramentas e relatórios que dizem por que o teste parou.
 
-   **Online (decidido em 13/10/2026):** o parkour terá o modo online como foco, com corrida em tempo real e colisão entre jogadores. A 0.6 sai offline e já monta o parkour pensando no online: o estado de cada jogador fica no próprio personagem, e as variáveis do jogo guardam só o estado da partida e dos menus. O online vinha na 0.7; em 17/10/2026 passou para a 0.8, depois da camada de scripts.
+   **Online (decidido em 13/10/2026):** o parkour terá o modo online como foco, com corrida em tempo real e colisão entre jogadores. A 0.6 sai offline e já monta o parkour pensando no online: o estado de cada jogador fica no próprio personagem, e as variáveis do jogo guardam só o estado da partida e dos menus. O online vinha na 0.7; em 17/10/2026 passou para a 0.8, depois da camada de scripts. Em 30/11/2026, com o parkour aprovado como protótipo concluído, o online foi para a 0.10, como o modo cooperativo do jogo de tiro.
 
    **Princípio:** o parkour só mostra o que falta. A engine ganha ferramentas genéricas, que qualquer jogo usa; nada de checkpoint, linha de chegada ou "melhor tempo" embutidos. O jogo é conteúdo feito com essas ferramentas, em `examples/parkour`.
 
@@ -103,7 +103,7 @@ Cada jogo constrói sistemas que o seguinte reaproveita. Combate, IA e animaçã
    - **Rust por jogo:** decidido no porte do Shadow Duel; a 0.7 só reserva `require("@native/...")`, com um erro claro.
    - **Grafo de nós:** escanteado, não apagado. Nenhum nó novo; os projetos com nós continuam funcionando, e as receitas em nós ficam no Guia, em "Nós (legado)".
 
-   **Para depois do Estúdio** (adiados quando a 0.7.1 virou a versão do Estúdio): painel de código no editor, "Configurar VS Code", Console completo, inspetor da memória dos scripts no teste, Guia dividido, tela inicial com o parkour em scripts primeiro, "Tocar ao iniciar" nas animações, scripts no Desempenho, "Criar atributos que faltam", o luau-lsp no pacote para conferir os tipos e as receitas 01, 05, 13 e 14 em script.
+   **Para depois do Estúdio** (adiados quando a 0.7.1 virou a versão do Estúdio; foram para a 0.7.3): painel de código no editor, "Configurar VS Code", Console completo, inspetor da memória dos scripts no teste, Guia dividido, tela inicial com o parkour em scripts primeiro, "Tocar ao iniciar" nas animações, scripts no Desempenho, "Criar atributos que faltam", o luau-lsp no pacote para conferir os tipos e as receitas 01, 05, 13 e 14 em script.
 6. **0.7.1: Estúdio, ferramentas de criação** (lançada em 29/11/2026; decidida em 07/11/2026, com os pacotes 1 a 6 e o Arredondar refeito; o resumo está no [CHANGELOG](../CHANGELOG.md)). Antes da rede, Modelagem, Pintura, UV e Animação chegam perto das ferramentas do Blockbench, ou além delas. O Blockbench é referência de comportamento: nenhum código dele entra na OXY, porque a licença dele é GPL e a da OXY é MIT. Pacotes:
    1. **Destravar** (feito em 10/11/2026): mover vértices e arestas dobrando a face, pincel que apaga e não acumula transparência, contorno real do pincel, câmera ortográfica e vistas prontas, fundo neutro e atalhos da linha do tempo;
    2. **Modelagem** (feito em 12/11/2026): mesclar vértices, seleção em loop, duplicar, dissolver, espelhar e dar espessura, separar e unir peças, as formas Toro, Disco, Icosfera e Cubo chanfrado, modos de exibição e imagem de referência; depois, de 26 a 28/11/2026, a edição proporcional e o Desenhar curva, com Placa e Torno;
@@ -117,52 +117,72 @@ Cada jogo constrói sistemas que o seguinte reaproveita. Combate, IA e animaçã
    **0.7.2** (lançada em 30/11/2026): os atritos que um agente encontrou ao montar uma pistola pintada e animada só pelo MCP, nas capturas, na seleção, nas leituras, nas mensagens, no Arredondar e nos comandos de textura e de curva.
 
    Decidido em 10/11/2026: os pacotes 2 a 6 entram antes da rede, nesta ordem.
-7. **0.8: rede e parkour online.** Corrida em tempo real com colisão entre jogadores. Ferramentas genéricas, que o FPS e o Shadow Duel reaproveitam:
-   - servidor com autoridade sobre a física: um `oxy-server` sem janela, sobre a simulação headless, e o mesmo servidor rodando dentro do jogo de quem hospeda;
-   - entradas por jogador (cada personagem controlado por um jogador);
-   - snapshot e restauração do estado da partida, para previsão no cliente e correção (rollback), com o estado dos scripts, que já fica na engine;
-   - salas, conexão e replicação de objetos;
-   - scripts com vários jogadores: cada função da API já diz onde vai rodar; entram `players`, `session`, `on_player_join`, `on_player_leave` e `on_request` (nomes já reservados na 0.7), o `audience` dos sons e as corrotinas dos scripts de interface. Se o grafo de nós fica só offline se decide no desenho da 0.8.
-
-   **Decisões (13 e 17/10/2026):**
-   - **Previsão:** cada máquina adivinha a partida inteira e corrige quando o servidor responde. Se o protótipo medir, no PC de entrada a 100 ms com 8 jogadores, um refazer pior que 1 passo, mais de ~40 % de um núcleo ou mais de ~3 Mbit/s de subida de quem hospeda, a previsão passa a ser só do próprio personagem (troca por configuração).
-   - **Alvo:** PC de entrada (notebook de 4 núcleos de uns 5 anos) e até 100 ms de atraso.
-   - **Sala:** até 8 jogadores, com o máximo configurável pelo jogo, e trancada durante a corrida ("corrida em andamento, tente em instantes"); espectador na 0.8.x.
-   - **Pausa online:** quem hospeda pode pausar para todos. Para os outros, Esc abre só o menu local, e perder o foco mostra "Jogo pausado" só para quem perdeu, sem parar a partida. Offline, a pausa continua como na 0.6.
-   - **Para quem:** só amigos. Conexão sem criptografia, com senha opcional da sala; a conexão cifrada fica desenhada para depois.
-   - **Bibliotecas:** a família renet com postcard, atrás de uma crate própria, `oxy_net`, com as versões fixadas.
-   - **Conexão:** lista de salas na rede local, endereço digitado, aviso do Firewall do Windows e receita de túnel ou VPN de jogo no guia; UPnP e diagnóstico de CGNAT na 0.8.x; nenhum serviço central da OXY.
-   - **Tela online:** uma tela genérica da engine na 0.8.0, aberta pela lógica; telas feitas pelo jogo depois, e as de erro sempre da engine.
-   - O que a 0.8.0 leva além do essencial ainda vai ser combinado.
-
-   As revisões do parkour da 0.6 apontaram o que a lógica precisa para o mesmo jogo valer com vários jogadores, sem nada que pressuponha "o único jogador":
-   - **personagem local:** uma referência ao personagem de quem joga, resolvida em cada cliente, para a interface e a câmera se ligarem "ao personagem local" em vez de a um objeto fixo;
-   - **entradas encaminhadas por jogador** e bots que conduzem vários personagens no mesmo teste (hoje a entrada é uma só para o jogo inteiro, e o bot leva um personagem por pedido);
-   - **evento "ao surgir"** para personagens criados no meio da partida, como quem entra numa sala já em andamento (na 0.7, o `on_start` de um script já roda quando uma cópia surge);
-   - **escopos de variáveis:** do cliente (menus, volumes, preferências) ou da partida, guardadas pelo servidor;
-   - **eventos entre objetos** e um evento **"variável mudou"**, para a lógica reagir sem consultar a cada passo (as mensagens entre objetos, `obj:send` e `on_message`, vieram com os scripts da 0.7);
-   - **reinício por personagem**, que leva um jogador de volta ao ponto de partida sem recarregar a cena para todos;
-   - **menu sobreposto local**, que abre no cliente sem pausar a simulação da partida.
-8. **0.9: Mundo.** Terreno e preenchimento de cenários, decididos em 08/11/2026. Ferramentas genéricas, para cenários abertos e fechados:
+7. **0.7.3: pendências guardadas.** Decidida em 30/11/2026, antes do Mundo. Junta o que ficou para depois na 0.7 e nas fases seguintes do Estúdio; o que entra e em que ordem se combina no começo dela.
+   - **Scripts e editor** (adiados da 0.7):
+     - painel de código no editor e "Configurar VS Code";
+     - Console completo e inspetor da memória dos scripts no teste;
+     - Guia dividido e tela inicial com o parkour em scripts primeiro;
+     - "Tocar ao iniciar" nas animações, scripts no Desempenho e "Criar atributos que faltam";
+     - o luau-lsp no pacote, para conferir os tipos;
+     - as receitas 01, 05, 13 e 14 em script.
+   - **Fases seguintes do Estúdio:**
+     - Pintura: formas, gradiente, seleção na imagem e carimbo;
+     - UV: costuras e desdobramento automático;
+     - Animação: canais separados, curvas com alças e espelhar ao vivo;
+     - Arredondar: a construção em faixas também para os vértices e os cantos com três ou mais arestas.
+   - **Versão da rede nas mensagens:** os nomes reservados para vários jogadores (`players`, `session`, `on_player_join`…), o `audience` dos sons e o argumento `player` da entrada dizem que chegam na 0.8; passam a dizer 0.10, na API, nos tipos do VS Code, no Guia e nos documentos.
+8. **0.8: Mundo.** Terreno, luz e partículas, decididos em 08/11/2026 e trazidos para antes do jogo em 30/11/2026. Ferramentas genéricas, para cenários abertos e fechados:
    - **terreno em volume:** um cubo gigante escavado vira caverna, e um volume cheio até a altura do chão vira terreno aberto, com a mesma ferramenta;
-   - **pincel de terreno:** elevar, afundar, suavizar, achatar e pintar material, em várias formas e tamanhos, com desfazer por pincelada e operável por agentes pelo MCP;
+   - **pincel de terreno:** esculpir e modificar o terreno (elevar, afundar, suavizar, achatar e pintar material), em várias formas e tamanhos, com desfazer por pincelada e operável por agentes pelo MCP;
    - **pincel de espalhar:** lista de modelos com peso, densidade, variação de tamanho e giro, limite de inclinação e borracha, sobre qualquer superfície; milhares de cópias leves, ou objetos completos, com scripts e efeitos, em quantidade menor;
    - **base de render que isso exige:** descartar o que está fora da vista, desenhar cópias em lote, texturas que repetem e se suavizam ao longe e profundidade precisa em cenas abertas;
-   - **luzes:** luzes pontuais e a visibilidade do céu calculada do próprio volume, para uma caverna ficar escura por dentro;
-   - **partículas**, para o pincel espalhar efeitos, se couberem nesta versão; senão, na 0.10.
+   - **iluminação:** luzes pontuais e a visibilidade do céu calculada do próprio volume, para uma caverna ficar escura por dentro;
+   - **partículas básicas:** emissores que o jogo e o pincel de espalhar usam, como fumaça, faíscas e poeira.
 
    **Decisões (08/11/2026):**
    - **Só no editor:** o terreno se molda no editor e fica fixo no jogo. Nenhum jogo escava durante a partida, e a rede não precisa replicar o terreno.
    - **Volume em vez de mapa de alturas:** um mapa de alturas não faz caverna nem teto.
    - **Aparência:** primeiro facetado low-poly, para testar; formas e curvas mais lisas vêm depois, sobre o mesmo volume guardado.
    - **Tamanho:** terrenos de vários quilômetros ficam para depois, com níveis de detalhe.
-   - **Ordem de trabalho:** um teste técnico mede o custo de cada pincelada no PC de entrada; depois vêm a base de render e as luzes, o terreno e o pincel de espalhar.
-9. **0.10: FPS.** Lacunas da engine que ainda faltam: navegação/busca de caminho, que já nasce sobre o terreno da 0.9, e eventos de mudança de atributo. A mira pelo personagem (`obj.character.aim`, igual em toda máquina), criar inimigos a partir de modelos em posições calculadas (`scene.spawn_model`) e os temporizadores vieram com os scripts da 0.7.
-10. **Depois:**
-   - tabelas de dados com editor e módulos de jogo em Rust (o terreno do Shadow Duel), decididos no porte;
-   - automação/tower defense;
-   - port do Shadow Duel;
-   - soulslike.
+   - **Ordem de trabalho:** um teste técnico mede o custo de cada pincelada no PC de entrada; depois vêm a base de render e as luzes, o terreno, o pincel de espalhar e as partículas.
+9. **0.9: jogo de tiro em terceira pessoa, inspirado no modo Zombies.** Decidido em 30/11/2026, no lugar do FPS em arena: uma área só, um lugar para proteger, armas e zumbis tentando atacar, em ondas. Se der certo, o jogo continua a crescer depois da 0.9. Como no parkour, o jogo só mostra o que falta: a engine ganha ferramentas genéricas, e o jogo é conteúdo feito com elas. O que ele deve pedir:
+   - navegação e busca de caminho, que já nascem sobre o terreno da 0.8, para muitos inimigos ao mesmo tempo;
+   - eventos de mudança de atributo (vida, munição, pontos);
+   - câmera de ombro e mira em terceira pessoa;
+   - o que o combate pedir de animação do personagem, como correr e mirar ao mesmo tempo;
+   - HUD de combate e impactos com as partículas da 0.8.
+
+   O disparo por raio (`physics.raycast`), a mira pelo personagem (`obj.character.aim`, igual em toda máquina), criar inimigos a partir de modelos em posições calculadas (`scene.spawn_model`) e os temporizadores vieram com os scripts da 0.7.
+10. **0.10: modo online cooperativo do jogo de tiro.** Jogadores juntos contra os zumbis, na mesma área. Ferramentas genéricas, que o Shadow Duel reaproveita:
+    - servidor com autoridade sobre a física: um `oxy-server` sem janela, sobre a simulação headless, e o mesmo servidor rodando dentro do jogo de quem hospeda;
+    - entradas por jogador (cada personagem controlado por um jogador);
+    - snapshot e restauração do estado da partida, para previsão no cliente e correção (rollback), com o estado dos scripts, que já fica na engine;
+    - salas, conexão e replicação de objetos, inclusive dos inimigos que o servidor conduz;
+    - scripts com vários jogadores: cada função da API já diz onde vai rodar; entram `players`, `session`, `on_player_join`, `on_player_leave` e `on_request` (nomes já reservados na 0.7), o `audience` dos sons e as corrotinas dos scripts de interface. Se o grafo de nós fica só offline se decide no desenho da 0.10.
+
+    **Decisões (13 e 17/10/2026, tomadas para o parkour online e a revisar no desenho da 0.10, agora cooperativo e com muitos inimigos):**
+    - **Previsão:** cada máquina adivinha a partida inteira e corrige quando o servidor responde. Se o protótipo medir, no PC de entrada a 100 ms com 8 jogadores, um refazer pior que 1 passo, mais de ~40 % de um núcleo ou mais de ~3 Mbit/s de subida de quem hospeda, a previsão passa a ser só do próprio personagem (troca por configuração).
+    - **Alvo:** PC de entrada (notebook de 4 núcleos de uns 5 anos) e até 100 ms de atraso.
+    - **Sala:** até 8 jogadores, com o máximo configurável pelo jogo, e trancada durante a partida ("partida em andamento, tente em instantes"); espectador na 0.10.x.
+    - **Pausa online:** quem hospeda pode pausar para todos. Para os outros, Esc abre só o menu local, e perder o foco mostra "Jogo pausado" só para quem perdeu, sem parar a partida. Offline, a pausa continua como na 0.6.
+    - **Para quem:** só amigos. Conexão sem criptografia, com senha opcional da sala; a conexão cifrada fica desenhada para depois.
+    - **Bibliotecas:** a família renet com postcard, atrás de uma crate própria, `oxy_net`, com as versões fixadas.
+    - **Conexão:** lista de salas na rede local, endereço digitado, aviso do Firewall do Windows e receita de túnel ou VPN de jogo no guia; UPnP e diagnóstico de CGNAT na 0.10.x; nenhum serviço central da OXY.
+    - **Tela online:** uma tela genérica da engine na 0.10.0, aberta pela lógica; telas feitas pelo jogo depois, e as de erro sempre da engine.
+    - O que a 0.10.0 leva além do essencial ainda vai ser combinado.
+
+    As revisões do parkour da 0.6 apontaram o que a lógica precisa para um jogo valer com vários jogadores, sem nada que pressuponha "o único jogador":
+    - **personagem local:** uma referência ao personagem de quem joga, resolvida em cada cliente, para a interface e a câmera se ligarem "ao personagem local" em vez de a um objeto fixo;
+    - **entradas encaminhadas por jogador** e bots que conduzem vários personagens no mesmo teste (hoje a entrada é uma só para o jogo inteiro, e o bot leva um personagem por pedido);
+    - **evento "ao surgir"** para personagens criados no meio da partida, como quem entra numa sala já em andamento (na 0.7, o `on_start` de um script já roda quando uma cópia surge);
+    - **escopos de variáveis:** do cliente (menus, volumes, preferências) ou da partida, guardadas pelo servidor;
+    - **eventos entre objetos** e um evento **"variável mudou"**, para a lógica reagir sem consultar a cada passo (as mensagens entre objetos, `obj:send` e `on_message`, vieram com os scripts da 0.7);
+    - **reinício por personagem**, que leva um jogador de volta ao jogo sem recarregar a cena para todos, como renascer depois de cair;
+    - **menu sobreposto local**, que abre no cliente sem pausar a simulação da partida.
+11. **Depois:**
+    - o jogo de automação e gerenciamento de recursos, com bases e tower defense;
+    - o port do Shadow Duel, com as tabelas de dados com editor e os módulos de jogo em Rust (o terreno do Shadow Duel), decididos no porte;
+    - o soulslike.
 
 ## Shadow Duel
 
