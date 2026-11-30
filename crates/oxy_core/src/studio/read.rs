@@ -12,8 +12,8 @@ use crate::{
         pose::{self, pose_at},
         sample_clip,
     },
-    command::{find_asset, find_clip},
-    document::{AssetKind, Entity, Id, Project, Scene},
+    command::{find_clip, find_texture},
+    document::{Entity, Id, Project, Scene},
     geometry::{
         ComponentId, EditableMesh, Shading, pair,
         selection::{Mode, Selection},
@@ -70,6 +70,9 @@ pub const TOP: usize = 8;
 pub const MAX_TOP: usize = 64;
 /// How many overlapping pairs of faces a UV read lists; `overlaps_total` counts them all.
 pub const MAX_OVERLAPS: usize = 256;
+/// How many folded faces the mesh read lists by id; `counts.folded_faces` counts them all, and
+/// the selection `{"folded": true}` takes them all.
+pub const MAX_FOLDED_LISTED: usize = 64;
 
 /// Which read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -471,6 +474,13 @@ fn mesh(
             "islands": uv::islands(&mesh).len(),
         }),
     );
+    let folded = crate::studio::select::folded_faces(&mesh);
+    if !folded.is_empty() {
+        answer.insert(
+            "folded_faces".into(),
+            json!(&folded[..folded.len().min(MAX_FOLDED_LISTED)]),
+        );
+    }
     answer.insert("next_id".into(), json!(data.next_id));
     answer.insert("shading".into(), json!(shading_name(data.shading)));
     if let Some((min, max)) = prepared.bounds {
@@ -858,7 +868,7 @@ fn texture(
                 entity.name
             )
         })?,
-        (None, Some(text)) => find_asset(project, text, Some(AssetKind::Texture))?,
+        (None, Some(text)) => find_texture(project, text, "texture")?,
         (None, None) => unreachable!("checked by Query::parse"),
     };
     let name = texture_name(project, &id);

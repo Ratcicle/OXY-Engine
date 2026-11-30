@@ -542,7 +542,8 @@ the f32 stored, so a position, UV or time read can be written back unchanged (ox
 to 4 decimals). An object still a ready-made shape answers with from_shape (its shape) and the \
 mesh convert_to_mesh (or the first mesh_edit) gives it, with the same component numbers. what: \
 mesh {entity, counts {vertices, edges, faces, corners, triangles, folded_faces, islands}, \
-next_id, shading, bounds and world_bounds {min, max}, texture {id, name, path, size} | null}; \
+folded_faces (when any: the ids of the faces whose corners leave their plane, bent along a \
+diagonal, up to 64 in mesh order; select {folded: true} takes them all), next_id, shading, bounds and world_bounds {min, max}, texture {id, name, path, size} | null}; \
 components: the components select names (default every face), paged: faces [{id, vertices, \
 edges, normal, center (mean of its corners), area}], edges [{id, vertices, faces, length}] or \
 vertices [{id, position}], with mode, space, total and next_offset; limit: 0 reads the count \
@@ -798,8 +799,9 @@ pub fn definitions() -> Json {
                         oxy_entity's id."},
                    "select": {"type": "object", "description":
                        "Components, in oxy_apply mesh_edit's select form ({mode, ids}, {mode, \
-                        all: true}, {mode: face, where: {normal, within, box, space}}, {loop}, \
-                        {ring}, {face_loop}, {mode, linked}, {vertex_pairs}, {any}; not from). \
+                        all: true}, {mode, where: {normal, within, box, space}}, {loop}, \
+                        {ring}, {face_loop}, {mode, linked}, {vertex_pairs}, {folded: true}, \
+                        {any}; not from). \
                         components: which to list (default every face); uv: the faces whose \
                         corners to list; texture: the faces of faces: true."},
                    "space": {"type": "string", "enum": ["local", "world"], "description":
@@ -1176,7 +1178,8 @@ pub fn definitions() -> Json {
                        "anyOf": [point, {"type": "string"}]},
                    "fov": {"type": "number", "description":
                        "view=free|orbit: vertical field of view in degrees, 10-150 (default 60 \
-                        in free, 40 in orbit)."},
+                        in free, 40 in orbit); a value outside is held at the nearest end, and \
+                        the answer's warnings say so."},
                    "ids": {"type": "array", "items": {"type": "string"}, "description":
                        "view=top|side|ortho|orbit: objects framed (by ID, name or \"$N\"), with \
                         their children (default: every object with a shape, hidden ones too)."},
@@ -1197,11 +1200,23 @@ pub fn definitions() -> Json {
                              Frente, Trás, Direita, Esquerda, Topo and Baixo (default front). Right and \
                              up in the image: front +X,+Y; back -X,+Y; right -Z,+Y; left +Z,+Y; top \
                              +X,-Z; bottom +X,+Z. 2D scenes have front only."},
+                        "align": {"type": "string", "description":
+                            "view=ortho (3D scenes): an object (ID, name or \"$N\" from setup) whose \
+                             rotation in the scene the view's axes follow, so a turned piece or \
+                             group is seen square: front looks along its -Z, with its +X right and \
+                             +Y up, and so on for each direction; ids are framed along those axes. \
+                             With clip, the rotation the document has, the same in every tile. A \
+                             mirrored object (negative scale) is followed by its rotation without \
+                             the mirror, so its own X runs the other way, with a warning. The \
+                             answer gives align {entity, right, up}, the scene directions right \
+                             and up in the image, true in every case. Default: the scene's axes. \
+                             Refused in 2D scenes."},
                         "yaw": {"type": "number", "description":
                             "view=orbit: degrees around +Y from the front (0 looks from +Z, 90 from \
                              +X; default 35)."},
                         "pitch": {"type": "number", "description":
-                            "view=orbit: degrees above the horizon, -89 to 89 (default 25)."},
+                            "view=orbit: degrees above the horizon, -89 to 89 (default 25); a value \
+                             outside is held at the nearest end, and the answer's warnings say so."},
                         "display": {"type": "string", "enum": oxy_render::DISPLAY_MODES,
                             "description": "How the pieces are drawn, as the Estúdio's display modes: \
                              textured (as the game), solid (one grey, the form alone) or wireframe \
@@ -1324,7 +1339,10 @@ pub fn definitions() -> Json {
 
 const APPLY_DESCRIPTION: &str = "Edits the project with a batch of commands, all-or-nothing: if \
 one fails, nothing changes and the error names it as \"Comando N (op, o Kº do lote)\", N being \
-its 0-based index, the one \"$N\" and created use (K = N + 1). Live, the batch is one undo step \
+its 0-based index, the one \"$N\" and created use (K = N + 1). A command that does not parse (a \
+field unknown or missing, a value of the wrong type or length) is refused naming the field's \
+path in the command: \"Comando 0 (paint, o 1º do lote) não reconhecido: tipo errado: recebeu o \
+número `180.5`, esperava um número inteiro, 0 ou mais (em `steps[5].from[0]`)\". Live, the batch is one undo step \
 labelled 'Agente: …' in the editor and the person saves (or oxy_save, if they allow it); on \
 files there is no undo: the project file is saved (.oxy/agente/project.oxy.json.bak keeps it as it was before \
 this server session first changed it: taken once per session, not on every call, and answered \
@@ -1343,7 +1361,9 @@ project lacks, two actions on one key (the game fires both), an action.component
 parameter names an object lacking the part it switches (the node stops with an error), a \
 variable.set whose value parameter is not of the variable's type (the same), a box \
 collider left at an object's old dimensions, a convex or mesh collider left at an object's old \
-shape, logic copied to another scene that still opens the scene it came from, and wires \
+shape, logic copied to another scene that still opens the scene it came from, a texture \
+set_material gave without a colour to a material that is not white (the colour multiplies \
+every pixel: the warning gives the set_material that makes it white), and wires \
 arrange_logic left running across the logic, which make it hard to follow.
 Placeholders: in later commands, a whole string \"$N\" is the first ID created by command N \
 (0-based) and \"$N.M\" its M-th (from 0), anywhere, patch and params included. \"$N@<id>\" \
@@ -1466,7 +1486,12 @@ empties it
 - set_transform {entity, position?, rotation? (degrees), scale?, move_tracks?}: keyframes that \
 animate the object follow it (a moved platform keeps its path around its new place) when \
 move_tracks is true; by default when its own animations move it. set_visible {entity, visible}; \
-set_material {entity, color?: [r,g,b,a] 0-1, texture?: asset ID, clear_texture?}
+set_material {entity, color?: [r,g,b,a] 0-1, texture?: a texture by name (any case), by the \
+path of its file or by ID, clear_texture?} (a name two textures share is refused with their \
+files; one no texture has, with the closest names; the colour \
+tints the texture, multiplying each pixel; texture create gives a white material, a texture \
+given here keeps the colour, and one not white is warned unless color comes with it; \
+update_entity's material.texture warns the same unless the patch gives material.color)
 - set_clip {entity, clip?, name, duration (s), looping?, tracks: [{target?: \"self\" (default) or \
 the ID of a piece under entity, keyframes: [{time, position?, rotation? (degrees), scale?, \
 interpolation?: linear|hold|smooth}]}], events?: [{time, name}]}: creates an animation of entity \
@@ -1532,7 +1557,9 @@ keyframes is refused (keyframes keep radians; set_clip takes degrees). The colli
 and mask (the groups it meets) as bits or as a list of the collision group names oxy_project \
 lists, any case, or \"all\": {\"physics3d\": {\"filter\": {\"category\": [\"Áreas\"], \"mask\": \
 [\"Personagens\"]}}} is stored as category 4 and mask 2; an unknown name is refused with the \
-groups. oxy_entity shows category_groups and mask_groups beside the bits
+groups. oxy_entity shows category_groups and mask_groups beside the bits. material.texture \
+and ui.texture take a texture as set_material does: by name (any case), by the path of its \
+file or by ID, stored as its ID
 - add_node {entity, operation, position?: [x,y], params?, links?: [[from_node, from_port, \
 to_port], …]}: links wires the new node's inputs as it is added, each from an output of a node \
 the object already has (\"$N\" too), as in links: [[\"$3\", \"exec\", \"exec\"], [\"$5\", \
@@ -1613,9 +1640,11 @@ what it tells as it is (a torus' new depth and height; that a painted shape whos
 show its paint elsewhere, the PNG keeping its pixels).
 - mesh_edit {entity, select?, edit, grow_texture?: false}: edits the mesh as the Estúdio's tools \
 do (a ready-made shape is converted first). select names components by id as the mesh numbers \
-them (oxy_studio what: components lists them, with normals, centres and lengths), in one form: {mode: face|edge|vertex, ids} | {mode, all: true} | {mode: face, where: \
-{normal, within, box: {min, max}, space}} | {loop: edge} | {ring: edge} | {face_loop: {face, \
-edge}} | {mode, linked: [ids]} | {vertex_pairs: [[a, b]…]} | {from: N} (what command N of the \
+them (oxy_studio what: components lists them, with normals, centres and lengths), in one form: {mode: face|edge|vertex, ids} | {mode, all: true} | {mode, where: \
+{normal, within, box: {min, max}, space}} (the components whose middle is in box and, with \
+normal, faces within `within` degrees of it, edges and vertices lying on such a face) | {loop: \
+edge} | {ring: edge} | {face_loop: {face, edge}} | {mode, linked: [ids]} | {vertex_pairs: [[a, \
+b]…]} | {folded: true} (the faces whose corners leave their plane) | {from: N} (what command N of the \
 batch left selected on the same object, told in the answer's selections) | {any: [specs]}, each \
 with through?). edit, tagged by type: extrude {distance, direction?: normal|x|y|z|[x, y, z], \
 space?: local|world, per_face?}; inset {size (percent of the face kept inside), depth?, \
@@ -1635,10 +1664,23 @@ concave end, the refusal is replaced by one asking to round it in two operations
 names the selected edge or vertex that stops it, the vertex it would reach or the selected \
 edges whose rounding it would overlap and, when that vertex is one of the piece's own (not one \
 the bevel makes), about the widest width that clears it; a width over the room is answered with \
-the most that fits, rounded down: checked to pass by the strips, an estimate by the clip, which \
-other corners may still limit; an end the strips close at no smaller width says so instead); \
-loop_cut {edge, count?, slide?: -1..1} and knife {segments: [{face, \
-from: {edge, factor}, to: {edge, factor}}]} (no select): one path, each segment across its \
+the most that fits, rounded down: checked to pass by the strips; by the clip, 45% of the \
+shortest edge at a selected corner, for the whole selection (the refusal names the selected \
+edge or vertex at that corner and the shortest edge, with its length), checked too, and when \
+that width is refused the refusal is that width's own; a selection no width rounds (an end the \
+strips close at no smaller width, strips that overlap at the width asked and at every narrower \
+width the search tries, which says to round those edges apart, a clipped edge whose \
+corner goes on in line past its end, which reaches the next vertex at every width, or a clipped \
+edge or vertex that reaches a vertex as far out as its own corner, where the refusal says to \
+take it out of the selection or to move or dissolve that vertex) is refused saying so and what \
+to change, never asking for a smaller width, once narrower widths, each half the last, were \
+tried: the first that rounds is offered instead, checked); \
+loop_cut {edge, count?, slide?: -1..1} (cut i, 0 to count - 1, crosses edge at (i + 1 + 0.95 \
+x slide) / (count + 1) of it from its first vertex toward its second, as oxy_studio lists them, \
+and the ring alike: one cut and slide 0.5 is at 0.7375, not halfway to the end; the notes say \
+where) and knife {segments: [{face, \
+from: {edge, factor}, to: {edge, factor}}]} (no select; an edge or face the mesh lacks is \
+refused by its number, as select does): the knife is one path, each segment across its \
 face from where the last one ended, on an adjacent face, and each face crossed once per \
 command; separate cuts are separate mesh_edit commands, in one batch if you like (read the new \
 ids with {from: N} or oxy_studio). Of a face cut in two, the part from the cut point that \
@@ -1664,11 +1706,13 @@ oxy_simulate), which changes only an in-memory copy and answers the same refusal
 scene (created: the shared texture when one was made); 3D scenes only. Notes tell welds, cuts, \
 grown textures and joins.
 - create_curve {parent?, loose?, name?, plane: {view: front|back|left|right|top|bottom, origin?: \
-[x, y, z]}, points: [[x, y] | {at: [x, y], corner: true}], closed?, segments?: 1..16 (3), \
+[x, y, z], space?: world|parent}, points: [[x, y] | {at: [x, y], corner: true}], closed?, segments?: 1..16 (3), \
 mirror?: vertical|horizontal, shape}: the Estúdio's Desenhar curva, the points given instead of \
 clicked, making the very piece its Aplicar makes. points are metres on the plane facing that \
-ready view through origin (world, default [0, 0, 0]): x along the view's right, y along its up \
-(top: x and -z; right: -z and y); the line passes through every point, a corner breaks it there \
+ready view through origin (default [0, 0, 0]): x along the view's right, y along its up \
+(top: x and -z; right: -z and y); space world (default) puts the view, origin and metres in the \
+scene, parent in the space of the object the piece goes into (parent, or with loose its parent: \
+its position, rotation and scale, as its children's positions; the world at the root); the line passes through every point, a corner breaks it there \
 (a span between two corners is straight), at most 256 points. shape {type: plate, thickness? \
 (0..100 m; a fifth of the outline's smaller side by default), side?: back|center|front, \
 smooth_walls?: true, rings? (1..8 rings inside the caps, else one face; rings need an outline \
@@ -1679,15 +1723,21 @@ axis_offset? (m along right or up from origin), sides?: 3..64 (8), cap_low?, cap
 lower or left end and the upper or right end, by where they are, when off the axis), smooth?: \
 true} turns an open profile drawn on one side of the axis (an end on it closes by itself) or a \
 closed outline beside it; no mirror. The new mesh piece goes inside parent, with loose: true \
-beside it (under parent's parent), else at the root of the scene, lying where it was drawn in the \
-world, pivot at the plate's middle (on the middle line) or on the lathe's axis at its lower end; \
+beside it (under parent's parent), else at the root of the scene, lying where it was drawn, with \
+no rotation of its own (under a turned parent a plane of the world leaves it tilted in the parent, \
+which set_transform cannot undo: the notes say so, a parent only mirrored not counting as \
+turned, and space parent draws along the parent), \
+pivot at the plate's middle (on the middle line) or on the lathe's axis at its lower end; \
 a piece inside a piece of a model joins that model. created: the piece, named Placa or Torneado \
 unless name; notes: its faces and size. Only in 3D scenes.
 - uv_edit {entity, select? (faces; every face without it), islands?: false, edit, carry_paint?: \
 true}: the Estúdio's UV tab on those faces (with islands, the whole islands they are in), in \
 pixels of the entity's texture (512×512 without one), origin at its top-left, y down. edit, tagged \
 by type: auto {density? (pixels per unit of the piece's mesh, before its scale)} (free room, \
-flat, at their real size); project {view: front|back|left|right|top|bottom | {eye: [x, y, z], \
+flat, at their real size; a density that does not fit is refused with the pixels its islands \
+ask for there, the gutter of 2 pixels around each left out, the largest island (or one larger \
+than the texture), the free pixels and the largest density that fits, checked: whole pixels \
+per unit from 10 up, hundredths below); project {view: front|back|left|right|top|bottom | {eye: [x, y, z], \
 target: [x, y, z]} (world), target?: {min: [px, px], max: [px, px]}} (as that view sees them, into target or where they are now); move {by: \
 [px, px]}; scale {by: n | [x, y], about?: [px, px]}; rotate {degrees (clockwise on the image), \
 about?}; quarter {turns}; mirror {axis: u|v}; snap (points on pixel corners); separate_overlaps \
@@ -1697,20 +1747,30 @@ mesh. The faces it took (every face without select) are its selection ({from: N}
 that moves no UV changes nothing. Only in 3D scenes; live in the editor, auto and \
 separate_overlaps are refused on a texture over 2048 pixels a side.
 - texture {entity, edit}: the Estúdio's Textura menu. edit: create {size: [w, h] (1..4096), \
-color?: #RRGGBB(AA)} (a new image the entity shows under a white material; created: it, named \
-\"Pintura <w>×<h> · <entity>\", or \"Pintura <side> · <entity>\" when square); copy (the entity shows \
+color?: #RRGGBB(AA), name?, folder?} (a new image the entity shows under a white material; \
+created: it, named name or else \"Pintura <w>×<h> · <entity>\", or \"Pintura <side> · \
+<entity>\" when square; in a project in folders its file is <folder>/<name>.png (folder: a path, \
+made when missing, as save_model's; default the root; an old project: on files the batch \
+organizes it first, answered as converted; live, folder is refused until the person saves it, \
+and in a project never saved), written when the project is saved; a name another texture has \
+(any case) or whose file is taken is refused with a free one, one with repeated or special \
+spaces with the name its file would take (the next free one when that is taken), and a file \
+path over 180 bytes, the default name's \
+too); copy (the entity shows \
 an independent copy of its texture; created: it); resize {size: [w, h] (1..8192), mode?: \
 stretch|canvas, anchor?: top_left|top|top_right|left|center|right|bottom_left|bottom|\
 bottom_right, allow_loss?: false} (stretch keeps every UV; canvas keeps the pixels where they are \
 and gives every piece that shows the texture the UVs that keep its look, refusing a change that \
 cuts what a face shows unless allow_loss).
-- paint {entity | texture (ID or name), only_faces? (a select of the entity's faces: only the \
+- paint {entity | texture (name, file path or ID), only_faces? (a select of the entity's faces: only the \
 pixels they show change), steps}: the Estúdio's Pintura tab, up to 64 steps in one undo step, \
 tagged by type: stroke {points (up to 4096), space?: pixels|uv|face, face? (for space face), \
 brush: {radius (0.5..2048 px), shape?: round|square, opacity?: 0..1 (1), softness?: 0..1 (0)}, \
 color? | erase: true} (one coat along the points; pixels: [x, y] is the pixel x, y, its centre; \
-uv: 0..1 across the image; face: 0..1 across the rectangle that face takes on the image); line \
-{from: [x, y], to: [x, y], brush, color? | erase} (pixel to pixel); fill {mode?: connected|color, \
+uv: 0..1 across the image; face: 0..1 across the rectangle that face takes on the image; \
+fractions fall between pixels); line {from: [x, y], to: [x, y], brush, color? | erase} (pixel \
+to pixel, whole pixels like fill at and pixels at: oxy_catalog studio paint.whole_pixels; write \
+them as JSON integers, 4 and not 4.0, which is read as a fraction and refused); fill {mode?: connected|color, \
 at: [x, y], tolerance?: 0..255, color} (the joined pixels of that pixel's colour, or every pixel \
 of it); fill_faces {select | piece: true, color} (what those faces or the whole piece show); \
 pixels {at: [[x, y]…] (up to 4096), color} (set as given, alpha too). Colours are #RRGGBB or \
@@ -1769,8 +1829,8 @@ once, as oxy_apply says: .oxy/backup or project.oxy.json.schema-N.….backup.jso
 (images), seconds (sounds), applied_to?, in_place?, warning? (a name taken from a file named \
 like an ID: give it one the person knows with rename_asset)}; with paths, {imported: [one such entry per \
 file, in the order of \
-paths]}. Use the asset ID in set_material texture, an interface element's ui.texture \
-(update_entity) or the asset parameter of an action.sound (once), action.sound_loop or \
+paths]}. Use the asset's name or ID in set_material texture and in an interface element's \
+ui.texture (update_entity), its ID in the asset parameter of an action.sound (once), action.sound_loop or \
 action.sound_stop node.";
 
 const SCRIPTS_DESCRIPTION: &str = "Luau scripts: the .luau files in any folder of the project \
@@ -1976,6 +2036,22 @@ fn catalog(args: &Json) -> Result<Json, String> {
                 },
                 "orbit_pitch": [-oxy_render::offscreen::MAX_ORBIT_PITCH,
                     oxy_render::offscreen::MAX_ORBIT_PITCH],
+                "fov": [oxy_render::offscreen::FOV_DEGREES.start(),
+                    oxy_render::offscreen::FOV_DEGREES.end()],
+                "fov_default": {"free": 60.0, "orbit": ORBIT_FOV},
+                "held": "fov and orbit pitch outside their ranges are held at the nearest end, \
+                    and the answer's warnings say so",
+                "ortho_margin": oxy_render::offscreen::ORTHO_MARGIN,
+                "ortho_min_height": oxy_render::offscreen::ORTHO_MIN_HEIGHT,
+                "ortho_framing": "ortho fits the box of ids (along the axes of align when given) \
+                    times ortho_margin on its longer side in the image, never under \
+                    ortho_min_height metres high; top and side add 0.25 m more on each side of \
+                    the image, beyond that margin",
+                "ortho_align": "align (3D scenes only) turns the view's axes with the object's \
+                    rotation in the scene; with clip, the rotation the document has, the same in \
+                    every tile; a mirrored object (negative scale) is followed without its \
+                    mirror, so its own X runs against the view's, with a warning; the answer's \
+                    align right and up are the scene directions in the image",
                 "times_max": oxy_render::offscreen::MAX_TILES,
                 "side": [oxy_render::offscreen::SHOT_SIDES.start(),
                     oxy_render::offscreen::SHOT_SIDES.end()],
@@ -1995,7 +2071,7 @@ yellow inside a dark-and-light outline, edges and vertices dark with a light cor
 components behind the piece always show as a faint diagonal hatch (the far side of a loop, \
 say), not as faces of their own. {entity (ID, name or \"$N\" from setup), select (the \
 selection spec of oxy_apply's mesh_edit: ids, all, where, loop, ring, face_loop, linked, \
-vertex_pairs or any; not from), through? (true also hatches the unselected components behind \
+vertex_pairs, folded or any; not from), through? (true also hatches the unselected components behind \
 the piece)}. view=uv takes {select} of faces of its own entity and fills them yellow (striped \
 yellow and black where they overlap another island). The text \
 answers highlight {entity, mode, count, through}.";
@@ -2013,8 +2089,13 @@ when the framed part is deeper (Z) than wide (X), so the long side spans the ima
 scenes top and side both show the scene plane. ortho and orbit show the document as it is, \
 with no run (seconds, inputs, spawn, until, seed, check_replay, save, bot and ui are refused \
 there; setup applies, painting commands excepted): ortho frames ids orthographically from \
-direction, as the Estúdio's six views; orbit in perspective around ids at yaw and pitch, far \
-enough for them to fit; with clip and time (or times, tiled) they show the animation posed at \
+direction, as the Estúdio's six views, their box filling the image but for an 8% margin (at \
+least 1 cm high; the catalog's screenshot.ortho_margin and ortho_min_height), with the view's \
+axes turned as the object align is turned when given (a piece or group turned in the scene seen \
+square; 3D scenes; with clip, as the document has it; the catalog's screenshot.ortho_align); \
+orbit in perspective around ids at yaw and pitch, far \
+enough for them to fit; fov and pitch outside their ranges are held at the nearest end, with a \
+warning; with clip and time (or times, tiled) they show the animation posed at \
 those instants. uv draws the UVs of entity on its texture (the texture grown by a whole \
 number, every face edge in black, each island outlined in a colour of its own, the pixels two \
 islands share hatched in magenta and black stripes, which no paint looks like, highlighted \
@@ -2163,6 +2244,15 @@ fn short3(value: Vec3) -> [f64; 3] {
     value.to_array().map(short)
 }
 
+/// The object an ortho view follows (`align`): its ID, its rotation in the scene and, when it is
+/// mirrored, the warning that its own X runs against the view's.
+#[derive(Debug, PartialEq)]
+struct Aligned {
+    id: Id,
+    turn: glam::Quat,
+    warning: Option<String>,
+}
+
 /// Where oxy_screenshot looks from, as asked; object IDs wait for the run (or, for the views
 /// of the document, for the setup).
 #[derive(Debug, PartialEq)]
@@ -2178,6 +2268,8 @@ enum Shot {
     Ortho {
         direction: CameraView,
         ids: Vec<String>,
+        /// The object (ID, name or `"$N"`) whose rotation the view's axes follow.
+        align: Option<String>,
     },
     Orbit {
         ids: Vec<String>,
@@ -2238,6 +2330,12 @@ impl Shot {
                     as f32),
             }
         };
+        if view != "ortho" && !args["align"].is_null() {
+            return Err(format!(
+                "align só vale em view=ortho, que gira as seis vistas com um objeto; view={view} \
+                 não o usa"
+            ));
+        }
         match view {
             "game" => Ok(Self::Game),
             "free" => {
@@ -2274,9 +2372,21 @@ impl Shot {
                         );
                     }
                 };
+                let align = match &args["align"] {
+                    Json::Null => None,
+                    Json::String(text) if !text.trim().is_empty() => Some(text.clone()),
+                    _ => {
+                        return Err(
+                            "align precisa ser o ID, o nome ou o \"$N\" de um objeto, cuja \
+                             rotação a vista segue"
+                                .into(),
+                        );
+                    }
+                };
                 Ok(Self::Ortho {
                     direction,
                     ids: ids()?,
+                    align,
                 })
             }
             "orbit" => Ok(Self::Orbit {
@@ -2294,9 +2404,96 @@ impl Shot {
         matches!(self, Self::Ortho { .. } | Self::Orbit { .. })
     }
 
+    /// What the camera holds to its range, as warnings: a field of view outside
+    /// [`oxy_render::offscreen::FOV_DEGREES`] and an orbit steeper than
+    /// [`oxy_render::offscreen::MAX_ORBIT_PITCH`].
+    fn held_values(&self) -> Vec<String> {
+        let range = oxy_render::offscreen::FOV_DEGREES;
+        let mut held = Vec::new();
+        let (view, fov, pitch) = match self {
+            Self::Free { fov, .. } => ("free", *fov, None),
+            Self::Orbit { fov, pitch, .. } => ("orbit", *fov, Some(*pitch)),
+            _ => return held,
+        };
+        if fov.is_finite() && !range.contains(&fov) {
+            held.push(format!(
+                "fov {fov} virou {}: a vista {view} aceita fov de {} a {} graus",
+                oxy_render::offscreen::held_fov(fov),
+                range.start(),
+                range.end()
+            ));
+        }
+        let most = oxy_render::offscreen::MAX_ORBIT_PITCH;
+        if let Some(pitch) = pitch
+            && pitch.is_finite()
+            && pitch.abs() > most
+        {
+            held.push(format!(
+                "pitch {pitch} virou {}: a vista orbit aceita pitch de -{most} a {most} graus",
+                pitch.clamp(-most, most)
+            ));
+        }
+        held
+    }
+
+    /// The object whose rotation an ortho view follows (`align`), found in `scene` (by ID, name
+    /// or `"$N"` from setup), and that rotation in the scene; none without `align`. Refused in
+    /// 2D scenes, whatever the object's rotation, since their view never turns.
+    fn aligned(&self, scene: &Scene, setup: &[Applied]) -> Result<Option<Aligned>, String> {
+        let Self::Ortho {
+            align: Some(text), ..
+        } = self
+        else {
+            return Ok(None);
+        };
+        if scene.kind == SceneKind::TwoD {
+            return Err("Cenas 2D mostram o plano da cena sem girar a vista; tire align".into());
+        }
+        let text = headless::resolve(text, setup)?;
+        let entity = scene.find_entity(&text, "align")?;
+        let world = scene.world_matrix(&entity.id)?;
+        let flat = || {
+            format!(
+                "align: {} está achatado (escala zero nele ou num pai) e não tem uma rotação \
+                 para a vista seguir",
+                entity.name
+            )
+        };
+        if !world.is_finite() || world.determinant().abs() < 1e-12 {
+            return Err(flat());
+        }
+        // A mirror (negative determinant) is not a rotation: glam moves its sign into the scale
+        // along X, so the object's own X runs against the rotation's.
+        let (_, turn, _) = world.to_scale_rotation_translation();
+        let turn = turn.normalize();
+        if !turn.is_finite() {
+            return Err(flat());
+        }
+        let warning = (world.determinant() < 0.).then(|| {
+            format!(
+                "align: {} está espelhado (escala negativa nele ou num pai): a vista segue a \
+                 rotação dele sem o espelho, e o eixo X dele aponta ao contrário do que a \
+                 direction diz (em front, o +X dele fica à esquerda); right e up da resposta \
+                 são as direções certas",
+                entity.name
+            )
+        });
+        Ok(Some(Aligned {
+            id: entity.id.clone(),
+            turn,
+            warning,
+        }))
+    }
+
     /// The camera of the capture, with objects (by ID, name or `"$N"` from setup) found in
-    /// `scene`: the running one, or the document's for the views of the document.
-    fn resolve(&self, scene: &Scene, setup: &[Applied]) -> Result<ShotView, String> {
+    /// `scene`: the running one, or the document's for the views of the document. An ortho
+    /// view's axes are the scene's turned by `turn` (see [`Self::aligned`]).
+    fn resolve(
+        &self,
+        scene: &Scene,
+        setup: &[Applied],
+        turn: glam::Quat,
+    ) -> Result<ShotView, String> {
         let object = |text: &str, what: &str| {
             let text = headless::resolve(text, setup)?;
             scene.find_entity(&text, what).map(|e| e.id.clone())
@@ -2332,9 +2529,11 @@ impl Shot {
             Self::Ortho {
                 direction,
                 ids: list,
+                ..
             } => ShotView::Ortho {
                 direction: *direction,
-                bounds: framed(ids(list)?)?,
+                bounds: oxy_render::offscreen::framed_bounds_turned(scene, &ids(list)?, turn)?,
+                turn,
             },
             Self::Orbit {
                 ids: list,
@@ -2359,12 +2558,19 @@ fn widened(view: ShotView, other: &ShotView) -> ShotView {
             max: a.max.max(b.max),
         };
     match (view, other) {
-        (ShotView::Ortho { direction, bounds }, ShotView::Ortho { bounds: more, .. }) => {
+        // Both are measured along the same turned axes: the turn is the document's.
+        (
             ShotView::Ortho {
                 direction,
-                bounds: join(&bounds, more),
-            }
-        }
+                bounds,
+                turn,
+            },
+            ShotView::Ortho { bounds: more, .. },
+        ) => ShotView::Ortho {
+            direction,
+            bounds: join(&bounds, more),
+            turn,
+        },
         (
             ShotView::Orbit {
                 bounds,
@@ -3538,7 +3744,7 @@ impl Tools {
             std::mem::take(&mut live.textures),
             &request,
         )?;
-        let view_shot = shot.resolve(runtime.scene(), &report.setup)?;
+        let view_shot = shot.resolve(runtime.scene(), &report.setup, glam::Quat::IDENTITY)?;
         let highlighted = highlight
             .as_ref()
             .map(|h| resolve_highlight(h, runtime.scene(), &report.setup))
@@ -3593,6 +3799,7 @@ impl Tools {
         if let Some(bot) = &report.bot {
             text["bot"] = serde_json::to_value(bot).map_err(|e| e.to_string())?;
         }
+        command::add_warnings(&mut text, shot.held_values());
         live.tell(&mut text);
         add_open_lines(&mut text, &opened);
         let mut output = Output::json(text);
@@ -3680,10 +3887,15 @@ impl Tools {
                     .collect()
             }
         };
-        // One camera for every instant, framing what each of them shows.
-        let mut camera_view = shot.resolve(&posed[0], &applied)?;
+        // One camera for every instant, framing what each of them shows, turned with the object
+        // of align as the document has it.
+        let aligned = shot.aligned(scene, &applied)?;
+        let turn = aligned
+            .as_ref()
+            .map_or(glam::Quat::IDENTITY, |aligned| aligned.turn);
+        let mut camera_view = shot.resolve(&posed[0], &applied, turn)?;
         for scene in &posed[1..] {
-            camera_view = widened(camera_view, &shot.resolve(scene, &applied)?);
+            camera_view = widened(camera_view, &shot.resolve(scene, &applied, turn)?);
         }
         let size = document_size(view_size(args), asked.poses.as_ref(), &project)?;
         // The Estúdio offers its stage in 3D scenes only: a 2D scene keeps its background.
@@ -3739,6 +3951,19 @@ impl Tools {
         if let Some(highlighted) = &highlighted {
             text["highlight"] = highlight_text(highlighted, scene);
         }
+        let mut warnings = shot.held_values();
+        if let Some(aligned) = &aligned
+            && let Some(entity) = scene.entity(&aligned.id)
+        {
+            warnings.extend(aligned.warning.clone());
+            let (forward, right) = (camera.forward(), camera.right());
+            text["align"] = json!({
+                "entity": {"id": entity.id, "name": entity.name},
+                "right": short3(right),
+                "up": short3((-forward).cross(right)),
+            });
+        }
+        command::add_warnings(&mut text, warnings);
         live.tell(&mut text);
         add_open_lines(&mut text, &opened);
         let mut output = Output::json(text);
@@ -4046,6 +4271,7 @@ mod tests {
             "width",
             "height",
             "direction",
+            "align",
             "yaw",
             "pitch",
             "display",
@@ -5065,7 +5291,7 @@ mod tests {
             "— atlas ampliado",
             "uv_edit {entity, select? (faces; every face without it), islands?: false, edit",
             "texture {entity, edit}",
-            "paint {entity | texture (ID or name), only_faces?",
+            "paint {entity | texture (name, file path or ID), only_faces?",
             "setup in oxy_simulate and oxy_screenshot does not paint",
             "edit_keys {entity (the model that owns the animation), clip (ID or name), keys?",
             "split_long_turns",
@@ -6946,6 +7172,7 @@ mod tests {
             Ok(Shot::Ortho {
                 direction: CameraView::Left,
                 ids: vec!["Caneca".into()],
+                align: None,
             })
         );
         assert_eq!(
@@ -6953,6 +7180,15 @@ mod tests {
             Ok(Shot::Ortho {
                 direction: CameraView::Front,
                 ids: Vec::new(),
+                align: None,
+            })
+        );
+        assert_eq!(
+            parse("ortho", json!({"ids": ["Pistola"], "align": "Pistola"})),
+            Ok(Shot::Ortho {
+                direction: CameraView::Front,
+                ids: vec!["Pistola".into()],
+                align: Some("Pistola".into()),
             })
         );
         assert_eq!(
@@ -6973,6 +7209,18 @@ mod tests {
                 "direction não conhece frente",
             ),
             ("ortho", json!({"direction": 3}), "direction precisa"),
+            ("ortho", json!({"align": 3}), "align precisa ser o ID"),
+            ("ortho", json!({"align": " "}), "align precisa ser o ID"),
+            (
+                "orbit",
+                json!({"align": "Pistola"}),
+                "align só vale em view=ortho",
+            ),
+            (
+                "top",
+                json!({"align": "Pistola"}),
+                "align só vale em view=ortho",
+            ),
             (
                 "orbit",
                 json!({"yaw": "muito"}),
@@ -6983,6 +7231,29 @@ mod tests {
             let error = parse(view, args).unwrap_err();
             assert!(error.contains(expected), "{error}");
         }
+        // The orbit of the log held fov 7 at 10 without a word: now the answer says so, for
+        // every value the camera holds to its range.
+        let held = |view: &str, args: Json| parse(view, args).unwrap().held_values();
+        assert_eq!(
+            held("orbit", json!({"fov": 7})),
+            ["fov 7 virou 10: a vista orbit aceita fov de 10 a 150 graus"]
+        );
+        assert_eq!(
+            held("orbit", json!({"fov": 170, "pitch": -95})),
+            [
+                "fov 170 virou 150: a vista orbit aceita fov de 10 a 150 graus",
+                "pitch -95 virou -89: a vista orbit aceita pitch de -89 a 89 graus"
+            ]
+        );
+        assert_eq!(
+            held(
+                "free",
+                json!({"eye": [0, 1, 2], "target": [0, 0, 0], "fov": 5.5})
+            ),
+            ["fov 5.5 virou 10: a vista free aceita fov de 10 a 150 graus"]
+        );
+        assert!(held("orbit", json!({"fov": 10, "pitch": 89})).is_empty());
+        assert!(held("ortho", json!({})).is_empty());
 
         assert_eq!(display_arg(&json!({})), Ok(oxy_render::Display::default()));
         assert_eq!(
@@ -7493,7 +7764,7 @@ mod tests {
                 target,
                 fov: 60.,
             }
-            .resolve(runtime.scene(), &applied)
+            .resolve(runtime.scene(), &applied, glam::Quat::IDENTITY)
         };
         let ShotView::Free { target, .. } = free(Aim::Object("$0".into())).unwrap() else {
             panic!("free view expected");
@@ -7518,14 +7789,14 @@ mod tests {
         };
         assert!(target.abs_diff_eq(Vec3::new(4., 1., -6.), 1e-4), "{target}");
         let ShotView::Top(named) = Shot::Top(vec!["Alvo".into()])
-            .resolve(runtime.scene(), &applied)
+            .resolve(runtime.scene(), &applied, glam::Quat::IDENTITY)
             .unwrap()
         else {
             panic!("top view expected");
         };
         assert!(((named.min + named.max) * 0.5).abs_diff_eq(Vec3::new(4., 1., -6.), 1e-4));
         let ShotView::Top(bounds) = Shot::Top(vec!["$0".into()])
-            .resolve(runtime.scene(), &applied)
+            .resolve(runtime.scene(), &applied, glam::Quat::IDENTITY)
             .unwrap()
         else {
             panic!("top view expected");
@@ -7536,11 +7807,140 @@ mod tests {
         );
         assert!(
             Shot::Side(vec!["$1".into()])
-                .resolve(runtime.scene(), &applied)
+                .resolve(runtime.scene(), &applied, glam::Quat::IDENTITY)
                 .unwrap_err()
                 .contains("forma"),
             "a group alone has nothing to frame"
         );
+    }
+
+    /// The pistol of the agent's log: a group turned 19.4° about Y, whose front view came out
+    /// foreshortened by cos 19.4° and framed a metre wide around a piece of 0.2 m.
+    #[test]
+    fn ortho_follows_the_rotation_of_align_and_frames_the_piece_tightly() {
+        let mut project = editing::blank_project("Pistola", SceneKind::ThreeD).unwrap();
+        let start = project.start_scene.clone();
+        let yaw = 19.4f32.to_radians();
+        let mut pistol = Entity::new("Pistola", None);
+        pistol.transform.position = [-1.2, 1.0, 1.5];
+        pistol.transform.rotation = [0., yaw, 0.];
+        let mut slide = Entity::new("Ferrolho", Some(Primitive::Cube));
+        slide.parent = Some(pistol.id.clone());
+        slide.dimensions = [0.195, 0.03, 0.028];
+        let mut stand = Entity::new("Suporte", Some(Primitive::Cube));
+        stand.transform.position = [-1.2, 0.5, 1.5];
+        stand.dimensions = [0.22, 1., 0.16];
+        project
+            .scene_mut(&start)
+            .unwrap()
+            .entities
+            .extend([pistol, slide, stand]);
+        let applied: Vec<Applied> = Vec::new();
+        let scene = project.scene(&start).unwrap();
+        let shot = Shot::parse(
+            "ortho",
+            &json!({"direction": "front", "ids": ["Pistola"], "align": "pistola"}),
+        )
+        .unwrap();
+        let Aligned { id, turn, warning } = shot.aligned(scene, &applied).unwrap().unwrap();
+        assert_eq!(scene.entity(&id).unwrap().name, "Pistola");
+        assert_eq!(warning, None, "a plain rotation is no mirror");
+        assert!(
+            turn.abs_diff_eq(glam::Quat::from_rotation_y(yaw), 1e-5),
+            "{turn}"
+        );
+        let view = shot.resolve(scene, &applied, turn).unwrap();
+        let ShotView::Ortho { bounds, .. } = &view else {
+            panic!("ortho view expected");
+        };
+        let side = bounds.max - bounds.min;
+        assert!(
+            side.abs_diff_eq(Vec3::new(0.195, 0.03, 0.028), 1e-5),
+            "the piece's own size along its axes: {side}"
+        );
+        let size = [1024, 640];
+        let camera = view.camera(scene, None, size).unwrap();
+        assert!(camera.forward().abs_diff_eq(turn * Vec3::NEG_Z, 1e-5));
+        let shown = camera_text(&camera, size);
+        let width = shown["width"].as_f64().unwrap();
+        assert!(
+            (width - 0.195 * f64::from(oxy_render::offscreen::ORTHO_MARGIN)).abs() < 1e-3,
+            "a metre wide before: {shown}"
+        );
+        // Without align, the same capture keeps the scene's axes.
+        let square = Shot::parse("ortho", &json!({"ids": ["Pistola"]})).unwrap();
+        assert_eq!(square.aligned(scene, &applied).unwrap(), None);
+        let ShotView::Ortho { turn, .. } = square
+            .resolve(scene, &applied, glam::Quat::IDENTITY)
+            .unwrap()
+        else {
+            panic!("ortho view expected");
+        };
+        assert_eq!(turn, glam::Quat::IDENTITY);
+        let missing = Shot::parse("ortho", &json!({"align": "Fantasma"})).unwrap();
+        let error = missing.aligned(scene, &applied).unwrap_err();
+        assert!(error.contains("align"), "{error}");
+    }
+
+    /// A left grip made as a mirror copy of the right one: glam keeps its rotation without the
+    /// mirror, so the view's right is the scene's +X while the grip's own +X runs left, and the
+    /// answer says so.
+    #[test]
+    fn ortho_align_warns_that_a_mirrored_object_runs_the_other_way() {
+        let mut project = editing::blank_project("Espelho", SceneKind::ThreeD).unwrap();
+        let start = project.start_scene.clone();
+        let mut grip = Entity::new("Empunhadura E", Some(Primitive::Cube));
+        grip.transform.scale = [-1., 1., 1.];
+        project.scene_mut(&start).unwrap().entities.push(grip);
+        let scene = project.scene(&start).unwrap();
+        let shot = Shot::parse(
+            "ortho",
+            &json!({"ids": ["Empunhadura E"], "align": "Empunhadura E"}),
+        )
+        .unwrap();
+        let aligned = shot.aligned(scene, &[]).unwrap().unwrap();
+        let warning = aligned.warning.expect("a mirror warns");
+        assert!(
+            warning.contains("Empunhadura E está espelhado") && warning.contains("à esquerda"),
+            "{warning}"
+        );
+        assert!(
+            !warning.contains(&aligned.id.to_string()),
+            "no IDs: {warning}"
+        );
+        // The view keeps the scene's axes: right is the scene's +X, where the grip's -X points.
+        let view = shot.resolve(scene, &[], aligned.turn).unwrap();
+        let camera = view.camera(scene, None, [640, 640]).unwrap();
+        assert!(
+            camera.right().abs_diff_eq(Vec3::X, 1e-5),
+            "{}",
+            camera.right()
+        );
+    }
+
+    /// 2D scenes never turn their view: align is refused by the scene kind, also for an object
+    /// with no rotation, which would otherwise pass as if it had done something.
+    #[test]
+    fn ortho_align_is_refused_in_2d_scenes_whatever_the_rotation() {
+        let mut project = editing::blank_project("Plano", SceneKind::TwoD).unwrap();
+        let start = project.start_scene.clone();
+        let mut turned = Entity::new("Girado", Some(Primitive::Cube));
+        turned.transform.rotation = [0., 0., 0.3];
+        let still = Entity::new("Fundo", Some(Primitive::Cube));
+        project
+            .scene_mut(&start)
+            .unwrap()
+            .entities
+            .extend([turned, still]);
+        let scene = project.scene(&start).unwrap();
+        for name in ["Fundo", "Girado", "Fantasma"] {
+            let shot = Shot::parse("ortho", &json!({"align": name})).unwrap();
+            let error = shot.aligned(scene, &[]).unwrap_err();
+            assert!(
+                error.contains("Cenas 2D") && error.contains("align"),
+                "{name}: {error}"
+            );
+        }
     }
 
     #[test]
@@ -7846,6 +8246,59 @@ mod tests {
     }
 
     #[test]
+    fn files_a_new_texture_goes_where_and_by_the_name_the_agent_says() {
+        // The pistol's textures came out as "Pintura 512 · Ferrolho.png" at the root, and took
+        // two batches more to rename and put away. An old project is organized first.
+        use oxy_core::painting::PaintImage;
+        let dir = std::env::temp_dir().join(format!("oxy-mcp-textura-nova-{}", new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut project = editing::blank_project("Pistola", SceneKind::ThreeD).unwrap();
+        for name in ["Ferrolho", "Cano"] {
+            project.scenes[0]
+                .entities
+                .push(Entity::new(name, Some(Primitive::Cube)));
+        }
+        let file = dir.join(persistence::PROJECT_FILE);
+        persistence::save_project(&file, &project).unwrap();
+        let project_arg = dir.display().to_string();
+        let mut tools = Tools::default();
+        let report = on_files(
+            &mut tools,
+            &project_arg,
+            "oxy_apply",
+            json!({"commands": [
+                {"op": "texture", "entity": "Ferrolho", "edit": {"type": "create",
+                 "size": [16, 16], "color": "#2B3038", "name": "Pistola - ferrolho",
+                 "folder": "Pistola"}},
+                {"op": "uv_edit", "entity": "Ferrolho", "edit": {"type": "auto"}},
+                {"op": "texture", "entity": "Cano", "edit": {"type": "create",
+                 "size": [8, 8], "color": "#9EA3A8", "name": "Pistola - cano",
+                 "folder": "Pistola"}},
+            ]}),
+        )
+        .unwrap();
+        assert!(report.get("converted").is_some(), "{report}");
+        let (saved, _) = open_file(&file).unwrap();
+        assert_eq!(saved.layout, Layout::Tree);
+        for (index, name, side) in [("0", "Pistola - ferrolho", 16), ("2", "Pistola - cano", 8)] {
+            assert_eq!(report["created"][index][0]["name"], name, "{report}");
+            let id = report["created"][index][0]["id"].as_str().unwrap();
+            let asset = saved.asset(id).unwrap();
+            assert_eq!(asset.path, format!("Pistola/{name}.png"));
+            let image = PaintImage::load(&dir.join(&asset.path)).unwrap();
+            assert_eq!([image.width, image.height], [side, side]);
+        }
+        // The description and the catalog tell the fields.
+        assert!(APPLY_DESCRIPTION.contains("color?: #RRGGBB(AA), name?, folder?"));
+        let catalog = oxy_core::studio::catalog::section();
+        assert_eq!(
+            catalog["texture"]["create_fields"],
+            json!(["size", "color", "name", "folder"])
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn files_paint_writes_the_png_keeps_the_old_one_and_makes_new_textures() {
         use oxy_core::painting::PaintImage;
         let dir = std::env::temp_dir().join(format!("oxy-mcp-pintura-{}", new_id()));
@@ -7955,6 +8408,111 @@ mod tests {
         assert_eq!(
             PaintImage::load(&dir.join("Imagens/Pele.png")).unwrap(),
             filled
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// What an agent that built a pistol through the MCP missed in the answers: the field of a
+    /// value of the wrong type in a long batch, the edge that limits a rounding, what an
+    /// automatic UV layout would need, and that a texture comes out tinted by the colour of the
+    /// piece's material.
+    #[test]
+    fn files_refusals_name_the_field_the_edge_and_the_room_and_a_tint_is_warned() {
+        let dir = std::env::temp_dir().join(format!("oxy-mcp-atritos-{}", new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut project = editing::blank_project("Atritos", SceneKind::ThreeD).unwrap();
+        project.layout = Layout::Tree;
+        let mut piece = Entity::new("Armação", Some(Primitive::Cube));
+        piece.material.color = [0.45, 0.7, 0.8, 1.];
+        project.scenes[0].entities.push(piece);
+        let file = dir.join(persistence::PROJECT_FILE);
+        persistence::save_project(&file, &project).unwrap();
+        let project_arg = dir.display().to_string();
+        let mut tools = Tools::default();
+        let mut apply = |commands: Json| {
+            on_files(
+                &mut tools,
+                &project_arg,
+                "oxy_apply",
+                json!({ "commands": commands }),
+            )
+        };
+        let error = apply(json!([
+            {"op": "texture", "entity": "Armação", "edit": {"type": "create", "size": [64, 64]}},
+            {"op": "paint", "entity": "Armação", "steps": [
+                {"type": "stroke", "points": [[3.5, 2.25]], "brush": {"radius": 1}},
+                {"type": "line", "from": [3.5, 2], "to": [9, 9], "brush": {"radius": 1}}]},
+        ]))
+        .unwrap_err();
+        assert!(
+            error.contains(
+                "Comando 1 (paint, o 2º do lote) não reconhecido: tipo errado: recebeu o número \
+                 `3.5`, esperava um número inteiro, 0 ou mais (em `steps[1].from[0]`)"
+            ),
+            "{error}"
+        );
+        let error = apply(json!([
+            {"op": "mesh_edit", "entity": "Armação", "select": {"mode": "edge", "all": true},
+             "edit": {"type": "bevel", "width": 0.5}},
+        ]))
+        .unwrap_err();
+        assert!(
+            error.contains("use no máximo 0,4499")
+                && error.contains("Quem bloqueia é a aresta")
+                && error.contains("que mede 1,0000 unidade(s) e é a mais curta junto dela"),
+            "{error}"
+        );
+        let error = apply(json!([
+            {"op": "uv_edit", "entity": "Armação", "edit": {"type": "auto", "density": 2000}},
+        ]))
+        .unwrap_err();
+        assert!(
+            error.contains(
+                "Não há espaço livre na textura para essas faces a 2000 pixels por unidade: uma \
+                 das 6 ilhas pede 2000 × 2000 pixels, mais que a textura de 512 × 512. Elas \
+                 cabem a "
+            ),
+            "{error}"
+        );
+        // The texture by its name, as objects are; the warning names the piece, never by its
+        // ID, in the prose and in the ready command.
+        let shown = apply(json!([
+            {"op": "texture", "entity": "Armação", "edit": {"type": "create", "size": [64, 64],
+             "name": "Pistola - armação"}},
+            {"op": "set_material", "entity": "Armação", "color": [0.45, 0.7, 0.8, 1]},
+            {"op": "set_material", "entity": "Armação", "texture": "Pistola - armação"},
+        ]))
+        .unwrap();
+        let warnings = shown["warnings"].to_string();
+        assert!(
+            warnings.contains(
+                "Comando 2 (set_material, o 3º do lote): Armação mostra a textura Pistola - \
+                 armação sob a cor"
+            ) && warnings.contains("que a tinge")
+                && warnings.contains(
+                    "use set_material {\\\"entity\\\": \\\"Armação\\\", \\\"color\\\": [1, 1, 1, \
+                     1]}"
+                ),
+            "{shown}"
+        );
+        let error = apply(json!([
+            {"op": "set_material", "entity": "Armação", "texture": "Pistola - armacao"},
+        ]))
+        .unwrap_err();
+        assert!(
+            error.contains(
+                "A textura \"Pistola - armacao\" não existe no projeto; texture aceita o nome, o \
+                 caminho do arquivo ou o ID de uma textura."
+            ) && error.contains("Pistola - armação"),
+            "{error}"
+        );
+        let error = apply(json!([
+            {"op": "mesh_edit", "entity": "Armação", "edit": {"type": "loop_cut", "edge": 4242}},
+        ]))
+        .unwrap_err();
+        assert!(
+            error.contains("A aresta 4242 não existe na malha de Armação"),
+            "{error}"
         );
         std::fs::remove_dir_all(dir).unwrap();
     }

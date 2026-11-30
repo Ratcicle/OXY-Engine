@@ -99,38 +99,70 @@ impl From<&str> for Stop {
         message.to_owned().into()
     }
 }
-/// The shortest edge of the surface at any of `corners`.
-fn nearest(mesh: &EditableMesh, loose_edges: &HashSet<Id>, corners: &[Id]) -> f32 {
+/// The shortest edge of the surface at any of `corners`, with its length.
+fn nearest(mesh: &EditableMesh, loose_edges: &HashSet<Id>, corners: &[Id]) -> (Option<Id>, f32) {
     mesh.data()
         .edges
         .iter()
         .filter(|e| !loose_edges.contains(&e.id))
         .filter(|e| e.vertices.iter().any(|v| corners.contains(v)))
         .map(|e| {
-            mesh.position(e.vertices[0])
+            let length = mesh
+                .position(e.vertices[0])
                 .unwrap()
-                .distance(mesh.position(e.vertices[1]).unwrap())
+                .distance(mesh.position(e.vertices[1]).unwrap());
+            (Some(e.id), length)
         })
-        .fold(f32::INFINITY, f32::min)
+        .fold((None, f32::INFINITY), |least, each| {
+            if each.1 < least.1 { each } else { least }
+        })
+}
+/// The corners each selected edge or vertex rounds: the ends of an edge, or the vertex. None
+/// when a selected component is missing.
+fn corners_of(mesh: &EditableMesh, selection: &Selection, id: Id) -> Option<Vec<Id>> {
+    if selection.mode == Mode::Edge {
+        Some(mesh.edge(id)?.vertices.to_vec())
+    } else {
+        mesh.position(id)?;
+        Some(vec![id])
+    }
+}
+/// The selected edge or vertex whose corners hold the shortest edge of the surface, that edge
+/// and its length: what the clip's rule of 45 % of the shortest edge at each selected corner
+/// stops first. None when a selected component is missing or no edge is at any corner.
+fn tightest(mesh: &EditableMesh, selection: &Selection, piece: &Piece) -> Option<(Id, Id, f32)> {
+    let mut least: Option<(Id, Id, f32)> = None;
+    for &id in &selection.ids {
+        let corners = corners_of(mesh, selection, id)?;
+        if let (Some(edge), length) = nearest(mesh, &piece.loose_edges, &corners)
+            && least.is_none_or(|(_, _, shortest)| length < shortest)
+        {
+            least = Some((id, edge, length));
+        }
+    }
+    least
 }
 /// The widest width the clip's rule of 45 % of the shortest edge at each selected corner lets
 /// through, as the number its refusal shows: an estimate, since other corners may still limit.
 /// None when a selected component is missing.
 pub(super) fn widest(mesh: &EditableMesh, selection: &Selection, piece: &Piece) -> Option<f32> {
-    let mut least = f32::INFINITY;
+    offered(mesh, selection, piece).map(|(width, _)| width)
+}
+/// [`widest`] with the number as its refusal writes it, by [`below`].
+pub(super) fn offered(
+    mesh: &EditableMesh,
+    selection: &Selection,
+    piece: &Piece,
+) -> Option<(f32, String)> {
     for &id in &selection.ids {
-        let corners = if selection.mode == Mode::Edge {
-            mesh.edge(id)?.vertices.to_vec()
-        } else {
-            mesh.position(id)?;
-            vec![id]
-        };
-        least = least.min(nearest(mesh, &piece.loose_edges, &corners) * 0.45);
+        corners_of(mesh, selection, id)?;
     }
-    if !least.is_finite() {
-        return None;
-    }
-    below(least).parse().ok().filter(|w: &f32| *w > 0.)
+    let (_, _, shortest) = tightest(mesh, selection, piece)?;
+    let text = below(shortest * 0.45);
+    text.parse()
+        .ok()
+        .filter(|w: &f32| *w > 0.)
+        .map(|width| (width, text))
 }
 /// Rounds every selected edge or vertex of `mesh` by clipping, in the order of the selection,
 /// and answers the clipped data before it is closed.
@@ -269,13 +301,19 @@ pub(super) fn cut(
             (created, vec![id], None, p)
         };
         // A strict neighborhood bound prevents opposite bevels consuming the intervening face.
-        let nearest = nearest(mesh, loose_edges, &corner_ids);
+        let (_, nearest) = nearest(mesh, loose_edges, &corner_ids);
         if width >= nearest * 0.45 {
-            return Err(format!(
+            // The width offered is the one the whole selection lets through, and the refusal
+            // names the selected corner with the shortest edge, which sets it.
+            let (component, edge, shortest) = tightest(mesh, selection, piece)
+                .map_or((id, None, nearest), |(c, e, l)| (c, Some(e), l));
+            let mut refusal = Refusal::from(format!(
                 "Largura excessiva: use no máximo {} unidade(s) nesta seleção para evitar sobreposição; outras quinas ainda podem limitar.",
-                super::comma(&below(nearest * 0.45))
-            )
-            .into());
+                super::comma(&below(shortest * 0.45))
+            ));
+            refusal.component = Some(component);
+            refusal.shortest = edge.map(|edge| (edge, shortest));
+            return Err(refusal);
         }
         planes.extend(created.into_iter().map(|plane| (plane, owners.len())));
         owners.push(Owner {
@@ -302,57 +340,97 @@ pub(super) fn cut(
             &piece.protected_vertices,
             &mut lineage,
         )
-        .map_err(|stop| located(stop, owner, &owners, &planes, &lineage, mesh, width))?;
+        .map_err(|stop| {
+            let at = Located {
+                owners: &owners,
+                planes: &planes,
+                lineage: &lineage,
+                mesh,
+                tolerance,
+            };
+            at.refusal(stop, owner, width)
+        })?;
     }
     Ok(data)
 }
-/// The refusal of `stop`, met by a plane of `owners[owner]`: that corner and, for a vertex it
-/// would reach, the vertex and the width that keeps clear of it.
-fn located(
-    stop: Stop,
-    owner: usize,
-    owners: &[Owner],
-    planes: &[(Plane, usize)],
-    lineage: &HashMap<Id, Vec<Id>>,
-    mesh: &EditableMesh,
-    width: f32,
-) -> Refusal {
-    let mut refusal = Refusal::from(stop.message);
-    refusal.component = Some(owners[owner].selected);
-    let Some((vertex, position)) = stop.reached else {
-        return refusal;
-    };
-    if mesh.position(vertex).is_some() {
-        refusal.reached = Some(vertex);
-    } else {
-        // Made by an earlier plane: the corners it descends from.
-        let from = lineage.get(&vertex).cloned().unwrap_or_default();
-        refusal.reached_from = owners
+/// What a refusal of the clip reads to say where it stopped.
+struct Located<'a> {
+    owners: &'a [Owner],
+    planes: &'a [(Plane, usize)],
+    lineage: &'a HashMap<Id, Vec<Id>>,
+    mesh: &'a EditableMesh,
+    tolerance: f32,
+}
+impl Located<'_> {
+    /// The refusal of `stop`, met by a plane of `owners[owner]` at `width`: that corner and,
+    /// for a vertex it would reach, the vertex and the width that keeps clear of it, or, when
+    /// no width does, a refusal that says what to change instead of the width.
+    fn refusal(&self, stop: Stop, owner: usize, width: f32) -> Refusal {
+        let Self {
+            owners,
+            planes,
+            lineage,
+            mesh,
+            tolerance,
+        } = *self;
+        let mut refusal = Refusal::from(stop.message);
+        refusal.component = Some(owners[owner].selected);
+        let Some((vertex, position)) = stop.reached else {
+            return refusal;
+        };
+        if mesh.position(vertex).is_some() {
+            refusal.reached = Some(vertex);
+        } else {
+            // Made by an earlier plane: the corners it descends from.
+            let from = lineage.get(&vertex).cloned().unwrap_or_default();
+            refusal.reached_from = owners
+                .iter()
+                .enumerate()
+                .filter(|(i, other)| *i != owner && other.corners.iter().any(|c| from.contains(c)))
+                .map(|(_, other)| other.selected)
+                .collect();
+            // That vertex slides along its side as the width changes, so the width that keeps
+            // clear of it is not the one found below for a vertex that stays put: none is
+            // offered.
+            return refusal;
+        }
+        // Each plane of the corner moves away from its origin in proportion to the width: the
+        // vertex of the piece, which stays put, stays below all of them up to the narrowest
+        // width found here.
+        let own = &owners[owner];
+        let clears = planes
             .iter()
-            .enumerate()
-            .filter(|(i, other)| *i != owner && other.corners.iter().any(|c| from.contains(c)))
-            .map(|(_, other)| other.selected)
-            .collect();
-        // That vertex slides along its side as the width changes, so the width that keeps clear
-        // of it is not the one found below for a vertex that stays put: none is offered.
-        return refusal;
+            .filter(|(_, of)| *of == owner)
+            .filter_map(|(plane, _)| {
+                let depth = plane.normal.dot(own.origin) - plane.distance;
+                (depth > 0.).then(|| width * plane.normal.dot(own.origin - position) / depth)
+            })
+            .fold(f32::INFINITY, f32::min);
+        // A vertex as far out as the corner, or nearer to it than the least distance the bevel
+        // keeps between points, is reached at every width: reducing it leads nowhere.
+        if clears.is_finite() && clears <= 10. * tolerance {
+            refusal.message = match own.wedge {
+                Some(_) if self.in_line(own, position) => super::NO_WIDTH_LINE,
+                Some(_) => super::NO_WIDTH_EDGE,
+                None => super::NO_WIDTH_VERTEX,
+            }
+            .into();
+        } else if clears.is_finite() && clears < width {
+            refusal.clears = Some(below(clears));
+        }
+        refusal
     }
-    // Each plane of the corner moves away from its origin in proportion to the width: the
-    // vertex of the piece, which stays put, stays below all of them up to the narrowest width
-    // found here.
-    let origin = owners[owner].origin;
-    let clears = planes
-        .iter()
-        .filter(|(_, of)| *of == owner)
-        .filter_map(|(plane, _)| {
-            let depth = plane.normal.dot(origin) - plane.distance;
-            (depth > 0.).then(|| width * plane.normal.dot(origin - position) / depth)
-        })
-        .fold(f32::INFINITY, f32::min);
-    if clears.is_finite() && clears > 0. && clears < width {
-        refusal.clears = Some(below(clears));
+    /// Whether `position` lies on the line of the selected edge `own` rounds, past its ends.
+    fn in_line(&self, own: &Owner, position: Vec3) -> bool {
+        let [Some(a), Some(b)] = [own.corners[0], own.corners[1]].map(|c| self.mesh.position(c))
+        else {
+            return false;
+        };
+        let Some(direction) = (b - a).try_normalize() else {
+            return false;
+        };
+        (position - a).cross(direction).length() <= 10. * self.tolerance
     }
-    refusal
 }
 fn outline_normal(face: &Face, positions: &HashMap<Id, Vec3>) -> Vec3 {
     let count = face.corners.len();

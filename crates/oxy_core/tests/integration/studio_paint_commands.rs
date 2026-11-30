@@ -478,6 +478,110 @@ fn a_paint_reads_the_faces_an_earlier_command_took() {
 }
 
 #[test]
+fn a_new_texture_takes_its_name_anywhere_and_its_folder_with_the_projects_folder() {
+    for layout in [Layout::Legacy, Layout::Tree] {
+        let (mut project, mut images, _) = painted();
+        project.layout = layout;
+        let create = |extra: Json| {
+            let mut edit = json!({"type": "create", "size": [4, 4]});
+            edit.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            json!([{"op": "texture", "entity": "Outra", "edit": edit}])
+        };
+        let report = run(
+            &mut project,
+            &mut images,
+            create(json!({"name": " Outra pele "})),
+        )
+        .unwrap();
+        assert_eq!(
+            report["created"]["0"][0]["name"], "Outra pele",
+            "{layout:?}"
+        );
+        let id = report["created"]["0"][0]["id"].as_str().unwrap();
+        let path = &project.asset(id).unwrap().path;
+        match layout {
+            Layout::Legacy => assert_eq!(path, &format!("assets/{id}.png")),
+            Layout::Tree => assert_eq!(path, "Outra pele.png"),
+        }
+        let refused = run(&mut project, &mut images, create(json!({"name": "pele"}))).unwrap_err();
+        assert!(
+            refused.contains(
+                "Já existe uma textura chamada \"Pele\"; escolha outro nome com name \
+                              (\"pele 2\" está livre)"
+            ),
+            "{refused}"
+        );
+        // A folder needs the project's folder: the old layout has none, and a batch without
+        // the folder cannot make one.
+        let refused = run(
+            &mut project,
+            &mut images,
+            create(json!({"folder": "Pistola"})),
+        )
+        .unwrap_err();
+        let why = match layout {
+            Layout::Legacy => "ainda está no formato antigo, sem pastas",
+            Layout::Tree => "precisa da pasta dele",
+        };
+        assert!(refused.contains(why), "{layout:?}: {refused}");
+        // An empty folder is the root.
+        run(&mut project, &mut images, create(json!({"folder": " / "}))).unwrap();
+        // A name of the longest taken again: the free one is cut before its number, as the
+        // file's would be, instead of searching forever for one longer than a name may be.
+        let longest = "Ç".repeat(80);
+        run(&mut project, &mut images, create(json!({"name": longest}))).unwrap();
+        let refused = run(&mut project, &mut images, create(json!({"name": longest}))).unwrap_err();
+        assert!(
+            refused.contains(&format!("(\"{} 2\" está livre)", "Ç".repeat(78))),
+            "{layout:?}: {refused}"
+        );
+        // Spaces the file's name would join are refused in folders only; the old layout keeps
+        // the name apart from the file.
+        let spaced = run(
+            &mut project,
+            &mut images,
+            create(json!({"name": "Pele  dupla"})),
+        );
+        match layout {
+            Layout::Legacy => assert!(spaced.is_ok()),
+            Layout::Tree => assert!(spaced.unwrap_err().contains("use \"Pele dupla\"")),
+        }
+    }
+    // The default name's whole path is checked: a piece called long enough makes it pass 180
+    // bytes, in folders.
+    let (mut project, mut images, _) = painted();
+    project.layout = Layout::Tree;
+    let scene = &mut project.scenes[0];
+    let outra = scene
+        .entities
+        .iter()
+        .position(|e| e.name == "Outra")
+        .unwrap();
+    scene.entities[outra].name = "\u{1F642}".repeat(70);
+    let refused = run(
+        &mut project,
+        &mut images,
+        json!([{"op": "texture", "entity": "\u{1F642}".repeat(70),
+                "edit": {"type": "create", "size": [4, 4]}}]),
+    )
+    .unwrap_err();
+    assert!(
+        refused.contains("Não dá para criar a textura: o caminho")
+            && refused.contains("é longo demais"),
+        "{refused}"
+    );
+    let parsed = command::parse(&json!([{"op": "texture", "entity": "Outra", "edit": {
+        "type": "create", "size": [4, 4], "name": "Pele nova", "folder": "Pistola/Texturas"}}]))
+    .unwrap();
+    assert!(command::needs_files(&Project::new("P"), &parsed));
+    assert!(command::needs_tree_layout(&parsed));
+    let again = command::parse(&json!([serde_json::to_value(&parsed[0]).unwrap()])).unwrap();
+    assert_eq!(again, parsed);
+}
+
+#[test]
 fn textures_are_made_copied_and_resized_as_the_textura_menu_does() {
     let (mut project, mut images, texture) = painted();
     let report = run(

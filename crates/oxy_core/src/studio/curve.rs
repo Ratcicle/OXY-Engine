@@ -70,6 +70,17 @@ impl Frame {
     pub fn world_point(&self, at: Vec2) -> Vec3 {
         self.origin + self.right * at.x + self.up * at.y
     }
+    /// The frame carried by `space`: a frame in that space, as the world sees it. Its axes keep
+    /// the scale `space` gives them, so plane coordinates are metres of that space.
+    pub fn within(&self, space: Mat4) -> Self {
+        Self {
+            view: self.view,
+            origin: space.transform_point3(self.origin),
+            right: space.transform_vector3(self.right),
+            up: space.transform_vector3(self.up),
+            normal: space.transform_vector3(self.normal),
+        }
+    }
     /// Plane coordinates (and the depth toward the camera) to the world.
     pub fn matrix(&self) -> Mat4 {
         Mat4::from_cols(
@@ -364,14 +375,35 @@ impl PlaneView {
     }
 }
 
-/// The drawing plane an agent names: the plane facing a ready view, through `origin` (in the
-/// world, the origin of the scene by default).
+/// The drawing plane an agent names: the plane facing a ready view, through `origin` (the
+/// origin of its space by default), in the world or in the space of the object the new piece
+/// goes into.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CurvePlane {
     pub view: PlaneView,
     #[serde(default)]
     pub origin: [f32; 3],
+    #[serde(default, skip_serializing_if = "PlaneSpace::is_world")]
+    pub space: PlaneSpace,
+}
+
+/// Where an agent's drawing plane is: the view, `origin` and the metres of the points.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlaneSpace {
+    /// The scene's: under a turned parent the piece lies tilted in it, as drawn.
+    #[default]
+    World,
+    /// The space of the object the piece goes into (its position, rotation and scale), as its
+    /// children's positions are: under a turned parent the piece lies along the parent's axes.
+    /// The world at the root of the scene.
+    Parent,
+}
+impl PlaneSpace {
+    fn is_world(&self) -> bool {
+        *self == Self::World
+    }
 }
 
 /// The middle line of a mirrored half or the axis of a lathe, as an agent names it.

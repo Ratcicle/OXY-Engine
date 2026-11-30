@@ -233,6 +233,23 @@ impl CameraState {
         self.game_view = None;
     }
 
+    /// Turns the ready-made view the camera is in by `turn` about its focus, at the same
+    /// distance: right, up and the view direction become those of an object turned by `turn`.
+    /// A turn of nothing leaves the exact view; orbiting or picking a view undoes the turn.
+    pub fn turn_view(&mut self, turn: glam::Quat) {
+        let Some(view) = self.current_view() else {
+            return;
+        };
+        if turn.abs_diff_eq(glam::Quat::IDENTITY, 1e-7)
+            || turn.abs_diff_eq(-glam::Quat::IDENTITY, 1e-7)
+        {
+            return;
+        }
+        let [_, up] = view.screen_axes();
+        let eye = self.target + turn * view.axis() * self.distance;
+        self.game_view = Some(Mat4::look_at_rh(eye, self.target, turn * up));
+    }
+
     /// The ready-made view the camera is exactly in, read from its angles: orbiting leaves the
     /// view by itself, with nothing to keep in step.
     pub fn current_view(&self) -> Option<CameraView> {

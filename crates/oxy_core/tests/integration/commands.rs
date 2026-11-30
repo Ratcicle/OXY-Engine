@@ -2320,11 +2320,11 @@ fn plain_values_follow_the_catalog_type_and_the_rest_is_refused_in_portuguese() 
     for (command, expected) in [
         (
             json!({"op": "set_transform", "entity": trap, "position": [1, 2]}),
-            "não reconhecido: tamanho errado: 2 itens, esperava uma lista de 3 itens",
+            "não reconhecido: tamanho errado: 2 itens, esperava uma lista de 3 itens (em `position`)",
         ),
         (
             json!({"op": "set_node_params", "entity": trap, "node": damage, "params": [1]}),
-            "não reconhecido: tipo errado: recebeu uma lista, esperava um objeto",
+            "não reconhecido: tipo errado: recebeu uma lista, esperava um objeto (em `params`)",
         ),
         (
             json!("texto"),
@@ -2334,12 +2334,232 @@ fn plain_values_follow_the_catalog_type_and_the_rest_is_refused_in_portuguese() 
         (
             json!({"op": "duplicate_entities", "ids": [trap], "count": -1}),
             "não reconhecido: valor inválido: recebeu o número `-1`, esperava um número inteiro, \
-             0 ou mais",
+             0 ou mais (em `count`)",
         ),
     ] {
         let error = command::parse(&command).unwrap_err();
         assert!(error.ends_with(expected), "{error}");
     }
+}
+
+/// A value of the wrong type deep in a command is refused with the path of its field: an agent
+/// whose paint of 65 steps gave a line a fractional pixel read only the number, and looked for
+/// it in the file. The same number elsewhere, where it is right, is not named.
+#[test]
+fn a_refusal_of_a_value_names_the_path_of_its_field() {
+    let brush = json!({"radius": 2});
+    let fraction = 180.570020591585;
+    let mut steps: Vec<serde_json::Value> = (0..5)
+        .map(|_| json!({"type": "stroke", "points": [[fraction, 3.0], [4.5, fraction]], "brush": brush}))
+        .collect();
+    steps.push(json!({"type": "line", "from": [fraction, 4], "to": [10, 12], "brush": brush}));
+    let paint = |steps: Vec<serde_json::Value>| {
+        json!([
+            {"op": "rename_entity", "entity": "Caixa", "name": "Peça"},
+            {"op": "paint", "entity": "Peça", "steps": steps},
+        ])
+    };
+    assert_eq!(
+        command::parse(&paint(steps.clone())).unwrap_err(),
+        "Comando 1 (paint, o 2º do lote) não reconhecido: tipo errado: recebeu o número \
+         `180.570020591585`, esperava um número inteiro, 0 ou mais (em `steps[5].from[0]`)"
+    );
+    // Other shapes: a field unknown, one missing, a value of no choice, a list for an object.
+    for (step, expected) in [
+        (
+            json!({"type": "line", "from": [1, 4], "to": [10, 12], "brush": brush, "colour": "#FFFFFF"}),
+            "campo `colour` desconhecido; os aceitos são `from`, `to`, `brush`, `color`, \
+             `erase` (em `steps[5]`)",
+        ),
+        (
+            json!({"type": "line", "from": [1, 4], "brush": brush}),
+            "falta o campo `to` (em `steps[5]`)",
+        ),
+        (
+            json!({"type": "fill", "at": [1, 4], "mode": "conectado", "color": "#FFFFFF"}),
+            "(em `steps[5].mode`)",
+        ),
+        (
+            json!({"type": "line", "from": [1, 4], "to": [10, 12], "brush": "grande"}),
+            "(em `steps[5].brush`)",
+        ),
+        (
+            json!({"type": "line", "from": [1, 4, 5], "to": [10, 12], "brush": brush}),
+            "tamanho errado: 3 itens, esperava uma lista de 2 itens (em `steps[5].from`)",
+        ),
+    ] {
+        let mut steps = steps.clone();
+        steps[5] = step;
+        let error = command::parse(&paint(steps)).unwrap_err();
+        assert!(error.ends_with(expected), "{error}");
+    }
+    // A field missing from a fill, after an eraser stroke that may leave the same field out:
+    // the fill is named, not the stroke.
+    let error = command::parse(&paint(vec![
+        json!({"type": "stroke", "points": [[1, 1]], "brush": brush, "erase": true}),
+        json!({"type": "line", "from": [0, 0], "to": [3, 3], "brush": brush, "erase": true}),
+        json!({"type": "fill", "at": [0, 0]}),
+    ]))
+    .unwrap_err();
+    assert!(
+        error.ends_with("falta o campo `color` (em `steps[2]`)"),
+        "{error}"
+    );
+    // A whole number written with a decimal point is a fraction to JSON: the refusal says how
+    // to write it.
+    let mut whole = steps.clone();
+    whole[5] = json!({"type": "line", "from": [180.0, 4], "to": [10, 12], "brush": brush});
+    assert!(command::parse(&paint(whole)).unwrap_err().ends_with(
+        "recebeu o número `180.0`, esperava um número inteiro, 0 ou mais; escreva-o sem o \
+             ponto decimal, como `180` (em `steps[5].from[0]`)"
+    ));
+    // A command of very many values gets few tries, and answers quickly: with the wrong value
+    // past them, no path rather than a long wait.
+    let points: Vec<serde_json::Value> = (0..4096).map(|i| json!([i % 64, i / 64])).collect();
+    let mut many: Vec<serde_json::Value> = (0..64)
+        .map(|_| json!({"type": "pixels", "at": points, "color": "#FF0000"}))
+        .collect();
+    many[1]["color"] = json!([255, 0, 0]);
+    let started = std::time::Instant::now();
+    let error = command::parse(&paint(many)).unwrap_err();
+    assert!(
+        error.contains("recebeu uma lista, esperava um texto"),
+        "{error}"
+    );
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(20),
+        "{:?}",
+        started.elapsed()
+    );
+    // A text where a number goes, the same text a name elsewhere.
+    let error = command::parse(&json!({
+        "op": "create_entity", "kind": {"type": "shape", "shape": "Cube"}, "name": "dois",
+        "position": [0, "dois", 0]
+    }))
+    .unwrap_err();
+    assert!(error.ends_with("(em `position[1]`)"), "{error}");
+    // An unknown command names its op; a command that is not an object, no field.
+    let error = command::parse(&json!({"op": "voar"})).unwrap_err();
+    assert!(error.ends_with("(em `op`)"), "{error}");
+    let error = command::parse(&json!("voar")).unwrap_err();
+    assert!(!error.contains("(em `"), "{error}");
+}
+
+/// A texture given to a piece whose material is not white comes out tinted by it: the batch
+/// says so, with the command that shows the texture as it is, unless the colour came with it or
+/// a later command changed it.
+#[test]
+fn a_texture_under_a_colour_that_tints_it_is_warned() {
+    let (mut project, scene) = project(SceneKind::ThreeD);
+    let texture = new_id();
+    project.assets.push(Asset {
+        id: texture.clone(),
+        name: "Pistola - armação".into(),
+        path: "Pistola - armação.png".into(),
+        kind: AssetKind::Texture,
+        model: None,
+    });
+    let report = command::apply_and_report(
+        &mut project,
+        &scene,
+        &batch(json!([
+            {"op": "create_entity", "kind": {"type": "shape", "shape": "Cube"}, "name": "Armação"},
+            {"op": "set_material", "entity": "$0", "color": [0.45, 0.7, 0.8, 1.0]},
+            {"op": "set_material", "entity": "$0", "texture": texture},
+        ])),
+    )
+    .unwrap();
+    let piece = report["created"]["0"][0]["id"].as_str().unwrap().to_owned();
+    let warnings = report["warnings"].as_array().unwrap();
+    // The prose names the piece, never by its ID; the command ready to paste names it too, since
+    // the name is that piece's alone in the scene.
+    assert_eq!(
+        warnings,
+        &[json!(
+            "Comando 2 (set_material, o 3º do lote): Armação mostra a textura Pistola - armação \
+             sob a cor [0.45, 0.7, 0.8, 1] do material, que a tinge: cada pixel sai multiplicado \
+             por essa cor. Para ver a textura como ela é, use set_material {\"entity\": \
+             \"Armação\", \"color\": [1, 1, 1, 1]}"
+        )]
+    );
+    assert!(!warnings[0].as_str().unwrap().contains(&piece));
+    // The command it gives shows the texture as it is.
+    let report = command::apply_and_report(
+        &mut project,
+        &scene,
+        &batch(json!({"op": "set_material", "entity": "Armação", "color": [1, 1, 1, 1]})),
+    )
+    .unwrap();
+    assert_eq!(report, json!({"created": {}}));
+    assert_eq!(
+        project.scenes[0].entity(&piece).unwrap().material.color,
+        [1.; 4]
+    );
+    // Two pieces of one name: the prose still names it, and only the ready command takes the
+    // exact reference, which the name no longer is.
+    let report = command::apply_and_report(
+        &mut project,
+        &scene,
+        &batch(json!([
+            {"op": "create_entity", "kind": {"type": "shape", "shape": "Cube"}, "name": "Armação"},
+            {"op": "set_material", "entity": "$0", "color": [0.5, 0.5, 0.5, 1.0]},
+            {"op": "set_material", "entity": "$0", "texture": "Pistola - armação"},
+        ])),
+    )
+    .unwrap();
+    let twin = report["created"]["0"][0]["id"].as_str().unwrap().to_owned();
+    let warning = report["warnings"][0].as_str().unwrap();
+    assert!(
+        warning.contains(": Armação mostra a textura Pistola - armação sob")
+            && warning.ends_with(&format!(
+                "use set_material {{\"entity\": \"{twin}\", \"color\": [1, 1, 1, 1]}}"
+            )),
+        "{warning}"
+    );
+    // On white, with the colour in the same command or changed later in the batch, no warning.
+    for commands in [
+        json!({"op": "set_material", "entity": piece, "texture": texture}),
+        json!({"op": "set_material", "entity": piece, "texture": texture, "color": [1, 0, 0, 1]}),
+        json!([
+            {"op": "set_material", "entity": piece, "color": [0.2, 0.2, 0.2, 1]},
+            {"op": "set_material", "entity": piece, "texture": texture},
+            {"op": "set_material", "entity": piece, "color": [0.5, 0.5, 0.5, 1]},
+        ]),
+    ] {
+        let report = command::apply_and_report(&mut project, &scene, &batch(commands)).unwrap();
+        assert_eq!(report, json!({"created": {}}));
+    }
+    // update_entity's material.texture warns the same way, unless the patch gives the colour.
+    let report = command::apply_and_report(
+        &mut project,
+        &scene,
+        &batch(json!([
+            {"op": "set_material", "entity": piece, "color": [0.45, 0.7, 0.8, 1.0], "clear_texture": true},
+            {"op": "update_entity", "entity": piece,
+             "patch": {"material": {"texture": "Pistola - armação"}}},
+        ])),
+    )
+    .unwrap();
+    let warning = report["warnings"][0].as_str().unwrap();
+    assert!(
+        warning.starts_with("Comando 1 (update_entity, o 2º do lote): Armação mostra a textura")
+            && warning.ends_with(&format!(
+                "use set_material {{\"entity\": \"{piece}\", \"color\": [1, 1, 1, 1]}}"
+            ))
+            && !warning.split("Para ver").next().unwrap().contains(&piece),
+        "{warning}"
+    );
+    let report = command::apply_and_report(
+        &mut project,
+        &scene,
+        &batch(json!([
+            {"op": "set_material", "entity": piece, "clear_texture": true},
+            {"op": "update_entity", "entity": piece,
+             "patch": {"material": {"texture": texture, "color": [0.45, 0.7, 0.8, 1.0]}}},
+        ])),
+    )
+    .unwrap();
+    assert_eq!(report, json!({"created": {}}));
 }
 
 #[test]

@@ -5,7 +5,7 @@ use crate::{
     physics3d::{Collider3d, CollisionShape, generate_collider},
     scene_view::SceneView,
 };
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
 pub fn invertible_world(scene: &Scene, id: &str) -> Result<Mat4, String> {
@@ -93,6 +93,13 @@ pub fn visual_bounds(scene: &Scene, ids: &[Id]) -> Result<Aabb, String> {
 }
 /// `visual_bounds` over an already evaluated hierarchy, for many boxes in one scene.
 pub fn visual_bounds_in(view: &SceneView, ids: &[Id]) -> Result<Aabb, String> {
+    visual_bounds_turned(view, ids, Quat::IDENTITY)
+}
+/// [`visual_bounds_in`] along the scene's axes turned by `turn`: the box, in those axes, of the
+/// points `turn` brings back from the scene, as an object turned by `turn` sees them. Its
+/// centre goes back to the scene through `turn`.
+pub fn visual_bounds_turned(view: &SceneView, ids: &[Id], turn: Quat) -> Result<Aabb, String> {
+    let back = Mat4::from_quat(turn.inverse());
     let mut min = Vec3::splat(f32::INFINITY);
     let mut max = Vec3::splat(f32::NEG_INFINITY);
     for id in ids {
@@ -107,8 +114,9 @@ pub fn visual_bounds_in(view: &SceneView, ids: &[Id]) -> Result<Aabb, String> {
                     .into(),
             );
         }
+        let seen = back * world;
         for point in shape_points(e) {
-            let p = world.transform_point3(point);
+            let p = seen.transform_point3(point);
             min = min.min(p);
             max = max.max(p);
         }

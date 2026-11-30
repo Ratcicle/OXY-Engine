@@ -4,8 +4,32 @@ use super::Done;
 use crate::{
     command::{absent, scene_id, scene_mut},
     document::{Id, Project, SceneKind},
-    studio::curve::{self as studio_curve, FLAT_DESTINATION, Request},
+    studio::curve::{self as studio_curve, FLAT_DESTINATION, PlaneSpace, Request},
 };
+
+/// How far the destination may be turned, in radians, before the answer tells that a plane of
+/// the world lies tilted in it.
+const TURNED: f32 = 1e-4;
+
+/// Whether `matrix` turns what it carries: its axes, the scale taken out, leave the world's. A
+/// mirror alone (a negative scale on one axis or more) only reverses some of them and turns
+/// nothing, on whichever axes it is: glam's decomposition would read a mirror on Y or Z as a
+/// half turn and one on X as none. A flat matrix turns nothing here; the drawing refuses it.
+fn turns(matrix: &glam::Mat4) -> bool {
+    let mirrored = matrix.determinant() < 0.;
+    [matrix.x_axis, matrix.y_axis, matrix.z_axis]
+        .into_iter()
+        .zip([glam::Vec3::X, glam::Vec3::Y, glam::Vec3::Z])
+        .any(|(axis, world)| {
+            let axis = axis.truncate().normalize_or_zero();
+            if axis == glam::Vec3::ZERO {
+                return false;
+            }
+            // The sine of the angle between them, exact for the small ones.
+            let apart = axis.cross(world).length() > TURNED;
+            apart || (!mirrored && axis.dot(world) < 0.)
+        })
+}
 
 /// create_curve: see [`crate::command::Command::CreateCurve`].
 #[allow(clippy::too_many_arguments)]
@@ -23,7 +47,7 @@ pub(super) fn create_curve(
     if level.kind == SceneKind::TwoD {
         return Err("Desenhar curva é uma ferramenta do Estúdio, só nas cenas 3D".into());
     }
-    let drawn = studio_curve::drawn(&request)?;
+    let mut drawn = studio_curve::drawn(&request)?;
     let (target, world) = match parent {
         Some(open) => {
             let piece = level.entity(open).ok_or_else(|| absent(open))?;
@@ -61,6 +85,27 @@ pub(super) fn create_curve(
         }
         None => (None, None),
     };
+    // The plane in the destination's space, or what drawing on the world's means under a turned
+    // one: the piece has no rotation of its own to take away.
+    let mut told = Vec::new();
+    if let (Some((matrix, _)), Some(into)) = (&world, &target) {
+        let into = level
+            .entity(into)
+            .map_or_else(String::new, |e| e.name.clone());
+        match request.plane.space {
+            PlaneSpace::Parent => drawn.frame = drawn.frame.within(*matrix),
+            PlaneSpace::World => {
+                if turns(matrix) {
+                    told.push(format!(
+                        "{into} está girado, e o plano foi o da cena: dentro de {into}, a peça \
+                         fica inclinada como foi desenhada, sem rotação própria que um \
+                         set_transform desfaça; com plane.space: \"parent\", o plano, a origin e \
+                         os pontos ficam no espaço de {into}"
+                    ));
+                }
+            }
+        }
+    }
     let placed = match world {
         Some((world, flat)) => studio_curve::make(&drawn, world).map_err(|error| {
             if error == FLAT_DESTINATION {
@@ -80,15 +125,17 @@ pub(super) fn create_curve(
     studio_curve::adopt_parent_source(level, &created);
     let size = placed.built.size;
     let metres = |v: f32| format!("{v:.2}").replace('.', ",");
+    let mut notes = vec![format!(
+        "{} com {faces} faces, {} × {} × {} m (largura e altura no plano, e a profundidade)",
+        name.unwrap_or(drawn.name),
+        metres(size.x),
+        metres(size.y),
+        metres(size.z)
+    )];
+    notes.extend(told);
     Ok(Done {
         created: vec![created],
         selection: None,
-        notes: vec![format!(
-            "{} com {faces} faces, {} × {} × {} m (largura e altura no plano, e a profundidade)",
-            name.unwrap_or(drawn.name),
-            metres(size.x),
-            metres(size.y),
-            metres(size.z)
-        )],
+        notes,
     })
 }

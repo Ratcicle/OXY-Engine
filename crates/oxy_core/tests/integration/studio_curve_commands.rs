@@ -290,6 +290,165 @@ fn inside_or_beside_a_turned_parent_the_piece_lies_where_it_was_drawn() {
 }
 
 #[test]
+fn under_a_turned_parent_the_plane_may_be_the_parents_and_the_worlds_is_told() {
+    // The pistol's frame: a plate drawn on front inside a group turned 19,4° about y. On the
+    // world's plane it lay tilted in the group, with no rotation of its own to take away, and a
+    // select by the normal [0, 0, 1] took no face; on the group's plane it lies along its axes.
+    let mut project = blank();
+    let report = apply(
+        &mut project,
+        json!([
+            {"op": "create_entity", "kind": {"type": "group"}, "name": "Pistola",
+             "position": [-1.2, 1, 1.5]},
+            {"op": "set_transform", "entity": "$0", "rotation": [0, 19.4, 0]},
+            {"op": "create_entity", "kind": {"type": "group"}, "name": "Reto", "parent": "$0"},
+            {"op": "set_transform", "entity": "$2", "rotation": [0, -19.4, 0],
+             "scale": [2, 2, 2]},
+        ]),
+    )
+    .unwrap();
+    let group = report["created"]["0"][0]["id"].as_str().unwrap().to_owned();
+    let outline = [
+        [-0.004, 0.098],
+        [0.188, 0.098],
+        [0.188, 0.083],
+        [0.053, 0.008],
+        [0.003, 0.008],
+    ]
+    .map(|at| json!({"at": at, "corner": true}));
+    let curve = |parent: &str, space: Option<&str>| {
+        let mut plane = json!({"view": "front", "origin": [0.01, 0.02, 0.003]});
+        if let Some(space) = space {
+            plane["space"] = json!(space);
+        }
+        json!({"op": "create_curve", "parent": parent, "name": "Armação", "plane": plane,
+               "points": outline, "closed": true,
+               "shape": {"type": "plate", "thickness": 0.028, "side": "center"}})
+    };
+    let cap_faces = |project: &Project, id: &str| {
+        let piece = entity(project, id);
+        let mesh = oxy_core::studio::mesh::source(piece).unwrap();
+        let world = project.scenes[0].world_matrix(id).unwrap();
+        oxy_core::studio::select::Spec::parse(
+            &json!({"mode": "face", "where": {"normal": [0, 0, 1], "within": 1}}),
+        )
+        .unwrap()
+        .resolve(
+            &mesh,
+            &oxy_core::studio::select::Context::new(&piece.name, world),
+        )
+        .map(|selection| selection.ids.len())
+    };
+    // The world's plane: tilted inside the group, and told so.
+    let mut world = project.clone();
+    let report = apply(&mut world, json!([curve("Pistola", None)])).unwrap();
+    let tilted = report["created"]["0"][0]["id"].as_str().unwrap().to_owned();
+    let told = report["notes"]["0"][1].as_str().unwrap();
+    assert!(
+        told.starts_with("Pistola está girado, e o plano foi o da cena")
+            && told.contains("plane.space: \"parent\""),
+        "{told}"
+    );
+    assert!(cap_faces(&world, &tilted).is_err());
+    // The group's plane: the caps face the group's z, the piece has no rotation of its own, and
+    // the world sees the plate drawn at the root carried by the group.
+    let mut parent = project.clone();
+    let report = apply(&mut parent, json!([curve("Pistola", Some("parent"))])).unwrap();
+    assert_eq!(
+        report["notes"]["0"].as_array().unwrap().len(),
+        1,
+        "{report}"
+    );
+    let along = report["created"]["0"][0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(entity(&parent, &along).transform.rotation, [0.; 3]);
+    assert_eq!(cap_faces(&parent, &along), Ok(1));
+    for v in &entity(&parent, &along)
+        .mesh
+        .as_ref()
+        .unwrap()
+        .data()
+        .vertices
+    {
+        assert!(
+            (v.position[2].abs() - 0.014).abs() < 1e-5,
+            "{:?}",
+            v.position
+        );
+    }
+    let mut root = project.clone();
+    let mut command = curve("Pistola", None);
+    command.as_object_mut().unwrap().remove("parent");
+    let report = apply(&mut root, json!([command])).unwrap();
+    let reference = world_vertices(&root, report["created"]["0"][0]["id"].as_str().unwrap());
+    let carry = project.scenes[0].world_matrix(&group).unwrap();
+    for (a, b) in world_vertices(&parent, &along).iter().zip(&reference) {
+        let b = carry.transform_point3(*b);
+        assert!(a.distance(b) < 1e-5, "{a} drawn, {b} carried");
+    }
+    // A parent turned back in the world, though scaled, needs no word; its plane takes the
+    // scale: twice the metres.
+    let mut straight = project.clone();
+    let report = apply(&mut straight, json!([curve("Reto", None)])).unwrap();
+    assert_eq!(
+        report["notes"]["0"].as_array().unwrap().len(),
+        1,
+        "{report}"
+    );
+    let mut scaled = project.clone();
+    let report = apply(&mut scaled, json!([curve("Reto", Some("parent"))])).unwrap();
+    let id = report["created"]["0"][0]["id"].as_str().unwrap();
+    let xs: Vec<f32> = world_vertices(&scaled, id).iter().map(|v| v.x).collect();
+    let width =
+        xs.iter().copied().fold(f32::MIN, f32::max) - xs.iter().copied().fold(f32::MAX, f32::min);
+    assert!((width - 2. * 0.192).abs() < 1e-4, "{width}");
+    // At the root the parent's plane is the world's.
+    let mut alone = project.clone();
+    let mut command = curve("Pistola", Some("parent"));
+    command.as_object_mut().unwrap().remove("parent");
+    let report = apply(&mut alone, json!([command])).unwrap();
+    let id = report["created"]["0"][0]["id"].as_str().unwrap();
+    for (a, b) in world_vertices(&alone, id).iter().zip(&reference) {
+        assert!(a.distance(*b) < 1e-6);
+    }
+    // A parent only mirrored, on whichever axes, is not turned: glam reads a mirror on y or z
+    // as a half turn, and one on x as none. Mirrored and turned, it is.
+    for (scale, rotation, turned) in [
+        ([-1., 1., 1.], [0., 0., 0.], false),
+        ([1., -1., 1.], [0., 0., 0.], false),
+        ([1., 1., -2.], [0., 0., 0.], false),
+        ([-1., -1., -1.], [0., 0., 0.], false),
+        ([1., -1., 1.], [0., 30., 0.], true),
+        ([1., 1., 1.], [0., 0., 180.], true),
+    ] {
+        let mut mirrored = blank();
+        let report = apply(
+            &mut mirrored,
+            json!([
+                {"op": "create_entity", "kind": {"type": "group"}, "name": "Espelho"},
+                {"op": "set_transform", "entity": "$0", "rotation": rotation, "scale": scale},
+            ]),
+        )
+        .unwrap();
+        assert!(report["created"]["0"][0]["id"].is_string());
+        let report = apply(&mut mirrored, json!([curve("Espelho", None)])).unwrap();
+        let notes = report["notes"]["0"].as_array().unwrap();
+        assert_eq!(
+            notes.len() == 2,
+            turned,
+            "scale {scale:?}, rotation {rotation:?}: {report}"
+        );
+        if turned {
+            assert!(
+                notes[1]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("Espelho está girado")
+            );
+        }
+    }
+}
+
+#[test]
 fn corners_and_rings_reach_the_plate_and_a_later_command_edits_the_new_piece() {
     let square = json!([
         {"at": [0, 0], "corner": true},
@@ -525,7 +684,7 @@ fn a_flat_destination_is_refused_pointing_only_to_a_destination_that_works() {
 #[test]
 fn create_curve_needs_no_pixels_and_round_trips_as_json() {
     let command = json!({"op": "create_curve", "parent": "a", "loose": true, "name": "N",
-                         "plane": {"view": "bottom", "origin": [1, 2, 3]},
+                         "plane": {"view": "bottom", "origin": [1, 2, 3], "space": "parent"},
                          "points": [[0, 1], {"at": [2, 3], "corner": true}], "closed": true,
                          "segments": 5, "mirror": "horizontal",
                          "shape": {"type": "plate", "thickness": 0.5, "side": "front",

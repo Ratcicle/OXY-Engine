@@ -352,14 +352,11 @@ fn inset_bevel_and_cuts_are_the_core_calls() {
         |mesh, _| {
             let cut = cuts::loop_cut(mesh, edge, 2, 0.25).unwrap();
             notes = cut.notes;
+            notes.extend(studio_mesh::loop_cut_note(mesh, edge, 2, 0.25));
             cut.output
         },
     );
-    if notes.is_empty() {
-        assert!(report.get("notes").is_none(), "{report}");
-    } else {
-        assert_eq!(report["notes"]["0"], json!(notes));
-    }
+    assert_eq!(report["notes"]["0"], json!(notes));
     // The knife across the top face, from the middle of one side to the middle of the other.
     let mut project = with_shape("Cube", "Caixa");
     let (mesh, selection) = source(&project, "Caixa", Some(&top()));
@@ -404,6 +401,82 @@ fn inset_bevel_and_cuts_are_the_core_calls() {
     )
     .unwrap_err();
     assert!(error.contains("a aresta vem em edit.edge"), "{error}");
+}
+
+#[test]
+fn a_loop_cut_falls_where_its_rule_says_and_the_answer_tells_where() {
+    // The pistol's slide: slide 0,5 on an edge from -0,0975 to 0,0975 fell at 0,475 of the half
+    // edge, by a rule nobody had written: (i + 1 + 0,95 × slide) / (count + 1) of the edge from
+    // its first vertex.
+    let mut project = with_shape("Cube", "Ferrolho");
+    named_mut(&mut project, "Ferrolho").dimensions = [0.195, 0.03, 0.028];
+    let (mesh, _) = source(&project, "Ferrolho", None);
+    let along_x = |mesh: &EditableMesh, id: u32| {
+        let [a, b] = mesh.edge(id).unwrap().vertices;
+        let (a, b) = (mesh.position(a).unwrap(), mesh.position(b).unwrap());
+        ((b - a).normalize().x.abs() > 0.99).then_some((a, b))
+    };
+    let edge = mesh
+        .data()
+        .edges
+        .iter()
+        .find(|e| along_x(&mesh, e.id).is_some())
+        .unwrap()
+        .id;
+    let (a, b) = along_x(&mesh, edge).unwrap();
+    assert!((a.x.abs() - 0.0975).abs() < 1e-6 && (b.x + a.x).abs() < 1e-6);
+    let [first, second] = mesh.edge(edge).unwrap().vertices;
+    for (slide, part) in [(0.5, 0.7375), (1., 0.975), (-1., 0.025), (0., 0.5)] {
+        assert!(
+            (cuts::loop_cut_factor(0, 1, slide) - part).abs() < 1e-6,
+            "{slide}"
+        );
+    }
+    let report = apply(
+        &mut project,
+        json!([{"op": "mesh_edit", "entity": "Ferrolho",
+                "edit": {"type": "loop_cut", "edge": edge, "count": 1, "slide": 0.5}}]),
+    )
+    .unwrap();
+    assert_eq!(
+        report["notes"]["0"],
+        json!([format!(
+            "O corte cruza a aresta {edge} a 73,75% do caminho do vértice {first} ao vértice \
+             {second}"
+        )])
+    );
+    let cut = named(&project, "Ferrolho").mesh.clone().unwrap();
+    let old: Vec<u32> = mesh.data().vertices.iter().map(|v| v.id).collect();
+    let expected = a.x + 0.7375 * (b.x - a.x);
+    let new: Vec<&oxy_core::geometry::Vertex> = cut
+        .data()
+        .vertices
+        .iter()
+        .filter(|v| !old.contains(&v.id))
+        .collect();
+    assert_eq!(new.len(), 4);
+    for v in new {
+        assert!(
+            (v.position[0] - expected).abs() < 1e-6,
+            "{:?} {expected}",
+            v.position
+        );
+    }
+    // Several cuts are listed; many, by the first, the last and the step.
+    assert_eq!(
+        studio_mesh::loop_cut_note(&mesh, edge, 3, 0.).unwrap(),
+        format!(
+            "Os 3 cortes cruzam a aresta {edge} a 25%, 50% e 75% do caminho do vértice {first} ao \
+             vértice {second}"
+        )
+    );
+    assert_eq!(
+        studio_mesh::loop_cut_note(&mesh, edge, 19, 0.).unwrap(),
+        format!(
+            "Os 19 cortes cruzam a aresta {edge} de 5% a 95% do caminho do vértice {first} ao \
+             vértice {second}, um a cada 5%"
+        )
+    );
 }
 
 #[test]

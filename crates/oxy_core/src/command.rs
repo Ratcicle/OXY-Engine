@@ -31,6 +31,7 @@ use serde_json::{Map, Value as Json, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
+mod field;
 mod studio;
 mod tree;
 pub use crate::studio::{
@@ -1340,6 +1341,15 @@ fn plan(
             ) if draft.layout == Layout::Tree => {
                 return Err(fail(tree::NO_FOLDER.into()));
             }
+            // So is a texture made in a folder.
+            (command, Some(view)) if tree::new_texture_folder(command).is_some() => {
+                tree::texture_in(&draft, command, view).map_err(fail)?
+            }
+            (command, None)
+                if tree::new_texture_folder(command).is_some() && draft.layout == Layout::Tree =>
+            {
+                return Err(fail(tree::NO_FOLDER.into()));
+            }
             _ => command,
         };
         let mut raised = Vec::new();
@@ -1706,6 +1716,14 @@ enum Check {
         path: String,
         callbacks: Vec<&'static str>,
     },
+    /// set_material (or update_entity's material.texture) gave an object `texture` without a
+    /// colour, and the material kept `color`, which is not white and tints every pixel of it.
+    TintedTexture {
+        scene: Id,
+        entity: Id,
+        texture: Id,
+        color: [f32; 4],
+    },
     /// What a command tells as it is.
     Note(String),
 }
@@ -2001,6 +2019,27 @@ impl Check {
                 }
                 let told = script::unheard_callbacks(e, scene.kind, path, callbacks);
                 (!told.is_empty()).then(|| told.join("; "))
+            }
+            Self::TintedTexture {
+                scene,
+                entity,
+                texture,
+                color,
+            } => {
+                let level = project.scene(scene)?;
+                let e = level.entity(entity)?;
+                if e.material.texture.as_ref() != Some(texture) || e.material.color != *color {
+                    return None;
+                }
+                let image = project.asset(texture).map_or("sem nome", |a| &a.name);
+                let [r, g, b, a] = *color;
+                Some(format!(
+                    "{} mostra a textura {image} sob a cor [{r}, {g}, {b}, {a}] do material, que \
+                     a tinge: cada pixel sai multiplicado por essa cor. Para ver a textura como \
+                     ela é, use set_material {{{}, \"color\": [1, 1, 1, {a}]}}",
+                    e.name,
+                    ready_reference(project, level, e)
+                ))
             }
             Self::Note(text) => Some(text.clone()),
         }
@@ -2759,7 +2798,7 @@ pub fn batch_warnings(project: &Project) -> Vec<Warning> {
 }
 
 /// A command's folder, none for the project's root ("" or "/"), where it goes without one.
-fn folder_or_root<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+pub(crate) fn folder_or_root<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -2777,11 +2816,20 @@ pub fn parse(json: &Json) -> Result<Vec<Command>, String> {
         .enumerate()
         .map(|(i, item)| {
             let op = item["op"].as_str().unwrap_or_default().to_owned();
-            serde_json::from_value(item).map_err(|e| {
+            Command::deserialize(&item).map_err(|e| {
+                let message = e.to_string();
+                // Where the value is, for a command of many steps.
+                let place = field::locate(&item, &message, |tried| {
+                    serde_json::from_value::<Command>(tried)
+                        .err()
+                        .map(|e| e.to_string())
+                })
+                .map(|path| format!(" (em `{path}`)"))
+                .unwrap_or_default();
                 format!(
-                    "{} não reconhecido: {}",
+                    "{} não reconhecido: {}{place}",
                     which(i, &op),
-                    explain(&e.to_string())
+                    explain(&message)
                 )
             })
         })
@@ -2852,6 +2900,8 @@ fn wrong_shape(message: &str) -> Option<String> {
         if let Some(n) = what
             .strip_prefix("an array of length ")
             .or_else(|| what.strip_prefix("a tuple of size "))
+            .or_else(|| what.strip_suffix(" elements in sequence"))
+            .or_else(|| what.strip_suffix(" element in sequence"))
         {
             return format!("uma lista de {}", items(n));
         }
@@ -2880,6 +2930,18 @@ fn wrong_shape(message: &str) -> Option<String> {
     };
     // A text given may hold ", expected " itself; what serde expects never does.
     let (given, what) = rest.rsplit_once(", expected ")?;
+    // A whole number written with a decimal point is read as a fraction: 4.0 is not 4.
+    let integer = expected(what);
+    let whole = given
+        .strip_prefix("floating point `")
+        .and_then(|value| value.strip_suffix('`')?.parse::<f64>().ok())
+        .filter(|value| value.fract() == 0. && value.abs() < 1e15)
+        .filter(|value| {
+            integer.starts_with("um número inteiro")
+                && (*value >= 0. || !integer.ends_with("0 ou mais"))
+        })
+        .map(|value| format!("; escreva-o sem o ponto decimal, como `{value}`"))
+        .unwrap_or_default();
     let given = [
         ("string ", "o texto "),
         ("integer ", "o número "),
@@ -2898,7 +2960,7 @@ fn wrong_shape(message: &str) -> Option<String> {
         .into()
     });
     Some(format!(
-        "{start}: recebeu {given}, esperava {}",
+        "{start}: recebeu {given}, esperava {}{whole}",
         expected(what)
     ))
 }
@@ -3206,6 +3268,27 @@ fn resolve_names(command: &Command, project: &Project, default: &str) -> Result<
     serde_json::from_value(value).map_err(|e| e.to_string())
 }
 
+/// How the ready command of a warning names `e`, an object of `scene`: its `entity` field, by
+/// the object's name when [`resolve_names`] takes that name for it (no other object of the scene
+/// has it and no object of the project has it as its ID), else by its ID, the only exact
+/// reference left; and, in a project of several scenes, a `scene` field before it, since a
+/// command without one looks in the batch's scene, which may hold another object of that name
+/// (by the scene's name when [`Project::find_scene`] takes it for that scene, else its ID).
+fn ready_reference(project: &Project, scene: &Scene, e: &Entity) -> String {
+    let name = e.name.trim();
+    let is_id = project.scenes.iter().any(|s| s.entity(name).is_some());
+    let unique = !name.is_empty() && !is_id && scene.entities_named(name).len() == 1;
+    let entity = Json::String(if unique { name } else { e.id.as_str() }.to_owned());
+    if project.scenes.len() < 2 {
+        return format!("\"entity\": {entity}");
+    }
+    let named = project
+        .find_scene(&scene.name, "scene")
+        .is_ok_and(|found| found.id == scene.id);
+    let level = Json::String(if named { &scene.name } else { &scene.id }.clone());
+    format!("\"scene\": {level}, \"entity\": {entity}")
+}
+
 /// The scene of a command: `scene` by its ID or name, `default` when absent.
 fn scene_id(project: &Project, scene: &Option<Id>, default: &str) -> Result<Id, String> {
     scene_named(project, scene.as_deref().unwrap_or(default), "scene")
@@ -3419,6 +3502,60 @@ fn asset_kind(kind: AssetKind) -> (&'static str, &'static str, &'static str, &'s
         AssetKind::Audio => ("áudio", "um áudio", "o áudio", "áudios"),
         AssetKind::Model => ("modelo", "um modelo", "o modelo", "modelos"),
     }
+}
+
+/// What tells an agent how to give a piece a texture, when it has none or the project has none.
+pub(crate) const CREATE_ONE: &str = "crie uma com {\"op\": \"texture\", \"edit\": {\"type\": \
+    \"create\", \"size\": [256, 256]}}";
+
+/// How many names a refusal of a texture no asset has lists, the closest first.
+const TEXTURES_LISTED: usize = 5;
+
+/// A texture by ID, by the path of its file or by name (ignoring case), for a command's field
+/// `field`: [`find_asset`] of the textures, but a text no asset has is refused saying what the
+/// field takes and the textures whose names come closest.
+pub(crate) fn find_texture(project: &Project, texture: &str, field: &str) -> Result<Id, String> {
+    let path = texture.trim().replace('\\', "/");
+    let wanted = texture.trim().to_lowercase();
+    let known = project.asset(texture).is_some()
+        || project.assets.iter().any(|a| {
+            (!a.path.is_empty() && crate::names::same_name(&a.path, &path))
+                || a.name.trim().to_lowercase() == wanted
+        });
+    if known {
+        return find_asset(project, texture, Some(AssetKind::Texture));
+    }
+    let names: BTreeSet<&str> = project
+        .assets
+        .iter()
+        .filter(|a| a.kind == AssetKind::Texture)
+        .map(|a| a.name.as_str())
+        .collect();
+    if names.is_empty() {
+        return Err(format!(
+            "A textura \"{}\" não existe: o projeto não tem texturas; {CREATE_ONE}, ou importe \
+             um PNG com oxy_import",
+            texture.trim()
+        ));
+    }
+    let closest = crate::script::by_closeness(texture, names.iter().copied(), TEXTURES_LISTED);
+    let more = names.len().saturating_sub(closest.len());
+    Err(format!(
+        "A textura \"{}\" não existe no projeto; {field} aceita o nome, o caminho do arquivo ou o \
+         ID de uma textura. {}: {}{}",
+        texture.trim(),
+        if more > 0 {
+            "As de nome mais parecido"
+        } else {
+            "Texturas"
+        },
+        closest.join(", "),
+        if more > 0 {
+            format!(" (e mais {more})")
+        } else {
+            String::new()
+        }
+    ))
 }
 
 /// An asset of any kind by ID or, when no asset has that ID, by name (ignoring case); `kind`
@@ -4120,13 +4257,10 @@ fn apply_one(
             clear_texture,
         } => {
             let id = scene_id(project, scene, default)?;
-            if let Some(texture) = texture
-                && project
-                    .asset(texture)
-                    .is_none_or(|a| a.kind != AssetKind::Texture)
-            {
-                return Err(format!("Textura {texture} não existe no projeto"));
-            }
+            let texture = texture
+                .as_deref()
+                .map(|texture| find_texture(project, texture, "texture"))
+                .transpose()?;
             let e = entity_mut(scene_mut(project, &id), entity)?;
             if let Some(color) = color {
                 finite(color, "Cor")?;
@@ -4136,6 +4270,16 @@ fn apply_one(
                 e.material.texture = None;
             } else if let Some(texture) = texture {
                 e.material.texture = Some(texture.clone());
+                // The colour multiplies every pixel the piece shows: one not given with the
+                // texture, other than white, tints it.
+                if color.is_none() && e.material.color[..3] != [1., 1., 1.] {
+                    checks.push(Check::TintedTexture {
+                        scene: id,
+                        entity: entity.clone(),
+                        texture: texture.clone(),
+                        color: e.material.color,
+                    });
+                }
             }
             Ok(vec![])
         }
@@ -4355,7 +4499,7 @@ fn apply_one(
             patch,
         } => {
             let id = scene_id(project, scene, default)?;
-            let patch = filter_bits(project, patch)?;
+            let patch = texture_refs(project, &filter_bits(project, patch)?)?;
             let scene = scene_mut(project, &id);
             let fitted = box_fit(scene, entity);
             let e = entity_mut(scene, entity)?;
@@ -4391,6 +4535,20 @@ fn apply_one(
                 checks.push(Check::StaleGeneratedCollider {
                     scene: id.clone(),
                     entity: entity.clone(),
+                });
+            }
+            // As in set_material: a texture given without a colour, under a material colour
+            // that is not white, is tinted by it.
+            if let Some(Json::String(texture)) =
+                patch.get("material").and_then(|m| m.get("texture"))
+                && patch["material"].get("color").is_none()
+                && e.material.color[..3] != [1., 1., 1.]
+            {
+                checks.push(Check::TintedTexture {
+                    scene: id.clone(),
+                    entity: entity.clone(),
+                    texture: texture.clone(),
+                    color: e.material.color,
                 });
             }
             let resized = !near(e.dimensions, dimensions);
@@ -5537,6 +5695,19 @@ fn merge_patch(target: &mut Json, patch: &Json) {
 /// character body's.
 pub(crate) const FILTERS: [&[&str]; 2] =
     [&["physics3d", "filter"], &["character3d", "body", "filter"]];
+
+/// `patch` with the textures it gives (`material.texture`, `ui.texture`) by name or by the path
+/// of their file replaced with their IDs, as set_material takes them; null clears and stays.
+fn texture_refs(project: &Project, patch: &Json) -> Result<Json, String> {
+    let mut patch = patch.clone();
+    for owner in ["material", "ui"] {
+        if let Some(Json::String(texture)) = patch.get_mut(owner).and_then(|o| o.get_mut("texture"))
+        {
+            *texture = find_texture(project, texture, &format!("{owner}.texture"))?;
+        }
+    }
+    Ok(patch)
+}
 
 /// `patch` with the category and mask of its collision filters given as group names turned
 /// into the bits they stand for, and bits checked.

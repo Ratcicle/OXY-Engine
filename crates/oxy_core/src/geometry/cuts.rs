@@ -290,6 +290,17 @@ fn chord_left_a_fold(mesh: &EditableMesh, cut: &EditableMesh, folded: &[(Id, Id)
 }
 /// How many cuts one loop cut makes.
 pub const LOOP_CUTS: std::ops::RangeInclusive<u32> = 1..=64;
+/// How far a slide of 1 takes each cut toward the next one (or the end of the edge), as a part
+/// of the gap between them: short of all of it, so no cut lands on another or on a vertex.
+pub const LOOP_SLIDE_REACH: f32 = 0.95;
+
+/// Where cut `i` (0 to `count` − 1) of a loop cut slid by `slide` falls on the starting edge, as
+/// a part of it from its first vertex: `(i + 1 + 0.95 × slide) / (count + 1)`. The cuts share
+/// the edge evenly, and the slide moves them all alike, toward the second vertex when positive.
+pub fn loop_cut_factor(i: u32, count: u32, slide: f32) -> f32 {
+    let parts = (count + 1) as f32;
+    (i + 1) as f32 / parts + slide * LOOP_SLIDE_REACH / parts
+}
 
 pub fn loop_cut(mesh: &EditableMesh, start: Id, count: u32, slide: f32) -> Result<Cut, String> {
     if !LOOP_CUTS.contains(&count) || !slide.is_finite() || !(-1. ..=1.).contains(&slide) {
@@ -349,7 +360,7 @@ pub fn loop_cut(mesh: &EditableMesh, start: Id, count: u32, slide: f32) -> Resul
         let forward = oriented[&id] == mesh.edge(id).unwrap().vertices;
         let list = (0..count)
             .map(|i| {
-                let t = (i + 1) as f32 / (count + 1) as f32 + slide * 0.95 / (count + 1) as f32;
+                let t = loop_cut_factor(i, count, slide);
                 Point {
                     edge: id,
                     factor: if forward { t } else { 1. - t },

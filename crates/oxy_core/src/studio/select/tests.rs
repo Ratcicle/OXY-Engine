@@ -193,6 +193,122 @@ fn where_filters_by_normal_and_box_in_either_space() {
     );
 }
 
+/// The friction of the pistol's log: to move the top of a hood the agent read every vertex id
+/// first, since `where` took a normal for faces only.
+#[test]
+fn where_takes_vertices_and_edges_by_the_faces_they_lie_on() {
+    let mesh = cube();
+    let top = facing(&mesh, Vec3::Y);
+    let corners_of = |face: ComponentId| -> HashSet<ComponentId> {
+        mesh.face(face)
+            .unwrap()
+            .corners
+            .iter()
+            .map(|c| c.vertex)
+            .collect()
+    };
+    let ids = |value: Json| -> HashSet<ComponentId> {
+        resolve(&mesh, value).unwrap().ids.into_iter().collect()
+    };
+    let up = json!({"normal": [0, 1, 0]});
+    assert_eq!(
+        ids(json!({"mode": "vertex", "where": up.clone()})),
+        corners_of(top)
+    );
+    let edges = ids(json!({"mode": "edge", "where": up.clone()}));
+    assert_eq!(edges.len(), 4);
+    for edge in &edges {
+        let [a, b] = mesh.edge(*edge).unwrap().vertices;
+        assert!(corners_of(top).contains(&a) && corners_of(top).contains(&b));
+    }
+    // With a box, both hold: the top's corners on the +X side only.
+    let right = ids(json!({"mode": "vertex", "where": {"normal": [0, 1, 0],
+        "box": {"min": [0.25, -1, -1], "max": [1, 1, 1]}}}));
+    assert_eq!(right.len(), 2);
+    assert!(right.is_subset(&corners_of(top)));
+    for vertex in &right {
+        assert_eq!(mesh.position(*vertex).unwrap().x, 0.5);
+    }
+    // Within 90°, the sides count too, so every vertex lies on one; a vertex is taken once.
+    let wide = resolve(
+        &mesh,
+        json!({"mode": "vertex", "where": {"normal": [0, 1, 0], "within": 90}}),
+    )
+    .unwrap();
+    assert_eq!(wide.ids.len(), 8);
+    // The scene's normal, through the object's turn: turned 90° about X, the scene's +Z is the
+    // local top.
+    let turned = Context::new("Caneca", Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2));
+    let seen: HashSet<ComponentId> =
+        spec(json!({"mode": "vertex", "where": {"normal": [0, 0, 1], "space": "world"}}))
+            .resolve(&mesh, &turned)
+            .unwrap()
+            .ids
+            .into_iter()
+            .collect();
+    assert_eq!(seen, corners_of(top));
+    // A loose vertex lies on no face, so no normal takes it, while a box still does.
+    let mut data = mesh.data().clone();
+    let loose = data.next_id;
+    data.next_id += 1;
+    data.vertices.push(crate::geometry::Vertex {
+        id: loose,
+        position: [0., 0.9, 0.],
+    });
+    let with_loose = EditableMesh::new(data).unwrap();
+    let picked = |value: Json| spec(value).resolve(&with_loose, &local()).unwrap().ids;
+    assert!(
+        !picked(json!({"mode": "vertex", "where": {"normal": [0, 1, 0], "within": 180}}))
+            .contains(&loose)
+    );
+    assert_eq!(
+        picked(
+            json!({"mode": "vertex", "where": {"box": {"min": [-0.1, 0.8, -0.1],
+            "max": [0.1, 1, 0.1]}}})
+        ),
+        vec![loose]
+    );
+}
+
+/// The friction of the pistol's log: the mesh read counted four folded faces without naming
+/// them, and the agent checked the flatness of every quad by hand to find them.
+#[test]
+fn folded_takes_the_faces_out_of_their_plane() {
+    let mesh = cube();
+    assert!(folded_faces(&mesh).is_empty());
+    assert_eq!(
+        resolve(&mesh, json!({"folded": true})).unwrap_err(),
+        "A malha de Caneca não tem faces dobradas: todas têm os cantos num plano só"
+    );
+    // One corner of the top raised: the top bends, the sides it touches stay flat (the corner
+    // moves within their planes).
+    let top = facing(&mesh, Vec3::Y);
+    let corner = mesh.face(top).unwrap().corners[0].vertex;
+    let mut data = mesh.data().clone();
+    let vertex = data.vertices.iter_mut().find(|v| v.id == corner).unwrap();
+    vertex.position[1] += 0.1;
+    let bent = EditableMesh::new(data).unwrap();
+    assert_eq!(folded_faces(&bent), vec![top]);
+    let picked = spec(json!({"folded": true}))
+        .resolve(&bent, &local())
+        .unwrap();
+    assert_eq!(
+        picked,
+        Selection {
+            mode: Mode::Face,
+            ids: vec![top],
+            through: false,
+        }
+    );
+    // It joins other face specs, and reads back as it is written.
+    let joined = spec(json!({"mode": "face", "any": [{"folded": true}, {"ids": [top]}]}));
+    assert_eq!(joined.resolve(&bent, &local()).unwrap().ids, vec![top]);
+    assert_eq!(
+        spec(json!({"folded": true})).to_json(),
+        json!({"mode": "face", "folded": true})
+    );
+}
+
 #[test]
 fn world_normals_hold_for_tiny_mirrored_and_sheared_pieces() {
     let mesh = cube();
@@ -553,9 +669,16 @@ fn the_mode_of_any_covers_its_specs() {
         error(json!({"mode": "face", "any": [{"ids": [1]}, {"mode": "edge", "ids": [2]}]})),
         "As seleções de any misturam faces e arestas; todas precisam do mesmo mode"
     );
+    // An edge takes the normal of the faces it lies on: the four sides of the top.
     assert_eq!(
-        error(json!({"mode": "edge", "any": [{"where": {"normal": [0, 1, 0]}}]})),
-        "O filtro normal de where só vale para faces (mode \"face\")"
+        resolve(
+            &mesh,
+            json!({"mode": "edge", "any": [{"where": {"normal": [0, 1, 0]}}]})
+        )
+        .unwrap()
+        .ids
+        .len(),
+        4
     );
     assert_eq!(
         error(json!({"any": [{"ids": [1]}]})),
@@ -621,8 +744,12 @@ fn malformed_specs_say_what_is_wrong() {
         "loop escolhe arestas, e a seleção pede mode \"face\""
     );
     assert_eq!(
-        error(json!({"mode": "edge", "where": {"normal": [0, 1, 0]}})),
-        "O filtro normal de where só vale para faces (mode \"face\")"
+        error(json!({"folded": false})),
+        "folded só aceita true; veio false"
+    );
+    assert_eq!(
+        error(json!({"mode": "vertex", "folded": true})),
+        "folded escolhe faces, e a seleção pede mode \"vertex\""
     );
     assert_eq!(
         error(json!({"mode": "face", "ids": [1.5]})),
@@ -708,6 +835,8 @@ fn every_form_reads_back_from_its_json_and_through_serde() {
         json!({"mode": "face", "face_loop": {"face": 4, "edge": 9}}),
         json!({"mode": "vertex", "linked": [4]}),
         json!({"mode": "edge", "vertex_pairs": [[1, 2], [2, 3]]}),
+        json!({"mode": "face", "folded": true}),
+        json!({"mode": "vertex", "where": {"normal": [0.0, 0.0, 1.0], "within": 1.0, "space": "local"}}),
         json!({"from": 3}),
         json!({"mode": "face", "any": [{"mode": "face", "ids": [1]}, {"from": 0}], "through": false}),
     ];

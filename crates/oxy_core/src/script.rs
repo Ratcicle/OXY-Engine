@@ -102,8 +102,8 @@ mod task_tests;
 pub(crate) mod timers;
 mod views;
 
-pub(crate) use errors::closest;
 pub use errors::{ScriptError, ScriptErrorKind};
+pub(crate) use errors::{by_closeness, closest};
 pub(crate) use handles::collision;
 pub use host::ScriptCall;
 pub(crate) use host::{Module, ScriptHost};

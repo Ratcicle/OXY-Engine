@@ -3,8 +3,10 @@
 //! they find their object, its texture and its faces (`{"from": N}` included).
 use super::{Done, earlier, shared_note, texture_name};
 use crate::{
-    command::{Applied, StudioCtx, entity_mut, find_asset, scene_id, scene_mut},
-    document::{AssetKind, Id, Project},
+    command::{
+        Applied, CREATE_ONE, StudioCtx, entity_mut, find_texture, scene_id, scene_mut, tree,
+    },
+    document::{Id, Layout, Project},
     geometry::{ComponentId, EditableMesh, selection::Mode},
     painting::palette,
     studio::{
@@ -12,14 +14,10 @@ use crate::{
         paint::{self as studio_paint, LIVE_MAX_WORK, MAX_STEPS, PaintStep, Surface, faces_mask},
         select::{Context, Spec},
         shape,
-        texture::{self as studio_texture, BLANK, TextureEdit, texture_of},
+        texture::{self as studio_texture, BLANK, NewTexture, TextureEdit, texture_of},
     },
     texture_cache::TextureCache,
 };
-
-/// What tells an agent how to give a piece a texture.
-const CREATE_ONE: &str = "crie uma com {\"op\": \"texture\", \"edit\": {\"type\": \"create\", \
-    \"size\": [256, 256]}}";
 
 /// texture: see [`crate::command::Command::Texture`].
 pub(super) fn texture(
@@ -41,17 +39,43 @@ pub(super) fn texture(
     let mut notes = Vec::new();
     let mut created = Vec::new();
     match edit {
-        TextureEdit::Create { size, color } => {
+        TextureEdit::Create {
+            size,
+            color,
+            name,
+            folder,
+        } => {
             let color = color
                 .as_deref()
                 .map(palette::from_hex)
                 .transpose()?
                 .unwrap_or(BLANK);
-            let made = studio_texture::create_texture(
-                project, images, ctx.root, &id, entity, *size, color,
+            // A folder is found (or made) on the project's tree before; without the tree, the
+            // old layout has none.
+            if folder.is_some() && project.layout == Layout::Legacy {
+                return Err(tree::LEGACY.into());
+            }
+            let made = studio_texture::create_texture_as(
+                project,
+                images,
+                ctx.root,
+                &id,
+                entity,
+                &NewTexture {
+                    size: *size,
+                    color,
+                    name: name.as_deref(),
+                    folder: folder.as_deref().unwrap_or_default(),
+                },
             )?;
+            let file = match project.asset(&made) {
+                Some(asset) if project.layout == Layout::Tree => {
+                    format!(", no arquivo {}", asset.path)
+                }
+                _ => String::new(),
+            };
             notes.push(format!(
-                "{owner} passou a mostrar a textura nova {} ({}×{}), sob o material branco",
+                "{owner} passou a mostrar a textura nova {} ({}×{}{file}), sob o material branco",
                 texture_name(project, &made),
                 size[0],
                 size[1]
@@ -171,10 +195,7 @@ pub(super) fn paint(
             if only_faces.is_some() {
                 return Err("only_faces escolhe faces de uma peça: use entity".into());
             }
-            (
-                find_asset(project, texture, Some(AssetKind::Texture))?,
-                None,
-            )
+            (find_texture(project, texture, "texture")?, None)
         }
         (Some(entity), None) => {
             let level = scene_mut(project, &id);

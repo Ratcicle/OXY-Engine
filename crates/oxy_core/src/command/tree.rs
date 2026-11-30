@@ -18,6 +18,7 @@ use crate::{
     persistence::{self, PROJECT_FILE, PersistenceError},
     project_tree::{self, FileKind, Tree},
     script::{self, ScriptSources},
+    studio::texture::TextureEdit,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -283,7 +284,22 @@ pub(super) fn needs_folder(command: &Command) -> bool {
                 folder: Some(_),
                 ..
             }
-    )
+    ) || new_texture_folder(command).is_some()
+}
+
+/// The folder a texture create of `command` names for the new image's file, when it names one.
+pub(super) fn new_texture_folder(command: &Command) -> Option<&str> {
+    match command {
+        Command::Texture {
+            edit:
+                TextureEdit::Create {
+                    folder: Some(folder),
+                    ..
+                },
+            ..
+        } => Some(folder),
+        _ => None,
+    }
 }
 
 /// Why a command of the tree needs the project's folder, when the batch has none.
@@ -445,6 +461,52 @@ pub(super) fn save_model_in(
     }
     let mut resolved = command.clone();
     if let Command::SaveModel { folder, .. } = &mut resolved {
+        *folder = Some(path);
+    }
+    Ok(resolved)
+}
+
+/// A texture create with a folder, in `project` on `view`: the folder in the disk's case, made
+/// when missing, and a name its folder has refused with a free one suggested, as
+/// [`save_model_in`] does. Answers the command with the folder found, which the create saves
+/// the image's path in.
+pub(super) fn texture_in(
+    project: &Project,
+    command: &Command,
+    view: &mut TreeView,
+) -> Result<Command, String> {
+    let (
+        Some(text),
+        Command::Texture {
+            edit: TextureEdit::Create { name, .. },
+            ..
+        },
+    ) = (new_texture_folder(command), command)
+    else {
+        return Ok(command.clone());
+    };
+    if project.layout == Layout::Legacy {
+        return Err(LEGACY.into());
+    }
+    let path = ensure_folder(view, text)?;
+    if let Some(name) = name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+        let file = format!("{name}.png");
+        if view.taken(&path, &file) {
+            let free = free_name(project, view, &path, &file, &[]);
+            return Err(format!(
+                "Já existe {file} {}; a OXY não grava por cima: escolha outro nome com name ({} \
+                 está livre lá)",
+                place(&path),
+                split_extension(&free).0
+            ));
+        }
+    }
+    let mut resolved = command.clone();
+    if let Command::Texture {
+        edit: TextureEdit::Create { folder, .. },
+        ..
+    } = &mut resolved
+    {
         *folder = Some(path);
     }
     Ok(resolved)

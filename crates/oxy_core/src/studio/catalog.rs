@@ -53,6 +53,8 @@ pub fn section() -> Json {
             "forms": select::FORMS,
             "fields": select::KEYS,
             "where": {
+                "modes": select::MODES,
+                "normal_of_edges_and_vertices": "those on a face within `within` of normal",
                 "fields": ["normal", "within", "box", "space"],
                 "within_degrees": [0, 180],
                 "within_default": select::DEFAULT_WITHIN,
@@ -74,6 +76,14 @@ pub fn section() -> Json {
             "bevel_crossing_degrees": bevel::crossing_degrees(),
             "loop_cut_count": range(&cuts::LOOP_CUTS),
             "loop_cut_slide": [-1, 1],
+            "loop_cut_slide_reach": cuts::LOOP_SLIDE_REACH,
+            "loop_cut_position": "cut i (0 to count - 1) crosses the edge at (i + 1 + \
+                loop_cut_slide_reach x slide) / (count + 1) of it, from its first vertex (as \
+                oxy_studio lists it) toward its second",
+            "component_ids": "an edit that adds or removes components (bevel, loop_cut, knife, \
+                extrude, dissolve...) renumbers the mesh: ids read before it name other \
+                components after it, also later in the same batch. Chain with {\"from\": N}, \
+                or find them again with where, loop or ring",
             "knife_segments_max": mesh::MAX_KNIFE_SEGMENTS,
             "merge_at": variants::<mesh::MergeAt>(),
             "axes": variants::<mesh::AxisName>(),
@@ -91,6 +101,7 @@ pub fn section() -> Json {
         "separate_piece": {"place": variants::<mesh::PiecePlace>()},
         "create_curve": {
             "views": views,
+            "plane_spaces": variants::<curve::PlaneSpace>(),
             "points_max": curves::MAX_POINTS,
             "segments": [1, curves::MAX_SEGMENTS],
             "segments_default": curve::DEFAULT_SEGMENTS,
@@ -119,6 +130,16 @@ pub fn section() -> Json {
         "texture": {
             "types": variants::<texture::TextureEdit>(),
             "create_side": [1, texture::MAX_NEW_SIDE],
+            "create_fields": texture::CREATE_FIELDS,
+            "create_name_default": "Pintura <side> · <piece> (<w>×<h> when not square)",
+            "referenced_by": ["name (any case)", "file path", "ID"],
+            "referenced_in": [
+                "set_material.texture",
+                "update_entity.patch.material.texture",
+                "update_entity.patch.ui.texture",
+                "paint.texture",
+                "oxy_studio.texture"
+            ],
             "resize_side": [1, resize::MAX_SIDE],
             "resize_modes": variants::<texture::ResizeMode>(),
             "anchors": variants::<texture::AnchorName>(),
@@ -136,6 +157,7 @@ pub fn section() -> Json {
             "fill_modes": variants::<paint::FillName>(),
             "tolerance": [0, u8::MAX],
             "colors": ["#RRGGBB", "#RRGGBBAA"],
+            "whole_pixels": paint::WHOLE_PIXELS,
             "live_brush_pixels_max": paint::LIVE_MAX_WORK,
         },
         "edit_keys": {
@@ -158,6 +180,7 @@ pub fn section() -> Json {
             "top_default": read::TOP,
             "top_max": read::MAX_TOP,
             "overlaps_max": read::MAX_OVERLAPS,
+            "folded_faces_listed_max": read::MAX_FOLDED_LISTED,
             "palette_max": palette::MAX_COLORS,
         },
     })
@@ -208,8 +231,57 @@ mod tests {
             .unwrap();
         assert!((crossing - 5.739).abs() < 1e-3, "{crossing}");
         assert_eq!(studio["create_curve"]["views"].as_array().unwrap().len(), 6);
+        assert_eq!(
+            studio["create_curve"]["plane_spaces"],
+            json!(["world", "parent"])
+        );
+        // Each field a texture create lists is one it takes, and no other is.
+        let mut create = json!({"type": "create"});
+        for field in studio["texture"]["create_fields"].as_array().unwrap() {
+            let value = match field.as_str().unwrap() {
+                "size" => json!([4, 4]),
+                "color" => json!("#FFFFFF"),
+                other => json!(other),
+            };
+            create[field.as_str().unwrap()] = value;
+        }
+        assert!(serde_json::from_value::<texture::TextureEdit>(create.clone()).is_ok());
+        create["other"] = json!(1);
+        assert!(serde_json::from_value::<texture::TextureEdit>(create).is_err());
+        let reach = studio["mesh_edit"]["loop_cut_slide_reach"]
+            .as_f64()
+            .unwrap();
+        assert!((reach - 0.95).abs() < 1e-6);
         assert_eq!(studio["texture"]["resize_side"], json!([1, 8192]));
+        assert_eq!(
+            studio["texture"]["referenced_by"],
+            json!(["name (any case)", "file path", "ID"])
+        );
         assert_eq!(studio["paint"]["brush_radius"], json!([0.5, 2048.0]));
         assert_eq!(studio["batch_commands_max"], json!(500));
+        // The fields listed take whole pixels, a fraction refused; a stroke's points take one.
+        let brush = json!({"radius": 1});
+        let step = |field: &str, at: Json| -> Json {
+            let (kind, name) = field.split_once('.').unwrap();
+            let mut step = match kind {
+                "line" => json!({"type": "line", "from": [0, 0], "to": [1, 1], "brush": brush}),
+                "fill" => json!({"type": "fill", "at": [0, 0], "color": "#000000"}),
+                _ => json!({"type": "pixels", "at": [[0, 0]], "color": "#000000"}),
+            };
+            step[name] = if kind == "pixels" { json!([at]) } else { at };
+            step
+        };
+        let listed = studio["paint"]["whole_pixels"].as_array().unwrap();
+        assert_eq!(listed.len(), 4);
+        for field in listed {
+            let field = field.as_str().unwrap();
+            assert!(serde_json::from_value::<paint::PaintStep>(step(field, json!([0, 1]))).is_ok());
+            let error = serde_json::from_value::<paint::PaintStep>(step(field, json!([0.5, 1])))
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("expected u32"), "{field}: {error}");
+        }
+        let stroke = json!({"type": "stroke", "points": [[0.5, 1.25]], "brush": brush});
+        assert!(serde_json::from_value::<paint::PaintStep>(stroke).is_ok());
     }
 }

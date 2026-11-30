@@ -255,6 +255,26 @@ pub fn located_bevel(refusal: bevel::Refusal, mode: Mode) -> String {
     } else {
         ("da aresta", "das arestas")
     };
+    // The clip's widest width is 45 % of the shortest edge at the corners it rounds.
+    if let Some((edge, length)) = refusal.shortest {
+        let length = significant(length).replace('.', ",");
+        if mode == Mode::Edge && edge == component {
+            text.push_str(&format!(
+                ", que mede {length} unidade(s) e é a mais curta junto dela: a largura vai até \
+                 45% dela"
+            ));
+        } else {
+            let (limited, of) = if mode == Mode::Vertex {
+                ("limitado", "dele")
+            } else {
+                ("limitada", "dela")
+            };
+            text.push_str(&format!(
+                ", {limited} pela aresta {edge}, a mais curta junto {of}, que mede {length} \
+                 unidade(s): a largura vai até 45% dela"
+            ));
+        }
+    }
     match (refusal.reached, refusal.reached_from.as_slice()) {
         (Some(vertex), _) => text.push_str(&format!(", que alcançaria o vértice {vertex}")),
         (None, []) => {}
@@ -284,6 +304,56 @@ pub fn located_bevel(refusal: bevel::Refusal, mode: Mode) -> String {
         (None, _) => text.push('.'),
     }
     text
+}
+
+/// A length with four decimals, or more below a thousandth, so that four digits show.
+fn significant(length: f32) -> String {
+    let decimals = if length > 0. && length < 1e-3 {
+        (3. - length.log10().floor()) as usize
+    } else {
+        4
+    };
+    format!("{length:.decimals$}")
+}
+
+/// How many cuts of a loop cut its note gives one by one; more are told by the first, the last
+/// and the step between them.
+const LISTED_CUTS: u32 = 8;
+
+/// Where the cuts of a loop cut from `edge` of `mesh` cross it, as an agent reads it: a part of
+/// the edge from its first vertex to its second (as oxy_studio lists them), by
+/// [`cuts::loop_cut_factor`]. None when the edge is not there.
+pub fn loop_cut_note(
+    mesh: &EditableMesh,
+    edge: ComponentId,
+    count: u32,
+    slide: f32,
+) -> Option<String> {
+    let [from, to] = mesh.edge(edge)?.vertices;
+    let percent = |part: f32| {
+        let text = format!("{:.2}", part * 100.);
+        let text = text.trim_end_matches('0').trim_end_matches('.');
+        format!("{}%", text.replace('.', ","))
+    };
+    let at = |i: u32| percent(cuts::loop_cut_factor(i, count, slide));
+    let path = format!("do caminho do vértice {from} ao vértice {to}");
+    Some(match count {
+        1 => format!("O corte cruza a aresta {edge} a {} {path}", at(0)),
+        _ if count <= LISTED_CUTS => {
+            let all: Vec<String> = (0..count).map(at).collect();
+            let (last, first) = all.split_last().expect("two cuts or more");
+            format!(
+                "Os {count} cortes cruzam a aresta {edge} a {} e {last} {path}",
+                first.join(", ")
+            )
+        }
+        _ => format!(
+            "Os {count} cortes cruzam a aresta {edge} de {} a {} {path}, um a cada {}",
+            at(0),
+            at(count - 1),
+            percent(1. / (count + 1) as f32)
+        ),
+    })
 }
 
 /// The note an agent reads for a rounded edge that ends in a step, from
@@ -950,8 +1020,11 @@ pub fn edit(
             output
         }
         MeshEdit::LoopCut { edge, count, slide } => {
+            // The Estúdio's message asks to point at an edge; an agent named one by number.
+            super::select::present(mesh, Mode::Edge, *edge, piece.name)?;
             let cut = cuts::loop_cut(mesh, *edge, *count, *slide)?;
             notes = cut.notes;
+            notes.extend(loop_cut_note(mesh, *edge, *count, *slide));
             cut.output
         }
         MeshEdit::Knife { segments } => {
@@ -962,6 +1035,17 @@ pub fn edit(
                 return Err(format!(
                     "knife aceita até {MAX_KNIFE_SEGMENTS} segmentos por edição"
                 ));
+            }
+            for (i, s) in segments.iter().enumerate() {
+                let named = [
+                    (Mode::Face, s.face),
+                    (Mode::Edge, s.from.edge),
+                    (Mode::Edge, s.to.edge),
+                ];
+                for (mode, id) in named {
+                    super::select::present(mesh, mode, id, piece.name)
+                        .map_err(|e| format!("{e} (segmento {i} do knife)"))?;
+                }
             }
             let segments: Vec<Segment> = segments
                 .iter()
