@@ -740,10 +740,11 @@ impl Editor {
                 }
                 // What an agent's write that organized the project in folders did, under the
                 // Agente mark until the person saves it; and what the first save of a project of
-                // the old layout does.
+                // the old layout does. The agent's note tells, as the migration's above: it goes
+                // by itself and stays in the Console and in Avisos.
                 for line in conversion::agent_note(&root) {
                     self.log(library::agent_note_line(&line));
-                    self.notice_last(true);
+                    self.notice_last(AGENT_NOTE_STAYS);
                 }
                 if add_recent && report.layout == Layout::Legacy {
                     let path = self.path.clone().expect("Projeto aberto");
@@ -940,6 +941,8 @@ impl Editor {
         // The project as saved, when the save organized it in folders: what it tells, and
         // whether its assets' names and paths changed.
         let mut organized = None;
+        // How many of the first lines the save tells are an agent's note of organizing it.
+        let mut agent_lines = 0;
         let result = if copy {
             conversion::save_copy(
                 &path,
@@ -959,7 +962,13 @@ impl Editor {
             })
             .map_err(|error| error.to_string())
         } else if self.state.project.layout == Layout::Legacy {
-            self.save_organizing(&path, &mut organized, origin.is_empty(), &including)
+            self.save_organizing(
+                &path,
+                &mut organized,
+                &mut agent_lines,
+                origin.is_empty(),
+                &including,
+            )
         } else {
             persistence::save_cached_bundle_with(
                 &path,
@@ -1000,9 +1009,11 @@ impl Editor {
                     self.log(AGENT_WAS_WRITING);
                     self.notice_last(true);
                 }
-                for line in told {
+                for (index, line) in told.into_iter().enumerate() {
                     self.log(line);
-                    self.notice_last(true);
+                    // The agent's note of organizing the project goes by itself here too, as
+                    // when the project opens with it; what the save warns of waits.
+                    self.notice_last(index >= agent_lines || AGENT_NOTE_STAYS);
                 }
                 for warning in persistence::script_warnings(&self.state.project, &root) {
                     self.log(warning);
@@ -1023,12 +1034,15 @@ impl Editor {
     /// Saves the project of the old layout at `path` organizing it in folders (see
     /// `conversion::convert`), leaving in `organized` the project as saved; one that cannot be
     /// organized now is saved in the old layout, telling why (also in `kept_layout`). An agent's
-    /// save (`by_person` false) is told as the agent's. `including` are the other images,
-    /// sounds and models of the folder the person chose to take in. Answers the lines to tell.
+    /// save (`by_person` false) is told as the agent's, and `agent_lines` counts the lines that
+    /// are its note: the summary and the notes on the names, which come first. `including` are
+    /// the other images, sounds and models of the folder the person chose to take in. Answers
+    /// the lines to tell.
     fn save_organizing(
         &mut self,
         path: &Path,
         organized: &mut Option<(Project, bool)>,
+        agent_lines: &mut usize,
         by_person: bool,
         including: &[String],
     ) -> Result<Vec<String>, String> {
@@ -1048,6 +1062,9 @@ impl Editor {
         let why = match converted {
             Ok(done) => {
                 let told = done.lines().cloned().collect();
+                if !by_person {
+                    *agent_lines = done.summary.iter().count() + done.notes.len();
+                }
                 self.converted = Some(done.json());
                 *organized = Some((done.project, done.changed_assets));
                 return Ok(told);
@@ -2382,6 +2399,11 @@ fn new_project_file(folder: &Path) -> Result<PathBuf, String> {
     }
     Ok(path)
 }
+
+/// Whether the notice of an agent's note (it organized the project in folders) waits to be
+/// dismissed. It only tells what was done, so it goes by itself after the seconds of a timed
+/// notice, instead of staying over the end of the bottom dock.
+pub(crate) const AGENT_NOTE_STAYS: bool = false;
 
 /// What the Console says when an agent's tool was still writing the project after the editor
 /// waited for it to open or save it.

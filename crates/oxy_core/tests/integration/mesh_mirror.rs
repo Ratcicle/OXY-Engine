@@ -477,10 +477,21 @@ fn a_mesh_across_the_plane_or_all_on_it_cannot_be_welded() {
         },
     );
     let before = serde_json::to_vec(&sheet).unwrap();
-    // The middle row of edges is on the plane and already has a face on each side.
+    // The sheet has vertices on both sides of the plane where X is zero: the refusal says what
+    // to do about it.
+    assert!(mirror::crosses(&sheet, Axis::X));
     let error = mirror::apply(&sheet, Axis::X, true).err().unwrap();
-    assert!(error.contains("de um lado só do plano"), "{error}");
-    // The sheet lies on the plane where Y is zero.
+    assert_eq!(error, mirror::CROSSES);
+    for said in [
+        "de um lado só do plano",
+        "pivô",
+        "corte a peça",
+        "desligue a solda",
+    ] {
+        assert!(error.contains(said), "{said}: {error}");
+    }
+    // The sheet lies on the plane where Y is zero: on it, not across it.
+    assert!(!mirror::crosses(&sheet, Axis::Y));
     let error = mirror::apply(&sheet, Axis::Y, true).err().unwrap();
     assert!(error.contains("inteira está sobre o plano"), "{error}");
     assert_eq!(serde_json::to_vec(&sheet).unwrap(), before);
@@ -495,6 +506,82 @@ fn a_mesh_across_the_plane_or_all_on_it_cannot_be_welded() {
     );
 
     let empty = EditableMesh::new(MeshData::default()).unwrap();
+    assert!(!mirror::crosses(&empty, Axis::Z));
     let error = mirror::apply(&empty, Axis::Z, false).err().unwrap();
     assert!(error.contains("vazia"), "{error}");
+}
+
+#[test]
+fn a_piece_across_the_plane_with_no_vertex_on_it_is_refused_with_the_weld() {
+    // A new shape is centred on its pivot: no vertex on the plane, four on each side. Welded,
+    // the copy would run through the piece.
+    let centred = cube();
+    let before = serde_json::to_vec(&centred).unwrap();
+    for axis in [Axis::X, Axis::Y, Axis::Z] {
+        assert!(mirror::crosses(&centred, axis));
+        assert_eq!(
+            mirror::apply(&centred, axis, true).err().unwrap(),
+            mirror::CROSSES
+        );
+        // Without the weld it is a copy like any other.
+        assert_eq!(
+            counts(&mirror::apply(&centred, axis, false).unwrap().mesh),
+            (16, 24, 12)
+        );
+    }
+    assert_eq!(serde_json::to_vec(&centred).unwrap(), before);
+    // Barely across is across: a thousandth of the piece is a hundred times the tolerance.
+    let barely = moved(&cube(), Vec3::X * 0.499);
+    assert!(mirror::crosses(&barely, Axis::X));
+    assert!(mirror::apply(&barely, Axis::X, true).is_err());
+    // Within the tolerance of the plane a vertex is on it, whichever side its rounding fell:
+    // the half welds as before.
+    for by in [0.5 + 4e-6, 0.5 - 4e-6] {
+        let near = moved(&cube(), Vec3::X * by);
+        assert!(!mirror::crosses(&near, Axis::X), "{by}");
+        let out = mirror::apply(&near, Axis::X, true).unwrap();
+        assert_eq!(counts(&out.mesh), (12, 20, 10));
+        closed(&out.mesh);
+    }
+    // On one side and away from the plane nothing is shared and nothing is refused, on either
+    // side of it.
+    for by in [2., -2.] {
+        let away = moved(&cube(), Vec3::X * by);
+        assert!(!mirror::crosses(&away, Axis::X));
+        let out = mirror::apply(&away, Axis::X, true).unwrap();
+        assert_eq!(counts(&out.mesh), (16, 24, 12));
+    }
+}
+
+#[test]
+fn a_piece_on_one_side_that_folds_back_to_the_plane_still_cannot_be_welded() {
+    // Two sheets that meet in an edge lying on the plane, both on the +X side, like an open
+    // book against it: the piece does not cross the plane, but that edge would get four faces.
+    let mut data = MeshData::default();
+    let mut vertex = |x: f32, y: f32, z: f32| data.add_vertex(Vec3::new(x, y, z)).unwrap();
+    let spine = [vertex(0., 0., 0.), vertex(0., 0., 1.)];
+    let up = [vertex(1., 1., 1.), vertex(1., 1., 0.)];
+    let down = [vertex(1., -1., 0.), vertex(1., -1., 1.)];
+    let corner = |vertex| Corner {
+        vertex,
+        uv: [0., 0.],
+        normal: None,
+    };
+    for page in [
+        [spine[0], spine[1], up[0], up[1]],
+        [spine[1], spine[0], down[0], down[1]],
+    ] {
+        data.add_face(page.into_iter().map(corner).collect())
+            .unwrap();
+    }
+    data.complete_edges().unwrap();
+    let book = EditableMesh::new(data).unwrap();
+    assert!(!mirror::crosses(&book, Axis::X));
+    let error = mirror::apply(&book, Axis::X, true).err().unwrap();
+    assert!(error.contains("ficaria com quatro"), "{error}");
+    assert_ne!(error, mirror::CROSSES);
+    assert_eq!(
+        counts(&mirror::apply(&book, Axis::X, false).unwrap().mesh),
+        (12, 14, 4)
+    );
 }

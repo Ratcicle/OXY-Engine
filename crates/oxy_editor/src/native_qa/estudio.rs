@@ -332,6 +332,17 @@ impl NativeQa {
                     "O item desligado não deveria começar a operação",
                 )
             }
+            "est_duplicate_hint" => {
+                ensure(
+                    self.editor.scene().entities.len() == self.initial_entities
+                        && self.editor.qa_mesh_info().3 == self.undo_mark,
+                    "Ctrl+D no modo Aresta não pode duplicar a peça nem mudar o projeto",
+                )?;
+                ensure(
+                    self.studio_shows("Ctrl+D não duplica arestas nem vértices"),
+                    "A linha de status deveria dizer onde o Ctrl+D vale",
+                )
+            }
             "est_duplicated" => {
                 self.studio_selected(Mode::Face, 1, "1 face selecionada")?;
                 self.studio_applied((16, 24, 11), 1)?;
@@ -405,6 +416,10 @@ impl NativeQa {
                 ensure(
                     self.studio_shows("de um lado só do plano"),
                     "O cartão deveria mostrar a recusa da solda",
+                )?;
+                ensure(
+                    self.studio_shown("Ligado"),
+                    "A solda recusada deveria aparecer ligada",
                 )?;
                 ensure(
                     self.editor.qa_mesh_info().3 == self.undo_mark,
@@ -2654,6 +2669,11 @@ fn native_estudio_modeling_workflow() {
                 Action::Check("est_menu_refused"),
                 Action::Key(Key::Escape, false),
                 Action::Wait(3),
+                // Ctrl+D with edges selected duplicates nothing, the piece included, and the
+                // status line says where it works.
+                Action::Key(Key::D, true),
+                Action::Wait(3),
+                Action::Check("est_duplicate_hint"),
                 // Duplicar faces: the copy comes selected with Mover, even from Girar. Then a
                 // double click and Ctrl+L take the cube without the copy.
                 Action::Key(Key::Num2, false),
@@ -2766,8 +2786,9 @@ fn native_estudio_modeling_workflow() {
                 Action::Key(Key::Z, true),
                 Action::Wait(3),
                 Action::Check("est_base"),
-                // Espelhar geometria, in Object mode. The cut lies on the mirror, so the weld
-                // is refused: the card says why and stays, Enter included, until the weld goes.
+                // Espelhar geometria, in Object mode. The cube is centred on its pivot, across
+                // the mirror, so the card opens with the weld off. Turned on, the weld is
+                // refused: the card says why and stays, Enter included, until the weld goes.
                 Action::Key(Key::Num1, false),
                 Action::Wait(3),
                 Action::Check("est_mark"),
@@ -2775,6 +2796,9 @@ fn native_estudio_modeling_workflow() {
                 Action::Wait(3),
                 Action::Click("Espelhar geometria…"),
                 Action::Wait(4),
+                Action::Check("est_mirror_preview"),
+                Action::ClickControl("Soldar no plano"),
+                Action::Wait(3),
                 Action::Check("est_mirror_refused"),
                 Action::Screenshot("mirror-refused.png"),
                 Action::Key(Key::Enter, false),
@@ -2799,8 +2823,6 @@ fn native_estudio_modeling_workflow() {
                 Action::Wait(3),
                 Action::Click("Espelhar geometria…"),
                 Action::Wait(4),
-                Action::ClickControl("Soldar no plano"),
-                Action::Wait(3),
                 Action::Check("est_mirror_preview"),
                 Action::Click("Cancelar"),
                 Action::Wait(3),

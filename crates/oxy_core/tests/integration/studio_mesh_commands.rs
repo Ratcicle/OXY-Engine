@@ -744,16 +744,61 @@ fn transform_scales_turns_and_moves_as_the_gizmo_does() {
 
 #[test]
 fn mirror_solidify_and_shading_work_on_the_whole_mesh() {
-    // Across the pivot, as Espelhar geometria.
+    // Across the pivot, as Espelhar geometria. With the piece on one side of the plane the
+    // halves are welded without asking, as the card opens there.
     let mut project = with_shape("Cube", "Caixa");
     named_mut(&mut project, "Caixa").transform.pivot = [0.5, 0., 0.];
-    same_as_core(
+    let report = same_as_core(
         &mut project,
         "Caixa",
         None,
         json!({"type": "mirror", "axis": "x"}),
         |mesh, _| studio_mesh::mirror_about(mesh, Axis::X, true, 0.5).unwrap(),
     );
+    assert!(report.get("notes").is_none(), "{report}");
+    // A new shape is centred on its pivot, across the plane: without `weld` the copy comes as a
+    // shell of its own, and the answer says so.
+    let mut project = with_shape("Cube", "Caixa");
+    let report = same_as_core(
+        &mut project,
+        "Caixa",
+        None,
+        json!({"type": "mirror", "axis": "x"}),
+        |mesh, _| studio_mesh::mirror_about(mesh, Axis::X, false, 0.).unwrap(),
+    );
+    assert_eq!(
+        report["notes"]["0"],
+        json!([studio_mesh::MIRROR_NOT_WELDED])
+    );
+    // Asked for there, the weld is refused with what to do, wherever the plane was put across
+    // the piece; with the plane on its border it is the weld of the card.
+    for about in [json!("pivot"), json!("origin"), json!(0.2)] {
+        let mut project = with_shape("Cube", "Caixa");
+        let before = project.clone();
+        let error = apply(
+            &mut project,
+            json!([{"op": "mesh_edit", "entity": "Caixa",
+                    "edit": {"type": "mirror", "axis": "x", "weld": true, "about": about}}]),
+        )
+        .unwrap_err();
+        for said in [
+            "de um lado só do plano do espelho",
+            "pivô",
+            "desligue a solda",
+        ] {
+            assert!(error.contains(said), "{about}: {error}");
+        }
+        assert!(project == before, "{about}");
+    }
+    let mut project = with_shape("Cube", "Caixa");
+    let report = same_as_core(
+        &mut project,
+        "Caixa",
+        None,
+        json!({"type": "mirror", "axis": "x", "weld": true, "about": -0.5}),
+        |mesh, _| studio_mesh::mirror_about(mesh, Axis::X, true, -0.5).unwrap(),
+    );
+    assert!(report.get("notes").is_none(), "{report}");
     let mut project = with_shape("Cube", "Caixa");
     same_as_core(
         &mut project,

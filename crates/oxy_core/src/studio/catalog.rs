@@ -91,6 +91,12 @@ pub fn section() -> Json {
             "directions": ["normal", "x", "y", "z", "[x, y, z]"],
             "about": ["selection", "pivot", "origin", "[x, y, z]"],
             "mirror_about": ["pivot", "origin", "a number on the axis"],
+            "mirror_weld": "without weld the halves are welded only when the mesh stays on one \
+                side of the plane; when it has vertices on both sides (a new shape is centred on \
+                its pivot) the copy comes as a separate shell and the notes say so. weld: true \
+                on a mesh that crosses the plane is refused: give about as the coordinate of \
+                the border where the halves meet, cut the mesh there and delete one side, or \
+                pass weld: false",
             "proportional_radius": [proportional::MIN_RADIUS, proportional::MAX_RADIUS],
             "falloffs": variants::<mesh::FalloffName>(),
             "shading": variants::<mesh::ShadingName>(),

@@ -374,10 +374,10 @@ impl Editor {
                 .scene()
                 .entity(&entity)
                 .and_then(|e| e.mesh.as_ref())
-                .map_or(0, EditableMesh::revision);
+                .map(EditableMesh::revision);
             self.modeling.note = Some(Note {
                 text,
-                entity,
+                entity: Some(entity),
                 revision,
                 selection: self.modeling.selection.clone(),
             });
@@ -814,8 +814,18 @@ impl Controls {
         p.per_face = self.per_face;
         p.direction = self.direction;
         p.allow_expansion = self.allow_expansion;
+        // Espelhar geometria: a weld still as the card gives it for the axis follows a new
+        // axis, so choosing an axis never brings the refusal of a weld nobody asked for.
+        let follows = p.operation == Operation::Mirror
+            && self.axis != p.axis
+            && self.weld == p.weld
+            && p.weld == super::welds_by_default(&p.source, &p.original, p.axis);
+        p.weld = if follows {
+            super::welds_by_default(&p.source, &p.original, self.axis)
+        } else {
+            self.weld
+        };
         p.axis = self.axis;
-        p.weld = self.weld;
         // Only a Transform takes it, and its weights are computed again only on a change.
         p.set_proportional(self.prop_on, self.reach());
     }
@@ -2159,7 +2169,14 @@ mod tests {
     fn the_mirror_card_changes_axis_and_weld_with_one_click_each() {
         let ctx = egui::Context::default();
         crate::theme::apply(&ctx);
-        let p = card_of(Operation::Mirror, whole());
+        // The cube is centred on its pivot, across the plane: the card opens with the weld off.
+        let mut p = card_of(Operation::Mirror, whole());
+        let mut controls = Controls::from(&p);
+        card(&ctx, &p, &mut controls, vec![]);
+        let (_, output) = card(&ctx, &p, &mut controls, vec![]);
+        assert!(painted(&output).iter().any(|(text, _)| text == "Desligado"));
+        // As it opens on a piece on one side of the plane.
+        p.weld = true;
         let mut controls = Controls::from(&p);
         card(&ctx, &p, &mut controls, vec![]);
         let (edit, output) = card(&ctx, &p, &mut controls, vec![]);
@@ -2196,6 +2213,48 @@ mod tests {
         let mut applied = p.clone();
         controls.apply(&mut applied);
         assert!(applied.axis == mirror::Axis::Y && !applied.weld);
+    }
+
+    /// Choosing an axis never brings the refusal of a weld nobody asked for: a weld still as
+    /// the card gave it follows the new axis, and one the person chose stays as chosen.
+    #[test]
+    fn the_mirror_weld_follows_the_axis_until_the_person_chooses_it() {
+        // Half a model along Y: the pivot on the border where the halves meet, the piece
+        // across the planes of X and Z.
+        let mut p = card_of(Operation::Mirror, whole());
+        p.original.transform.pivot = [0., -0.5, 0.];
+        let choose = |p: &mut Preview, axis: mirror::Axis, weld: Option<bool>| {
+            let mut controls = Controls::from(&*p);
+            controls.axis = axis;
+            controls.weld = weld.unwrap_or(controls.weld);
+            controls.apply(p);
+            p.weld
+        };
+        // What the preview asks of the core, as `reshape` does.
+        let mirrored = |p: &Preview| {
+            let pivot = p.original.transform.pivot[p.axis as usize];
+            oxy_core::studio::mesh::mirror_about(&p.source, p.axis, p.weld, pivot)
+        };
+        // As the card opens on X, across the piece.
+        assert!(!p.weld);
+        assert!(choose(&mut p, mirror::Axis::Y, None));
+        assert!(mirrored(&p).is_ok());
+        assert!(!choose(&mut p, mirror::Axis::Z, None));
+        assert!(mirrored(&p).is_ok());
+        // Asked for across the piece, the weld stays on other axes too, and is refused there
+        // with what to do.
+        assert!(choose(&mut p, mirror::Axis::Z, Some(true)));
+        assert!(choose(&mut p, mirror::Axis::X, None));
+        let refused = mirrored(&p).err().unwrap();
+        assert!(refused.contains("desligue a solda"), "{refused}");
+        assert!(choose(&mut p, mirror::Axis::Y, None));
+        // Turned off where it would hold, it stays off.
+        assert!(!choose(&mut p, mirror::Axis::Y, Some(false)));
+        assert!(!choose(&mut p, mirror::Axis::X, None));
+        // The other cards never read it.
+        let mut thick = card_of(Operation::Solidify, whole());
+        thick.weld = false;
+        assert!(!choose(&mut thick, mirror::Axis::Y, None));
     }
 
     #[test]

@@ -393,6 +393,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// What an agent's write that organized the project in folders did is told when the project
+    /// opens, under the Agente mark, in a notice that goes away by itself; it stays in Avisos.
+    #[test]
+    fn the_agents_note_goes_by_itself() {
+        let line = library::agent_note_line(
+            "O agente organizou o projeto em pastas ao gravá-lo: 9 sons em Sons/.",
+        );
+        let mut notices = Notices::default();
+        // As opening the project raises it.
+        notices.push(line.clone(), AGENT_NOTE_STAYS, 10.);
+        assert_eq!(notices.shown(16.9), Some(0));
+        assert_eq!(notices.shown(17.1), None);
+        assert_eq!(notices.unread(), 1);
+        assert_eq!(notices.texts().collect::<Vec<_>>(), [line.as_str()]);
+        // A failure raised with it still waits to be dismissed.
+        notices.push("Falha ao salvar".into(), true, 10.);
+        assert_eq!(notices.shown(17.1), Some(1));
+    }
+
     /// A notice raised after a file dialog held the frame (Abrir projeto…, then the old layout's
     /// notice) counts its seconds from when it is raised, not from when the frame started: the
     /// next frame still shows it, for the whole 7 s.

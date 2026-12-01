@@ -207,8 +207,9 @@ const TOPICS: &[Topic] = &[
                deixaria uma aresta com mais de duas faces ou um volume achatado. Dissolver \
                tira arestas que ficam entre duas faces e vértices cercados de faces ou no \
                meio de uma borda; o que está numa ponta sai com Excluir (Delete). As faces \
-               duplicadas ficam no mesmo lugar e dividem a pintura com as originais. Fora do \
-               modo Face, Ctrl+D continua duplicando a peça.",
+               duplicadas ficam no mesmo lugar e dividem a pintura com as originais. No modo \
+               Objeto, Ctrl+D duplica a peça; nos modos Aresta e Vértice ele não duplica \
+               nada, e a linha de status diz onde o atalho vale.",
     },
     Topic {
         title: "Espelhar e dar espessura",
@@ -231,7 +232,9 @@ const TOPICS: &[Topic] = &[
         note: "Esses cartões, e o de Mesclar por distância, abrem em prévia e só aplicam com \
                Aplicar ou Enter; aplicados, Última operação ainda ajusta os valores. Com a \
                solda, a peça precisa ficar de um lado só do plano do espelho: leve o pivô (P) \
-               até a borda onde as metades se encontram. Dar espessura vale para as faces \
+               até a borda onde as metades se encontram. Numa peça que atravessa o plano, \
+               como uma forma nova, centrada no pivô, o cartão abre com a solda desligada, e \
+               ligá-la é recusado com o que fazer. Dar espessura vale para as faces \
                selecionadas, quando a seleção termina em bordas abertas, e para a peça \
                inteira no modo Objeto. A cópia do espelho divide a pintura com o original; o \
                verso e as paredes da espessura recebem espaço novo na textura.",

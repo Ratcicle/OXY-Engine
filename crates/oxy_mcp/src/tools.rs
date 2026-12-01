@@ -1728,7 +1728,8 @@ without the first corner keeps the id, unless the cut passes through that corner
 keeps the part that goes on from it in list order; merge {at?: center|first|last}; \
 merge_by_distance {distance} (whole mesh without select); \
 dissolve; duplicate; delete {keep_edges?: true}; flip; create; triangulate; swap_diagonal; mirror \
-{axis: x|y|z, weld?: true, about?: pivot|origin|number} (whole mesh, no select); solidify \
+{axis: x|y|z, weld?, about?: pivot|origin|number} (whole mesh, no select; weld defaults to on \
+only when the mesh stays on one side of the plane, and weld: true across it is refused); solidify \
 {thickness} (whole mesh without select); transform {move?, rotate? (degrees), scale?, about?: \
 selection|pivot|origin|[x, y, z], space?, proportional?: {radius, falloff?: smooth|round|sharp, \
 connected?}} (scale, then rotate, then move); set_shading {shading: flat|smooth} (no select). New \
