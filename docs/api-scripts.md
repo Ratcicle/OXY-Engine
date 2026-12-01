@@ -4,7 +4,7 @@
 
 A referência das funções que os scripts em Luau alcançam, gerada da mesma tabela que instala a API no jogo e que escreve os tipos do VS Code (`.oxy/tipos/oxy.d.luau`). Os nomes da API são em inglês; os de objetos, atributos, sons, ações e variáveis são os do projeto, e as mensagens de erro são em português, com o arquivo e a linha. A conferência dos scripts (`oxy_scripts check`, o `oxy_validate` e o `attach_script`) avisa, com o nome mais parecido, de um nome do projeto escrito como texto no código que o projeto não tem, onde a função diz que confere. Como escrever, anexar e testar scripts está em [Agentes de IA (MCP)](agentes-mcp.md#scripts-com-o-agente).
 
-Cada exemplo usa um módulo chamado `M` e roda num teste da engine. **0.8** diz onde a função vai rodar com vários jogadores.
+Cada exemplo usa um módulo chamado `M` e roda num teste da engine. **Em rede** diz onde a função vai rodar com vários jogadores.
 
 ## Eventos
 
@@ -17,7 +17,7 @@ A cena começou, ou uma cópia com o script surgiu.
 Roda uma vez em cada objeto que anexa o script: no começo da cena, na ordem da cena, depois que todos os objetos dela existem; numa cópia criada durante o jogo, quando ela surge. As variáveis do jogo guardam o valor quando a cena reinicia: zere aqui o que precisa recomeçar.
 
 - Nós: Ao iniciar cena (event.scene_start).
-- 0.8: do objeto dono. Desde a 0.7.0.
+- Em rede: do objeto dono. Desde a 0.7.0.
 
 ```lua
 function M.on_start(self: Object)
@@ -33,7 +33,7 @@ Não roda com o jogo pausado. Para esperar, use um temporizador (`self:after`) e
 
 - `dt` (`number`): a duração do passo, 1/60 s
 - Nós: A cada passo da simulação (event.step).
-- 0.8: do objeto dono. Desde a 0.7.0.
+- Em rede: do objeto dono. Desde a 0.7.0.
 
 ```lua
 function M.on_step(self: Object, dt: number)
@@ -51,7 +51,7 @@ Chega a todos os objetos cujos scripts definem a função.
 - `phase` (`"pressed" | "released"`): "pressed" ao apertar, "released" ao soltar
 - A conferência avisa de uma ação de entrada que o projeto não tem.
 - Nós: Ação de entrada (event.input).
-- 0.8: J (do jogador). Desde a 0.7.0.
+- Em rede: J (do jogador). Desde a 0.7.0.
 
 ```lua
 function M.on_input(self: Object, action: string, phase: string)
@@ -68,7 +68,7 @@ Um clique no objeto ou no botão de interface dele.
 O objeto precisa ser clicável: um objeto visual ou um botão de interface.
 
 - Nós: Ao clicar (event.click).
-- 0.8: L (local). Desde a 0.7.0.
+- Em rede: L (local). Desde a 0.7.0.
 
 ```lua
 function M.on_click(self: Object)
@@ -84,7 +84,7 @@ A área é um colisor marcado como área (sensor), e o outro objeto precisa de u
 
 - `other` (`Object`): o objeto que entrou
 - Nós: Ao entrar na área (event.area_enter).
-- 0.8: M (partida). Desde a 0.7.0.
+- Em rede: M (partida). Desde a 0.7.0.
 
 ```lua
 function M.on_area_enter(self: Object, other: Object)
@@ -102,7 +102,7 @@ Como `on_area_enter`, na saída.
 
 - `other` (`Object`): o objeto que saiu
 - Nós: Ao sair da área (event.area_exit).
-- 0.8: M (partida). Desde a 0.7.0.
+- Em rede: M (partida). Desde a 0.7.0.
 
 ```lua
 function M.on_area_exit(self: Object, other: Object)
@@ -121,7 +121,7 @@ Os nomes são os do Estúdio do modelo.
 - A conferência avisa de um marcador que nenhum clipe tem.
 - A conferência avisa de um clipe que nenhum objeto tem.
 - Nós: Marcador de animação (event.animation).
-- 0.8: do objeto dono. Desde a 0.7.0.
+- Em rede: do objeto dono. Desde a 0.7.0.
 
 ```lua
 function M.on_marker(self: Object, marker: string, clip: string)
@@ -137,7 +137,7 @@ Só do personagem do próprio objeto: quem quer saber do personagem de outro obj
 
 - `event` (`CharacterEvent`): o que houve (`event.kind`) e os valores do evento
 - Nós: Evento do personagem 3D (event.character).
-- 0.8: M (partida). Desde a 0.7.0.
+- Em rede: M (partida). Desde a 0.7.0.
 
 ```lua
 function M.on_character(self: Object, event: CharacterEvent)
@@ -155,7 +155,7 @@ Os temporizadores param com o jogo pausado e voltam a contar quando ele retoma.
 
 - `paused` (`boolean`): true ao pausar, false ao retomar
 - Nós: Ao pausar ou retomar (event.pause).
-- 0.8: L (local). Desde a 0.7.0.
+- Em rede: L (local). Desde a 0.7.0.
 
 ```lua
 function M.on_pause(self: Object, paused: boolean)
@@ -172,7 +172,7 @@ Chega na fase seguinte da lógica, depois dos eventos e temporizadores dela, na 
 - `name` (`string`): o nome da mensagem
 - `value` (`any`): uma cópia do valor mandado; nil sem valor
 - `from` (`Object`): o objeto que mandou
-- 0.8: regras das mensagens. Desde a 0.7.0.
+- Em rede: regras das mensagens. Desde a 0.7.0.
 
 ```lua
 function M.on_message(self: Object, name: string, value: any, from: Object)
@@ -191,7 +191,7 @@ O ID do objeto: fixo no projeto e, numa cópia feita no jogo, derivado do origin
 Só leitura. Dois objetos podem ter o mesmo nome, nunca o mesmo ID: serve de chave para guardar algo por objeto. Para mostrar um objeto a quem joga, use `name`.
 
 - Para com erro: o objeto não existe mais.
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 print(self.name, self.id)
@@ -204,7 +204,7 @@ O nome do objeto na cena.
 Só leitura. `print` e `tostring` mostram um objeto por esse nome. A raiz de uma cópia de `obj:clone` leva " (cópia)" no fim do nome, como as do nó Criar cópia de objeto, e o que está nela fica com os nomes do original; as cópias de `scene.spawn_model` ficam com os nomes do modelo.
 
 - Para com erro: o objeto não existe mais.
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 print(self.name)
@@ -217,7 +217,7 @@ O pai do objeto na Hierarquia, ou nil num objeto da raiz.
 Só leitura. Um script compartilhado por vários objetos alcança o grupo de cada um por aqui, sem uma referência fixa.
 
 - Para com erro: o objeto não existe mais.
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 local pai = self.parent
@@ -233,7 +233,7 @@ Os filhos diretos do objeto, na ordem da cena.
 Uma lista nova a cada chamada: guardá-la ou mudá-la não muda a cena.
 
 - Para com erro: o objeto não existe mais.
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 for _, filho in self:children() do
@@ -251,7 +251,7 @@ Para quando a ausência é esperada; um filho fixo de um modelo se pega com `get
 - `deep` (`boolean?`): true procura em tudo o que está abaixo do objeto, não só nos filhos
 - Para com erro: o nome não é um texto; o objeto não existe mais.
 - A conferência avisa de um nome que nenhum objeto do projeto tem.
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 local alca = self:find_child("Maçaneta")
@@ -270,7 +270,7 @@ Como `find_child`, mas o filho é certo: o erro diz o nome mais parecido e os fi
 - `deep` (`boolean?`): true procura em tudo o que está abaixo do objeto, não só nos filhos
 - Para com erro: nenhum filho com o nome (o erro lista os filhos); o nome não é um texto; o objeto não existe mais.
 - A conferência avisa de um nome que nenhum objeto do projeto tem.
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 self:get_child("Maçaneta").visible = false
@@ -282,7 +282,7 @@ Diz se o objeto ainda está na cena.
 
 Um objeto removido continua sendo um valor no script (num atributo, na memória ou numa mensagem), mas ler ou escrever nele é um erro; confira antes com `exists`.
 
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 if self:exists() then
@@ -298,7 +298,7 @@ Como o nó Ativar / desativar componente (Visibilidade). Esconder um grupo escon
 
 - Para com erro: escrever outra coisa que true ou false; o objeto não existe mais.
 - Nós: Ativar / desativar componente (action.component).
-- 0.8: T (do objeto alvo). Desde a 0.7.0.
+- Em rede: T (do objeto alvo). Desde a 0.7.0.
 
 ```lua
 self.visible = false
@@ -312,7 +312,7 @@ Como o nó Ativar / desativar componente (Comportamento visual): false para o gr
 
 - Para com erro: escrever outra coisa que true ou false; o objeto não existe mais.
 - Nós: Ativar / desativar componente (action.component).
-- 0.8: T (do objeto alvo). Desde a 0.7.0.
+- Em rede: T (do objeto alvo). Desde a 0.7.0.
 
 ```lua
 self.logic_enabled = false
@@ -326,7 +326,7 @@ Confira antes de agir sobre outro objeto, como o que entrou numa área: um perso
 
 - `kind` (`"animation" | "area" | "camera" | "character" | "collider" | "controller" | "platform" | "ui"`): o componente: animation (tem animações), area (colisor marcado como área), camera, character (Personagem 3D), collider (colisor 2D ou 3D, área incluída), controller (Movimento 2D), platform (plataforma móvel) ou ui (elemento de interface)
 - Para com erro: um componente que não é um dos da lista (o erro lista os nomes); o objeto não existe mais.
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 if self:has_component("collider") then
@@ -342,7 +342,7 @@ Como o nó Remover objeto. Os temporizadores, as mensagens e a memória dele vã
 
 - Para com erro: o objeto não existe mais.
 - Nós: Remover objeto (action.remove).
-- 0.8: T (do objeto alvo). Desde a 0.7.0.
+- Em rede: T (do objeto alvo). Desde a 0.7.0.
 
 ```lua
 self:destroy()
@@ -357,7 +357,7 @@ Como o nó Criar cópia de objeto: a cópia fica no mesmo pai e no mesmo lugar d
 - `options` (`SpawnOptions?`): `{ offset = v }` ou `{ position = v }`, e `rotation`, `parent` e `attributes`
 - Para com erro: uma opção desconhecida, offset com position, ou um valor de outro tipo; um atributo em `attributes` que a cópia não tem, ou de outro tipo (nada é criado); o objeto não existe mais.
 - Nós: Criar cópia de objeto (action.spawn).
-- 0.8: M (partida). Desde a 0.7.0.
+- Em rede: M (partida). Desde a 0.7.0.
 
 ```lua
 if self.attr.Vida == 3 then
@@ -375,7 +375,7 @@ A regra "Uma vez por ativação" do nó Aplicar dano, sem o dano: a área conta 
 - `other` (`Object`): o objeto atingido
 - Para com erro: o objeto não é uma área (um colisor marcado como área); other não é um objeto ou não existe mais.
 - Nós: Aplicar dano (action.damage).
-- 0.8: M (partida). Desde a 0.7.0.
+- Em rede: M (partida). Desde a 0.7.0.
 
 ```lua
 function M.on_area_enter(self: Object, other: Object)
@@ -394,7 +394,7 @@ A mensagem chega na fase seguinte da lógica, como `on_message(self, name, value
 - `name` (`string`): o nome da mensagem, de 1 a 256 bytes
 - `value` (`any?`): o valor, copiado: nil, números, textos, booleanos, vetores, objetos e tabelas desses valores, até 4 KB
 - Para com erro: o alvo não é um objeto ou não existe mais; nome vazio ou com mais de 256 bytes; valor que uma mensagem não leva (função, tabela com metatabela, mais de 4 KB); mais de 1.024 mensagens do objeto no passo: o script para no objeto; mais de 4.096 mensagens na cena no passo: só esta chamada falha.
-- 0.8: regras das mensagens. Desde a 0.7.0.
+- Em rede: regras das mensagens. Desde a 0.7.0.
 
 ```lua
 self:send("abrir", 2)
@@ -413,7 +413,7 @@ O nome é o exato, com maiúsculas e espaços. Para apontar um objeto que pode s
 - `name` (`string`): o nome do objeto, como na Hierarquia
 - Para com erro: o nome não é um texto.
 - A conferência avisa de um nome que nenhum objeto do projeto tem.
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 local porta = scene.find("Porta")
@@ -431,7 +431,7 @@ Como `scene.find`, para um objeto que tem de existir: o erro diz o nome mais par
 - `name` (`string`): o nome do objeto, como na Hierarquia
 - Para com erro: nenhum objeto com o nome (com o nome mais parecido); o nome não é um texto.
 - A conferência avisa de um nome que nenhum objeto do projeto tem.
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 scene.get("Porta").attr.Vida = 2
@@ -446,7 +446,7 @@ Uma lista nova a cada chamada, vazia quando nenhum tem o nome.
 - `name` (`string`): o nome dos objetos, como na Hierarquia
 - Para com erro: o nome não é um texto.
 - A conferência avisa de um nome que nenhum objeto do projeto tem.
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 for _, porta in scene.find_all("Porta") do
@@ -463,7 +463,7 @@ Um atributo serve de marca: os inimigos de uma onda, os interruptores de uma por
 - `name` (`string`): o nome do atributo
 - Para com erro: o nome não é um texto.
 - A conferência avisa de um atributo que nenhum objeto tem e nenhum script declara.
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 for _, alvo in scene.with_attribute("Vida") do
@@ -481,7 +481,7 @@ O nome do modelo vale sem diferenciar maiúsculas; um texto que não é o nome d
 - `options` (`SpawnOptions?`): `{ position = v }`, e `rotation`, `parent` e `attributes`
 - Para com erro: um modelo que o projeto não tem (o erro lista os modelos); um modelo de formas 2D numa cena 3D, ou o contrário; uma opção desconhecida ou um valor de outro tipo; um atributo em `attributes` que a raiz da cópia não tem (nada é criado).
 - A conferência avisa de um modelo que o projeto não tem.
-- 0.8: M (partida). Desde a 0.7.0.
+- Em rede: M (partida). Desde a 0.7.0.
 
 ```lua
 local bala = scene.spawn_model("Bala", { position = vector.create(0, 1, 0) })
@@ -495,7 +495,7 @@ O nome da cena que está rodando.
 O mesmo nome que `scene.change` recebe.
 
 - Nós: Cena atual (scene.current).
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 print(scene.current())
@@ -511,7 +511,7 @@ O nome vale sem diferenciar maiúsculas. O resto da função ainda roda na cena 
 - Para com erro: uma cena que o projeto não tem (com o nome mais parecido e a lista); duas cenas com o mesmo nome; o nome não é um texto.
 - A conferência avisa de uma cena que o projeto não tem.
 - Nós: Mudar de cena (action.scene), Referência de cena (value.scene).
-- 0.8: A (autoridade). Desde a 0.7.0.
+- Em rede: A (autoridade). Desde a 0.7.0.
 
 ```lua
 scene.change("Menu")
@@ -524,7 +524,7 @@ Começa a cena atual de novo quando a função termina.
 Como `scene.change(scene.current())`. As variáveis do jogo guardam o valor: zere no `on_start` o que precisa recomeçar.
 
 - Nós: Mudar de cena (action.scene), Cena atual (scene.current).
-- 0.8: A (autoridade). Desde a 0.7.0.
+- Em rede: A (autoridade). Desde a 0.7.0.
 
 ```lua
 if vars.get("Pontos") == 0 then
@@ -545,7 +545,7 @@ Escrever move o objeto, como o nó Mover / girar / escalar objeto, e recusa o qu
 
 - Para com erro: escrever outra coisa que um vetor; mover um personagem 3D ou um objeto que uma animação tocando posiciona; o objeto não existe mais.
 - Nós: Ler posição e orientação (transform.read), Mover / girar / escalar objeto (transform.write).
-- 0.8: T (do objeto alvo). Desde a 0.7.0.
+- Em rede: T (do objeto alvo). Desde a 0.7.0.
 
 ```lua
 self.position = vector.create(0, 2, 0)
@@ -559,7 +559,7 @@ Num personagem 3D, a origem dele. Escrever move o objeto como `position`.
 
 - Para com erro: escrever outra coisa que um vetor; mover um personagem 3D ou um objeto que uma animação tocando posiciona; o objeto não existe mais.
 - Nós: Ler posição e orientação (transform.read), Mover / girar / escalar objeto (transform.write).
-- 0.8: T (do objeto alvo). Desde a 0.7.0.
+- Em rede: T (do objeto alvo). Desde a 0.7.0.
 
 ```lua
 print(self.world_position)
@@ -573,7 +573,7 @@ Escrever gira o objeto, como o nó Mover / girar / escalar objeto, e recusa o qu
 
 - Para com erro: escrever outra coisa que um vetor; girar um personagem 3D ou um objeto que uma animação tocando posiciona; o objeto não existe mais.
 - Nós: Ler posição e orientação (transform.read), Mover / girar / escalar objeto (transform.write).
-- 0.8: T (do objeto alvo). Desde a 0.7.0.
+- Em rede: T (do objeto alvo). Desde a 0.7.0.
 
 ```lua
 self.rotation = vector.create(0, 90, 0)
@@ -587,7 +587,7 @@ Escrever gira o objeto como `rotation`, com os ângulos mais perto dos de agora.
 
 - Para com erro: escrever outra coisa que um quatérnio; girar um personagem 3D ou um objeto que uma animação tocando posiciona; o objeto não existe mais.
 - Nós: Ler posição e orientação (transform.read), Mover / girar / escalar objeto (transform.write).
-- 0.8: T (do objeto alvo). Desde a 0.7.0.
+- Em rede: T (do objeto alvo). Desde a 0.7.0.
 
 ```lua
 self.orientation = quat.from_euler(0, 45, 0)
@@ -601,7 +601,7 @@ Escrever muda o tamanho, como o nó Mover / girar / escalar objeto: cada eixo fi
 
 - Para com erro: escrever outra coisa que um vetor; uma escala que chega a zero; escalar um personagem 3D ou um objeto que uma animação tocando posiciona; o objeto não existe mais.
 - Nós: Mover / girar / escalar objeto (transform.write).
-- 0.8: T (do objeto alvo). Desde a 0.7.0.
+- Em rede: T (do objeto alvo). Desde a 0.7.0.
 
 ```lua
 self.scale = vector.create(2, 2, 2)
@@ -615,7 +615,7 @@ Só leitura, como o Giro horizontal do nó Ler posição e orientação: 0 olha 
 
 - Para com erro: o objeto não existe mais.
 - Nós: Ler posição e orientação (transform.read).
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 print(self.yaw)
@@ -630,7 +630,7 @@ Como escrever `world_position`, mas as plataformas móveis do objeto e do que es
 - `position` (`vector`): onde o pivô do objeto fica, no mundo, em metros
 - Para com erro: a posição não é um vetor; mover um personagem 3D ou um objeto que uma animação tocando posiciona; o objeto não existe mais.
 - Nós: Mover / girar / escalar objeto (transform.write).
-- 0.8: T (do objeto alvo). Desde a 0.7.0.
+- Em rede: T (do objeto alvo). Desde a 0.7.0.
 
 ```lua
 self:jump_to(vector.create(0, 5, 0))
@@ -645,7 +645,7 @@ Só a rotação conta (a escala e a posição não): a frente do objeto no mundo
 - `direction` (`vector`): uma direção nos eixos do objeto, como vector.create(0, 0, -1), a frente
 - Para com erro: a direção não é um vetor; o objeto não existe mais.
 - Nós: Transformar direção entre espaços (vector.direction).
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 print(self:to_world_direction(vector.create(0, 0, -1)))
@@ -660,7 +660,7 @@ O contrário de `to_world_direction`: só a rotação conta.
 - `direction` (`vector`): uma direção nos eixos do mundo
 - Para com erro: a direção não é um vetor; o objeto não existe mais.
 - Nós: Transformar direção entre espaços (vector.direction).
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 print(self:to_local_direction(vector.create(0, 0, -1)))
@@ -680,7 +680,7 @@ O mesmo que o `vector.lerp` do Luau; `math.lerp` faz o mesmo com números.
 - `b` (`vector`): o vetor de chegada
 - `t` (`number`): 0 dá a, 1 dá b; fora disso, além deles
 - Para com erro: a ou b que não é um vetor, t que não é um número.
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 print(vmath.lerp(vector.zero, vector.one, 0.5))
@@ -696,7 +696,7 @@ O comprimento de `b - a`, em precisão dupla.
 - `b` (`vector`): outro ponto
 - Para com erro: a ou b que não é um vetor.
 - Nós: Operações com Vetor3 (vector3.math).
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 print(vmath.distance(self.position, vector.create(0, 0, 0)))
@@ -711,7 +711,7 @@ Como o A normalizado (zero seguro) do nó Operações com Vetor3: um vetor zero 
 - `v` (`vector`): o vetor
 - Para com erro: v que não é um vetor.
 - Nós: Operações com Vetor3 (vector3.math).
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 print(vmath.normalize_or_zero(vector.create(3, 0, 4)))
@@ -725,7 +725,7 @@ Para direções e distâncias no plano, sem a altura.
 
 - `v` (`vector`): o vetor
 - Para com erro: v que não é um vetor.
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 print(vmath.flat(vector.create(1, 2, 3)))
@@ -739,7 +739,7 @@ O mesmo giro de `obj.yaw`: 0 olha para -Z e 90 para -X; a altura não conta, e u
 
 - `direction` (`vector`): a direção, no mundo
 - Para com erro: direction que não é um vetor.
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 self.rotation = vector.create(0, vmath.yaw_of(vector.create(-1, 0, 0)), 0)
@@ -751,7 +751,7 @@ O quatérnio sem giro.
 
 Um quatérnio nunca muda; feito no topo do script, é uma constante.
 
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 self.orientation = quat.identity()
@@ -767,7 +767,7 @@ O giro dos ângulos X, Y e Z em graus, na ordem das Propriedades.
 - `y` (`number`): graus em Y
 - `z` (`number`): graus em Z
 - Para com erro: um ângulo que não é um número.
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 self.orientation = quat.from_euler(0, 90, 0)
@@ -782,7 +782,7 @@ Visto da ponta do eixo, um ângulo positivo gira no sentido anti-horário.
 - `axis` (`vector`): o eixo do giro (qualquer comprimento)
 - `degrees` (`number`): o ângulo, em graus
 - Para com erro: axis que não é um vetor ou é zero; degrees que não é um número.
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 self.orientation = quat.from_axis_angle(vector.create(0, 1, 0), 90)
@@ -797,7 +797,7 @@ O topo fica o mais perto possível de `up`.
 - `forward` (`vector`): para onde a frente (-Z) deve olhar
 - `up` (`vector?`): para onde o topo (+Y) deve ficar; +Y sem ele
 - Para com erro: forward ou up que não é um vetor, forward zero; forward na mesma direção de up.
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 self.orientation = quat.look_at(vector.create(1, 0, 0))
@@ -813,7 +813,7 @@ Para girar aos poucos: chame a cada passo com `t` crescendo.
 - `b` (`Quat`): o giro de chegada
 - `t` (`number`): 0 dá a, 1 dá b
 - Para com erro: a ou b que não é um quatérnio, t que não é um número.
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 self.orientation = quat.slerp(quat.identity(), quat.from_euler(0, 90, 0), 0.5)
@@ -828,7 +828,7 @@ O operador `a * b` faz o mesmo, mas os tipos do VS Code não o conhecem: com `--
 - `a` (`Quat`): o giro de fora
 - `b` (`Quat`): o giro aplicado primeiro
 - Para com erro: a ou b que não é um quatérnio.
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 self.orientation = quat.multiply(self.orientation, quat.from_euler(0, 10, 0))
@@ -843,7 +843,7 @@ O operador `q * v` faz o mesmo, mas os tipos do VS Code não o conhecem: com `--
 - `q` (`Quat`): o giro
 - `v` (`vector`): o vetor a girar
 - Para com erro: q que não é um quatérnio ou v que não é um vetor.
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 print(quat.rotate(quat.from_euler(0, 90, 0), vector.create(0, 0, -1)))
@@ -857,7 +857,7 @@ O giro contrário de `q`.
 
 - `q` (`Quat`): o giro
 - Para com erro: q que não é um quatérnio.
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 self.orientation = quat.inverse(self.orientation)
@@ -871,7 +871,7 @@ O contrário de `quat.from_euler`. É o que a memória, os temporizadores e as m
 
 - `q` (`Quat`): o giro
 - Para com erro: q que não é um quatérnio.
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 print(quat.to_euler(self.orientation))
@@ -890,7 +890,7 @@ Os atributos do objeto, pelo nome.
 - Para com erro: escrever num atributo que o objeto não tem (o erro diz como criá-lo); escrever um valor de outro tipo; escrever infinito ou NaN; o objeto não existe mais.
 - A conferência avisa de um atributo que nenhum objeto tem e nenhum script declara.
 - Nós: Ler atributo (attribute.get), Alterar atributo (attribute.set).
-- 0.8: T (do objeto alvo). Desde a 0.7.0.
+- Em rede: T (do objeto alvo). Desde a 0.7.0.
 
 ```lua
 self.attr.Vida -= 1
@@ -905,7 +905,7 @@ Confira antes de agir sobre outro objeto, como o que entrou numa área.
 - `name` (`string`): o nome do atributo
 - Para com erro: o nome não é um texto; o objeto não existe mais.
 - A conferência avisa de um atributo que nenhum objeto tem e nenhum script declara.
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 if self:has_attribute("Vida") then
@@ -920,7 +920,7 @@ Os atributos que o script espera no objeto, com o valor padrão de cada um.
 O tipo sai do padrão: número, texto, booleano ou vetor (Vetor3); para os tipos sem valor literal, `param.object()`, `param.surface(nome?)` e `param.vector2(x, y)`. Anexar o script cria no objeto, no mesmo passo de desfazer, os que ele não tem; um que ele tem com outro tipo fica como está, com um aviso, e dois scripts do objeto que declaram o mesmo nome com tipos diferentes também geram um aviso. Um atributo declarado depois de anexar só aparece ao anexar de novo.
 
 - Para com erro: um padrão que não é número, texto, booleano, vetor nem marcador `param`: anexar avisa e não cria nenhum; `param.surface` com o nome de uma superfície que o projeto não tem: anexar avisa e não cria nenhum.
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 M.attributes = { Velocidade = 90, Aviso = "", Alvo = param.object(), Piso = param.surface() }
@@ -933,7 +933,7 @@ Declara um atributo Objeto, vazio até alguém escolher o objeto.
 Em `Modulo.attributes = { Alvo = param.object() }`: anexar cria o atributo vazio, e o objeto se escolhe nas Propriedades (ou com `set_attribute` pelo MCP), o que sobrevive a renomear o objeto. Lido no script, é o objeto ou nil. Em `Modulo.state`, declara um campo de objeto que começa vazio.
 
 - Nós: Referência de objeto (value.object).
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 M.attributes = { Alvo = param.object() }
@@ -949,7 +949,7 @@ Em `Modulo.attributes = { Piso = param.surface("Gelo") }`: anexar procura a supe
 - Para com erro: um nome que não é um texto.
 - A conferência avisa de uma superfície que o projeto não tem.
 - Nós: Referência de superfície (value.surface).
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 M.attributes = { Piso = param.surface("Gelo") }
@@ -964,7 +964,7 @@ Em `Modulo.attributes = { Tamanho = param.vector2(1, 1) }`, e num campo de `Modu
 - `x` (`number`): o x padrão
 - `y` (`number`): o y padrão
 - Para com erro: x ou y que não é um número, ou que um Vetor2 não guarda (infinito, NaN, além de ±3,4e38).
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 M.attributes = { Tamanho = param.vector2(1, 1) }
@@ -981,7 +981,7 @@ Os campos da memória do script em cada objeto, com o valor inicial de cada um.
 Valores: booleano, número, texto, vetor, objeto, superfície e tabelas desses valores, com chaves inteiras ou de texto, até 4 níveis e 1.024 entradas por tabela; até 64 KB por objeto. Um campo precisa de um valor inicial de verdade (um nil some da tabela); um campo de objeto ou de superfície que começa vazio e um Vetor2 se declaram com os marcadores: `alvo = param.object()`, `piso = param.surface()`, `tamanho = param.vector2(1, 1)`.
 
 - Para com erro: um valor que a memória não guarda (função, tabela com metatabela, quatérnio, marcador `param` dentro de uma tabela, `param.surface` com nome): o script não carrega; mais de 64 KB: o script não carrega.
-- 0.8: do objeto dono. Desde a 0.7.0.
+- Em rede: do objeto dono. Desde a 0.7.0.
 
 ```lua
 M.state = { pulos = 0, nomes = {} :: { string }, alvo = param.object() }
@@ -994,7 +994,7 @@ A memória deste script neste objeto, com os campos de `Modulo.state`.
 Só em `self`. Um campo simples (número, texto, booleano, vetor, objeto, superfície) é lido e gravado na engine na hora, conferido na linha; um campo de objeto ou de superfície recebe nil para ficar vazio. Uma tabela é montada na primeira leitura da chamada e gravada de volta quando a chamada termina, com ou sem erro. O primeiro nível não se percorre nem se mede (`pairs`, `#`, `table.clone`): guarde listas num campo.
 
 - Para com erro: o script não declara `Modulo.state`; um campo que `Modulo.state` não declara; um valor de outro tipo que o do campo; a memória de outro objeto: só `self.state` existe; mais de 64 KB no objeto: o script para no objeto.
-- 0.8: do objeto dono. Desde a 0.7.0.
+- Em rede: do objeto dono. Desde a 0.7.0.
 
 ```lua
 self.state.contagem += 1
@@ -1015,7 +1015,7 @@ No mínimo no passo seguinte, como o nó Esperar sem bloquear: os dois, começad
 - `...` (`X...`): os dados que `fn` recebe depois de `self`
 - Para com erro: chamado em outro objeto que não `self`; tempo que não é um número de 0 a 86400 segundos; função criada na hora em vez de uma da tabela do módulo (`M.fechar`); dado que não é nil, número, texto (até 4.096 bytes), booleano, vetor, objeto nem superfície, ou mais de 16 dados; a fila sem lugar para mais temporizadores: o script para no objeto.
 - Nós: Esperar sem bloquear (control.wait).
-- 0.8: do objeto dono. Desde a 0.7.0.
+- Em rede: do objeto dono. Desde a 0.7.0.
 
 ```lua
 self:after(2, M.fechar)
@@ -1032,7 +1032,7 @@ A primeira chamada sai depois de `seconds`. As regras de `after` valem aqui.
 - `...` (`X...`): os dados que `fn` recebe depois de `self`
 - Para com erro: chamado em outro objeto que não `self`; tempo que não é um número de 0 a 86400 segundos; função criada na hora em vez de uma da tabela do módulo (`M.fechar`); dado que não é nil, número, texto (até 4.096 bytes), booleano, vetor, objeto nem superfície, ou mais de 16 dados; a fila sem lugar para mais temporizadores: o script para no objeto.
 - Nós: Esperar sem bloquear (control.wait).
-- 0.8: do objeto dono. Desde a 0.7.0.
+- Em rede: do objeto dono. Desde a 0.7.0.
 
 ```lua
 self:every(1, M.mostrar, 1)
@@ -1049,7 +1049,7 @@ O item k sai aos (k-1) × `interval` segundos da chamada, como `self:after` cham
 - `items` (`{ T }`): a lista de itens, até 1.024
 - Para com erro: chamado em outro objeto que não `self`; tempo que não é um número de 0 a 86400 segundos; função criada na hora em vez de uma da tabela do módulo (`M.fechar`); dado que não é nil, número, texto (até 4.096 bytes), booleano, vetor, objeto nem superfície, ou mais de 16 dados; a fila sem lugar para mais temporizadores: o script para no objeto.
 - Nós: Esperar sem bloquear (control.wait).
-- 0.8: do objeto dono. Desde a 0.7.0.
+- Em rede: do objeto dono. Desde a 0.7.0.
 
 ```lua
 self:sequence(1, M.mostrar, { 3, 2, 1 })
@@ -1064,7 +1064,7 @@ Cada atraso conta do passo anterior; o primeiro, da chamada, no mínimo o passo 
 - `steps` (`{ Step }`): os passos `{ atraso, M.f, dado? }`, até 1.024
 - Para com erro: chamado em outro objeto que não `self`; tempo que não é um número de 0 a 86400 segundos; função criada na hora em vez de uma da tabela do módulo (`M.fechar`); dado que não é nil, número, texto (até 4.096 bytes), booleano, vetor, objeto nem superfície, ou mais de 16 dados; a fila sem lugar para mais temporizadores: o script para no objeto.
 - Nós: Esperar sem bloquear (control.wait).
-- 0.8: do objeto dono. Desde a 0.7.0.
+- Em rede: do objeto dono. Desde a 0.7.0.
 
 ```lua
 self:schedule({ { 0.5, M.mostrar, 1 }, { 1, M.fechar } })
@@ -1078,7 +1078,7 @@ Vale para os temporizadores de qualquer script do mesmo objeto.
 
 - `id` (`number`): o número que `after`, `every`, `sequence` ou `schedule` devolveu
 - Para com erro: chamado em outro objeto que não `self`; o id não é um número.
-- 0.8: do objeto dono. Desde a 0.7.0.
+- Em rede: do objeto dono. Desde a 0.7.0.
 
 ```lua
 local id = self:after(5, M.fechar)
@@ -1096,7 +1096,7 @@ O Personagem 3D do objeto: o estado e os comandos dele.
 Só leitura, num objeto com Personagem 3D; num objeto sem ele, é um erro (confira antes com `obj:has_component("character")`). O personagem anda pelos comandos (`move`, `jump`, `teleport`…), não pela `position` do objeto.
 
 - Para com erro: o objeto não tem Personagem 3D; o objeto não existe mais.
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 print(self.character.grounded)
@@ -1110,7 +1110,7 @@ Só leitura, como a Posição de Ler personagem 3D: a origem do corpo, nos pés.
 
 - Para com erro: o objeto não existe mais.
 - Nós: Ler personagem 3D (character.state).
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 print(self.character.position)
@@ -1124,7 +1124,7 @@ Só leitura, como a Velocidade total de Ler personagem 3D: sobre uma plataforma 
 
 - Para com erro: o objeto não existe mais.
 - Nós: Ler personagem 3D (character.state).
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 print(self.character.velocity)
@@ -1138,7 +1138,7 @@ Só leitura, como a Velocidade própria de Ler personagem 3D.
 
 - Para com erro: o objeto não existe mais.
 - Nós: Ler personagem 3D (character.state).
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 print(self.character.own_velocity)
@@ -1152,7 +1152,7 @@ Só leitura, como a Velocidade horizontal de Ler personagem 3D.
 
 - Para com erro: o objeto não existe mais.
 - Nós: Ler personagem 3D (character.state).
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 print(self.character.horizontal_velocity)
@@ -1166,7 +1166,7 @@ Só leitura, como a Rapidez horizontal de Ler personagem 3D: o comprimento de `h
 
 - Para com erro: o objeto não existe mais.
 - Nós: Ler personagem 3D (character.state).
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 self.attr.Aviso = string.format("%.1f m/s", self.character.speed)
@@ -1180,7 +1180,7 @@ Só leitura, como No chão de Ler personagem 3D; uma parede não é apoio.
 
 - Para com erro: o objeto não existe mais.
 - Nós: Ler personagem 3D (character.state).
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 if self.character.grounded then
@@ -1196,7 +1196,7 @@ Só leitura, como Subindo de Ler personagem 3D.
 
 - Para com erro: o objeto não existe mais.
 - Nós: Ler personagem 3D (character.state).
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 print(self.character.rising)
@@ -1210,7 +1210,7 @@ Só leitura, como Caindo de Ler personagem 3D.
 
 - Para com erro: o objeto não existe mais.
 - Nós: Ler personagem 3D (character.state).
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 print(self.character.falling)
@@ -1224,7 +1224,7 @@ Só leitura; muda com `set_posture`. A Postura de Ler personagem 3D é a mesma, 
 
 - Para com erro: o objeto não existe mais.
 - Nós: Ler personagem 3D (character.state).
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 if self.character.posture == "crouched" then
@@ -1240,7 +1240,7 @@ Só leitura, como Apoio de Ler personagem 3D.
 
 - Para com erro: o objeto não existe mais.
 - Nós: Ler personagem 3D (character.state).
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 local chao = self.character.support
@@ -1257,7 +1257,7 @@ Só leitura, como Superfície de Ler personagem 3D: a do apoio, e não a do corp
 
 - Para com erro: o objeto não existe mais.
 - Nós: Ler personagem 3D (character.state).
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 local piso = self.character.surface
@@ -1275,7 +1275,7 @@ Como Ler superfície do colisor e Aplicar superfície ao colisor num Personagem 
 - Para com erro: uma superfície que o projeto não tem; escrever outra coisa que uma superfície, um nome ou nil; o objeto não existe mais.
 - A conferência avisa de uma superfície que o projeto não tem.
 - Nós: Ler superfície do colisor (surface.get), Aplicar superfície ao colisor (surface.apply).
-- 0.8: T (do objeto alvo). Desde a 0.7.0.
+- Em rede: T (do objeto alvo). Desde a 0.7.0.
 
 ```lua
 local antes = self.character.body_surface
@@ -1291,7 +1291,7 @@ Só leitura, como Ponto de apoio de Ler personagem 3D.
 
 - Para com erro: o objeto não existe mais.
 - Nós: Ler personagem 3D (character.state).
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 print(self.character.support_point)
@@ -1305,7 +1305,7 @@ Só leitura, como Normal de apoio de Ler personagem 3D: num chão plano, (0, 1, 
 
 - Para com erro: o objeto não existe mais.
 - Nós: Ler personagem 3D (character.state).
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 print(self.character.support_normal)
@@ -1319,7 +1319,7 @@ Só leitura, como Velocidade do apoio de Ler personagem 3D.
 
 - Para com erro: o objeto não existe mais.
 - Nós: Ler personagem 3D (character.state).
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 print(self.character.support_velocity)
@@ -1333,7 +1333,7 @@ Só leitura; os motivos vêm de `block`, e `block_reasons("movement")` os lista.
 
 - Para com erro: o objeto não existe mais.
 - Nós: Ler personagem 3D (character.state).
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 print(self.character.movement_blocked)
@@ -1347,7 +1347,7 @@ Só leitura; os motivos vêm de `block`, e `block_reasons("look")` os lista.
 
 - Para com erro: o objeto não existe mais.
 - Nós: Ler personagem 3D (character.state).
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 print(self.character.look_blocked)
@@ -1360,7 +1360,7 @@ A direção da mira do personagem no mundo, de comprimento 1, vinda da entrada d
 Só leitura: o giro e a inclinação do olhar que a entrada deu ao personagem (o mouse, pela câmera que o acompanha), e não a imagem da câmera, que pode estar suavizada ou em transição. Para mirar e atirar, dá o mesmo em toda máquina.
 
 - Para com erro: o objeto não existe mais.
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 local alvo = physics.raycast(self.character.position + vector.create(0, 1.6, 0), self.character.aim, 50, { exclude = self })
@@ -1376,7 +1376,7 @@ O olhar do personagem em graus: x é o giro (0 olha para -Z, 90 para -X) e y a i
 Só leitura; z é 0. É o que `teleport` recebe em `look`: guarde-o com a posição para o jogador voltar a um ponto olhando para o mesmo lado.
 
 - Para com erro: o objeto não existe mais.
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 print(self.character.look)
@@ -1391,7 +1391,7 @@ Uma lista nova a cada chamada, vazia sem bloqueio; os motivos vêm de `block`. L
 - `channel` (`"movement" | "look"`): "movement" (o movimento) ou "look" (o olhar)
 - Para com erro: um canal que não é movement nem look; o objeto não existe mais.
 - Nós: Ler personagem 3D (character.state).
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 for _, motivo in self.character:block_reasons("movement") do
@@ -1408,7 +1408,7 @@ Como Definir intenção para este passo: vale só no próximo passo de movimento
 - `axis` (`vector`): x para a direita e y para a frente, de comprimento até 1 (z não conta)
 - Para com erro: axis que não é um vetor finito; o objeto não existe mais.
 - Nós: Definir intenção para este passo (character.intent).
-- 0.8: M (partida). Desde a 0.7.0.
+- Em rede: M (partida). Desde a 0.7.0.
 
 ```lua
 function M.on_step(self: Object)
@@ -1424,7 +1424,7 @@ Como Pedir pulo: pula no chão ou logo depois da borda; no ar, o pedido espera p
 
 - Para com erro: o objeto não existe mais.
 - Nós: Pedir pulo (character.jump).
-- 0.8: M (partida). Desde a 0.7.0.
+- Em rede: M (partida). Desde a 0.7.0.
 
 ```lua
 if self.character.grounded then
@@ -1442,7 +1442,7 @@ Como Correr / agachar / deslizar, e vale até mudar de novo. Ficar em pé pede e
 - `on` (`boolean`): true liga, false desliga
 - Para com erro: um comando que não é sprint, crouch nem slide; deslizar num personagem com o deslize desligado; o objeto não existe mais.
 - Nós: Correr / agachar / deslizar (character.posture).
-- 0.8: M (partida). Desde a 0.7.0.
+- Em rede: M (partida). Desde a 0.7.0.
 
 ```lua
 self.character:set_posture("crouch", true)
@@ -1457,7 +1457,7 @@ Como o modo Adicionar de Adicionar / definir velocidade: preserva o embalo, e pa
 - `velocity` (`vector`): a velocidade somada, no mundo, em m/s
 - Para com erro: velocity que não é um vetor finito; o objeto não existe mais.
 - Nós: Adicionar / definir velocidade (m/s) (character.velocity).
-- 0.8: M (partida). Desde a 0.7.0.
+- Em rede: M (partida). Desde a 0.7.0.
 
 ```lua
 self.character:add_velocity(vector.create(0, 8, 0))
@@ -1472,7 +1472,7 @@ Como o modo Definir de Adicionar / definir velocidade: o embalo vira o que falta
 - `velocity` (`vector`): a nova velocidade total, no mundo, em m/s
 - Para com erro: velocity que não é um vetor finito; o objeto não existe mais.
 - Nós: Adicionar / definir velocidade (m/s) (character.velocity).
-- 0.8: M (partida). Desde a 0.7.0.
+- Em rede: M (partida). Desde a 0.7.0.
 
 ```lua
 self.character:set_velocity(vector.zero)
@@ -1489,7 +1489,7 @@ Como Bloquear / liberar entrada por motivo: os motivos se somam, e liberar um n�
 - `on` (`boolean`): true bloqueia, false libera o motivo
 - Para com erro: um canal que não é movement nem look; um motivo vazio ou de mais de 256 bytes; o objeto não existe mais.
 - Nós: Bloquear / liberar entrada por motivo (character.block).
-- 0.8: M (partida). Desde a 0.7.0.
+- Em rede: M (partida). Desde a 0.7.0.
 
 ```lua
 self.character:block("movement", "diálogo", true)
@@ -1505,7 +1505,7 @@ Como Aplicar perfil de movimento, com os valores do botão do editor; o nome ant
 - `allow_limit` (`boolean?`): true deixa um limite horizontal novo reduzir o embalo de agora
 - Para com erro: um perfil que não é direct, agile nem chained; um limite horizontal que reduziria o embalo, sem allow_limit; o objeto não existe mais.
 - Nós: Aplicar perfil de movimento (character.profile).
-- 0.8: M (partida). Desde a 0.7.0.
+- Em rede: M (partida). Desde a 0.7.0.
 
 ```lua
 self.character:apply_profile("agile")
@@ -1522,7 +1522,7 @@ Como Alterar parâmetro do personagem: velocidades em m/s (`speed`, `sprint_spee
 - `allow_limit` (`boolean?`): true deixa um limite horizontal novo reduzir o embalo de agora
 - Para com erro: um parâmetro que o personagem não tem (o erro lista os nomes); um valor que o personagem não aceita; um limite horizontal que reduziria o embalo, sem allow_limit; o objeto não existe mais.
 - Nós: Alterar parâmetro do personagem (character.parameter).
-- 0.8: M (partida). Desde a 0.7.0.
+- Em rede: M (partida). Desde a 0.7.0.
 
 ```lua
 self.character:set_param("speed", 3)
@@ -1537,7 +1537,7 @@ Os nomes e as unidades de `set_param`; dá o valor de agora, com o que `set_para
 - `name` (`"speed" | "sprint_speed" | "crouch_speed" | "gravity" | "jump_speed" | "ground_acceleration" | "ground_braking" | "ground_friction" | "air_acceleration" | "air_projected_limit" | "air_resistance" | "horizontal_limit" | "jump_retention" | "landing_retention" | "coyote_ms" | "jump_buffer_ms" | "slide_duration" | "slide_friction" | "slide_control" | "angular_speed"`): o parâmetro, como `set_param` o nomeia
 - Para com erro: um parâmetro que o personagem não tem (o erro lista os nomes); o objeto não existe mais.
 - Nós: Alterar parâmetro do personagem (character.parameter).
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 print(self.character:get_param("jump_speed"))
@@ -1553,7 +1553,7 @@ Como Alterar opção do personagem: `automatic_input` (as teclas movem o persona
 - `on` (`boolean`): true liga, false desliga
 - Para com erro: uma opção que o personagem não tem (o erro lista os nomes); o objeto não existe mais.
 - Nós: Alterar opção do personagem (character.option).
-- 0.8: M (partida). Desde a 0.7.0.
+- Em rede: M (partida). Desde a 0.7.0.
 
 ```lua
 self.character:set_option("automatic_input", false)
@@ -1568,7 +1568,7 @@ Como Definir giro horizontal do personagem: 0 olha para -Z e 90 para -X, como `o
 - `degrees` (`number`): o giro no mundo, em graus
 - Para com erro: degrees que não é um número finito; o corpo girado ocuparia um obstáculo; o objeto não existe mais.
 - Nós: Definir giro horizontal do personagem (character.yaw).
-- 0.8: M (partida). Desde a 0.7.0.
+- Em rede: M (partida). Desde a 0.7.0.
 
 ```lua
 self.character:set_yaw(90)
@@ -1584,7 +1584,7 @@ Como Teleportar com segurança. Opções: `search`, até quantos metros procurar
 - `options` (`TeleportOptions?`): `{ search = 1, keep_velocity = true, yaw = 90, look = character.look }`
 - Para com erro: feet que não é um vetor; uma opção desconhecida ou de outro tipo; o objeto não existe mais.
 - Nós: Teleportar com segurança (character.teleport).
-- 0.8: M (partida). Desde a 0.7.0.
+- Em rede: M (partida). Desde a 0.7.0.
 
 ```lua
 local ok, motivo = self.character:teleport(vector.create(0, 2, 0), { search = 1 })
@@ -1604,7 +1604,7 @@ O colisor do objeto: 2D, 3D ou área.
 Só leitura, num objeto com colisor ou área; num objeto sem eles, é um erro (confira antes com `obj:has_component("collider")`). O corpo de um Personagem 3D não é um colisor: use `obj.character` (a superfície do corpo é `obj.character.body_surface`).
 
 - Para com erro: o objeto não tem colisor nem área; o objeto não existe mais.
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 print(self.collider.enabled)
@@ -1618,7 +1618,7 @@ Como Ativar / desativar componente (Colisor): desligado, não colide nem sente q
 
 - Para com erro: escrever outra coisa que true ou false; o objeto não existe mais.
 - Nós: Ativar / desativar componente (action.component).
-- 0.8: T (do objeto alvo). Desde a 0.7.0.
+- Em rede: T (do objeto alvo). Desde a 0.7.0.
 
 ```lua
 self.collider.enabled = false
@@ -1631,7 +1631,7 @@ Se o colisor é uma área (sensor), que sente quem entra sem colidir.
 Só leitura, como as Propriedades marcam.
 
 - Para com erro: o objeto não existe mais.
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 print(self.collider.is_area)
@@ -1646,7 +1646,7 @@ Como Ler superfície do colisor e Aplicar superfície ao colisor: recebe uma sup
 - Para com erro: um colisor 2D, que não tem superfície; uma superfície que o projeto não tem; escrever outra coisa que uma superfície, um nome ou nil; o objeto não existe mais.
 - A conferência avisa de uma superfície que o projeto não tem.
 - Nós: Ler superfície do colisor (surface.get), Aplicar superfície ao colisor (surface.apply).
-- 0.8: T (do objeto alvo). Desde a 0.7.0.
+- Em rede: T (do objeto alvo). Desde a 0.7.0.
 
 ```lua
 local antes = self.collider.surface
@@ -1661,7 +1661,7 @@ A plataforma móvel do objeto.
 Só leitura, num objeto com plataforma móvel; num objeto sem ela, é um erro (confira antes com `obj:has_component("platform")`).
 
 - Para com erro: o objeto não tem plataforma móvel; o objeto não existe mais.
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 print(self.platform.enabled)
@@ -1675,7 +1675,7 @@ Como Ativar / desativar componente (Plataforma móvel).
 
 - Para com erro: escrever outra coisa que true ou false; o objeto não existe mais.
 - Nós: Ativar / desativar componente (action.component).
-- 0.8: T (do objeto alvo). Desde a 0.7.0.
+- Em rede: T (do objeto alvo). Desde a 0.7.0.
 
 ```lua
 self.platform.enabled = false
@@ -1688,7 +1688,7 @@ O Movimento 2D do objeto.
 Só leitura, num objeto com Movimento 2D; num objeto sem ele, é um erro (confira antes com `obj:has_component("controller")`).
 
 - Para com erro: o objeto não tem Movimento 2D; o objeto não existe mais.
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 print(self.controller.enabled)
@@ -1702,7 +1702,7 @@ Como Ativar / desativar componente (Controlador).
 
 - Para com erro: escrever outra coisa que true ou false; o objeto não existe mais.
 - Nós: Ativar / desativar componente (action.component).
-- 0.8: T (do objeto alvo). Desde a 0.7.0.
+- Em rede: T (do objeto alvo). Desde a 0.7.0.
 
 ```lua
 self.controller.enabled = false
@@ -1720,7 +1720,7 @@ Como Consultar raio. Sem contato, devolve nil; uma consulta recusada (cena 2D, m
 - `options` (`QueryOptions?`): `{ exclude = obj, areas = true, mask = { "Personagens" } }`
 - Para com erro: origin ou direction que não é um vetor, distance que não é um número de 0 ou mais; uma opção desconhecida ou de outro tipo, um grupo de colisão que não existe.
 - Nós: Consultar raio (query.ray).
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 local hit = physics.raycast(self.world_position, vector.create(0, -1, 0), 10, { exclude = self })
@@ -1742,7 +1742,7 @@ Como Varrer esfera, com as regras de `raycast`: uma esfera que já toca algo na 
 - `options` (`QueryOptions?`): as opções de `raycast`
 - Para com erro: um argumento de outro tipo, uma opção desconhecida, um grupo de colisão que não existe.
 - Nós: Varrer esfera (query.sphere).
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 local hit = physics.sphere_cast(self.world_position, 0.5, vector.create(0, 0, -1), 5, { exclude = self })
@@ -1763,7 +1763,7 @@ Como Varrer cápsula, com as regras de `raycast`: serve para saber se um corpo d
 - `options` (`QueryOptions?`): as opções de `raycast`
 - Para com erro: um argumento de outro tipo, uma opção desconhecida, um grupo de colisão que não existe.
 - Nós: Varrer cápsula (query.capsule).
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 local hit = physics.capsule_cast(self.world_position + vector.create(0, 1, 0), 0.3, 1.8, vector.create(0, 0, -1), 2, { exclude = self })
@@ -1782,7 +1782,7 @@ Como Testar espaço livre para cápsula: true quando ela não toca nada; senão,
 - `options` (`QueryOptions?`): as opções de `raycast`
 - Para com erro: um argumento de outro tipo, uma opção desconhecida, um grupo de colisão que não existe.
 - Nós: Testar espaço livre para cápsula (query.space).
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 local cabe = physics.capsule_fits(self.world_position + vector.create(0, 3, 0), 0.3, 1.8, { exclude = self })
@@ -1800,7 +1800,7 @@ As animações (clipes) do objeto.
 Só leitura, num objeto com clipes; num objeto sem eles, é um erro (confira antes com `obj:has_component("animation")`).
 
 - Para com erro: o objeto não tem animações; o objeto não existe mais.
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 print(self.animation.clip)
@@ -1817,7 +1817,7 @@ Como Reproduzir animação: o nome vale sem diferenciar maiúsculas. Os marcador
 - Para com erro: um clipe que o objeto não tem (o erro lista os clipes); o objeto não existe mais.
 - A conferência avisa de um clipe que nenhum objeto tem.
 - Nós: Reproduzir animação (action.animation).
-- 0.8: T (do objeto alvo). Desde a 0.7.0.
+- Em rede: T (do objeto alvo). Desde a 0.7.0.
 
 ```lua
 self.animation:play("Abrir")
@@ -1831,7 +1831,7 @@ Como Ativar / desativar componente (Animação). Antes de algum clipe tocar, é 
 
 - Para com erro: escrever outra coisa que true ou false; o objeto não existe mais.
 - Nós: Ativar / desativar componente (action.component).
-- 0.8: T (do objeto alvo). Desde a 0.7.0.
+- Em rede: T (do objeto alvo). Desde a 0.7.0.
 
 ```lua
 self.animation.playing = false
@@ -1844,7 +1844,7 @@ O nome do clipe que toca (ou que parou), ou nil se nenhum tocou.
 Só leitura; um clipe que acabou ou foi pausado continua sendo o clipe, com `playing` false.
 
 - Para com erro: o objeto não existe mais.
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 if self.animation.clip == "Abrir" then
@@ -1863,7 +1863,7 @@ A câmera de jogo ativa, ou nil.
 A que `camera.activate` escolheu, ou a primeira marcada como ativa na ordem da cena.
 
 - Nós: Ler câmera de jogo (camera.read).
-- 0.8: L (local). Desde a 0.7.0.
+- Em rede: L (local). Desde a 0.7.0.
 
 ```lua
 local ativa = camera.active()
@@ -1880,7 +1880,7 @@ O da simulação, sem a suavização da imagem; z é 0. Numa câmera Fixa, vem d
 
 - Para com erro: nenhuma câmera ativa, ou o Controle de câmera dela ainda não começou.
 - Nós: Ler câmera de jogo (camera.read).
-- 0.8: L (local). Desde a 0.7.0.
+- Em rede: L (local). Desde a 0.7.0.
 
 ```lua
 function M.on_step(self: Object)
@@ -1896,7 +1896,7 @@ A da simulação, como `camera.look`. Para mirar pelo personagem, que vale igual
 
 - Para com erro: nenhuma câmera ativa, ou o Controle de câmera dela ainda não começou.
 - Nós: Ler câmera de jogo (camera.read).
-- 0.8: L (local). Desde a 0.7.0.
+- Em rede: L (local). Desde a 0.7.0.
 
 ```lua
 function M.on_step(self: Object)
@@ -1911,7 +1911,7 @@ O modo da câmera ativa: "first_person", "third_person" ou "fixed"; nil sem câm
 Uma câmera sem Controle de câmera é sempre "fixed".
 
 - Nós: Ler câmera de jogo (camera.read).
-- 0.8: L (local). Desde a 0.7.0.
+- Em rede: L (local). Desde a 0.7.0.
 
 ```lua
 if camera.mode() == "first_person" then
@@ -1929,7 +1929,7 @@ Como Ativar câmera de jogo: a câmera mantém o modo e quem acompanha.
 - `seconds` (`number?`): a transição, em segundos (padrão 0,25; 0 corta seco)
 - Para com erro: um objeto sem Câmera; seconds negativo ou que não é um número.
 - Nós: Ativar câmera de jogo (camera.activate).
-- 0.8: L (local). Desde a 0.7.0.
+- Em rede: L (local). Desde a 0.7.0.
 
 ```lua
 camera.activate(self, 0)
@@ -1946,7 +1946,7 @@ Como Trocar modo da câmera: `"fixed"` para a câmera onde a vista está (mover 
 - `seconds` (`number?`): a transição, em segundos (padrão 0,25)
 - Para com erro: um objeto sem Controle de câmera; um modo desconhecido; seconds negativo ou que não é um número.
 - Nós: Trocar modo da câmera (camera.mode).
-- 0.8: L (local). Desde a 0.7.0.
+- Em rede: L (local). Desde a 0.7.0.
 
 ```lua
 camera.set_mode(self, "third_person", 0.5)
@@ -1962,7 +1962,7 @@ Como Definir personagem acompanhado, normalmente um personagem 3D; a câmera seg
 - `target` (`AnyObject`): o objeto que ela passa a acompanhar
 - Para com erro: um objeto sem Controle de câmera; a própria câmera como alvo; um alvo que não existe mais.
 - Nós: Definir personagem acompanhado (camera.target).
-- 0.8: L (local). Desde a 0.7.0.
+- Em rede: L (local). Desde a 0.7.0.
 
 ```lua
 local jogador = scene.find("Jogador")
@@ -1981,7 +1981,7 @@ Como Olhar assistido: o mouse não gira a câmera até `camera.release_look`. A 
 - `target` (`vector | AnyObject`): um ponto do mundo, em metros, ou um objeto
 - Para com erro: um objeto sem Controle de câmera; uma câmera que não está ativa; um alvo que não é vetor nem objeto.
 - Nós: Olhar assistido / liberar olhar (camera.look_at).
-- 0.8: L (local). Desde a 0.7.0.
+- Em rede: L (local). Desde a 0.7.0.
 
 ```lua
 function M.on_step(self: Object)
@@ -1998,7 +1998,7 @@ Como Liberar olhar ao jogador, do nó Olhar assistido / liberar olhar.
 - `camera` (`AnyObject`): o objeto com Controle de câmera
 - Para com erro: um objeto sem Controle de câmera; uma câmera que não está ativa.
 - Nós: Olhar assistido / liberar olhar (camera.look_at).
-- 0.8: L (local). Desde a 0.7.0.
+- Em rede: L (local). Desde a 0.7.0.
 
 ```lua
 function M.on_step(self: Object)
@@ -2018,7 +2018,7 @@ Como Ajustar enquadramento da câmera: a distância e o ombro pedem Controle de 
 - `seconds` (`number?`): a suavização, em segundos (padrão 0,15)
 - Para com erro: um objeto sem Câmera (ou sem Controle de câmera, para distance e shoulder); um ajuste desconhecido; um valor que a câmera não aceita.
 - Nós: Ajustar enquadramento da câmera (camera.setting).
-- 0.8: L (local). Desde a 0.7.0.
+- Em rede: L (local). Desde a 0.7.0.
 
 ```lua
 camera.set(self, "fov", 75, 0.3)
@@ -2035,7 +2035,7 @@ O elemento de interface do objeto: texto, imagem, botão ou barra.
 Só leitura, num elemento de interface; num objeto que não é um, é um erro (confira antes com `obj:has_component("ui")`).
 
 - Para com erro: o objeto não é um elemento de interface; o objeto não existe mais.
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 print(self.ui.text)
@@ -2048,7 +2048,7 @@ O texto do elemento; um valor vinculado ainda entra no lugar de `{valor}`. Leitu
 Escrever troca o texto durante a partida, até 4.096 bytes. Num elemento vinculado a um atributo, o valor dele continua aparecendo em `{valor}` (ou depois do texto, sem a marca); ler dá o texto escrito, sem o valor. Com `time.format`, dispensa um atributo só para o texto.
 
 - Para com erro: escrever outra coisa que um texto, ou mais de 4.096 bytes; o objeto não existe mais.
-- 0.8: L (local). Desde a 0.7.0.
+- Em rede: L (local). Desde a 0.7.0.
 
 ```lua
 self.ui.text = "Tempo: " .. time.format(time.now(), "mm:ss")
@@ -2061,7 +2061,7 @@ A cor do elemento: vermelho, verde e azul de 0 a 1, em x, y e z. Leitura e escri
 Escrever recusa um componente fora de 0 a 1; a opacidade fica como está.
 
 - Para com erro: escrever outra coisa que um vetor, ou um componente fora de 0 a 1; o objeto não existe mais.
-- 0.8: L (local). Desde a 0.7.0.
+- Em rede: L (local). Desde a 0.7.0.
 
 ```lua
 self.ui.color = vector.create(1, 0.2, 0.2)
@@ -2075,14 +2075,14 @@ Sons da Biblioteca, pelo nome que eles têm lá: uma vez nos efeitos, em loop na
 
 Toca uma vez o som `name`, pelo nome que ele tem na Biblioteca.
 
-O nome vale também sem diferenciar maiúsculas nem os espaços das pontas. `audience` é aceito desde já, mas só escolhe quem ouve a partir da 0.8, com vários jogadores: hoje o único jogador ouve todo som.
+O nome vale também sem diferenciar maiúsculas nem os espaços das pontas. `audience` é aceito desde já, mas só vai escolher quem ouve com a rede e vários jogadores: hoje o único jogador ouve todo som.
 
 - `name` (`string`): o nome do som na Biblioteca
 - `options` (`PlayOptions?`): `{ volume = 0.5, audience = obj }`
 - Para com erro: o nome não é um texto; um som que o projeto não tem (o erro lista os sons); dois sons com o mesmo nome; uma opção que não é volume nem audience, ou um volume que não é número; audience que não é um objeto ou não existe mais.
 - A conferência avisa de um som que o projeto não tem.
 - Nós: Reproduzir WAV (action.sound).
-- 0.8: L (local). Desde a 0.7.0.
+- Em rede: L (local). Desde a 0.7.0.
 
 ```lua
 audio.play("Bipe", { volume = 0.5 })
@@ -2099,7 +2099,7 @@ Como Tocar em loop: na música (o padrão), o mesmo som continua ao trocar ou re
 - Para com erro: um som que o projeto não tem (o erro lista os sons); uma opção desconhecida, um canal que não é music nem effects, fade fora de 0 a 60; mais de 32 loops nos efeitos.
 - A conferência avisa de um som que o projeto não tem.
 - Nós: Tocar em loop (action.sound_loop).
-- 0.8: L (local). Desde a 0.7.0.
+- Em rede: L (local). Desde a 0.7.0.
 
 ```lua
 audio.loop("Bipe", { channel = "music", fade = 1 })
@@ -2114,7 +2114,7 @@ Como Parar som: sem `sound`, para todos os loops do canal; o canal padrão é "a
 - `options` (`StopOptions?`): `{ sound = "Trilha", channel = "music", fade = 2 }`
 - Para com erro: um som que o projeto não tem; uma opção desconhecida, um canal que não é music, effects nem all, fade fora de 0 a 60.
 - Nós: Parar som (action.sound_stop).
-- 0.8: L (local). Desde a 0.7.0.
+- Em rede: L (local). Desde a 0.7.0.
 
 ```lua
 audio.stop({ channel = "music", fade = 2 })
@@ -2130,7 +2130,7 @@ Como Volume do canal: vale para a partida toda, também depois de trocar a cena,
 - `volume` (`number`): de 0 a 1
 - Para com erro: um canal que não é master, music nem effects; um volume que não é um número finito.
 - Nós: Volume do canal (action.volume).
-- 0.8: L (local). Desde a 0.7.0.
+- Em rede: L (local). Desde a 0.7.0.
 
 ```lua
 audio.set_volume("music", 0.5)
@@ -2145,7 +2145,7 @@ Como Ler volumes: começa em 1 em cada partida e muda só com `audio.set_volume`
 - `channel` (`"master" | "music" | "effects"`): "master" (geral), "music" ou "effects"
 - Para com erro: um canal que não é master, music nem effects.
 - Nós: Ler volumes (audio.read).
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 audio.set_volume("effects", math.clamp(audio.volume("effects") + 0.1, 0, 1))
@@ -2162,7 +2162,7 @@ Pausa o jogo: o mundo para; a interface, a entrada e a lógica seguem.
 Como Pausar / retomar jogo (pausar): `on_pause` roda nos objetos que o ouvem, e `on_step`, os temporizadores, os personagens e as animações param até `game.resume`; cliques, ações de entrada e mensagens seguem chegando. Pausar um jogo já pausado não faz nada.
 
 - Nós: Pausar / retomar jogo (game.pause).
-- 0.8: A (autoridade). Desde a 0.7.0.
+- Em rede: A (autoridade). Desde a 0.7.0.
 
 ```lua
 game.pause()
@@ -2175,7 +2175,7 @@ Retoma o jogo pausado.
 Como Pausar / retomar jogo (retomar): `on_pause` roda de novo, com `paused` false. O que a lógica pediu aos personagens durante a pausa cai.
 
 - Nós: Pausar / retomar jogo (game.pause).
-- 0.8: A (autoridade). Desde a 0.7.0.
+- Em rede: A (autoridade). Desde a 0.7.0.
 
 ```lua
 game.resume()
@@ -2188,7 +2188,7 @@ Se o jogo está pausado.
 Como Ler estado do jogo. Alternar a pausa, como o modo Alternar do nó, é `if game.paused() then game.resume() else game.pause() end`.
 
 - Nós: Ler estado do jogo (game.read).
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 if game.paused() then
@@ -2205,7 +2205,7 @@ Mostra o cursor do mouse e o solta da câmera.
 Como Mostrar / esconder cursor (mostrar): o mouse fica livre e visível, para clicar na interface, e o olhar com o mouse para. Uma cena começa com ele escondido.
 
 - Nós: Mostrar / esconder cursor (game.cursor).
-- 0.8: L (local). Desde a 0.7.0.
+- Em rede: L (local). Desde a 0.7.0.
 
 ```lua
 game.show_cursor()
@@ -2218,7 +2218,7 @@ Esconde o cursor do mouse e o devolve à câmera.
 Como Mostrar / esconder cursor (esconder).
 
 - Nós: Mostrar / esconder cursor (game.cursor).
-- 0.8: L (local). Desde a 0.7.0.
+- Em rede: L (local). Desde a 0.7.0.
 
 ```lua
 game.hide_cursor()
@@ -2231,7 +2231,7 @@ Sai do jogo: o jogo exportado fecha e o teste do editor para.
 Como Sair do jogo; uma simulação termina. O resto da função ainda roda.
 
 - Nós: Sair do jogo (game.quit).
-- 0.8: L (local). Desde a 0.7.0.
+- Em rede: L (local). Desde a 0.7.0.
 
 ```lua
 if self.attr.Vida <= 0 then
@@ -2254,7 +2254,7 @@ O nome vale sem diferenciar maiúsculas. Com `key`, o valor daquela chave; numa 
 - Para com erro: uma variável que o projeto não tem (com o nome mais próximo e a lista); nome ou chave que não é texto.
 - A conferência avisa de uma variável que o projeto não tem.
 - Nós: Ler variável do jogo (variable.get).
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 print(vars.get("Pontos"))
@@ -2272,7 +2272,7 @@ Com `key`, grava o valor daquela chave, até 1.024 chaves por variável. Uma var
 - Para com erro: uma variável que o projeto não tem (com o nome mais próximo e a lista); um valor de outro tipo que o da variável; nome ou chave que não é texto, ou chave de mais de 4.096 bytes; mais de 1.024 chaves na variável.
 - A conferência avisa de uma variável que o projeto não tem.
 - Nós: Alterar variável do jogo (variable.set).
-- 0.8: do escopo da variável. Desde a 0.7.0.
+- Em rede: do escopo da variável. Desde a 0.7.0.
 
 ```lua
 vars.set("Pontos", 10)
@@ -2285,7 +2285,7 @@ Salva o progresso: os valores de agora das variáveis salvas entre partidas.
 Como Salvar progresso, com os valores das chaves: a próxima partida começa com eles. As variáveis que não são salvas entre partidas (Lógica > Variáveis do jogo) ficam de fora.
 
 - Nós: Salvar progresso (save.write).
-- 0.8: J (do jogador). Desde a 0.7.0.
+- Em rede: J (do jogador). Desde a 0.7.0.
 
 ```lua
 vars.set("Pontos", 10)
@@ -2299,7 +2299,7 @@ Apaga o progresso salvo e volta as variáveis salvas ao valor inicial.
 Como Apagar progresso: as chaves delas também somem.
 
 - Nós: Apagar progresso (save.clear).
-- 0.8: J (do jogador). Desde a 0.7.0.
+- Em rede: J (do jogador). Desde a 0.7.0.
 
 ```lua
 save.clear()
@@ -2312,7 +2312,7 @@ Se há progresso salvo.
 Como Ler progresso salvo: o que a partida recebeu ao começar, depois do que `save.write` e `save.clear` fizeram.
 
 - Nós: Ler progresso salvo (save.state).
-- 0.8: J (do jogador). Desde a 0.7.0.
+- Em rede: J (do jogador). Desde a 0.7.0.
 
 ```lua
 if save.exists() then
@@ -2322,19 +2322,19 @@ end
 
 ## Entrada
 
-As ações de entrada do projeto (Lógica > Ações de entrada), pelo nome, e os eixos do passo. É a entrada do jogador que controla o objeto: na 0.7, o único jogador; o argumento `player` chega na 0.8.
+As ações de entrada do projeto (Lógica > Ações de entrada), pelo nome, e os eixos do passo. É a entrada do jogador que controla o objeto: hoje, o único jogador; o argumento `player` chega com a rede e vários jogadores.
 
 ### `input.pressed(action: string): boolean`
 
 Se a ação de entrada foi apertada neste passo.
 
-Como Ler ação de entrada (Pressionada): verdadeiro só no passo em que a tecla desce. Lê sem consumir: outros scripts, o grafo e o personagem veem o mesmo. O nome vale sem diferenciar maiúsculas; um segundo argumento, o jogador, chega na 0.8 e hoje é um erro.
+Como Ler ação de entrada (Pressionada): verdadeiro só no passo em que a tecla desce. Lê sem consumir: outros scripts, o grafo e o personagem veem o mesmo. O nome vale sem diferenciar maiúsculas; um segundo argumento, o jogador, chega com a rede e hoje é um erro.
 
 - `action` (`string`): o nome da ação, como em Lógica > Ações de entrada
-- Para com erro: uma ação que o projeto não tem (o erro lista as ações); um segundo argumento (o jogador chega na 0.8).
+- Para com erro: uma ação que o projeto não tem (o erro lista as ações); um segundo argumento (o jogador chega com a rede).
 - A conferência avisa de uma ação de entrada que o projeto não tem.
 - Nós: Ler ação de entrada (input.read).
-- 0.8: J (do jogador). Desde a 0.7.0.
+- Em rede: J (do jogador). Desde a 0.7.0.
 
 ```lua
 function M.on_step(self: Object)
@@ -2351,10 +2351,10 @@ Se a ação de entrada está segura neste passo.
 Como Ler ação de entrada (Mantida), com as regras de `input.pressed`.
 
 - `action` (`string`): o nome da ação, como em Lógica > Ações de entrada
-- Para com erro: uma ação que o projeto não tem (o erro lista as ações); um segundo argumento (o jogador chega na 0.8).
+- Para com erro: uma ação que o projeto não tem (o erro lista as ações); um segundo argumento (o jogador chega com a rede).
 - A conferência avisa de uma ação de entrada que o projeto não tem.
 - Nós: Ler ação de entrada (input.read).
-- 0.8: J (do jogador). Desde a 0.7.0.
+- Em rede: J (do jogador). Desde a 0.7.0.
 
 ```lua
 function M.on_step(self: Object)
@@ -2371,10 +2371,10 @@ Se a ação de entrada foi solta neste passo.
 Como Ler ação de entrada (Solta): verdadeiro só no passo em que a tecla sobe, com as regras de `input.pressed`.
 
 - `action` (`string`): o nome da ação, como em Lógica > Ações de entrada
-- Para com erro: uma ação que o projeto não tem (o erro lista as ações); um segundo argumento (o jogador chega na 0.8).
+- Para com erro: uma ação que o projeto não tem (o erro lista as ações); um segundo argumento (o jogador chega com a rede).
 - A conferência avisa de uma ação de entrada que o projeto não tem.
 - Nós: Ler ação de entrada (input.read).
-- 0.8: J (do jogador). Desde a 0.7.0.
+- Em rede: J (do jogador). Desde a 0.7.0.
 
 ```lua
 function M.on_step(self: Object)
@@ -2390,9 +2390,9 @@ O eixo de movimento deste passo: x para a direita e y para a frente, de comprime
 
 Como Ler eixos de entrada (Movimento), com z 0: as teclas de movimento do Personagem 3D do objeto que roda o script, ou as do projeto (Mover à esquerda, à direita, para frente e para trás) num objeto sem ele. É o que `character:move` recebe.
 
-- Para com erro: um argumento (o jogador chega na 0.8).
+- Para com erro: um argumento (o jogador chega com a rede).
 - Nós: Ler eixos de entrada (input.axes).
-- 0.8: J (do jogador). Desde a 0.7.0.
+- Em rede: J (do jogador). Desde a 0.7.0.
 
 ```lua
 function M.on_step(self: Object)
@@ -2407,9 +2407,9 @@ Quanto o mouse andou neste passo: x para a direita e y para baixo.
 
 Como Ler eixos de entrada (Olhar), com z 0: em unidades do dispositivo, não em graus. Com o cursor à mostra ou o jogo pausado, o olhar fica parado.
 
-- Para com erro: um argumento (o jogador chega na 0.8).
+- Para com erro: um argumento (o jogador chega com a rede).
 - Nós: Ler eixos de entrada (input.axes).
-- 0.8: J (do jogador). Desde a 0.7.0.
+- Em rede: J (do jogador). Desde a 0.7.0.
 
 ```lua
 function M.on_step(self: Object)
@@ -2423,9 +2423,9 @@ Quanto a roda do mouse girou neste passo, em linhas: positivo para cima.
 
 Como Ler eixos de entrada (Roda).
 
-- Para com erro: um argumento (o jogador chega na 0.8).
+- Para com erro: um argumento (o jogador chega com a rede).
 - Nós: Ler eixos de entrada (input.axes).
-- 0.8: J (do jogador). Desde a 0.7.0.
+- Em rede: J (do jogador). Desde a 0.7.0.
 
 ```lua
 function M.on_step(self: Object)
@@ -2446,7 +2446,7 @@ O tempo de jogo, em segundos desde o começo da partida.
 Como Ler tempo da simulação: para na pausa do jogo e atravessa o reinício da cena. Guarde momentos (`self.state.pronto_em = time.now() + 0.5`) em vez de somar `dt` a cada passo.
 
 - Nós: Ler tempo da simulação (time.read).
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 self.attr.Aviso = time.format(time.now(), "mm:ss")
@@ -2459,7 +2459,7 @@ A duração de um passo de jogo, 1/60 s.
 Um número, não uma função: o mesmo `dt` que `on_step` recebe, como a Duração do passo de Ler tempo da simulação.
 
 - Nós: Ler tempo da simulação (time.read).
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 self.position += vector.create(0, 0, 2 * time.dt)
@@ -2475,7 +2475,7 @@ Como Formatar tempo: corta (não arredonda) no último dígito do formato, e os 
 - `format` (`"mm:ss" | "mm:ss.cc" | "m:ss.cc" | "ss.cc" | "mm:ss.mmm" | "h:mm:ss"`): o formato, como em Formatar tempo
 - Para com erro: seconds que não é um número finito; um formato desconhecido (o erro lista os formatos).
 - Nós: Formatar tempo (text.time).
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 self.attr.Aviso = time.format(75.5, "mm:ss.cc")
@@ -2491,7 +2491,7 @@ Como Sortear número (Real), da sequência do objeto e do script: outro script o
 - `max` (`number`): o maior, que nunca sai (salvo min = max)
 - Para com erro: min ou max que não é um número finito; min maior que max.
 - Nós: Sortear número (random.number).
-- 0.8: M (partida). Desde a 0.7.0.
+- Em rede: M (partida). Desde a 0.7.0.
 
 ```lua
 self.attr.Vida = random.number(1, 10)
@@ -2507,7 +2507,7 @@ Como Sortear número (Inteiro), com as regras de `random.number`: `random.intege
 - `max` (`number`): o maior inteiro, que também pode sair
 - Para com erro: min ou max que não é um número finito; nenhum inteiro de min a max; min ou max além de 2^53.
 - Nós: Sortear número (random.number).
-- 0.8: M (partida). Desde a 0.7.0.
+- Em rede: M (partida). Desde a 0.7.0.
 
 ```lua
 self.attr.Vida = random.integer(1, 6)
@@ -2522,7 +2522,7 @@ Como Definir semente aleatória: vale para o grafo e para todos os scripts, e a 
 - `seed` (`number`): um inteiro de 0 a 2^53
 - Para com erro: uma semente que não é um inteiro de 0 a 2^53.
 - Nós: Definir semente aleatória (random.seed).
-- 0.8: A (autoridade). Desde a 0.7.0.
+- Em rede: A (autoridade). Desde a 0.7.0.
 
 ```lua
 random.seed(42)
@@ -2536,7 +2536,7 @@ Os sorteios dela não mudam os de `random.number` nem os de outra sequência: um
 
 - `name` (`string`): o nome da sequência, de 1 a 256 bytes
 - Para com erro: um nome vazio ou de mais de 256 bytes.
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 local ondas = random.stream("ondas")
@@ -2553,7 +2553,7 @@ Como `random.number`, na sequência de `random.stream`.
 - `max` (`number`): o maior, que nunca sai (salvo min = max)
 - Para com erro: min ou max que não é um número finito; min maior que max.
 - Nós: Sortear número (random.number).
-- 0.8: M (partida). Desde a 0.7.0.
+- Em rede: M (partida). Desde a 0.7.0.
 
 ```lua
 local cartas = random.stream("cartas")
@@ -2570,7 +2570,7 @@ Como `random.integer`, na sequência de `random.stream`.
 - `max` (`number`): o maior inteiro, que também pode sair
 - Para com erro: min ou max que não é um número finito; nenhum inteiro de min a max.
 - Nós: Sortear número (random.number).
-- 0.8: M (partida). Desde a 0.7.0.
+- Em rede: M (partida). Desde a 0.7.0.
 
 ```lua
 local cartas = random.stream("cartas")
@@ -2589,7 +2589,7 @@ Objetos saem pelo nome e tabelas com o primeiro nível. O `oxy_simulate` e o `ox
 
 - `...` (`any`): os valores, separados por espaço
 - Nós: Mensagem de diagnóstico (debug.message).
-- 0.8: L (local). Desde a 0.7.0.
+- Em rede: L (local). Desde a 0.7.0.
 
 ```lua
 print("vida", self.attr.Vida)
@@ -2603,7 +2603,7 @@ Como `print`, com "aviso:" antes do texto.
 
 - `...` (`any`): os valores, separados por espaço
 - Nós: Mensagem de diagnóstico (debug.message).
-- 0.8: L (local). Desde a 0.7.0.
+- Em rede: L (local). Desde a 0.7.0.
 
 ```lua
 warn("sem alvo")
@@ -2616,7 +2616,7 @@ Para a chamada com um erro: a mensagem vai ao Console com o arquivo e a linha.
 A função do próprio Luau. Como qualquer erro de script, só aquela chamada para: o que ela fez até ali fica, e o erro aparece uma vez, com um contador. Use para o que nunca deveria acontecer; uma falha esperada (um teleporte sem espaço) se confere pelo que a função devolve.
 
 - `message` (`string`): o que deu errado
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 if self.attr.Vida < 0 then
@@ -2632,7 +2632,7 @@ A função do próprio Luau, com as regras de `error`: `assert(scene.find("Porta
 
 - `value` (`any`): o que deve ser verdadeiro
 - `message` (`string?`): a mensagem do erro
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 assert(self.attr.Vida >= 0, "Vida negativa")
@@ -2650,25 +2650,25 @@ Carrega um módulo (outro `.luau` do projeto) e devolve o que ele devolve.
 
 - `path` (`string`): o caminho do arquivo sem `.luau`: `@project/` a partir da pasta do projeto, `./` a partir da pasta deste script, `../` da pasta de cima
 - Para com erro: um caminho que não começa com `@project/`, `./` nem `../`, ou que sai da pasta do projeto; um caminho que termina em `.luau` (tire o `.luau`); um arquivo que não existe, ou escrito com outras maiúsculas (a mensagem diz o nome certo); um arquivo que não pode ser script (maior que 1 MB, que não é texto); um erro no módulo, com o arquivo e a linha dele; um módulo que pede, direta ou indiretamente, o script que o pediu (require circular); outro apelido com `@`, como `@self` ou os do `.luaurc` (`@native/` está reservado).
-- 0.8: leitura pura. Desde a 0.7.0.
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 local dados = require("@project/Pista/dados")
 print(dados.custo)
 ```
 
-## Reservado para a 0.8
+## Reservado para a rede
 
-Nomes que chegam na 0.8, com a rede e vários jogadores. Na 0.7, usar um deles é um erro que diz isso, e uma função do módulo com o nome de um evento da 0.8 gera um aviso: a engine ainda não a chama.
+Nomes que chegam com a rede e vários jogadores. Hoje, usar um deles é um erro que diz isso, e uma função do módulo com o nome de um evento da rede gera um aviso: a engine ainda não a chama.
 
 ### `players`
 
-Os jogadores da partida, a partir da 0.8.
+Os jogadores da partida, quando houver rede.
 
-Na 0.7 há um jogador só, o de quem joga: ler `players` é um erro que diz que ele chega na 0.8.
+Hoje há um jogador só, o de quem joga: ler `players` é um erro que diz que ele chega com a rede e vários jogadores.
 
-- Para com erro: qualquer uso na 0.7 (chega na 0.8).
-- 0.8: M (partida). Desde a 0.7.0.
+- Para com erro: qualquer uso (chega com a rede).
+- Em rede: M (partida). Desde a 0.7.0.
 
 ```lua
 print(pcall(function()
@@ -2678,12 +2678,12 @@ end))
 
 ### `Player`
 
-Um jogador da partida, a partir da 0.8.
+Um jogador da partida, quando houver rede.
 
-O nome fica guardado para o tipo e a tabela dos jogadores; na 0.7, ler `Player` é um erro que diz que ele chega na 0.8.
+O nome fica guardado para o tipo e a tabela dos jogadores; hoje, ler `Player` é um erro que diz que ele chega com a rede e vários jogadores.
 
-- Para com erro: qualquer uso na 0.7 (chega na 0.8).
-- 0.8: M (partida). Desde a 0.7.0.
+- Para com erro: qualquer uso (chega com a rede).
+- Em rede: M (partida). Desde a 0.7.0.
 
 ```lua
 print(pcall(function()
@@ -2693,12 +2693,12 @@ end))
 
 ### `session`
 
-A sessão em rede, a partir da 0.8.
+A sessão da partida, quando houver rede.
 
-Na 0.7 não há rede: ler `session` é um erro que diz que ela chega na 0.8.
+Ainda não há rede: ler `session` é um erro que diz que ela chega com a rede e vários jogadores.
 
-- Para com erro: qualquer uso na 0.7 (chega na 0.8).
-- 0.8: M (partida). Desde a 0.7.0.
+- Para com erro: qualquer uso (chega com a rede).
+- Em rede: M (partida). Desde a 0.7.0.
 
 ```lua
 print(pcall(function()
@@ -2708,12 +2708,12 @@ end))
 
 ### `game.online`
 
-Se a partida é em rede, a partir da 0.8.
+Se a partida é online, quando houver rede.
 
-Na 0.7 toda partida é local: ler `game.online` é um erro que diz que ele chega na 0.8.
+Hoje toda partida é local: ler `game.online` é um erro que diz que ele chega com a rede e vários jogadores.
 
-- Para com erro: qualquer uso na 0.7 (chega na 0.8).
-- 0.8: leitura pura. Desde a 0.7.0.
+- Para com erro: qualquer uso (chega com a rede).
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 print(pcall(function()
@@ -2723,12 +2723,12 @@ end))
 
 ### `game.is_host`
 
-Se esta máquina hospeda a partida, a partir da 0.8.
+Se esta máquina hospeda a partida, quando houver rede.
 
-Ler `game.is_host` na 0.7 é um erro que diz que ele chega na 0.8.
+Ler `game.is_host` hoje é um erro que diz que ele chega com a rede e vários jogadores.
 
-- Para com erro: qualquer uso na 0.7 (chega na 0.8).
-- 0.8: leitura pura. Desde a 0.7.0.
+- Para com erro: qualquer uso (chega com a rede).
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 print(pcall(function()
@@ -2738,12 +2738,12 @@ end))
 
 ### `game.is_server`
 
-Se o script roda na autoridade da partida, a partir da 0.8.
+Se o script roda na autoridade da partida, quando houver rede.
 
-Ler `game.is_server` na 0.7 é um erro que diz que ele chega na 0.8.
+Ler `game.is_server` hoje é um erro que diz que ele chega com a rede e vários jogadores.
 
-- Para com erro: qualquer uso na 0.7 (chega na 0.8).
-- 0.8: leitura pura. Desde a 0.7.0.
+- Para com erro: qualquer uso (chega com a rede).
+- Em rede: leitura pura. Desde a 0.7.0.
 
 ```lua
 print(pcall(function()
@@ -2753,14 +2753,14 @@ end))
 
 ### `on_request(self: Object, player: any, name: string, value: any)`
 
-Um jogador pediu algo à partida, a partir da 0.8.
+Um jogador pediu algo à partida, quando houver rede.
 
-Na 0.8, uma mensagem de um script local para a partida chega aqui. Na 0.7 a engine nunca chama esta função, e a conferência avisa.
+Com a rede, uma mensagem de um script local para a partida chega aqui. A engine ainda não chama esta função, e a conferência avisa.
 
 - `player` (`any`): o jogador que pede
 - `name` (`string`): o nome do pedido
 - `value` (`any`): o valor do pedido
-- 0.8: A (autoridade). Desde a 0.7.0.
+- Em rede: A (autoridade). Desde a 0.7.0.
 
 ```lua
 function M.on_request(self: Object, player: any, name: string, value: any)
@@ -2770,12 +2770,12 @@ end
 
 ### `on_player_join(self: Object, player: any)`
 
-Um jogador entrou na partida, a partir da 0.8.
+Um jogador entrou na partida, quando houver rede.
 
-Na 0.7 a engine nunca chama esta função, e a conferência avisa.
+A engine ainda não chama esta função, e a conferência avisa.
 
 - `player` (`any`): o jogador que entrou
-- 0.8: A (autoridade). Desde a 0.7.0.
+- Em rede: A (autoridade). Desde a 0.7.0.
 
 ```lua
 function M.on_player_join(self: Object, player: any)
@@ -2785,12 +2785,12 @@ end
 
 ### `on_player_leave(self: Object, player: any)`
 
-Um jogador saiu da partida, a partir da 0.8.
+Um jogador saiu da partida, quando houver rede.
 
-Na 0.7 a engine nunca chama esta função, e a conferência avisa.
+A engine ainda não chama esta função, e a conferência avisa.
 
 - `player` (`any`): o jogador que saiu
-- 0.8: A (autoridade). Desde a 0.7.0.
+- Em rede: A (autoridade). Desde a 0.7.0.
 
 ```lua
 function M.on_player_leave(self: Object, player: any)
@@ -3095,7 +3095,7 @@ export type AnyObject = Object | ScriptObject<any, any>
 export type PlayOptions = {
     --- Volume de 0 a 1 (padrão 1).
     volume: number?,
-    --- O objeto cujo jogador ouve o som, com vários jogadores, a partir da 0.8. Hoje não muda nada: o único jogador ouve todo som; para tocar só para ele, confira um atributo do personagem (como `Jogador local`).
+    --- O objeto cujo jogador ouve o som, quando houver rede e vários jogadores. Hoje não muda nada: o único jogador ouve todo som; para tocar só para ele, confira um atributo do personagem (como `Jogador local`).
     audience: AnyObject?,
 }
 

@@ -75,7 +75,7 @@ impl NativeQa {
                     "REFERÊNCIA DA API",
                     "5 funções",
                     "Esperar sem bloquear",
-                    "0.8: do objeto dono",
+                    "Em rede: do objeto dono",
                     "self:after(2, M.fechar)",
                 ] {
                     if !visible(text) {

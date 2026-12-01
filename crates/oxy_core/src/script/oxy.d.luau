@@ -285,7 +285,7 @@ export type AnyObject = Object | ScriptObject<any, any>
 export type PlayOptions = {
     --- Volume de 0 a 1 (padrão 1).
     volume: number?,
-    --- O objeto cujo jogador ouve o som, com vários jogadores, a partir da 0.8. Hoje não muda nada: o único jogador ouve todo som; para tocar só para ele, confira um atributo do personagem (como `Jogador local`).
+    --- O objeto cujo jogador ouve o som, quando houver rede e vários jogadores. Hoje não muda nada: o único jogador ouve todo som; para tocar só para ele, confira um atributo do personagem (como `Jogador local`).
     audience: AnyObject?,
 }
 
@@ -670,7 +670,7 @@ declare camera: {
 
 declare audio: {
     --- Toca uma vez o som `name`, pelo nome que ele tem na Biblioteca.
-    --- O nome vale também sem diferenciar maiúsculas nem os espaços das pontas. `audience` é aceito desde já, mas só escolhe quem ouve a partir da 0.8, com vários jogadores: hoje o único jogador ouve todo som.
+    --- O nome vale também sem diferenciar maiúsculas nem os espaços das pontas. `audience` é aceito desde já, mas só vai escolher quem ouve com a rede e vários jogadores: hoje o único jogador ouve todo som.
     --- A conferência avisa de um som que o projeto não tem.
     play: (name: string, options: PlayOptions?) -> (),
     --- Toca um som em loop, na música ou nos efeitos.
@@ -734,7 +734,7 @@ declare save: {
 
 declare input: {
     --- Se a ação de entrada foi apertada neste passo.
-    --- Como Ler ação de entrada (Pressionada): verdadeiro só no passo em que a tecla desce. Lê sem consumir: outros scripts, o grafo e o personagem veem o mesmo. O nome vale sem diferenciar maiúsculas; um segundo argumento, o jogador, chega na 0.8 e hoje é um erro.
+    --- Como Ler ação de entrada (Pressionada): verdadeiro só no passo em que a tecla desce. Lê sem consumir: outros scripts, o grafo e o personagem veem o mesmo. O nome vale sem diferenciar maiúsculas; um segundo argumento, o jogador, chega com a rede e hoje é um erro.
     --- A conferência avisa de uma ação de entrada que o projeto não tem.
     pressed: (action: string) -> boolean,
     --- Se a ação de entrada está segura neste passo.

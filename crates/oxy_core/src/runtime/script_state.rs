@@ -15,7 +15,8 @@ use std::time::Duration;
 /// file is warned about. Calibrated in release on the development PC (stage 2 of 0.7,
 /// `scripts_bench`): 0.05–0.08 µs an entry, so this many cost ~50–80 µs a step, about all the
 /// 50 µs the parkour's 8 runners may spend in scripts, while a list of 100 records of 3 fields
-/// touched every step (1002 entries, ~55 µs), which the 0.8 budget still takes, is not warned.
+/// touched every step (1002 entries, ~55 µs), which the network's budget still takes, is not
+/// warned.
 pub const SCRIPT_ENTRIES_WARNING: u64 = 1024;
 
 /// What a script file cost in the run, for the tools: the wall time of the steps it ran in,

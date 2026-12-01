@@ -89,7 +89,8 @@ static PAGES: [Page; 4] = [
         blocks: &[
             Block::Text(
                 "O que precisa durar de uma chamada para outra fica na engine, nunca em variáveis \
-                 do próprio script: assim o valor atravessa a recarga do arquivo e, na 0.8, a rede. \
+                 do próprio script: assim o valor atravessa a recarga do arquivo e, quando houver \
+                 rede, a rede. \
                  Há três lugares, e quem escolhe é quem lê o valor.",
             ),
             Block::Text(
@@ -435,6 +436,25 @@ mod tests {
             if let Block::Code { file, code } = block {
                 assert_eq!(code.lines().next(), Some("--!strict"), "{file}");
                 crate::script::check(file, code).unwrap();
+            }
+        }
+    }
+
+    /// The pages name no version for the network, as the table of the API: the roadmap alone
+    /// says when it comes.
+    #[test]
+    fn no_page_names_a_version_for_the_network() {
+        for page in pages() {
+            let mut texts = vec![page.title, page.heading];
+            for block in page.blocks {
+                texts.push(match block {
+                    Block::Text(text) | Block::Step(text) | Block::Heading(text) => text,
+                    Block::Code { code, .. } => code,
+                });
+            }
+            for text in texts {
+                let found = registry::version_promise(text);
+                assert!(found.is_none(), "{}: {found:?} em {text}", page.title);
             }
         }
     }

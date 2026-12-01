@@ -3200,10 +3200,10 @@ pub static API: &[ApiFn] = &[
         returns: "()",
         summary: "Toca uma vez o som `name`, pelo nome que ele tem na Biblioteca.",
         doc: "O nome vale também sem diferenciar maiúsculas nem os espaços das pontas. \
-              `audience` é aceito desde já, mas só escolhe quem ouve a partir da 0.8, com vários \
+              `audience` é aceito desde já, mas só vai escolher quem ouve com a rede e vários \
               jogadores: hoje o único jogador ouve todo som.",
         help_en: "Plays a sound of the project once, by its name in the Biblioteca \
-                  ({volume?, audience?}; audience changes nothing before 0.8).",
+                  ({volume?, audience?}; audience changes nothing until there is networking).",
         errors: &[
             "o nome não é um texto",
             "um som que o projeto não tem (o erro lista os sons)",
@@ -3589,13 +3589,13 @@ pub static API: &[ApiFn] = &[
         summary: "Se a ação de entrada foi apertada neste passo.",
         doc: "Como Ler ação de entrada (Pressionada): verdadeiro só no passo em que a tecla \
               desce. Lê sem consumir: outros scripts, o grafo e o personagem veem o mesmo. O \
-              nome vale sem diferenciar maiúsculas; um segundo argumento, o jogador, chega na \
-              0.8 e hoje é um erro.",
+              nome vale sem diferenciar maiúsculas; um segundo argumento, o jogador, chega com a \
+              rede e hoje é um erro.",
         help_en: "Whether the input action was pressed in this step, by its name (input.read \
-                  pressed); a player argument comes in 0.8.",
+                  pressed); a player argument comes with networking and several players.",
         errors: &[
             "uma ação que o projeto não tem (o erro lista as ações)",
-            "um segundo argumento (o jogador chega na 0.8)",
+            "um segundo argumento (o jogador chega com a rede)",
         ],
         example: "function M.on_step(self: Object)\n    if input.pressed(\"Pular\") then\n        \
                   print(\"pulou\")\n    end\nend",
@@ -3621,7 +3621,7 @@ pub static API: &[ApiFn] = &[
         help_en: "Whether the input action is held in this step (input.read held).",
         errors: &[
             "uma ação que o projeto não tem (o erro lista as ações)",
-            "um segundo argumento (o jogador chega na 0.8)",
+            "um segundo argumento (o jogador chega com a rede)",
         ],
         example: "function M.on_step(self: Object)\n    if input.held(\"Atacar\") then\n        \
                   self.attr.Aviso = \"carregando\"\n    end\nend",
@@ -3648,7 +3648,7 @@ pub static API: &[ApiFn] = &[
         help_en: "Whether the input action was released in this step (input.read released).",
         errors: &[
             "uma ação que o projeto não tem (o erro lista as ações)",
-            "um segundo argumento (o jogador chega na 0.8)",
+            "um segundo argumento (o jogador chega com a rede)",
         ],
         example: "function M.on_step(self: Object)\n    if input.released(\"Atacar\") then\n        \
                   self.attr.Aviso = \"\"\n    end\nend",
@@ -3672,7 +3672,7 @@ pub static API: &[ApiFn] = &[
               recebe.",
         help_en: "The movement axis of this step, x right and y forward, length up to 1, from \
                   the object's character's movement actions (input.axes movement).",
-        errors: &["um argumento (o jogador chega na 0.8)"],
+        errors: &["um argumento (o jogador chega com a rede)"],
         example: "function M.on_step(self: Object)\n    local eixo = input.movement()\n    \
                   self.position += vector.create(eixo.x, 0, -eixo.y) * 0.1\nend",
         domain: Domain::Player,
@@ -3692,7 +3692,7 @@ pub static API: &[ApiFn] = &[
               graus. Com o cursor à mostra ou o jogo pausado, o olhar fica parado.",
         help_en: "How far the mouse moved in this step, x right and y down, in device units \
                   (input.axes look).",
-        errors: &["um argumento (o jogador chega na 0.8)"],
+        errors: &["um argumento (o jogador chega com a rede)"],
         example: "function M.on_step(self: Object)\n    self.attr.Aviso = \
                   tostring(input.look().x)\nend",
         domain: Domain::Player,
@@ -3711,7 +3711,7 @@ pub static API: &[ApiFn] = &[
         doc: "Como Ler eixos de entrada (Roda).",
         help_en: "How far the mouse wheel turned in this step, in lines, up positive \
                   (input.axes wheel).",
-        errors: &["um argumento (o jogador chega na 0.8)"],
+        errors: &["um argumento (o jogador chega com a rede)"],
         example: "function M.on_step(self: Object)\n    if input.wheel() > 0 then\n        \
                   print(\"roda para cima\")\n    end\nend",
         domain: Domain::Player,
@@ -4045,7 +4045,7 @@ pub static API: &[ApiFn] = &[
         nodes: &[],
         imp: Imp::Function(sandbox::require),
     },
-    // Kept for 0.8.
+    // Kept for the network.
     ApiFn {
         name: "players",
         area: Area::Reserved,
@@ -4053,11 +4053,11 @@ pub static API: &[ApiFn] = &[
         generics: "",
         params: &[],
         returns: "()",
-        summary: "Os jogadores da partida, a partir da 0.8.",
-        doc: "Na 0.7 há um jogador só, o de quem joga: ler `players` é um erro que diz que ele \
-              chega na 0.8.",
-        help_en: "The players of the match, from 0.8; an error in 0.7.",
-        errors: &["qualquer uso na 0.7 (chega na 0.8)"],
+        summary: "Os jogadores da partida, quando houver rede.",
+        doc: "Hoje há um jogador só, o de quem joga: ler `players` é um erro que diz que ele \
+              chega com a rede e vários jogadores.",
+        help_en: "The players of the match, once there is networking; an error until then.",
+        errors: &["qualquer uso (chega com a rede)"],
         example: "print(pcall(function()\n    return players\nend))",
         domain: Domain::Match,
         since: V07,
@@ -4071,11 +4071,11 @@ pub static API: &[ApiFn] = &[
         generics: "",
         params: &[],
         returns: "()",
-        summary: "Um jogador da partida, a partir da 0.8.",
-        doc: "O nome fica guardado para o tipo e a tabela dos jogadores; na 0.7, ler `Player` é \
-              um erro que diz que ele chega na 0.8.",
-        help_en: "A player of the match, from 0.8; an error in 0.7.",
-        errors: &["qualquer uso na 0.7 (chega na 0.8)"],
+        summary: "Um jogador da partida, quando houver rede.",
+        doc: "O nome fica guardado para o tipo e a tabela dos jogadores; hoje, ler `Player` é \
+              um erro que diz que ele chega com a rede e vários jogadores.",
+        help_en: "A player of the match, once there is networking; an error until then.",
+        errors: &["qualquer uso (chega com a rede)"],
         example: "print(pcall(function()\n    return Player\nend))",
         domain: Domain::Match,
         since: V07,
@@ -4089,10 +4089,11 @@ pub static API: &[ApiFn] = &[
         generics: "",
         params: &[],
         returns: "()",
-        summary: "A sessão em rede, a partir da 0.8.",
-        doc: "Na 0.7 não há rede: ler `session` é um erro que diz que ela chega na 0.8.",
-        help_en: "The network session, from 0.8; an error in 0.7.",
-        errors: &["qualquer uso na 0.7 (chega na 0.8)"],
+        summary: "A sessão da partida, quando houver rede.",
+        doc: "Ainda não há rede: ler `session` é um erro que diz que ela chega com a rede e \
+              vários jogadores.",
+        help_en: "The network session, once there is networking; an error until then.",
+        errors: &["qualquer uso (chega com a rede)"],
         example: "print(pcall(function()\n    return session\nend))",
         domain: Domain::Match,
         since: V07,
@@ -4106,11 +4107,11 @@ pub static API: &[ApiFn] = &[
         generics: "",
         params: &[],
         returns: "()",
-        summary: "Se a partida é em rede, a partir da 0.8.",
-        doc: "Na 0.7 toda partida é local: ler `game.online` é um erro que diz que ele chega na \
-              0.8.",
-        help_en: "Whether the match is online, from 0.8; an error in 0.7.",
-        errors: &["qualquer uso na 0.7 (chega na 0.8)"],
+        summary: "Se a partida é online, quando houver rede.",
+        doc: "Hoje toda partida é local: ler `game.online` é um erro que diz que ele chega com \
+              a rede e vários jogadores.",
+        help_en: "Whether the match is online, once there is networking; an error until then.",
+        errors: &["qualquer uso (chega com a rede)"],
         example: "print(pcall(function()\n    return game.online\nend))",
         domain: Domain::Pure,
         since: V07,
@@ -4124,10 +4125,12 @@ pub static API: &[ApiFn] = &[
         generics: "",
         params: &[],
         returns: "()",
-        summary: "Se esta máquina hospeda a partida, a partir da 0.8.",
-        doc: "Ler `game.is_host` na 0.7 é um erro que diz que ele chega na 0.8.",
-        help_en: "Whether this machine hosts the match, from 0.8; an error in 0.7.",
-        errors: &["qualquer uso na 0.7 (chega na 0.8)"],
+        summary: "Se esta máquina hospeda a partida, quando houver rede.",
+        doc: "Ler `game.is_host` hoje é um erro que diz que ele chega com a rede e vários \
+              jogadores.",
+        help_en: "Whether this machine hosts the match, once there is networking; an error until \
+                  then.",
+        errors: &["qualquer uso (chega com a rede)"],
         example: "print(pcall(function()\n    return game.is_host\nend))",
         domain: Domain::Pure,
         since: V07,
@@ -4141,10 +4144,12 @@ pub static API: &[ApiFn] = &[
         generics: "",
         params: &[],
         returns: "()",
-        summary: "Se o script roda na autoridade da partida, a partir da 0.8.",
-        doc: "Ler `game.is_server` na 0.7 é um erro que diz que ele chega na 0.8.",
-        help_en: "Whether the script runs on the match's authority, from 0.8; an error in 0.7.",
-        errors: &["qualquer uso na 0.7 (chega na 0.8)"],
+        summary: "Se o script roda na autoridade da partida, quando houver rede.",
+        doc: "Ler `game.is_server` hoje é um erro que diz que ele chega com a rede e vários \
+              jogadores.",
+        help_en: "Whether the script runs on the match's authority, once there is networking; an \
+                  error until then.",
+        errors: &["qualquer uso (chega com a rede)"],
         example: "print(pcall(function()\n    return game.is_server\nend))",
         domain: Domain::Pure,
         since: V07,
@@ -4162,11 +4167,11 @@ pub static API: &[ApiFn] = &[
             param("value", "any", "o valor do pedido"),
         ],
         returns: "()",
-        summary: "Um jogador pediu algo à partida, a partir da 0.8.",
-        doc: "Na 0.8, uma mensagem de um script local para a partida chega aqui. Na 0.7 a \
-              engine nunca chama esta função, e a conferência avisa.",
-        help_en: "A player's request to the match, from 0.8; never called in 0.7, with a \
-                  warning.",
+        summary: "Um jogador pediu algo à partida, quando houver rede.",
+        doc: "Com a rede, uma mensagem de um script local para a partida chega aqui. A engine \
+              ainda não chama esta função, e a conferência avisa.",
+        help_en: "A player's request to the match, once there is networking; never called until \
+                  then, with a warning.",
         errors: &[],
         example: "function M.on_request(self: Object, player: any, name: string, value: any)\n    \
                   print(name)\nend",
@@ -4182,9 +4187,10 @@ pub static API: &[ApiFn] = &[
         generics: "",
         params: &[param("player", "any", "o jogador que entrou")],
         returns: "()",
-        summary: "Um jogador entrou na partida, a partir da 0.8.",
-        doc: "Na 0.7 a engine nunca chama esta função, e a conferência avisa.",
-        help_en: "A player joined the match, from 0.8; never called in 0.7, with a warning.",
+        summary: "Um jogador entrou na partida, quando houver rede.",
+        doc: "A engine ainda não chama esta função, e a conferência avisa.",
+        help_en: "A player joined the match, once there is networking; never called until then, \
+                  with a warning.",
         errors: &[],
         example: "function M.on_player_join(self: Object, player: any)\n    print(\"entrou\")\nend",
         domain: Domain::Authority,
@@ -4199,9 +4205,10 @@ pub static API: &[ApiFn] = &[
         generics: "",
         params: &[param("player", "any", "o jogador que saiu")],
         returns: "()",
-        summary: "Um jogador saiu da partida, a partir da 0.8.",
-        doc: "Na 0.7 a engine nunca chama esta função, e a conferência avisa.",
-        help_en: "A player left the match, from 0.8; never called in 0.7, with a warning.",
+        summary: "Um jogador saiu da partida, quando houver rede.",
+        doc: "A engine ainda não chama esta função, e a conferência avisa.",
+        help_en: "A player left the match, once there is networking; never called until then, \
+                  with a warning.",
         errors: &[],
         example: "function M.on_player_leave(self: Object, player: any)\n    print(\"saiu\")\nend",
         domain: Domain::Authority,

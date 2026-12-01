@@ -7,7 +7,8 @@
 //! The definitions keep to the one form both of Luau's solvers read in luau-lsp 1.70.1 (S2): only
 //! `export type`, `declare name: type` and `declare function`; objects and their views as table
 //! types whose methods are function fields with an explicit `self`; `AnyObject` after
-//! `ScriptObject`. Luau's own functions (`error`) and the names of 0.8 are not declared.
+//! `ScriptObject`. Luau's own functions (`error`) and the names kept for the network are not
+//! declared.
 use super::registry::{
     API, ApiFn, ApiKind, ApiParam, Area, NameKind, SYNTAX, TYPES, TypeDef, View,
 };
@@ -137,7 +138,7 @@ fn types(out: &mut String) {
 }
 
 /// The functions and the values of global tables the types declare: all but those luau-lsp
-/// types itself (`require`), Luau's own and the names of 0.8.
+/// types itself (`require`), Luau's own and the names kept for the network.
 fn declared_functions() -> impl Iterator<Item = &'static ApiFn> {
     API.iter()
         .filter(|f| matches!(f.kind, ApiKind::Function | ApiKind::Constant) && f.in_types())
@@ -264,7 +265,7 @@ pub fn module() -> String {
 /// A row as the Guide and the reference write it: `audio.play(name: string, options:
 /// PlayOptions?)`, `obj:after<X...>(…): number`, `obj.position: vector`,
 /// `obj.character:jump()`, `on_start(self: Object)`, `Modulo.attributes: { [string]: any }`,
-/// `time.dt: number`; a name of 0.8 as it will be used.
+/// `time.dt: number`; a name kept for the network as it will be used.
 pub fn signature(f: &ApiFn) -> String {
     let params = |with_self: bool| {
         let mut params: Vec<String> = Vec::new();
@@ -339,7 +340,7 @@ pub struct GuideEntry {
     pub example: &'static str,
     /// The equivalent nodes, by label and operation ID.
     pub nodes: Vec<String>,
-    /// Where it runs in 0.8, as the Guide says it.
+    /// Where it will run with networking, as the Guide says it.
     pub domain: &'static str,
     pub since: &'static str,
 }
@@ -412,8 +413,8 @@ pub fn markdown() -> String {
          que o projeto não tem, onde a função diz que confere. Como \
          escrever, anexar e testar scripts está em [Agentes de IA \
          (MCP)](agentes-mcp.md#scripts-com-o-agente).\n\n\
-         Cada exemplo usa um módulo chamado `M` e roda num teste da engine. **0.8** diz onde a \
-         função vai rodar com vários jogadores.\n\n",
+         Cada exemplo usa um módulo chamado `M` e roda num teste da engine. **Em rede** diz onde \
+         a função vai rodar com vários jogadores.\n\n",
     );
     for page in guide() {
         out.push_str(&format!("## {}\n\n{}\n\n", page.title, page.intro));
@@ -442,7 +443,7 @@ pub fn markdown() -> String {
                 out.push_str(&format!("- Nós: {}.\n", entry.nodes.join(", ")));
             }
             out.push_str(&format!(
-                "- 0.8: {}. Desde a {}.\n\n```lua\n{}\n```\n\n",
+                "- Em rede: {}. Desde a {}.\n\n```lua\n{}\n```\n\n",
                 entry.domain, entry.since, entry.example
             ));
         }
@@ -576,7 +577,7 @@ mod tests {
             };
             assert!(text.contains(&found), "{}: {found}", f.name);
         }
-        // Luau's own functions and the names of 0.8 are left out.
+        // Luau's own functions and the names kept for the network are left out.
         for name in ["function error(", "function assert(", "players", "online:"] {
             assert!(!text.contains(name), "{name}");
         }

@@ -1877,15 +1877,15 @@ obj.position, self:after, audio.play(name), vars.get/set, scene.find…) is oxy_
 default it names every function by area, and api or area gives their signatures and help (the \
 types vscode writes, .oxy/tipos/oxy.d.luau, have the same help in Portuguese). Calls take the \
 person's names of objects, attributes, sounds, actions and variables; a wrong name of a \
-parameter, option, mode, clip or action is refused with the nearest one and the list. Before \
-0.8 there is one player: audio.play's audience changes nothing before 0.8, input has no player \
-argument before 0.8, and players, Player, session, game.online/is_host/is_server, on_request \
-and on_player_join/on_player_leave are kept for 0.8: using them is an error that says it \
-\"chega na 0.8\". Game variables keep their values when a scene restarts: reset in on_start what \
-must start over. Module.attributes = {Name = default} declares what attach_script gives an \
-object (param.object() an empty Object attribute, param.surface(name?) a Surface of the \
-project, param.vector2(x, y) a Vector2; in Module.state they declare fields that start empty). \
-An error about a nil names the attribute the call last read as nil.";
+parameter, option, mode, clip or action is refused with the nearest one and the list. Until \
+there is networking there is one player: audio.play's audience changes nothing yet, input \
+takes no player argument yet, and players, Player, session, game.online/is_host/is_server, \
+on_request and on_player_join/on_player_leave are kept for it: using them is an error that \
+says it \"chega com a rede\". Game variables keep their values when a scene restarts: reset in \
+on_start what must start over. Module.attributes = {Name = default} declares what attach_script \
+gives an object (param.object() an empty Object attribute, param.surface(name?) a Surface of \
+the project, param.vector2(x, y) a Vector2; in Module.state they declare fields that start \
+empty). An error about a nil names the attribute the call last read as nil.";
 
 const EXPORT_DESCRIPTION: &str = "Exports the game as the editor's Projeto > Exportar jogo \
 does, into <destination>\\<game name>: the game name is game.title of oxy_project (set with \
@@ -5986,10 +5986,10 @@ mod tests {
         assert!(SCRIPTS_DESCRIPTION.contains("require(\"@project/Folder/name\")"));
         assert!(!SCRIPTS_DESCRIPTION.contains("agente.bak"));
         for text in [
-            "audience changes nothing before 0.8",
+            "audience changes nothing yet",
             "keep their values when a scene restarts",
-            "no player argument before 0.8",
-            "\"chega na 0.8\"",
+            "no player argument yet",
+            "\"chega com a rede\"",
             "oxy_catalog's",
         ] {
             assert!(SCRIPTS_DESCRIPTION.contains(text), "{text}");

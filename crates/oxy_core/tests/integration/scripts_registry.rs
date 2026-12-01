@@ -3,7 +3,7 @@
 //! runs without an error in a small project with the sound, the variable, the module, the
 //! child, the model, the scene, the surface and the attributes the examples use, callbacks
 //! included, the door having the component its view needs (a 3D character, a collider, a
-//! camera…); a name of 0.8 says it comes in 0.8. And the markers of `param` declare the
+//! camera…); a name kept for the network says so. And the markers of `param` declare the
 //! attributes and memory fields that have no literal.
 use oxy_core::{
     animation::Clip,
@@ -199,12 +199,13 @@ fn every_row_of_the_api_runs_its_example() {
         let report = &script::check_loading(&sources, [PATH], |_| true)[0];
         let reserved = f.kind == registry::ApiKind::Reserved;
         if reserved && f.name.starts_with("on_") {
-            // A callback of 0.8 loads, and the check says the engine does not call it yet.
+            // A callback kept for the network loads, and the check says the engine does not call
+            // it yet.
             let warnings: Vec<String> = report.warnings.iter().map(|w| w.to_string()).collect();
             assert!(
                 report.error.is_none()
                     && warnings.len() == 1
-                    && warnings[0].contains(&format!("{} chega na 0.8", f.name)),
+                    && warnings[0].contains(&format!("{} chega com a rede", f.name)),
                 "{}: {report:?}",
                 f.name
             );
@@ -219,8 +220,8 @@ fn every_row_of_the_api_runs_its_example() {
         prepare(f, &mut project, &door);
         let warnings = attach(&mut project, &door, &sources);
         if reserved && !f.name.starts_with("on_") {
-            // The lint of names says it comes in 0.8, as reading it does.
-            let said = format!("{} chega na 0.8", f.name);
+            // The lint of names says it comes with the network, as reading it does.
+            let said = format!("{} chega com a rede", f.name);
             assert!(
                 warnings.len() == 1 && warnings[0].contains(&said),
                 "{}: {warnings:?}",
@@ -257,7 +258,7 @@ fn every_row_of_the_api_runs_its_example() {
             );
         } else if reserved && !f.name.starts_with("on_") {
             // Its example reads the name under pcall and prints why it failed.
-            let said = format!("{} chega na 0.8", f.name);
+            let said = format!("{} chega com a rede", f.name);
             assert!(
                 rt.logs.iter().any(|l| l.text.contains(&said)),
                 "{}: {:?}",
@@ -268,7 +269,7 @@ fn every_row_of_the_api_runs_its_example() {
         let errors: Vec<&str> = rt.script_errors().map(|(_, text, _)| text).collect();
         if reserved && f.name.starts_with("on_") {
             // The runtime tells it once, as a function named like no callback.
-            let said = format!("{} chega na 0.8", f.name);
+            let said = format!("{} chega com a rede", f.name);
             assert!(
                 errors.len() == 1 && errors[0].contains(&said),
                 "{}: {errors:?}",

@@ -1,9 +1,9 @@
 //! The game as a whole for scripts (design §5.4), through the `Runtime`'s operations as the
 //! nodes: the global tables `game` (the game pause, the cursor, quitting), `save` (the saved
-//! progress), `input` (the input actions by name and the step's axes, of the one player in 0.7:
-//! the argument `player` comes in 0.8), `time` (the game clock, the step and the text of a time)
-//! and `random` (the engine's draws, with a sequence per object and script and named ones,
-//! `random.stream`, whose methods are here too).
+//! progress), `input` (the input actions by name and the step's axes, of the one player there
+//! is: the argument `player` comes with networking), `time` (the game clock, the step and the
+//! text of a time) and `random` (the engine's draws, with a sequence per object and script and
+//! named ones, `random.stream`, whose methods are here too).
 use super::api::{finite, text};
 use super::errors::closest;
 use super::handles::{self, In};
@@ -130,13 +130,14 @@ pub(crate) fn save_exists(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<Functi
     })
 }
 
-/// Why `function` takes no player in 0.7, when a script passes one.
-fn no_player(player: &LuaValue, function: &str) -> Result<(), String> {
+/// Why `function` takes no player yet, when a script passes one. It names no version, as
+/// `registry::later`.
+pub(super) fn no_player(player: &LuaValue, function: &str) -> Result<(), String> {
     match player {
         LuaValue::Nil => Ok(()),
         _ => Err(format!(
-            "{function}: o argumento player chega na 0.8, com a rede e vários jogadores; na 0.7 \
-             a entrada é a do único jogador (tire o argumento)"
+            "{function}: o argumento player chega com a rede e vários jogadores; hoje a entrada \
+             é a do único jogador (tire o argumento)"
         )),
     }
 }

@@ -1,8 +1,8 @@
 //! The VM scripts run in (design §3.10): one set of globals for every script, read-only behind
 //! a proxy whose `__index` refuses unknown names at the line that reads them and whose
-//! `__newindex` refuses globals with a hint, and says when a name kept for 0.8 (`players`)
-//! comes; frozen metatables; no clock, disk, `buffer`, `integer`, debug library, global draws or
-//! addresses in text. `error` and `assert` stay Luau's.
+//! `__newindex` refuses globals with a hint, and says what a name kept for the network
+//! (`players`) comes with; frozen metatables; no clock, disk, `buffer`, `integer`, debug library,
+//! global draws or addresses in text. `error` and `assert` stay Luau's.
 use super::errors::closest;
 use super::handles;
 use super::host::{Extra, Shared, api, locate, located};
@@ -184,9 +184,9 @@ fn install_proxy(lua: &Lua, base: &Table) -> mlua::Result<()> {
     }
 }
 
-/// Why scripts have no global `name`: a name of Lua scripts lack on purpose, a name of 0.8, or
-/// an unknown one, with the nearest of `names` (the globals scripts have). The lint of names
-/// says the same of a global a script imports.
+/// Why scripts have no global `name`: a name of Lua scripts lack on purpose, a name kept for
+/// the network, or an unknown one, with the nearest of `names` (the globals scripts have). The
+/// lint of names says the same of a global a script imports.
 pub(crate) fn unknown_global<'a>(name: &str, names: impl IntoIterator<Item = &'a str>) -> String {
     if ABSENT.contains(&name) {
         return format!("{name} não existe nos scripts");

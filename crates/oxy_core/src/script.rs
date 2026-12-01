@@ -30,8 +30,8 @@
 //!   own `error` and `assert`;
 //! - `require(path)` of `sandbox`, a frozen module of the project: `./` and `../` from the
 //!   script's folder, `@project/` from the project's;
-//! - the names of 0.8 (`players`, `game.online`, `on_request`…), kept: using one is an error
-//!   that says it comes in 0.8.
+//! - the names kept for the network (`players`, `game.online`, `on_request`…): using one is
+//!   an error that says it comes with networking and several players.
 //!
 //! The tools check the names a script gives with literal texts without running it (`names`,
 //! design §6.4): those of the API against the globals scripts have, and those of the project
@@ -329,7 +329,7 @@ pub fn attached_paths(project: &Project) -> BTreeSet<String> {
 }
 
 /// A function of the module `path`, defined at `line`, named like a callback that is none
-/// (`near` the one it likely means), or like one the engine calls from 0.8: it never runs by
+/// (`near` the one it likely means), or like one kept for the network: it never runs by
 /// itself.
 pub(crate) fn unknown_callback(
     path: &str,

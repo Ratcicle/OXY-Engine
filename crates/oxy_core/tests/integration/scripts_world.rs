@@ -1,9 +1,9 @@
 //! The areas of the scripts' API that reach the world beyond objects (design §5.4, stage 4): the
 //! 3D character through `obj.character`, the physics (switches and queries), animations, the
 //! camera, the interface, the sound loops and volumes, the game, the saved progress, input,
-//! time and draws, and the names kept for 0.8. Each function does what its node does, through the
-//! same operation, and refuses what it cannot do with a message that names the object; a project
-//! that uses every area replays alike and survives a VM made anew.
+//! time and draws, and the names kept for the network. Each function does what its node does,
+//! through the same operation, and refuses what it cannot do with a message that names the
+//! object; a project that uses every area replays alike and survives a VM made anew.
 use oxy_core::{
     animation::Clip,
     character::{CameraMode, CameraRig, CharacterConfig, MovementProfile},
@@ -966,7 +966,10 @@ fn the_game_pause_cursor_quitting_saved_progress_and_input_read_and_act() {
     for function in ["jogador", "jogador_eixo"] {
         let said = refused(&mut rt, &id, function);
         assert!(
-            said.contains("o argumento player chega na 0.8, com a rede e vários jogadores"),
+            said.contains(
+                "o argumento player chega com a rede e vários jogadores; hoje a entrada é a do \
+                 único jogador"
+            ),
             "{said}"
         );
     }
@@ -1065,19 +1068,19 @@ return M
 "#;
 
 #[test]
-fn the_names_of_0_8_say_they_come_in_0_8() {
+fn the_names_kept_for_the_network_say_so() {
     let player = object("Jogador", None);
     let id = player.id.clone();
-    let mut project = Project::new("0.8");
+    let mut project = Project::new("Rede");
     project.scenes[0].entities.push(player);
     let mut rt = run(&project, LATER);
     step(&mut rt, 1);
-    // A callback of 0.8 is told once: the engine does not call it yet.
+    // A callback kept for the network is told once: the engine does not call it yet.
     assert_eq!(
         errors(&rt),
         [
-            "scripts/teste.luau:8: on_player_join chega na 0.8, com a rede e vários jogadores: na \
-          0.7 a engine nunca chama essa função."
+            "scripts/teste.luau:8: on_player_join chega com a rede e vários jogadores: a engine \
+             ainda não chama essa função."
         ]
     );
     for (function, name) in [
@@ -1091,7 +1094,7 @@ fn the_names_of_0_8_say_they_come_in_0_8() {
         let said = refused(&mut rt, &id, function);
         assert!(
             said.ends_with(&format!(
-                "{name} chega na 0.8, com a rede e vários jogadores; na 0.7 ainda não existe"
+                "{name} chega com a rede e vários jogadores; ainda não existe"
             )),
             "{function}: {said}"
         );
@@ -1099,7 +1102,7 @@ fn the_names_of_0_8_say_they_come_in_0_8() {
     let sources = ScriptSources::from_texts([(PATH, LATER)]);
     let report = &script::check_loading(&sources, [PATH], |_| true)[0];
     assert_eq!(report.warnings.len(), 1, "{report:?}");
-    // A near name still points at the callback of 0.8.
+    // A near name still points at the callback kept for the network.
     let near = "local M = {}\nfunction M.on_player_jion(self) end\nreturn M\n";
     let sources = ScriptSources::from_texts([(PATH, near)]);
     let report = &script::check_loading(&sources, [PATH], |_| true)[0];

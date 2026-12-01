@@ -95,7 +95,7 @@ pub static TYPES: &[ApiType] = &[
             ApiField {
                 name: "audience",
                 ty: "AnyObject?",
-                doc: "O objeto cujo jogador ouve o som, com vários jogadores, a partir da 0.8. \
+                doc: "O objeto cujo jogador ouve o som, quando houver rede e vários jogadores. \
                       Hoje não muda nada: o único jogador ouve todo som; para tocar só para ele, \
                       confira um atributo do personagem (como `Jogador local`).",
             },

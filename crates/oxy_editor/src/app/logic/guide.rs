@@ -585,7 +585,7 @@ fn api_page(ui: &mut egui::Ui, page: &GuidePage, jump: &mut Option<&str>) {
 }
 
 /// A row of the reference under its signature: its summary standing out before the details, its
-/// parameters, its nodes, where it runs in 0.8 and its example.
+/// parameters, its nodes, where it will run with networking and its example.
 fn api_entry(ui: &mut egui::Ui, entry: &GuideEntry) {
     let mut job = LayoutJob::default();
     rich(&mut job, entry.summary, theme::TEXT, true);
@@ -603,7 +603,7 @@ fn api_entry(ui: &mut egui::Ui, entry: &GuideEntry) {
         });
     }
     let nodes = guide_scripts::node_labels(entry);
-    let chip = format!("0.8: {}", entry.domain);
+    let chip = format!("Em rede: {}", entry.domain);
     if nodes.is_empty() {
         domain_chip(ui, &chip);
     } else {
@@ -673,7 +673,7 @@ fn meta_row(ui: &mut egui::Ui, tag: &str, add: impl FnOnce(&mut egui::Ui)) {
     });
 }
 
-/// Where a row runs in 0.8, as a small chip.
+/// Where a row will run with networking, as a small chip.
 fn domain_chip(ui: &mut egui::Ui, text: &str) {
     egui::Frame::new()
         .fill(theme::BG_HEADER)
@@ -961,7 +961,7 @@ mod tests {
                     "{}",
                     entry.name
                 );
-                assert!(has(&format!("0.8: {}", entry.domain)), "{}", entry.name);
+                assert!(has(&format!("Em rede: {}", entry.domain)), "{}", entry.name);
                 let nodes = guide_scripts::node_labels(entry);
                 assert!(nodes.is_empty() || has(&nodes.join(", ")), "{}", entry.name);
                 for param in &entry.params {

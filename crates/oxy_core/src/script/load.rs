@@ -185,7 +185,7 @@ fn load(lua: &Lua, shared: &Shared, path: &str) -> Result<Rc<Module>, ScriptErro
         if let Some(callback) = registry::callback(name) {
             callbacks.insert(callback);
         } else if name.starts_with("on_") {
-            // A callback of 0.8 is told so, without a near name.
+            // A callback kept for the network is told so, without a near name.
             let known = Callback::ALL.map(Callback::name).into_iter();
             let line = f.info().line_defined.unwrap_or(0) as u32;
             let near = match registry::reserved(name) {

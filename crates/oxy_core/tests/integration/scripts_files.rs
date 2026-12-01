@@ -814,7 +814,8 @@ fn luau_lsp_reads_every_example_typed_objects_and_the_module_in_both_solvers() {
     let Some(lsp) = std::env::var_os("OXY_LUAU_LSP").map(PathBuf::from) else {
         return;
     };
-    // The names of 0.8 are not in the types: their examples only show the error of using them.
+    // The names kept for the network are not in the types: their examples only show the error
+    // of using them.
     let examples: Vec<(String, String)> = registry::API
         .iter()
         .enumerate()

@@ -1,10 +1,10 @@
 //! The single registry of the scripts' API (design §5.7): one row for each name a script reaches
 //! or the engine reads from a module, with its signature, its help in Portuguese (the Guide, the
 //! types' hover) and in English (agents), what makes it fail, an example that a test runs, the
-//! domain it will have in 0.8 and the version it came in. The host installs from it the global
-//! tables, the base functions and the methods of objects and of their views, and the handles
-//! resolve the properties through it, so nothing a script reaches exists outside it; `generate`
-//! writes from it the types for luau-lsp, the plan-B module, the Guide's pages and
+//! domain it will have with networking and the version it came in. The host installs from it the
+//! global tables, the base functions and the methods of objects and of their views, and the
+//! handles resolve the properties through it, so nothing a script reaches exists outside it;
+//! `generate` writes from it the types for luau-lsp, the plan-B module, the Guide's pages and
 //! docs/api-scripts.md. The rows themselves are in `rows`, area by area, with [`SYNTAX`]: what
 //! plain Luau does of the nodes, so that every operation of the frozen node registry has its
 //! equivalent (design §5.5); the shared types are in `types`.
@@ -47,8 +47,8 @@ pub(crate) enum Imp {
     Constant(f64),
     /// A function of Luau's own library that the engine keeps as it is (`error`).
     Luau,
-    /// A name of 0.8: using it is an error that says so, and a module's function with it a
-    /// warning.
+    /// A name kept for the network: using it is an error that says so, and a module's function
+    /// with it a warning.
     Reserved,
 }
 
@@ -67,7 +67,7 @@ pub enum ApiKind {
     Declaration,
     /// A value of a global table (`time.dt`).
     Constant,
-    /// A name kept for 0.8 (`players`, `game.online`, `on_request`).
+    /// A name kept for the network (`players`, `game.online`, `on_request`).
     Reserved,
 }
 
@@ -234,7 +234,7 @@ impl Area {
             Self::Time => "Tempo e sorteio",
             Self::Diagnostics => "Diagnóstico",
             Self::Modules => "Módulos",
-            Self::Reserved => "Reservado para a 0.8",
+            Self::Reserved => "Reservado para a rede",
         }
     }
 
@@ -323,8 +323,8 @@ impl Area {
             }
             Self::Input => {
                 "As ações de entrada do projeto (Lógica > Ações de entrada), pelo nome, e os \
-                 eixos do passo. É a entrada do jogador que controla o objeto: na 0.7, o único \
-                 jogador; o argumento `player` chega na 0.8."
+                 eixos do passo. É a entrada do jogador que controla o objeto: hoje, o único \
+                 jogador; o argumento `player` chega com a rede e vários jogadores."
             }
             Self::Time => {
                 "O tempo de jogo, que para na pausa do jogo, e os sorteios da engine: cada objeto \
@@ -342,15 +342,16 @@ impl Area {
                  memória."
             }
             Self::Reserved => {
-                "Nomes que chegam na 0.8, com a rede e vários jogadores. Na 0.7, usar um deles é \
-                 um erro que diz isso, e uma função do módulo com o nome de um evento da 0.8 gera \
-                 um aviso: a engine ainda não a chama."
+                "Nomes que chegam com a rede e vários jogadores. Hoje, usar um deles é um erro \
+                 que diz isso, e uma função do módulo com o nome de um evento da rede gera um \
+                 aviso: a engine ainda não a chama."
             }
         }
     }
 }
 
-/// Where a row will run in 0.8, with several players (api.md §4): only the gate of 0.8 reads it.
+/// Where a row will run with networking and several players (api.md §4): only the network's
+/// gate will read it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Domain {
@@ -520,7 +521,7 @@ pub struct ApiFn {
     /// As scripts write it: `audio.play` and `print` for functions, `Object.position` for
     /// properties, `Object:after` for methods (`Character:jump` for a view's), `on_start` for
     /// callbacks, `attributes` for what a module declares (`Modulo.attributes`), `time.dt` for a
-    /// value of a global table and `players` for a name kept for 0.8.
+    /// value of a global table and `players` for a name kept for the network.
     pub name: &'static str,
     pub area: Area,
     pub kind: ApiKind,
@@ -553,8 +554,8 @@ pub struct ApiFn {
 
 impl ApiFn {
     /// The table or type it belongs to (`audio`, `Object`, `Character`), or `Modulo` for
-    /// callbacks, declarations and the callbacks kept for 0.8; empty for a function of the base
-    /// and a global kept for 0.8.
+    /// callbacks, declarations and the callbacks kept for the network; empty for a function of
+    /// the base and a global kept for the network.
     pub fn holder(&self) -> &'static str {
         match self.kind {
             ApiKind::Callback | ApiKind::Declaration => "Modulo",
@@ -611,7 +612,7 @@ impl ApiFn {
     }
 
     /// Whether the types and the plan-B module declare it: every row but those luau-lsp types
-    /// itself and the names kept for 0.8.
+    /// itself and the names kept for the network.
     pub fn in_types(&self) -> bool {
         !matches!(self.imp, Imp::Luau | Imp::Reserved) && !TYPED_BY_LUAU.contains(&self.name)
     }
@@ -799,30 +800,75 @@ pub(crate) fn callback(name: &str) -> Option<Callback> {
     })
 }
 
-/// The row of a name kept for 0.8: a global (`players`), a member of a global table
+/// The row of a name kept for the network: a global (`players`), a member of a global table
 /// (`game.online`) or a callback (`on_request`).
 pub(crate) fn reserved(name: &str) -> Option<&'static ApiFn> {
     API.iter()
         .find(|f| f.kind == ApiKind::Reserved && f.name == name)
 }
 
-/// The callbacks the engine calls from 0.8.
+/// The callbacks the engine will call once there is networking.
 pub(crate) fn later_callbacks() -> impl Iterator<Item = &'static str> {
     API.iter()
         .filter(|f| f.kind == ApiKind::Reserved && f.name.starts_with("on_"))
         .map(|f| f.name)
 }
 
-/// Why a name kept for 0.8 does nothing now.
+/// Why a name kept for the network does nothing now. It names no version: the roadmap is the
+/// one place that says when the network comes.
 pub(crate) fn later(name: &str) -> String {
     if name.starts_with("on_") {
-        format!(
-            "{name} chega na 0.8, com a rede e vários jogadores: na 0.7 a engine nunca chama \
-             essa função"
-        )
+        format!("{name} chega com a rede e vários jogadores: a engine ainda não chama essa função")
     } else {
-        format!("{name} chega na 0.8, com a rede e vários jogadores; na 0.7 ainda não existe")
+        format!("{name} chega com a rede e vários jogadores; ainda não existe")
     }
+}
+
+/// The version `text` promises the network for, when it names one: "na 0.8", "da 0.10" or
+/// "para a 0.8" anywhere, which in Portuguese only a version reads as, and "in 0.8", "from 0.8"
+/// or "before 0.8" where the text speaks of the network or of its players, in any case. The
+/// network changed versions twice, so the texts say "com a rede" and the roadmap alone says
+/// when. A version of three parts (a row's `since`, "Desde a 0.7.0") and a plain number
+/// (`volume = 0.8`, "from 0.5 to 2" in a text about no player) are no promise.
+#[cfg(test)]
+pub(crate) fn version_promise(text: &str) -> Option<String> {
+    const PORTUGUESE: [&str; 5] = ["na ", "da ", "pela ", "para a ", "até a "];
+    const ENGLISH: [&str; 6] = ["in ", "from ", "before ", "until ", "for ", "by "];
+    const NETWORK: [&str; 8] = [
+        "network",
+        "multiplayer",
+        "online",
+        "player",
+        "match",
+        "host",
+        "authority",
+        "audience",
+    ];
+    let lower = text.to_lowercase();
+    let networked = NETWORK.iter().any(|word| lower.contains(word));
+    let markers = PORTUGUESE
+        .iter()
+        .chain(ENGLISH.iter().filter(|_| networked));
+    for marker in markers {
+        for (at, _) in lower.match_indices(marker) {
+            // A whole word: "na", never the end of "semana".
+            let inside = lower[..at]
+                .chars()
+                .next_back()
+                .is_some_and(char::is_alphanumeric);
+            let Some(minor) = lower[at + marker.len()..].strip_prefix("0.") else {
+                continue;
+            };
+            let digits = minor.chars().take_while(char::is_ascii_digit).count();
+            let mut after = minor[digits..].chars();
+            let third_part =
+                after.next() == Some('.') && after.next().is_some_and(|c| c.is_ascii_digit());
+            if !inside && digits > 0 && !third_part {
+                return Some(format!("{marker}0.{}", &minor[..digits]));
+            }
+        }
+    }
+    None
 }
 
 /// The row named `name`.
@@ -893,8 +939,8 @@ mod tests {
                 other => panic!("{holder}: {other:?}"),
             }
         }
-        // The functions Luau keeps and the names of 0.8 are not installed: the first are Luau's
-        // own, the second only refuse.
+        // The functions Luau keeps and the names kept for the network are not installed: the
+        // first are Luau's own, the second only refuse.
         for f in API.iter().filter(|f| matches!(f.imp, Imp::Luau)) {
             assert!(standard.contains(f.name), "{}", f.name);
         }
@@ -1084,7 +1130,8 @@ mod tests {
             );
             assert_eq!(alias.to_lowercase(), *alias);
         }
-        // The names of 0.8 are the design's (§5.4), and none is a row of another kind.
+        // The names kept for the network are the design's (§5.4), and none is a row of another
+        // kind.
         let reserved: Vec<&str> = API
             .iter()
             .filter(|f| f.kind == ApiKind::Reserved)
@@ -1108,6 +1155,102 @@ mod tests {
             later_callbacks().collect::<Vec<_>>(),
             ["on_request", "on_player_join", "on_player_leave"]
         );
+    }
+
+    /// No text of the table says in which version the network comes: the rows (summary, help,
+    /// errors, parameters and examples), the areas' titles and introductions, the shared types,
+    /// what plain Luau does of the nodes, the messages of the names kept for the network and of
+    /// the input's `player`, and so the types and the reference made from them, line by line.
+    /// A row's `since` is data and stays.
+    #[test]
+    fn no_text_of_the_table_names_a_version_for_the_network() {
+        // What the texts said while the network was "0.8" is caught, in any case.
+        for promise in [
+            "players chega na 0.8, com a rede e vários jogadores; na 0.7 ainda não existe",
+            "Na 0.7 a engine nunca chama esta função, e a conferência avisa.",
+            "Os jogadores da partida, a partir da 0.8.",
+            "Reservado para a 0.8",
+            "uma função do módulo com o nome de um evento da 0.10 gera um aviso",
+            "qualquer uso (chega pela 0.10)",
+            "The players of the match, from 0.8; an error in 0.7.",
+            "Whether this machine hosts the match, from 0.8.",
+            "({volume?, audience?}; audience changes nothing before 0.8).",
+            "A PLAYER ARGUMENT COMES IN 0.10.",
+        ] {
+            assert!(version_promise(promise).is_some(), "{promise}");
+        }
+        assert_eq!(
+            version_promise("Na 0.7 não há rede.").as_deref(),
+            Some("na 0.7")
+        );
+        // The version a row came in, the numbers of an example and of a text about no player
+        // are not.
+        for plain in [
+            "- Em rede: M (partida). Desde a 0.7.0.",
+            "The network session, new in 0.7.3.",
+            "audio.play(\"Bipe\", { volume = 0.8 })",
+            "Um número escrito no código: `3`, `0.5`.",
+            "Uma semana 0.8 vezes mais longa.",
+            "Scales the volume from 0.5 to 2.",
+            "The players of the match, once there is networking; an error until then.",
+            "players chega com a rede e vários jogadores; ainda não existe",
+        ] {
+            assert_eq!(version_promise(plain), None, "{plain}");
+        }
+        let mut texts: Vec<(String, String)> = Vec::new();
+        let mut add = |place: &str, text: &str| texts.push((place.to_owned(), text.to_owned()));
+        for f in API {
+            for text in [f.summary, f.doc, f.help_en, f.example, f.domain.label()] {
+                add(f.name, text);
+            }
+            for text in f.errors {
+                add(f.name, text);
+            }
+            for p in f.params {
+                add(f.name, p.doc);
+            }
+        }
+        for area in Area::ALL {
+            add(area.title(), area.title());
+            add(area.title(), area.intro());
+        }
+        for ty in TYPES {
+            add(ty.name, ty.doc);
+            if let TypeDef::Table(fields) = ty.def {
+                for field in fields {
+                    add(ty.name, field.doc);
+                }
+            }
+        }
+        for (node, luau) in SYNTAX {
+            add(node, luau);
+        }
+        for kind in NameKind::ALL {
+            add(kind.what(), kind.checked());
+        }
+        for name in ["players", "game.online", "on_request"] {
+            add("later", &later(name));
+        }
+        let player = LuaValue::Boolean(true);
+        let refused = crate::script::game::no_player(&player, "input.pressed").unwrap_err();
+        add("no_player", &refused);
+        let made = [
+            ("oxy.d.luau", crate::script::generate::definitions()),
+            ("api-scripts.md", crate::script::generate::markdown()),
+        ];
+        for (file, text) in &made {
+            for line in text.lines() {
+                add(file, line);
+            }
+        }
+        for (place, text) in texts {
+            let found = version_promise(&text);
+            assert!(
+                found.is_none(),
+                "{place} cita a versão da rede ({found:?}): diga \"com a rede e vários \
+                 jogadores\", sem a versão, que só o roteiro diz: {text}"
+            );
+        }
     }
 
     /// The parameters that take names of the project are marked, so the lint of names checks

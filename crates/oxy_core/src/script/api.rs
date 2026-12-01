@@ -3,8 +3,8 @@
 //! Their functions reach the world through the `Runtime`'s shared operations layer, so they
 //! check, refuse and act as the nodes do, and name what the person named (sounds and game
 //! variables by their names, never their IDs). The tables are frozen, and reading a name one
-//! lacks is an error with the nearest name it has, or says it comes in 0.8 (`game.online`).
-//! Here are `audio` (sounds, loops and volumes), `vars` and `param`.
+//! lacks is an error with the nearest name it has, or says it comes with networking
+//! (`game.online`). Here are `audio` (sounds, loops and volumes), `vars` and `param`.
 //!
 //! `param.object()`, `param.surface(name?)` and `param.vector2(x, y)` are the markers of
 //! `Module.attributes` and `Module.state` for the types with no literal (design §3.4, §4.3):
@@ -465,8 +465,8 @@ pub(crate) unsafe fn marker_at(l: *mut ffi::lua_State, idx: c_int) -> Option<Mar
 }
 
 /// Gives the table `name` a locked metatable whose `__index` refuses a name it lacks with the
-/// nearest of `names`, or says when it comes, for a name kept for 0.8 (`game.online`). The
-/// table itself turns read-only with the base.
+/// nearest of `names`, or says what it comes with, for a name kept for the network
+/// (`game.online`). The table itself turns read-only with the base.
 fn lock(
     lua: &Lua,
     table: &Table,
@@ -487,9 +487,9 @@ fn lock(
     table.set_metatable(Some(meta))
 }
 
-/// Why the global table `table` has no `key`: a name of 0.8 (`game.online`), or one it lacks,
-/// with the nearest of `names` (its own). The lint of names says the same of a path a script
-/// imports, Luau's tables (`math.flor`) included.
+/// Why the global table `table` has no `key`: a name kept for the network (`game.online`), or
+/// one it lacks, with the nearest of `names` (its own). The lint of names says the same of a
+/// path a script imports, Luau's tables (`math.flor`) included.
 pub(crate) fn unknown_member<'a>(
     table: &str,
     key: &str,
@@ -579,7 +579,8 @@ pub(crate) fn flag(value: &LuaValue, default: Option<bool>, refused: &str) -> Re
 }
 
 /// `audio.play`'s options: the volume (1 by default) and the handle key of the object whose
-/// player hears the sound (from 0.8, when there are many; in 0.7 the one player hears it).
+/// player hears the sound (once there is networking and many players; until then the one
+/// player hears it).
 fn play_options(options: &LuaValue) -> Result<(f64, Option<u64>), String> {
     let table = match options {
         LuaValue::Nil => return Ok((1., None)),
