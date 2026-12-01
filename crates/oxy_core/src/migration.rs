@@ -11,6 +11,18 @@ pub const NODE_REGISTRY_SCHEMA: u64 = 5;
 pub enum MigrationError {
     #[error("Documento OXY inválido: {0}")]
     InvalidDocument(serde_json::Error),
+    /// A document of a format this version reads whose content it cannot use, said in
+    /// Portuguese (see [`explain`]).
+    #[error("Documento OXY inválido: {0}")]
+    InvalidContent(String),
+    /// A document that says the current format and has a name this version does not know: a
+    /// newer OXY of the same format may have saved it.
+    #[error(
+        "O projeto tem {0}, que esta OXY Engine ({version}) não conhece: uma OXY mais nova pode \
+         ter salvo o projeto. Atualize a OXY Engine para abri-lo. O arquivo foi preservado.",
+        version = crate::export::engine_version()
+    )]
+    UnknownName(UnknownName),
     #[error("Versão de projeto ausente ou inválida")]
     MissingVersion,
     #[error(
@@ -45,6 +57,50 @@ pub enum MigrationError {
 impl From<MigrationError> for String {
     fn from(error: MigrationError) -> Self {
         error.to_string()
+    }
+}
+
+/// A name a document has that this version does not know: a field, or a value where one of a
+/// list goes. Reads as "o campo `terreno`" or "o valor `Terreno`".
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnknownName {
+    /// Whether it is a field's name, else a value.
+    pub field: bool,
+    pub name: String,
+}
+impl std::fmt::Display for UnknownName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let what = if self.field { "campo" } else { "valor" };
+        write!(f, "o {what} `{}`", self.name)
+    }
+}
+
+/// The name `error`, of reading a document, says it does not know, when that is what it says:
+/// in a document of the current format, the sign of a newer OXY (the format's number only
+/// changes when older documents need converting).
+pub fn unknown_name(error: &serde_json::Error) -> Option<UnknownName> {
+    let message = error.to_string();
+    let (what, name, _) = crate::command::unknown_name(&message)?;
+    Some(UnknownName {
+        field: what == "campo",
+        name: name.to_owned(),
+    })
+}
+
+/// What `error`, of reading a document, says, in Portuguese where the commands' translator
+/// knows the phrase (a missing field, a wrong type or length); as serde wrote it otherwise.
+pub fn explain(error: &serde_json::Error) -> String {
+    crate::command::explain(&error.to_string())
+}
+
+/// Why the content of a document of a format this version reads could not be used; `current`
+/// says whether the document says the current format, where an unknown name points to a newer
+/// OXY.
+fn unusable(error: &serde_json::Error, current: bool) -> MigrationError {
+    match unknown_name(error) {
+        Some(name) if current => MigrationError::UnknownName(name),
+        Some(name) => MigrationError::InvalidContent(format!("{name} não é do formato dele")),
+        None => MigrationError::InvalidContent(explain(error)),
     }
 }
 
@@ -84,7 +140,8 @@ pub fn read_report(bytes: &[u8]) -> Result<(Project, Option<u32>), MigrationErro
     }
     // 5 to 6 adds the objects' scripts, which documents leave out while there are none.
     value["schema_version"] = SCHEMA_VERSION.into();
-    let project = serde_json::from_value(value).map_err(MigrationError::InvalidDocument)?;
+    let project = serde_json::from_value(value)
+        .map_err(|error| unusable(&error, version == u64::from(SCHEMA_VERSION)))?;
     Ok((
         project,
         (version < u64::from(SCHEMA_VERSION)).then_some(version as u32),

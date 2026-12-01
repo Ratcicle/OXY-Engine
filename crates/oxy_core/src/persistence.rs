@@ -21,12 +21,15 @@ use std::{
 
 mod files;
 mod open;
+mod size;
 pub use files::departed;
 pub(crate) use open::name_of;
 pub use open::{
     Adopted, AssetState, Checked, KnownFiles, OpenReport, adopt, check_assets, open_project,
     relink_asset, relink_script, scan, shared_names,
 };
+pub use size::{DOCUMENT_LIMIT, SavedSizes, saved_size_warnings, saved_sizes, size_text};
+pub(crate) use size::{check_tree, export_refusal};
 
 /// Why a project, asset or save operation failed. Messages are shown to the user as-is.
 #[derive(Debug, thiserror::Error)]
@@ -40,6 +43,10 @@ pub enum PersistenceError {
     Open { path: PathBuf, source: io::Error },
     #[error("O documento excede o limite de leitura de 64 MB")]
     DocumentTooLarge,
+    /// A save that would write a project file or a model's file past what OXY reads (see
+    /// [`DOCUMENT_LIMIT`]); nothing was written.
+    #[error("{0}")]
+    TooLarge(String),
     #[error("{context}: {source}")]
     Io {
         context: &'static str,
@@ -213,7 +220,7 @@ fn read_document(path: &Path) -> Result<Vec<u8>, PersistenceError> {
         path: path.to_owned(),
         source,
     })?;
-    if meta.len() > 64 * 1024 * 1024 {
+    if meta.len() > DOCUMENT_LIMIT {
         return Err(PersistenceError::DocumentTooLarge);
     }
     fs::read(path).map_err(io_context("Falha ao ler projeto"))
@@ -228,7 +235,7 @@ pub fn read_game_settings(path: &Path) -> Option<(String, GameSettings)> {
     } else {
         path.to_owned()
     };
-    if fs::metadata(&path).ok()?.len() > 64 * 1024 * 1024 {
+    if fs::metadata(&path).ok()?.len() > DOCUMENT_LIMIT {
         return None;
     }
     let document: serde_json::Value = serde_json::from_slice(&fs::read(&path).ok()?).ok()?;
@@ -250,12 +257,23 @@ pub fn save_project(path: &Path, project: &Project) -> Result<(), PersistenceErr
 /// Saves `project` at `path` (its folder or its project file): the project file and, in the
 /// tree layout, the models' files that changed, with `known`, what OXY last read or wrote of
 /// them, kept up to date (see [`files`]). A file missing, unreadable or with an invalid path is
-/// no reason to refuse: opening tells it. Answers what the save tells besides (a model's file
-/// changed outside OXY kept before it was replaced, files sent to the project's trash).
+/// no reason to refuse: opening tells it. A project file or a model's file past what OXY reads
+/// ([`DOCUMENT_LIMIT`]) is: nothing is written then. Answers what the save tells besides (a
+/// model's file changed outside OXY kept before it was replaced, files sent to the project's
+/// trash, a file past half of the limit).
 pub fn save_project_with(
     path: &Path,
     project: &Project,
     known: &mut KnownFiles,
+) -> Result<Vec<String>, PersistenceError> {
+    save_project_within(path, project, known, DOCUMENT_LIMIT)
+}
+/// [`save_project_with`], the files limited to `limit` bytes each.
+fn save_project_within(
+    path: &Path,
+    project: &Project,
+    known: &mut KnownFiles,
+    limit: u64,
 ) -> Result<Vec<String>, PersistenceError> {
     validate_project(project).map_err(PersistenceError::InvalidProject)?;
     let path = if path.is_dir() {
@@ -264,7 +282,7 @@ pub fn save_project_with(
         path.to_owned()
     };
     let root = path.parent().unwrap_or(Path::new("."));
-    let plan = files::plan(&path, project, known, None)?;
+    let plan = files::plan(&path, project, known, None, limit)?;
     files::commit(root, Vec::new(), plan, known)
 }
 /// The copy of the project file at `path` a save keeps when it migrates the file (see
@@ -398,7 +416,7 @@ pub fn save_bundle(
     let root = path.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(root).map_err(io_context("Não foi possível criar pasta do projeto"))?;
     let mut known = KnownFiles::default();
-    let mut plan = files::plan(&path, project, &known, None)?;
+    let mut plan = files::plan(&path, project, &known, None, DOCUMENT_LIMIT)?;
     let mut writes = Vec::new();
     for asset in &project.assets {
         if let Some(image) = images.get(&asset.id) {
@@ -505,7 +523,7 @@ fn save_cached_bundle_from(
     };
     let root = path.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(root).map_err(io_context("Não foi possível criar pasta do projeto"))?;
-    let mut plan = files::plan(&path, project, known, source_root)?;
+    let mut plan = files::plan(&path, project, known, source_root, DOCUMENT_LIMIT)?;
     let mut writes = Vec::new();
     for asset in &project.assets {
         if asset.kind == AssetKind::Model {
@@ -2519,6 +2537,143 @@ mod tests {
             1,
             "the project file alone"
         );
+        fs::remove_dir_all(dir).unwrap();
+    }
+    /// Every file under `root` with its bytes, by path.
+    fn snapshot(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+        walk(root)
+            .into_iter()
+            .filter(|path| path.is_file())
+            .map(|path| {
+                let bytes = fs::read(&path).unwrap();
+                (path, bytes)
+            })
+            .collect()
+    }
+    #[test]
+    fn a_project_file_past_what_oxy_reads_is_not_saved_and_one_near_it_is_told() {
+        let dir = temp();
+        let path = dir.join(PROJECT_FILE);
+        let mut project = Project::new("Grande");
+        project.scenes[0].name = "Fase 1".into();
+        let mut known = KnownFiles::default();
+        assert!(
+            save_project_with(&path, &project, &mut known)
+                .unwrap()
+                .is_empty()
+        );
+        let before = snapshot(&dir);
+        let limit = before[&path].len() as u64 + 500;
+        for n in 0..40 {
+            project.scenes[0]
+                .entities
+                .push(Entity::new(format!("Bloco {n}"), Some(Primitive::Cube)));
+        }
+        let length = serde_json::to_vec_pretty(&project).unwrap().len() as u64;
+        assert!(length > limit);
+        let error = save_project_within(&path, &project, &mut known, limit).unwrap_err();
+        assert!(matches!(error, PersistenceError::TooLarge(_)), "{error}");
+        let text = error.to_string();
+        assert!(
+            text.starts_with(&format!(
+                "O arquivo do projeto ficaria com {}, acima do limite de {} que a OXY lê: nada \
+                 foi gravado",
+                size_text(length),
+                size_text(limit)
+            )),
+            "{text}"
+        );
+        assert!(text.contains("O que mais pesa: cena Fase 1 ("), "{text}");
+        assert!(!text.contains(&project.scenes[0].id), "{text}");
+        // Nothing was written: the old file is as it was, with no file next to it.
+        assert_eq!(snapshot(&dir), before);
+        // Under the limit and past half of it, the save goes through and says so.
+        let told = save_project_within(&path, &project, &mut known, length + 10).unwrap();
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(
+            told[0].starts_with(&format!(
+                "O arquivo do projeto ficou com {}, e a OXY lê até {}",
+                size_text(length),
+                size_text(length + 10)
+            )),
+            "{told:?}"
+        );
+        assert!(told[0].contains("O que mais pesa: cena Fase 1 ("));
+        assert_eq!(fs::read(&path).unwrap().len() as u64, length);
+        // Far from it, nothing is told; the size OXY reads is the one a save is held to.
+        assert!(
+            save_project_within(&path, &project, &mut known, length * 2 + 2)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(DOCUMENT_LIMIT, crate::model_file::MAX_BYTES);
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn a_model_file_past_what_oxy_reads_refuses_the_whole_save() {
+        let dir = temp();
+        let path = dir.join(PROJECT_FILE);
+        let mut project = Project::new("Árvore");
+        project.layout = Layout::Tree;
+        let scene = project.start_scene.clone();
+        let group = Entity::new("Torre", None);
+        let group_id = group.id.clone();
+        project.scenes[0].entities.push(group);
+        for n in 0..30 {
+            let mut block = Entity::new(format!("Bloco {n}"), Some(Primitive::Cube));
+            block.parent = Some(group_id.clone());
+            project.scenes[0].entities.push(block);
+        }
+        let model = project.save_model(&scene, &group_id, "Torre").unwrap();
+        // The scene keeps one small object: the pieces weigh in the model's file alone.
+        project.scenes[0].entities.clear();
+        project.scenes[0]
+            .entities
+            .push(Entity::new("Chão", Some(Primitive::Cube)));
+        let asset = project.asset(&model).unwrap().clone();
+        let pieces = asset.model.as_ref().unwrap();
+        let model_length = crate::model_file::to_bytes(&model, pieces).unwrap().len() as u64;
+        let mut manifest = project.clone();
+        for asset in &mut manifest.assets {
+            asset.model = None;
+        }
+        let manifest_length = serde_json::to_vec_pretty(&manifest).unwrap().len() as u64;
+        // Each file has its own limit: the model's file passes it though the project file,
+        // without the pieces, would not, and neither is written.
+        let limit = model_length - 1;
+        assert!(manifest_length < limit / 2, "{manifest_length} {limit}");
+        let mut known = KnownFiles::default();
+        let error = save_project_within(&path, &project, &mut known, limit).unwrap_err();
+        assert!(matches!(error, PersistenceError::TooLarge(_)), "{error}");
+        let text = error.to_string();
+        assert!(
+            text.starts_with(&format!(
+                "O arquivo do modelo Torre ficaria com {}, acima do limite de {}",
+                size_text(model_length),
+                size_text(limit)
+            )),
+            "{text}"
+        );
+        assert!(text.contains("O que mais pesa: peça "), "{text}");
+        assert!(!text.contains(&model), "{text}");
+        assert!(snapshot(&dir).is_empty(), "nothing was written");
+        // At the limit it is saved, told for being past half of it, and read again.
+        let told = save_project_within(&path, &project, &mut known, model_length).unwrap();
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(
+            told[0].starts_with("O arquivo do modelo Torre ficou com "),
+            "{told:?}"
+        );
+        assert_eq!(load_project(&path).unwrap(), project);
+        // What the last save left, as a live edit and oxy_project are told it.
+        let sizes = saved_sizes(&dir, &project).unwrap();
+        assert_eq!(sizes.project, manifest_length);
+        assert_eq!(sizes.models, [("Torre".to_owned(), model_length)]);
+        assert!(saved_size_warnings(&dir, &project).is_empty());
+        let near = sizes.warnings(model_length);
+        assert_eq!(near.len(), 1, "{near:?}");
+        assert!(near[0].contains("modelo Torre estava com") && near[0].contains("último salv"));
+        assert_eq!(saved_sizes(&dir.join("Outra"), &project), None);
         fs::remove_dir_all(dir).unwrap();
     }
     /// Every file and folder under `root`, relative to it.

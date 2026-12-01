@@ -184,6 +184,12 @@ impl Editor {
                     let added =
                         persistence::added_script_warnings(known, &self.state.project, root);
                     command::add_warnings(&mut report, added);
+                    // The editor does not write the project on an agent's edit: the size told
+                    // is the last save's, and the text says so.
+                    command::add_warnings(
+                        &mut report,
+                        persistence::saved_size_warnings(root, &self.state.project),
+                    );
                 }
                 let moved = !files.is_empty();
                 // The scripts whose `require` the batch rewrote on the disk are told, as an

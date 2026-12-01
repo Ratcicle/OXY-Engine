@@ -28,8 +28,10 @@ const NO_ROOT: &str = "O projeto ainda não foi salvo numa pasta, e não tem pas
 /// one model's parts with `model`, what the folder `folder` holds with `folder` (see
 /// [`folder`]), else the summary (see [`project_summary`], with the project's layout) with
 /// whether an old project waits to be organized, how each asset stands on the disk (`state` when
-/// not fine, see [`add_state`]), its folders (paged by `offset` and `limit`) and its scripts with
-/// the objects that attach them. `unsaved` says which images have pixels the next save writes.
+/// not fine, see [`add_state`]), the size of its files as the last save left them (`file_size`,
+/// see [`persistence::SavedSizes::json`]), its folders (paged by `offset` and `limit`) and its
+/// scripts with the objects that attach them. `unsaved` says which images have pixels the next
+/// save writes.
 pub fn summary_in(
     project: &Project,
     root: Option<&Path>,
@@ -58,6 +60,10 @@ pub fn summary_in(
     let Some(root) = root else {
         return Ok(answer);
     };
+    // The files on the disk: live, what changed since the last save is not counted.
+    if let Some(sizes) = persistence::saved_sizes(root, project) {
+        answer["file_size"] = sizes.json(persistence::DOCUMENT_LIMIT);
+    }
     let checked = persistence::check_assets(project, root, unsaved);
     if let Some(assets) = answer["assets"].as_array_mut() {
         for (entry, asset) in assets.iter_mut().zip(&project.assets) {

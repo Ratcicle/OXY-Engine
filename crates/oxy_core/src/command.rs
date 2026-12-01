@@ -2838,13 +2838,13 @@ pub fn parse(json: &Json) -> Result<Vec<Command>, String> {
 
 /// A serde message about an unknown value, an unknown field or a missing one, in Portuguese,
 /// with the accepted spelling when only the case differs ("Parkour" for `parkour`), and one
-/// about a wrong type or length (see [`wrong_shape`]); other messages as they are.
-fn explain(message: &str) -> String {
+/// about a wrong type or length (see [`wrong_shape`]); other messages as they are. Documents
+/// read from files and from the live channel are explained through it too (see
+/// `crate::migration`).
+pub(crate) fn explain(message: &str) -> String {
     if let Some(text) = wrong_shape(message) {
         return text;
     }
-    // The names serde quotes between backticks: the one given, then the ones accepted.
-    let quoted: Vec<&str> = message.split('`').skip(1).step_by(2).collect();
     let listed = |names: &[&str]| {
         names
             .iter()
@@ -2852,18 +2852,15 @@ fn explain(message: &str) -> String {
             .collect::<Vec<_>>()
             .join(", ")
     };
-    let (what, given, accepted) = match quoted.as_slice() {
-        [given, accepted @ ..] if message.starts_with("unknown variant") => {
-            ("valor", *given, accepted)
-        }
-        [given, accepted @ ..] if message.starts_with("unknown field") => {
-            ("campo", *given, accepted)
-        }
-        [missing] if message.starts_with("missing field") => {
-            return format!("falta o campo `{missing}`");
-        }
-        _ => return message.to_owned(),
+    let Some((what, given, accepted)) = unknown_name(message) else {
+        return match message.split('`').collect::<Vec<_>>().as_slice() {
+            [_, missing, _] if message.starts_with("missing field") => {
+                format!("falta o campo `{missing}`")
+            }
+            _ => message.to_owned(),
+        };
     };
+    let accepted = accepted.as_slice();
     let mut text = format!("{what} `{given}` desconhecido");
     if !accepted.is_empty() {
         text.push_str(&format!("; os aceitos são {}", listed(accepted)));
@@ -2874,6 +2871,22 @@ fn explain(message: &str) -> String {
         ));
     }
     text
+}
+
+/// The name a serde message says it does not know: what it is ("valor" for a variant, "campo"
+/// for a field), the name given and the names accepted. None for other messages.
+pub(crate) fn unknown_name(message: &str) -> Option<(&'static str, &str, Vec<&str>)> {
+    let what = if message.starts_with("unknown variant") {
+        "valor"
+    } else if message.starts_with("unknown field") {
+        "campo"
+    } else {
+        return None;
+    };
+    // The names serde quotes between backticks: the one given, then the ones accepted.
+    let mut quoted = message.split('`').skip(1).step_by(2);
+    let given = quoted.next()?;
+    Some((what, given, quoted.collect()))
 }
 
 /// A serde message about a value of the wrong type or length, in Portuguese: "invalid type:

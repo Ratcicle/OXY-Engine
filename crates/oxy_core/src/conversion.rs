@@ -932,6 +932,16 @@ fn organize(
     refuse_others(&plan.others, including).map_err(Refused)?;
     validate_project(&plan.project).map_err(Failed)?;
     let manifest = manifest(&plan.project).map_err(|e| Failed(e.to_string()))?;
+    // A file OXY would not read again is not written, as in any other save.
+    let sizes = persistence::check_tree(
+        &plan.project,
+        manifest.len() as u64,
+        plan.models
+            .iter()
+            .map(|model| (model.id.as_str(), model.bytes.len() as u64)),
+        persistence::DOCUMENT_LIMIT,
+    )
+    .map_err(Failed)?;
     let moved: Vec<Moved> = plan
         .moved
         .iter()
@@ -1076,7 +1086,7 @@ fn organize(
     if let Err(error) = written {
         return Err(undone(&journal, error.to_string()));
     }
-    let mut warnings = Vec::new();
+    let mut warnings = sizes;
     journal.phase = Phase::Limpeza;
     let cleaned =
         write_journal(&root, &journal, false).and_then(|()| finish(&root, &journal, hook));

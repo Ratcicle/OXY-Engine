@@ -513,7 +513,18 @@ fn export_with(
 fn export_staged(
     request: &ExportRequest,
     run: impl FnOnce(&Path) -> Result<VerifyReport, ExportError>,
+    stage_reached: impl FnMut(ExportStage),
+) -> Result<ExportReport, ExportError> {
+    export_within(request, run, stage_reached, persistence::DOCUMENT_LIMIT)
+}
+
+/// [`export_staged`], the game's document limited to `limit` bytes: the game reads no more, so a
+/// bigger one is refused before anything is written at the destination.
+fn export_within(
+    request: &ExportRequest,
+    run: impl FnOnce(&Path) -> Result<VerifyReport, ExportError>,
     mut stage_reached: impl FnMut(ExportStage),
+    limit: u64,
 ) -> Result<ExportReport, ExportError> {
     let project = request.project;
     let unsaved: HashSet<Id> = request.unsaved_png.keys().cloned().collect();
@@ -537,8 +548,9 @@ fn export_staged(
     let name = file_name(project.game_title());
     let executable = format!("{name}{}", std::env::consts::EXE_SUFFIX);
     stage_reached(ExportStage::Copying);
+    let (exported, document) = document(request, limit)?;
     let staging = Staging::create(&destination)?;
-    stage(request, &staging.path, &executable)?;
+    stage(request, &exported, document, &staging.path, &executable)?;
     stage_reached(ExportStage::Verifying);
     let verified = verify(&staging.path.join("data"), VERIFY_SECONDS);
     if !verified.ok {
@@ -729,21 +741,40 @@ impl Drop for Staging {
     }
 }
 
+/// The project as the game of `request` gets it (see [`exported`]) and its document, every
+/// model's pieces inside. The game reads at most `limit` bytes of it, though each of the
+/// project's own files may be under its limit: a bigger one is refused, with what weighs most.
+fn document(request: &ExportRequest, limit: u64) -> Result<(Project, Vec<u8>), ExportError> {
+    let exported = exported(request.project, request.source_root, request.unsaved_png);
+    let document = serde_json::to_vec_pretty(&exported)
+        .map_err(|e| io_context("Não foi possível gravar o projeto")(e.into()))?;
+    let length = document.len() as u64;
+    if length > limit {
+        return Err(ExportError::Invalid(vec![persistence::export_refusal(
+            &exported, length, limit,
+        )]));
+    }
+    Ok((exported, document))
+}
+
 /// Writes the game into `staging`: the player as `executable`, never a DLL lying next to it, the
-/// project and its images, sounds and scripts in data, the licenses, the note and the marker.
+/// project as the game gets it (`project`, whose document is `document`) and its images, sounds
+/// and scripts in data, the licenses, the note and the marker.
 #[expect(
     clippy::disallowed_methods,
     reason = "the staging folder is new and the export's own: nothing there is anyone's"
 )]
-fn stage(request: &ExportRequest, staging: &Path, executable: &str) -> Result<(), ExportError> {
-    let exported = exported(request.project, request.source_root, request.unsaved_png);
-    let project = &exported;
+fn stage(
+    request: &ExportRequest,
+    project: &Project,
+    document: Vec<u8>,
+    staging: &Path,
+    executable: &str,
+) -> Result<(), ExportError> {
     fs::copy(request.player, staging.join(executable))
         .map_err(io_context("Não foi possível copiar o player do jogo"))?;
     let data = staging.join("data");
     fs::create_dir(&data).map_err(io_context("Não foi possível criar a pasta data"))?;
-    let document = serde_json::to_vec_pretty(project)
-        .map_err(|e| io_context("Não foi possível gravar o projeto")(e.into()))?;
     fs::write(data.join(PROJECT_FILE), document)
         .map_err(io_context("Não foi possível gravar o projeto"))?;
     for asset in project.assets.iter().filter(|a| a.kind != AssetKind::Model) {
@@ -1082,6 +1113,31 @@ mod tests {
     /// `--verificar`.
     fn checked(exe: &Path) -> Result<VerifyReport, ExportError> {
         Ok(verify(&exe.parent().unwrap().join("data"), VERIFY_SECONDS))
+    }
+    #[test]
+    fn a_game_whose_document_passes_what_the_game_reads_is_refused_before_anything_is_written() {
+        let fixture = Fixture::new("grande");
+        let destination = fixture.base.join("Jogos");
+        let request = fixture.request(&destination, false);
+        // Every model's pieces go inside the game's one document, whatever each file weighs.
+        let (_, document) = document(&request, persistence::DOCUMENT_LIMIT).unwrap();
+        let length = document.len() as u64;
+        let error = export_within(&request, checked, |_| {}, length - 1).unwrap_err();
+        assert!(matches!(error, ExportError::Invalid(_)), "{error}");
+        let text = error.to_string();
+        assert!(
+            text.starts_with(&format!(
+                "O projeto não pode ser exportado: O projeto do jogo, com todos os modelos \
+                 dentro, ficaria com {}, acima do limite de {} que o jogo lê; o que mais pesa: ",
+                persistence::size_text(length),
+                persistence::size_text(length - 1)
+            )),
+            "{text}"
+        );
+        assert!(!text.contains(&fixture.project.id), "{text}");
+        assert!(!destination.exists(), "nothing was written");
+        // At the limit it goes.
+        export_within(&request, checked, |_| {}, length).unwrap();
     }
     /// Every file under `folder`, relative to it, with '/'.
     fn files(folder: &Path) -> Vec<String> {

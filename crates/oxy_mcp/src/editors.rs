@@ -20,13 +20,16 @@ pub fn discovery_dir() -> Option<PathBuf> {
 pub struct EditorInfo {
     pub port: u16,
     pub token: String,
+    /// The editor's version, as its file says it.
+    pub version: Option<String>,
     pub project_name: Option<String>,
     pub project_path: Option<PathBuf>,
 }
 
-/// Editors that announced themselves. Stale files (closed editors) fail to connect later.
-pub fn discover() -> Vec<EditorInfo> {
-    let Some(dir) = discovery_dir() else {
+/// Editors that announced themselves in the folder `dir` (see [`discovery_dir`]). Stale files
+/// (closed editors) fail to connect later.
+pub fn discover_in(dir: Option<&Path>) -> Vec<EditorInfo> {
+    let Some(dir) = dir else {
         return Vec::new();
     };
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -44,6 +47,7 @@ pub fn discover() -> Vec<EditorInfo> {
             Some(EditorInfo {
                 port: u16::try_from(info["port"].as_u64()?).ok()?,
                 token: info["token"].as_str()?.to_owned(),
+                version: info["version"].as_str().map(str::to_owned),
                 project_name: info["project_name"].as_str().map(str::to_owned),
                 project_path: info["project_path"].as_str().map(PathBuf::from),
             })
@@ -79,6 +83,9 @@ pub struct LiveEditor {
     reader: BufReader<TcpStream>,
     writer: TcpStream,
     next_id: u64,
+    /// The editor's version: what it said when the connection opened, else what its file says.
+    /// None when neither says it.
+    pub version: Option<String>,
 }
 impl LiveEditor {
     pub fn connect(info: &EditorInfo) -> Result<Self, String> {
@@ -100,10 +107,15 @@ impl LiveEditor {
                 .unwrap_or("O editor recusou a conexão.")
                 .to_owned());
         }
+        let version = hello["editor"]
+            .as_str()
+            .map(str::to_owned)
+            .or_else(|| info.version.clone());
         Ok(Self {
             reader,
             writer,
             next_id: 1,
+            version,
         })
     }
     pub fn request(&mut self, method: &str, params: Json) -> Result<Json, String> {

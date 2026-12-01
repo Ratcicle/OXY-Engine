@@ -5,7 +5,7 @@
 //! next opening does not register them again. All of it or nothing.
 use super::{
     Expected, FileWrite, KnownFiles, PersistenceError, WriteMode, copy_write, open::name_of,
-    resolve_asset_path, schema_backup, transaction_write,
+    resolve_asset_path, schema_backup, size, transaction_write,
 };
 use crate::{
     document::{Asset, AssetKind, Entity, Id, Layout, Project, new_id},
@@ -43,6 +43,9 @@ pub(super) struct Plan {
     painted: Vec<String>,
     /// The hash of the project file the save writes (see [`crate::journal::hash`]).
     manifest: String,
+    /// The most bytes the project file and each model's file may have (see
+    /// [`size::DOCUMENT_LIMIT`]).
+    limit: u64,
 }
 
 impl Plan {
@@ -86,7 +89,7 @@ impl Plan {
     /// there is none (or it leaves for the trash first); replaced while it is the model's (OXY
     /// read it at its path, or the ID inside it is the model's), first kept in
     /// [`MODEL_BACKUPS`] when it changed since OXY read it; refused when it is another's. A copy
-    /// only creates.
+    /// only creates. A file past the limit OXY reads is refused, and one past half of it told.
     fn model(
         &mut self,
         root: &Path,
@@ -102,6 +105,21 @@ impl Plan {
         let target = resolve_asset_path(root, &asset.path)
             .map_err(|error| failed(format!("não pode ser gravado: {error}")))?;
         let bytes: Arc<[u8]> = model_file::to_bytes(&asset.id, entities)?.into();
+        let length = bytes.len() as u64;
+        if length > self.limit {
+            return Err(PersistenceError::TooLarge(size::model_refusal(
+                &asset.name,
+                entities,
+                length,
+                self.limit,
+            )));
+        }
+        self.warnings.extend(size::model_warning(
+            &asset.name,
+            entities,
+            length,
+            self.limit,
+        ));
         let leaving = self
             .trash
             .iter()
@@ -229,12 +247,15 @@ impl Plan {
 /// writes it without them and each model's file (see [`Plan::model`]; a copy takes the file of
 /// a model without pieces as it is) and, but in a copy, sends to the project's trash the files
 /// of the assets the project file last saved lists that the project no longer has (see
-/// [`trash`]).
+/// [`trash`]). Nothing is written here, and a project file or a model's file past `limit` bytes,
+/// which OXY would not read again, refuses the save ([`PersistenceError::TooLarge`]); one past
+/// half of it is told among the plan's warnings.
 pub(super) fn plan(
     path: &Path,
     project: &Project,
     known: &KnownFiles,
     source: Option<&Path>,
+    limit: u64,
 ) -> Result<Plan, PersistenceError> {
     let root = path.parent().unwrap_or(Path::new("."));
     let mut plan = Plan {
@@ -247,8 +268,11 @@ pub(super) fn plan(
         copy: source.is_some(),
         painted: Vec::new(),
         manifest: String::new(),
+        limit,
     };
+    let written;
     let manifest = if project.layout == Layout::Legacy {
+        written = None;
         serde_json::to_vec_pretty(project)?
     } else {
         if !plan.copy {
@@ -267,8 +291,20 @@ pub(super) fn plan(
                 plan.unavailable_model(root, source, asset)?;
             }
         }
-        serde_json::to_vec_pretty(&manifest)?
+        let bytes = serde_json::to_vec_pretty(&manifest)?;
+        written = Some(manifest);
+        bytes
     };
+    // The project file as it is written: without the models' pieces in a project in folders.
+    let written = written.as_ref().unwrap_or(project);
+    let length = manifest.len() as u64;
+    if length > limit {
+        return Err(PersistenceError::TooLarge(size::project_refusal(
+            written, length, limit,
+        )));
+    }
+    plan.warnings
+        .extend(size::project_warning(written, length, limit));
     plan.writes.extend(schema_backup(path)?);
     plan.manifest = crate::journal::hash(&manifest);
     plan.writes

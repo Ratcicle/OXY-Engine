@@ -13,7 +13,7 @@ use oxy_core::{
     editing, encoding,
     export::{self, ExportRequest},
     fs_ops::utc,
-    headless, journal,
+    headless, journal, migration,
     persistence::{self, OpenReport},
     project_lock::AgentLock,
     query, random,
@@ -376,6 +376,42 @@ pub struct Tools {
     /// Files this session already kept a previous version of: project files, and the scripts
     /// it wrote (see `script_files`).
     kept: HashSet<PathBuf>,
+    /// What the call being answered is told for having reached an editor of another version
+    /// than this server's (see [`version_warning`]).
+    mismatch: Option<String>,
+    /// The folder where open editors announce their channel; none for the system's (see
+    /// `editors::discovery_dir`), which a test replaces with its own.
+    agents_dir: Option<PathBuf>,
+}
+
+/// What every answer that came from an editor of the version `editor`, which is not this
+/// server's, is told: one built for the other may send a command or a field the other refuses
+/// or leaves out.
+fn version_warning(editor: &str) -> String {
+    format!(
+        "Versões diferentes: o editor é a OXY Engine {editor} e este servidor MCP é a {}. Um \
+         comando ou campo que só um dos dois conhece é recusado ou ignorado; use o oxy-mcp da \
+         pasta desse editor.",
+        export::engine_version()
+    )
+}
+
+/// `output`, the JSON object a tool answered, with the text `value` as its field `key`, the
+/// rest of the text as it is (an exact read keeps every digit). An answer that is no object
+/// stays as it is.
+fn with_text_field(mut output: Output, key: &str, value: &str) -> Output {
+    if !output.text.starts_with('{') || !output.text.ends_with('}') {
+        return output;
+    }
+    output.text.pop();
+    if output.text.len() > 1 {
+        output.text.push(',');
+    }
+    output.text.push_str(&Json::from(key).to_string());
+    output.text.push(':');
+    output.text.push_str(&Json::from(value).to_string());
+    output.text.push('}');
+    output
 }
 
 const PROJECT: &str = "Optional path to the project folder or its project.oxy.json. When omitted, \
@@ -637,8 +673,9 @@ pub fn definitions() -> Json {
              (how many attach a script), errors? (what keeps them from running, as oxy_scripts \
              check finds it: a script that does not load, a file an object attaches that the \
              folder lacks), errors_total?, checker}}, active scene, whether the editor is busy \
-             and why, editor: its version) and explains how tools pick \
-             a target. server says which oxy-mcp answers: {version, build (16 hex digits \
+             and why, editor: its version, version_warning? when that is not this server's: \
+             every answer from that editor then carries version_warning) and explains how tools \
+             pick a target. server says which oxy-mcp answers: {version, build (16 hex digits \
              fingerprinting its executable: another build, another value), built_at (when the \
              executable was written, UTC)}, so a server older than the engine the person uses \
              shows (an editor of another version, or a build older than their last one). play \
@@ -716,7 +753,8 @@ pub fn definitions() -> Json {
              paged by offset and limit, with folders_total) or legacy (an old project, all its \
              assets in assets/; conversion_pending: organized in folders by the next save \
              live, the person's or oxy_save, where folder commands wait for it, or by the next \
-             write on files); \
+             write on files); file_size {project, limit, largest_model? {name, bytes}, \
+             warnings?}: bytes of its files as last saved (a save past limit is refused); \
              scripts [{path, used_by}]: every .luau of the project folder. With folder, what that \
              folder holds instead: {folder, items: [{kind: Folder|Texture|Audio|Model|Script, \
              name, path, items? (a folder's count), id?, state?, problem?, used_by_count?}], \
@@ -2777,7 +2815,20 @@ fn camera_text(camera: &CameraState, size: [u32; 2]) -> Json {
 }
 
 impl Tools {
+    /// Answers the tool `name` called with `args`. An answer that came from an editor of another
+    /// version than this server's says so: `version_warning` in an answer, and after the text of
+    /// a refusal, which may be the very command or field the other version does not know.
     pub fn call(&mut self, name: &str, args: &Json) -> Result<Output, String> {
+        self.mismatch = None;
+        let answer = self.answer(name, args);
+        match (answer, self.mismatch.take()) {
+            (Ok(output), Some(warning)) => Ok(with_text_field(output, "version_warning", &warning)),
+            (Err(error), Some(warning)) => Err(format!("{error} [{warning}]")),
+            (answer, None) => answer,
+        }
+    }
+
+    fn answer(&mut self, name: &str, args: &Json) -> Result<Output, String> {
         match name {
             "oxy_status" => self.status(),
             "oxy_new_project" => self.new_project(args),
@@ -2914,11 +2965,22 @@ impl Tools {
 
     fn status(&mut self) -> Result<Output, String> {
         let mut editors = Vec::new();
-        for info in editors::discover() {
+        for info in self.discover() {
             // Only this read checks the scripts: the other tools ask for the status to find editors.
             let status = self.live(info.port, "status", json!({"scripts": true}));
             match status {
-                Ok(status) => editors.push(status),
+                Ok(mut status) => {
+                    // Both versions, and what it means when they differ.
+                    if let Some(version) = self.editor_version(info.port) {
+                        if status.get("editor").is_none() {
+                            status["editor"] = json!(version);
+                        }
+                        if version != export::engine_version() {
+                            status["version_warning"] = json!(version_warning(&version));
+                        }
+                    }
+                    editors.push(status);
+                }
                 Err(_) => continue,
             }
         }
@@ -2939,12 +3001,21 @@ impl Tools {
     /// Connected editor on `port`, reconnecting once if the connection dropped.
     fn live(&mut self, port: u16, method: &str, params: Json) -> Result<Json, String> {
         for attempt in 0..2 {
-            if let std::collections::hash_map::Entry::Vacant(slot) = self.live.entry(port) {
-                let info = editors::discover()
+            if !self.live.contains_key(&port) {
+                let info = self
+                    .discover()
                     .into_iter()
                     .find(|e| e.port == port)
                     .ok_or("O editor foi fechado.")?;
-                slot.insert(LiveEditor::connect(&info)?);
+                self.live.insert(port, LiveEditor::connect(&info)?);
+            }
+            // Finding the editors asks each for its status; what a tool then asks one of them
+            // is what its answer is made of.
+            if method != "status"
+                && let Some(version) = self.editor_version(port)
+                && version != export::engine_version()
+            {
+                self.mismatch = Some(version_warning(&version));
             }
             match self
                 .live
@@ -2966,8 +3037,50 @@ impl Tools {
         unreachable!()
     }
 
+    /// The editors that announced themselves (see `editors::discover_in`).
+    fn discover(&self) -> Vec<editors::EditorInfo> {
+        let dir = self.agents_dir.clone().or_else(editors::discovery_dir);
+        editors::discover_in(dir.as_deref())
+    }
+
+    /// The version of the editor connected on `port`, when it said one.
+    fn editor_version(&self, port: u16) -> Option<String> {
+        self.live.get(&port)?.version.clone()
+    }
+
+    /// Why the document the editor on `port` sent could not be read, `error` being what serde
+    /// said: a name this server does not know points to a newer editor; anything else, to
+    /// editor and server not being of one version.
+    fn unread_document(&self, port: u16, error: &serde_json::Error) -> String {
+        let server = export::engine_version();
+        let what = match migration::unknown_name(error) {
+            Some(name) => {
+                format!("O projeto aberto no editor tem {name}, que este servidor MCP não conhece")
+            }
+            None => format!(
+                "Este servidor MCP não conseguiu ler o projeto que o editor enviou ({})",
+                migration::explain(error)
+            ),
+        };
+        match self.editor_version(port) {
+            // The call's refusal ends with both versions (see `version_warning`).
+            Some(editor) if editor != server => {
+                format!("{what}: o editor e o servidor são de versões diferentes.")
+            }
+            Some(_) => format!(
+                "{what}: os dois dizem a versão {server}, mas builds de desenvolvimento da mesma \
+                 versão podem ser diferentes. Use o oxy-mcp da pasta desse editor."
+            ),
+            None => format!(
+                "{what}: o editor deve ser de outra versão que a deste servidor MCP ({server}). \
+                 Use o oxy-mcp da pasta desse editor."
+            ),
+        }
+    }
+
     fn target(&mut self, args: &Json) -> Result<Target, String> {
-        let open: Vec<_> = editors::discover()
+        let open: Vec<_> = self
+            .discover()
             .into_iter()
             .filter(|e| e.project_name.is_some())
             .collect();
@@ -3029,7 +3142,7 @@ impl Tools {
             Target::Live(port) => {
                 let status = self.live(*port, "status", json!({}))?;
                 let project = serde_json::from_value(self.live(*port, "document", json!({}))?)
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| self.unread_document(*port, &e))?;
                 let root = status["project"]["path"]
                     .as_str()
                     .and_then(|p| Path::new(p).parent().map(Path::to_owned));
@@ -3144,20 +3257,29 @@ impl Tools {
             Target::Live(port) => self
                 .live(port, "apply", json!({"commands": commands}))
                 .map(Output::json),
-            Target::File(file) => self.apply_on_file(&file, commands).map(Output::json),
+            Target::File(file) => self
+                .apply_on_file(&file, commands, "oxy_apply")
+                .map(Output::json),
         }
     }
 
     /// Applies `commands` to the project file `file` on files, as oxy_apply does, and saves it.
     /// A batch that needs folders organizes a project of the old layout first (an agent may do it
     /// by itself; converted says what changed), and the save of any write does when it can.
-    fn apply_on_file(&mut self, file: &Path, commands: Vec<Json>) -> Result<Json, String> {
+    /// `tool` is the tool that writes, noted in the lock it holds meanwhile.
+    fn apply_on_file(
+        &mut self,
+        file: &Path,
+        commands: Vec<Json>,
+        tool: &str,
+    ) -> Result<Json, String> {
         let parsed = command::parse(&Json::Array(commands))?;
         let root = file
             .parent()
             .map_or_else(|| PathBuf::from("."), Path::to_owned);
-        // Nobody else writes the project meanwhile; refused while the editor has it.
-        let _lock = AgentLock::hold(&root)?;
+        // Nobody else writes the project meanwhile: another agent's write is waited for a
+        // moment, and the editor having the project refuses at once.
+        let _lock = AgentLock::hold(&root, tool)?;
         let (mut project, mut opened) = open_file(file)?;
         let first = if project.layout == Layout::Legacy && command::needs_tree_layout(&parsed) {
             Some(self.convert_first(file, &mut project, &mut opened.known)?)
@@ -3284,7 +3406,7 @@ impl Tools {
                 let taken = |folder: &str, name: &str| script_files::taken_in(root, folder, name);
                 if let Some(commands) = request.commands(&taken) {
                     let mut report = self
-                        .apply_on_file(&file, commands?)
+                        .apply_on_file(&file, commands?, "oxy_scripts")
                         .map_err(|error| script_files::without_command(&error))?;
                     request.add_to(&mut report);
                     return Ok(Output::json(report));
@@ -3293,7 +3415,7 @@ impl Tools {
                 // has it.
                 let _lock = match request {
                     script_files::Request::Write { .. } | script_files::Request::Vscode => {
-                        Some(AgentLock::hold(root)?)
+                        Some(AgentLock::hold(root, "oxy_scripts")?)
                     }
                     _ => None,
                 };
@@ -3354,7 +3476,7 @@ impl Tools {
                     .parent()
                     .map_or_else(|| PathBuf::from("."), Path::to_owned);
                 // Nobody else writes the project meanwhile; refused while the editor has it.
-                let _lock = AgentLock::hold(&root)?;
+                let _lock = AgentLock::hold(&root, "oxy_import")?;
                 let (mut project, mut opened) = open_file(&file)?;
                 // A folder asks for the project in folders.
                 let first = if project.layout == Layout::Legacy
@@ -4048,7 +4170,8 @@ impl Tools {
             // An editor of an older OXY sends the document alone.
             None => (answer, LiveTextures::default()),
         };
-        let project = serde_json::from_value(project).map_err(|e| e.to_string())?;
+        let project =
+            serde_json::from_value(project).map_err(|e| self.unread_document(*port, &e))?;
         Ok((project, root, Vec::new(), live))
     }
 
@@ -11457,8 +11580,18 @@ mod tests {
         let create =
             json!({"commands": [{"op": "create_entity", "kind": {"type": "group"}, "name": "G"}]});
         let manifest = std::fs::read(dir.join(persistence::PROJECT_FILE)).unwrap();
-        let editor = oxy_core::project_lock::EditorLock::hold(&dir, false).unwrap();
+        let mut editor = oxy_core::project_lock::EditorLock::hold(&dir, false).unwrap();
         if cfg!(windows) {
+            // An editor that allows agents and that this server did not find: the refusal says
+            // that, not that the agents are off.
+            editor.set_agents(true).unwrap();
+            let error = call("oxy_apply", create.clone()).unwrap_err();
+            assert_eq!(error, oxy_core::project_lock::EDITOR_OPEN_WITH_AGENTS);
+            assert!(
+                error.contains("não encontrou o canal desse editor"),
+                "{error}"
+            );
+            editor.set_agents(false).unwrap();
             let error = call("oxy_apply", create.clone()).unwrap_err();
             assert_eq!(error, oxy_core::project_lock::EDITOR_OPEN);
             assert_eq!(
@@ -11477,12 +11610,247 @@ mod tests {
             call("oxy_scripts", json!({"action": "check"})).unwrap();
         }
         drop(editor);
-        call("oxy_apply", create).unwrap();
+        call("oxy_apply", create.clone()).unwrap();
         assert!(
             !dir.join(oxy_core::project_lock::AGENT_LOCK).exists(),
             "the agent's lock goes after the write"
         );
         assert!(dir.join(".oxy/agente/project.oxy.json.bak").is_file());
+        if cfg!(windows) {
+            // Another agent's write that ends in a moment is waited for, not refused.
+            let other = AgentLock::hold(&dir, "oxy_import").unwrap();
+            let release = std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                drop(other);
+            });
+            let start = std::time::Instant::now();
+            call("oxy_apply", create).unwrap();
+            assert!(start.elapsed() >= std::time::Duration::from_millis(250));
+            release.join().unwrap();
+        }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// An editor stand-in on the live channel, with a project open: `hello` is the version its
+    /// channel says when a connection opens and `announced` the one its file in `dir` says. It
+    /// answers its status, sends `document` as its project, refuses every edit and echoes the
+    /// method of anything else, for as long as the tests run.
+    fn fake_editor(dir: &Path, hello: Option<&str>, announced: Option<&str>, document: Json) {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::fs::create_dir_all(dir).unwrap();
+        let mut info = json!({"port": port, "token": "segredo", "project_name": "Ao vivo"});
+        if let Some(version) = announced {
+            info["version"] = json!(version);
+        }
+        std::fs::write(dir.join("editor-1.json"), info.to_string()).unwrap();
+        let mut greeting = json!({"ok": true});
+        if let Some(version) = hello {
+            greeting["editor"] = json!(version);
+        }
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { break };
+                let mut writer = stream.try_clone().unwrap();
+                let mut lines = BufReader::new(stream).lines();
+                if lines.next().is_none() || writeln!(writer, "{greeting}").is_err() {
+                    continue;
+                }
+                for line in lines {
+                    let Ok(line) = line else { break };
+                    let request: Json = serde_json::from_str(&line).unwrap();
+                    let mut answer = match request["method"].as_str().unwrap() {
+                        "status" => json!({"result": {"project": {"name": "Ao vivo"}}}),
+                        "document" => json!({"result": document}),
+                        "apply" => json!({"error": "Comando 1 (novo) não reconhecido"}),
+                        method => json!({"result": {"method": method, "third": 1_f32 / 3.}}),
+                    };
+                    answer["id"] = request["id"].clone();
+                    if writeln!(writer, "{answer}").is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn answers_from_an_editor_of_another_version_say_so() {
+        let server = export::engine_version();
+        let base = std::env::temp_dir().join(format!("oxy-mcp-versoes-{}", new_id()));
+        let project = serde_json::to_value(Project::new("Ao vivo")).unwrap();
+        let tools_in = |dir: &Path| Tools {
+            agents_dir: Some(dir.to_owned()),
+            ..Tools::default()
+        };
+        fn call(tools: &mut Tools, tool: &str, args: Json) -> Result<Json, String> {
+            tools
+                .call(tool, &args)
+                .map(|output| serde_json::from_str(&output.text).unwrap())
+        }
+        let studio = json!({"what": "mesh", "entity": "e"});
+
+        // An older editor: every answer that came from it says so, in one field.
+        let dir = base.join("antigo");
+        fake_editor(&dir, Some("0.0.1"), Some("0.0.1"), project.clone());
+        let mut tools = tools_in(&dir);
+        let status = call(&mut tools, "oxy_status", json!({})).unwrap();
+        assert_eq!(status["server"]["version"], server);
+        assert_eq!(status["editors"][0]["editor"], "0.0.1");
+        let warning = status["editors"][0]["version_warning"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(
+            warning,
+            format!(
+                "Versões diferentes: o editor é a OXY Engine 0.0.1 e este servidor MCP é a \
+                 {server}. Um comando ou campo que só um dos dois conhece é recusado ou ignorado; \
+                 use o oxy-mcp da pasta desse editor."
+            )
+        );
+        assert!(status.get("version_warning").is_none(), "{status}");
+        let tree = call(&mut tools, "oxy_scene", json!({})).unwrap();
+        assert_eq!(tree["method"], "scene_tree");
+        assert_eq!(tree["version_warning"], warning);
+        // An answer made here from the editor's document says it too.
+        let run = call(&mut tools, "oxy_simulate", json!({"seconds": 0.1})).unwrap();
+        assert_eq!(run["version_warning"], warning);
+        assert!(run["seconds"].as_f64().unwrap() > 0., "{run}");
+        // An exact read keeps every digit of its floats.
+        let exact = tools.call("oxy_studio", &studio).unwrap().text;
+        let third = format!("{}", 1_f32 / 3.);
+        assert!(exact.contains(&format!("\"third\":{third}")), "{exact}");
+        let exact: Json = serde_json::from_str(&exact).unwrap();
+        assert_eq!(exact["version_warning"], warning);
+        // A refusal ends with it: it may be the very command the other version lacks.
+        let rename = json!({"commands": [{"op": "rename_project", "name": "Novo"}]});
+        let error = call(&mut tools, "oxy_apply", rename.clone()).unwrap_err();
+        assert_eq!(
+            error,
+            format!("Comando 1 (novo) não reconhecido [{warning}]")
+        );
+        // A call that reached no editor says nothing of versions.
+        let catalog = call(&mut tools, "oxy_catalog", json!({"what": "api"}));
+        assert!(!format!("{catalog:?}").contains("Versões diferentes"));
+
+        // The same version: nothing is added, whatever the editor's file says.
+        let dir = base.join("igual");
+        fake_editor(&dir, Some(&server), Some("9.9.9"), project.clone());
+        let mut tools = tools_in(&dir);
+        let status = call(&mut tools, "oxy_status", json!({})).unwrap();
+        assert_eq!(status["editors"][0]["editor"], server);
+        assert!(status["editors"][0].get("version_warning").is_none());
+        let tree = call(&mut tools, "oxy_scene", json!({})).unwrap();
+        assert_eq!(tree.as_object().unwrap().len(), 2, "{tree}");
+        let error = call(&mut tools, "oxy_apply", rename).unwrap_err();
+        assert_eq!(error, "Comando 1 (novo) não reconhecido");
+
+        // An editor whose channel says no version: the one of its file counts.
+        let dir = base.join("arquivo");
+        fake_editor(&dir, None, Some("0.0.2"), project.clone());
+        let mut tools = tools_in(&dir);
+        let tree = call(&mut tools, "oxy_scene", json!({})).unwrap();
+        let warning = tree["version_warning"].as_str().unwrap();
+        assert!(
+            warning.contains("o editor é a OXY Engine 0.0.2"),
+            "{warning}"
+        );
+        // Neither says one: nothing to compare.
+        let dir = base.join("calado");
+        fake_editor(&dir, None, None, project.clone());
+        let mut tools = tools_in(&dir);
+        let tree = call(&mut tools, "oxy_scene", json!({})).unwrap();
+        assert!(tree.get("version_warning").is_none(), "{tree}");
+
+        // A newer editor's project has names this server does not know: said in Portuguese,
+        // without serde's text, and the refusal ends with both versions.
+        let mut newer = project.clone();
+        newer["mundo"] = json!({"terreno": true});
+        let dir = base.join("novo");
+        fake_editor(&dir, Some("9.9.9"), None, newer.clone());
+        let mut tools = tools_in(&dir);
+        for args in [
+            json!({"seconds": 0.1}),
+            json!({"seconds": 0.1, "screenshot": true}),
+        ] {
+            let error = call(&mut tools, "oxy_simulate", args).unwrap_err();
+            assert!(
+                error.starts_with(
+                    "O projeto aberto no editor tem o campo `mundo`, que este servidor MCP não \
+                     conhece: o editor e o servidor são de versões diferentes. [Versões \
+                     diferentes: o editor é a OXY Engine 9.9.9 e este servidor MCP é a "
+                ),
+                "{error}"
+            );
+            assert!(
+                !error.contains("unknown") && !error.contains("expected"),
+                "{error}"
+            );
+        }
+        // Two development builds of one version cannot be told apart, and the text says so.
+        let dir = base.join("mesma");
+        fake_editor(&dir, Some(&server), None, newer);
+        let mut tools = tools_in(&dir);
+        let error = call(&mut tools, "oxy_simulate", json!({"seconds": 0.1})).unwrap_err();
+        assert_eq!(
+            error,
+            format!(
+                "O projeto aberto no editor tem o campo `mundo`, que este servidor MCP não \
+                 conhece: os dois dizem a versão {server}, mas builds de desenvolvimento da \
+                 mesma versão podem ser diferentes. Use o oxy-mcp da pasta desse editor."
+            )
+        );
+        // Content that cannot be used for another reason is explained too.
+        let mut broken = project;
+        broken.as_object_mut().unwrap().remove("name");
+        let dir = base.join("quebrado");
+        fake_editor(&dir, None, None, broken);
+        let mut tools = tools_in(&dir);
+        let error = call(&mut tools, "oxy_simulate", json!({"seconds": 0.1})).unwrap_err();
+        assert!(
+            error.starts_with(
+                "Este servidor MCP não conseguiu ler o projeto que o editor enviou (falta o \
+                 campo `name`): o editor deve ser de outra versão"
+            ),
+            "{error}"
+        );
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn the_project_summary_tells_the_size_of_its_files_against_what_oxy_reads() {
+        let dir = std::env::temp_dir().join(format!("oxy-mcp-tamanho-{}", new_id()));
+        moved_outside(&dir);
+        let mut tools = Tools::default();
+        let args = json!({"project": dir.display().to_string()});
+        let output = tools.call("oxy_project", &args).unwrap();
+        let summary: Json = serde_json::from_str(&output.text).unwrap();
+        let bytes = |path: &str| std::fs::metadata(dir.join(path)).unwrap().len();
+        assert_eq!(
+            summary["file_size"],
+            json!({
+                "project": bytes(persistence::PROJECT_FILE),
+                "limit": persistence::DOCUMENT_LIMIT,
+                "largest_model": {"name": "Torre", "bytes": bytes("Pista/Torre.modelo.json")},
+            }),
+            "{summary}"
+        );
+        assert_eq!(persistence::DOCUMENT_LIMIT, 64 * 1024 * 1024);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_text_field_joins_an_answer_without_touching_the_rest() {
+        let output = |text: &str| Output {
+            text: text.to_owned(),
+            image: Some("png".into()),
+        };
+        let told = with_text_field(output(r#"{"a":0.1,"b":[1e-30]}"#), "aviso", "diz \"isto\"");
+        assert_eq!(told.text, r#"{"a":0.1,"b":[1e-30],"aviso":"diz \"isto\""}"#);
+        assert_eq!(told.image.as_deref(), Some("png"));
+        assert_eq!(with_text_field(output("{}"), "a", "b").text, r#"{"a":"b"}"#);
+        assert_eq!(with_text_field(output("[1]"), "a", "b").text, "[1]");
     }
 }
