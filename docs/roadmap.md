@@ -83,7 +83,7 @@ Cada jogo constrói sistemas que o seguinte reaproveita. Combate, IA e animaçã
    5. Pausa do jogo, mixador e som em loop, transformações pela lógica e plataformas que giram (feito), com a correção do personagem que afundava no meio de pisos grandes.
    6. MCP: interface do jogo nas capturas, layout automático da lógica, colisores pela forma e cópias no mesmo lote, bot que segue um caminho, teste e salvamento ao vivo (feito).
    7. Exportação, o parkour (offline, pronto para o online), guia e receitas (feito).
-5. **0.7: camada de scripts em Luau** (lançada em 27/10/2026; o resumo está no [CHANGELOG](../CHANGELOG.md)). Decidida em 17/10/2026: o grafo de nós pedia um nó novo para cada ideia e um planejamento de cada passo, e o Luau passa a ser o caminho principal da lógica nos cinco jogos, com o Rust para a engine e para os módulos pesados, como as regras e as IAs do Shadow Duel. Ferramentas genéricas, já pensadas para a rede da 0.8:
+5. **0.7: camada de scripts em Luau** (lançada em 27/10/2026; o resumo está no [CHANGELOG](../CHANGELOG.md)). Decidida em 17/10/2026: o grafo de nós pedia um nó novo para cada ideia e um planejamento de cada passo, e o Luau passa a ser o caminho principal da lógica nos cinco jogos, com o Rust para a engine e para os módulos pesados, como as regras e as IAs do Shadow Duel. Ferramentas genéricas, já pensadas para a rede:
    - scripts em Luau (pelo `mlua`), escritos por um agente de IA pelo MCP ou por uma pessoa no VS Code, com a extensão luau-lsp, e anexados aos objetos, com erros que dizem o arquivo e a linha e recarga durante o teste do editor;
    - nenhum estado do jogo dentro do Luau: atributos, a memória que cada script declara, variáveis do jogo, temporizadores e mensagens ficam na engine, para a recarga, os saves e a correção (rollback) da rede;
    - a API v1, gerada de uma tabela única (175 funções com nomes em inglês) e com tudo o que os nós fazem; da mesma tabela saem os tipos do VS Code, a referência e as páginas do Guia;
@@ -91,7 +91,7 @@ Cada jogo constrói sistemas que o seguinte reaproveita. Combate, IA e animaçã
    - o parkour reescrito em Luau, conferido contra a versão em nós, e três receitas em script.
 
    **Decisões (18 a 24/10/2026):**
-   - **Esperas** por temporizador e sequência (`self:after`, `self:sequence`); `wait()` com corrotina só em scripts de interface, na 0.8, nunca nos da partida.
+   - **Esperas** por temporizador e sequência (`self:after`, `self:sequence`); `wait()` com corrotina só em scripts de interface, com a rede, nunca nos da partida.
    - **Dados próprios:** o que a interface, o grafo ou outro objeto leem vai em atributo; o resto, na memória do script, guardada pela engine.
    - **Erros:** só a chamada que errou para; o erro vai ao Console com a linha, uma vez e com contador, e um laço sem fim ou um limite estourado desliga o script naquele objeto. Igual no editor e no jogo exportado.
    - **Nomes da API** em inglês com sublinhado (`scene.find`, `on_area_enter`); nomes de objetos, atributos e sons, as mensagens de erro e o Guia continuam em português.
@@ -117,27 +117,38 @@ Cada jogo constrói sistemas que o seguinte reaproveita. Combate, IA e animaçã
    **0.7.2** (lançada em 30/11/2026): os atritos que um agente encontrou ao montar uma pistola pintada e animada só pelo MCP, nas capturas, na seleção, nas leituras, nas mensagens, no Arredondar e nos comandos de textura e de curva.
 
    Decidido em 10/11/2026: os pacotes 2 a 6 entram antes da rede, nesta ordem.
-7. **0.7.3: pendências guardadas.** Decidida em 30/11/2026, antes do Mundo. Junta o que ficou para depois na 0.7 e nas fases seguintes do Estúdio; o que entra e em que ordem se combina no começo dela.
-   - **Scripts e editor** (adiados da 0.7):
-     - painel de código no editor e "Configurar VS Code";
-     - Console completo e inspetor da memória dos scripts no teste;
-     - Guia dividido e tela inicial com o parkour em scripts primeiro;
-     - "Tocar ao iniciar" nas animações, scripts no Desempenho e "Criar atributos que faltam";
-     - o luau-lsp no pacote, para conferir os tipos;
+7. **0.7.3: pendências guardadas.** Decidida em 30/11/2026, antes do Mundo, com o que entra combinado no mesmo dia, depois de um mapa de cada pendência no código. Tudo fica no formato `schema_version 6`.
+   - **Para os agentes, sem tela nova:**
+     - mensagens dos recursos de vários jogadores sem citar versão ("chega com a rede e vários jogadores");
+     - consertos: recusar o salvamento de um projeto acima do limite de leitura, mensagem clara para um projeto salvo por uma OXY mais nova, trava de escrita que espera e diz quem a segura;
+     - MCP: nomes onde hoje só entra ID, recusas mais claras e importar um modelo de outro projeto, com as texturas;
+     - atributos que um script declara e o objeto não tem: avisos e um comando que os cria;
+     - Console para agentes: nível, tempo e a pilha do erro; memória e temporizadores dos scripts, custo dos scripts e tempo do passo durante o teste;
+     - conferência de tipos dos scripts pelo MCP, com o luau-lsp no pacote;
+     - editar um trecho de um script sem regravar o arquivo;
      - as receitas 01, 05, 13 e 14 em script.
-   - **Fases seguintes do Estúdio:**
-     - Pintura: formas, gradiente, seleção na imagem e carimbo;
-     - UV: costuras e desdobramento automático;
-     - Animação: canais separados, curvas com alças e espelhar ao vivo;
-     - Arredondar: a construção em faixas também para os vértices e os cantos com três ou mais arestas.
-   - **Versão da rede nas mensagens:** os nomes reservados para vários jogadores (`players`, `session`, `on_player_join`…), o `audience` dos sons e o argumento `player` da entrada dizem que chegam na 0.8; passam a dizer 0.10, na API, nos tipos do VS Code, no Guia e nos documentos.
+   - **Estúdio:**
+     - Pintura: formas, gradiente, seleção na imagem (mover, copiar e colar pixels) e carimbo, na tela e pelo MCP;
+     - UV: desdobramento automático por ângulo, com as costuras passadas por comando, e o botão na aba UV depois de um ensaio com as peças reais;
+     - Animação: espelhar ao vivo.
+   - **Editor:** tela inicial com o parkour em scripts primeiro, botão "Criar atributos que faltam" no cartão do script e "Atualizar modelo" numa cópia colocada.
+
+   **Decisões (30/11/2026):**
+   - **"Guia dividido"** já tinha sido entregue na 0.7.0; sobra a arrumação das chaves dos tópicos.
+   - **"Painel de código":** quem escreve os scripts são os agentes, então o editor de código dentro da OXY sai do roteiro, junto com o diálogo "Configurar VS Code" (a OXY passa a gravar os arquivos do VS Code também ao salvar). Um leitor de código melhor, com busca, copiar e avisos, e o Console com a pilha do erro na tela ficam para a 0.9.
+   - **Para a 0.8:** "Tocar ao iniciar" nas animações e a seção de scripts no Desempenho.
+   - **Para a 0.9, no desenho de animação do jogo:** canais separados e aceleração por trecho, junto com a mistura de animações; e o inspetor da memória dos scripts na tela.
+   - **Fase seguinte do Estúdio, sem versão:** o Arredondar em faixas para os vértices e os cantos com três ou mais arestas (a saída continua sendo arredondar em duas operações), as costuras salvas com a ferramenta de costura e o gráfico de curvas com alças.
 8. **0.8: Mundo.** Terreno, luz e partículas, decididos em 08/11/2026 e trazidos para antes do jogo em 30/11/2026. Ferramentas genéricas, para cenários abertos e fechados:
    - **terreno em volume:** um cubo gigante escavado vira caverna, e um volume cheio até a altura do chão vira terreno aberto, com a mesma ferramenta;
    - **pincel de terreno:** esculpir e modificar o terreno (elevar, afundar, suavizar, achatar e pintar material), em várias formas e tamanhos, com desfazer por pincelada e operável por agentes pelo MCP;
    - **pincel de espalhar:** lista de modelos com peso, densidade, variação de tamanho e giro, limite de inclinação e borracha, sobre qualquer superfície; milhares de cópias leves, ou objetos completos, com scripts e efeitos, em quantidade menor;
    - **base de render que isso exige:** descartar o que está fora da vista, desenhar cópias em lote, texturas que repetem e se suavizam ao longe e profundidade precisa em cenas abertas;
    - **iluminação:** luzes pontuais e a visibilidade do céu calculada do próprio volume, para uma caverna ficar escura por dentro;
-   - **partículas básicas:** emissores que o jogo e o pincel de espalhar usam, como fumaça, faíscas e poeira.
+   - **partículas básicas:** emissores que o jogo e o pincel de espalhar usam, como fumaça, faíscas e poeira;
+   - **simulação com muitos objetos:** o custo de cada passo com um personagem na cena cresce com o número de objetos, e uma consulta de física depois de um script mover algo refaz o mundo; o pincel de espalhar bate nisso antes de bater no desenho;
+   - **personagem no terreno:** hoje ele escorrega parado em rampas e bordas e é lançado de lado em quinas, e o terreno facetado é feito de rampas e quinas;
+   - **o que veio da 0.7.3:** "Tocar ao iniciar" nas animações, para os objetos animados que o pincel espalha sem um script em cada, e a seção de scripts na janela Desempenho, que a base de render refaz.
 
    **Decisões (08/11/2026):**
    - **Só no editor:** o terreno se molda no editor e fica fixo no jogo. Nenhum jogo escava durante a partida, e a rede não precisa replicar o terreno.
@@ -150,7 +161,10 @@ Cada jogo constrói sistemas que o seguinte reaproveita. Combate, IA e animaçã
    - eventos de mudança de atributo (vida, munição, pontos);
    - câmera de ombro e mira em terceira pessoa;
    - o que o combate pedir de animação do personagem, como correr e mirar ao mesmo tempo;
-   - HUD de combate e impactos com as partículas da 0.8.
+   - HUD de combate e impactos com as partículas da 0.8;
+   - mistura de animações (transição suave e duas animações no mesmo personagem), desenhada junto com os canais separados e a aceleração por trecho do Estúdio;
+   - o que as medições e o protótipo de escalada já pediram: câmera pelo script, som com tom e em 3D, opacidade da interface, empurrão no personagem, evento ao sair do jogo e ícone próprio do jogo exportado;
+   - para ler e depurar o jogo na tela: Console com a pilha do erro, leitor de código melhor e inspetor da memória dos scripts durante o teste.
 
    O disparo por raio (`physics.raycast`), a mira pelo personagem (`obj.character.aim`, igual em toda máquina), criar inimigos a partir de modelos em posições calculadas (`scene.spawn_model`) e os temporizadores vieram com os scripts da 0.7.
 10. **0.10: modo online cooperativo do jogo de tiro.** Jogadores juntos contra os zumbis, na mesma área. Ferramentas genéricas, que o Shadow Duel reaproveita:
