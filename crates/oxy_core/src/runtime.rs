@@ -141,8 +141,8 @@ pub struct LogLine {
     /// The script line that wrote it; none for the engine's own lines and the nodes'.
     pub script: Option<ScriptLocation>,
 }
-/// How serious a log line is.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+/// How serious a log line is, in increasing order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LogLevel {
     #[default]

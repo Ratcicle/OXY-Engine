@@ -3,12 +3,13 @@
 //! last read. Numbering starts over when the editor is reopened: `session` names each run, and
 //! a `since` past the last line reads from the start again (`reset`). Lines are copied from the
 //! console and from the play test once per frame, so the game's lines remain after the test
-//! stops. The Console panel itself is unchanged.
+//! stops. A script error the test repeats is one line whose count is kept current in place
+//! while that test runs, so it never takes a new number. The Console panel itself is unchanged.
 use super::*;
 use oxy_core::query::{ConsoleOrigin, ConsoleQuery};
-use oxy_core::runtime::{LogLine, ScriptLocation};
+use oxy_core::runtime::{LogLevel, LogLine, ScriptErrorCount, ScriptLocation};
 use serde_json::{Value as Json, json};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 /// Editor, agent and game lines kept.
 const KEPT: usize = 1000;
@@ -24,14 +25,42 @@ struct Source {
     operation: Option<String>,
 }
 
+/// How often a script error happened so far, as its test counts it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Told {
+    count: u64,
+    /// Whether it stopped the script on its object (a limit went past).
+    stopped: bool,
+}
+
 struct Line {
     seq: u64,
     origin: ConsoleOrigin,
     text: String,
-    warning: bool,
+    /// A game line's level; an editor or agent message that also became a notice is a warning.
+    level: LogLevel,
+    /// The game time of a game or logic line.
+    time: Option<f64>,
+    /// A game error's count, which the test that told it keeps current.
+    told: Option<Told>,
     source: Option<Source>,
-    /// The script line a game line came from.
+    /// The script line a game line came from, or that an editor or agent line names.
     script: Option<ScriptLocation>,
+}
+
+impl Line {
+    fn new(origin: ConsoleOrigin, text: String) -> Self {
+        Self {
+            seq: 0,
+            origin,
+            text,
+            level: LogLevel::Log,
+            time: None,
+            told: None,
+            source: None,
+            script: None,
+        }
+    }
 }
 
 pub(crate) struct ConsoleFeed {
@@ -45,6 +74,9 @@ pub(crate) struct ConsoleFeed {
     editor_seen: u64,
     game_seen: u64,
     logic_seen: u64,
+    /// The current test's errors by the text its log has of each: the object whose script it
+    /// was (empty when none) and the number of its latest line, whose count follows the test's.
+    told: HashMap<String, Vec<(Id, u64)>>,
 }
 
 impl Default for ConsoleFeed {
@@ -57,6 +89,7 @@ impl Default for ConsoleFeed {
             editor_seen: 0,
             game_seen: 0,
             logic_seen: 0,
+            told: HashMap::new(),
         }
     }
 }
@@ -68,37 +101,33 @@ fn unseen<T>(kept: &[T], written: u64, seen: u64) -> &[T] {
     &kept[(seen.clamp(first, written) - first) as usize..]
 }
 
+/// Game time rounded to 0.1 ms, as oxy_simulate reports it.
+fn rounded(time: f64) -> f64 {
+    (time * 10_000.).round() / 10_000.
+}
+
 impl ConsoleFeed {
-    fn push(
-        &mut self,
-        origin: ConsoleOrigin,
-        text: String,
-        warning: bool,
-        source: Option<Source>,
-        script: Option<ScriptLocation>,
-    ) {
+    /// Numbers `line` as the next and keeps it; answers its number.
+    fn push(&mut self, mut line: Line) -> u64 {
         self.last_seq += 1;
-        let (list, kept) = if origin == ConsoleOrigin::Logica {
+        line.seq = self.last_seq;
+        let (list, kept) = if line.origin == ConsoleOrigin::Logica {
             (&mut self.logic, LOGIC_KEPT)
         } else {
             (&mut self.lines, KEPT)
         };
-        list.push_back(Line {
-            seq: self.last_seq,
-            origin,
-            text,
-            warning,
-            source,
-            script,
-        });
+        list.push_back(line);
         while list.len() > kept {
             list.pop_front();
         }
+        self.last_seq
     }
-    /// A new play test: its logs and traces count from zero.
+    /// A new play test: its logs and traces count from zero, and the last test's errors keep
+    /// the counts they had.
     pub(crate) fn new_test(&mut self) {
         self.game_seen = 0;
         self.logic_seen = 0;
+        self.told.clear();
     }
     /// The console was cleared: agents no longer read its lines either. Numbers keep growing.
     pub(crate) fn clear(&mut self) {
@@ -110,29 +139,22 @@ impl ConsoleFeed {
     fn copy_console(&mut self, console: &ConsoleLog, warnings: &HashSet<&str>) {
         let written = console.written();
         for message in unseen(&console.messages, written, self.editor_seen) {
-            let warning = warnings.contains(message.as_str());
-            // The script line a message names, as a reload that failed names it.
-            let script = oxy_core::script::location_in(message);
-            match message.strip_prefix(agent::AGENT_PREFIX) {
-                Some(text) => self.push(
-                    ConsoleOrigin::Agente,
-                    text.to_owned(),
-                    warning,
-                    None,
-                    script,
-                ),
-                None => self.push(
-                    ConsoleOrigin::Editor,
-                    message.clone(),
-                    warning,
-                    None,
-                    script,
-                ),
+            let (origin, text) = match message.strip_prefix(agent::AGENT_PREFIX) {
+                Some(text) => (ConsoleOrigin::Agente, text),
+                None => (ConsoleOrigin::Editor, message.as_str()),
+            };
+            let mut line = Line::new(origin, text.to_owned());
+            if warnings.contains(message.as_str()) {
+                line.level = LogLevel::Warn;
             }
+            // The script line a message names, as a reload that failed names it.
+            line.script = oxy_core::script::location_in(message);
+            self.push(line);
         }
         self.editor_seen = written;
     }
-    /// Copies the play test's logs and the logic actions it ran since the last copy.
+    /// Copies the play test's logs and the logic actions it ran since the last copy, and the
+    /// current counts of its errors.
     fn copy_test(&mut self, rt: &Runtime) {
         let name = |id: &str| {
             rt.scene()
@@ -144,6 +166,7 @@ impl ConsoleFeed {
             self.copy_log(line, name);
         }
         self.game_seen = written;
+        self.count_errors(&rt.script_error_counts());
         let written = rt.traces_written();
         let new = unseen(&rt.traces, written, self.logic_seen);
         if !new.is_empty() {
@@ -155,40 +178,90 @@ impl ConsoleFeed {
                     .map_or("Ação não reconhecida", |op| op.label);
                 let object = name(&trace.object);
                 // As the Console writes them.
-                self.push(
+                let mut line = Line::new(
                     ConsoleOrigin::Logica,
                     format!("{:.3} s · {object} · {label}", trace.time),
-                    false,
-                    Some(Source {
-                        object: trace.object.clone(),
-                        name: object,
-                        node: Some(trace.node.clone()),
-                        operation: Some(trace.operation.clone()),
-                    }),
-                    None,
                 );
+                line.time = Some(trace.time);
+                line.source = Some(Source {
+                    object: trace.object.clone(),
+                    name: object,
+                    node: Some(trace.node.clone()),
+                    operation: Some(trace.operation.clone()),
+                });
+                self.push(line);
             }
         }
         self.logic_seen = written;
     }
-    /// A play test's log line, with the script line it came from. "[object / node] message"
-    /// from debug.message, or a node's error: the IDs go to their own fields.
-    fn copy_log(&mut self, line: &LogLine, name: impl Fn(&str) -> String) {
-        let script = line.script.clone();
-        match oxy_core::headless::node_line(&line.text) {
-            Some((object, node, message)) => self.push(
-                ConsoleOrigin::Jogo,
-                message.to_owned(),
-                false,
+    /// A play test's log line, with its level, time, object and the script line it came from.
+    /// "[object / node] message" from debug.message, or a node's error: the IDs go to their own
+    /// fields. An error starts counted once, until the test's count is read.
+    fn copy_log(&mut self, log: &LogLine, name: impl Fn(&str) -> String) {
+        let mut line = Line::new(ConsoleOrigin::Jogo, log.text.clone());
+        line.level = log.level;
+        line.time = Some(log.time);
+        line.script = log.script.clone();
+        // The object's name as it was when the line was written.
+        let object = log.object.as_ref().map(|o| (o.id.clone(), o.name.clone()));
+        line.source = match oxy_core::headless::node_line(&log.text) {
+            Some((id, node, message)) => {
+                line.text = message.to_owned();
+                let (object, name) = object.unwrap_or_else(|| (id.to_owned(), name(id)));
                 Some(Source {
-                    object: object.to_owned(),
-                    name: name(object),
+                    object,
+                    name,
                     node: Some(node.to_owned()),
                     operation: None,
-                }),
-                script,
-            ),
-            None => self.push(ConsoleOrigin::Jogo, line.text.clone(), false, None, script),
+                })
+            }
+            None => object.map(|(object, name)| Source {
+                object,
+                name,
+                node: None,
+                operation: None,
+            }),
+        };
+        if log.level != LogLevel::Error {
+            self.push(line);
+            return;
+        }
+        line.told = Some(Told {
+            count: 1,
+            stopped: false,
+        });
+        let owner = log
+            .object
+            .as_ref()
+            .map(|o| o.id.clone())
+            .unwrap_or_default();
+        let seq = self.push(line);
+        let lines = self.told.entry(log.text.clone()).or_default();
+        lines.retain(|(id, _)| *id != owner);
+        lines.push((owner, seq));
+    }
+    /// Gives the latest line of each of the test's `errors` its current count. A line whose
+    /// error the test forgot (its script reloaded, its object went) keeps the last count.
+    fn count_errors(&mut self, errors: &[ScriptErrorCount]) {
+        for error in errors {
+            let Some(lines) = self.told.get(&error.text) else {
+                continue;
+            };
+            // By its object; one whose object the log could not name is told with none.
+            let Some(&(_, seq)) = lines
+                .iter()
+                .find(|(id, _)| *id == error.object)
+                .or_else(|| lines.iter().find(|(id, _)| id.is_empty()))
+            else {
+                continue;
+            };
+            let Ok(at) = self.lines.binary_search_by_key(&seq, |line| line.seq) else {
+                continue;
+            };
+            if let Some(told) = &mut self.lines[at].told {
+                told.count = told.count.max(error.count);
+                told.stopped |= error.stopped;
+            }
         }
     }
     /// The lines `query` asks for, oldest first, with `last_seq` for the next read, `session`,
@@ -206,7 +279,10 @@ impl ConsoleFeed {
             .lines
             .iter()
             .chain(&self.logic)
-            .filter(|line| query.wants(line.seq, line.origin))
+            .filter(|line| {
+                let script = line.script.as_ref().map(|s| s.path.as_str());
+                query.wants(line.seq, line.origin, line.level, script)
+            })
             .collect();
         wanted.sort_by_key(|line| line.seq);
         let omitted = wanted.len().saturating_sub(query.limit);
@@ -214,8 +290,17 @@ impl ConsoleFeed {
             .iter()
             .map(|line| {
                 let mut entry = json!({"seq": line.seq, "origin": line.origin, "text": line.text});
-                if line.warning {
-                    entry["warning"] = json!(true);
+                if line.level != LogLevel::Log {
+                    entry["level"] = json!(line.level);
+                }
+                if let Some(time) = line.time {
+                    entry["time"] = json!(rounded(time));
+                }
+                if let Some(told) = line.told {
+                    entry["count"] = json!(told.count);
+                    if told.stopped {
+                        entry["stopped"] = json!(true);
+                    }
                 }
                 if let Some(source) = &line.source {
                     entry["object"] = json!({"id": source.object, "name": source.name});
@@ -246,7 +331,8 @@ impl ConsoleFeed {
 
 impl Editor {
     /// Copies the console messages and the play test's logs and logic actions that arrived
-    /// since the last copy. Called every frame, before a test stops and when an agent reads.
+    /// since the last copy, with the test's current error counts. Called every frame, before a
+    /// test stops and when an agent reads.
     pub(crate) fn sync_console_feed(&mut self) {
         let warnings: HashSet<&str> = self.notices.texts().collect();
         self.console_feed.copy_console(&self.console, &warnings);
@@ -265,12 +351,13 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use oxy_core::runtime::{FIXED_DT, InputFrame};
+    use oxy_core::runtime::{FIXED_DT, InputFrame, LogObject};
+    use oxy_core::script::{ScriptRef, ScriptSources};
 
     fn feed(lines: &[(ConsoleOrigin, &str)]) -> ConsoleFeed {
         let mut feed = ConsoleFeed::default();
         for (origin, text) in lines {
-            feed.push(*origin, (*text).into(), false, None, None);
+            feed.push(Line::new(*origin, (*text).into()));
         }
         feed
     }
@@ -306,6 +393,35 @@ mod tests {
         )
         .unwrap();
         Runtime::new(&project, &scene).unwrap()
+    }
+
+    const DOOR: &str = "scripts/porta.luau";
+    const STUCK: &str = "scripts/trava.luau";
+    /// Prints when it starts, then fails at line 6 every step.
+    const FAILING_DOOR: &str = "local Porta = {}\nfunction Porta.on_start(self)\n    \
+        print(\"pronta\")\nend\nfunction Porta.on_step(self)\n    self.attr.Nada = 1\nend\n\
+        return Porta\n";
+    /// Keeps a table past the memory's limit on its first step, which stops it.
+    const STUCK_SCRIPT: &str = "local M = {}\nM.state = { items = {} }\n\
+        function M.on_step(self)\n    local t = {} for i = 1, 1025 do t[i] = i end \
+        self.state.items = t\nend\nreturn M\n";
+
+    /// A test of the objects Porta, running `door`, and Trava, running the stuck script.
+    fn scripted_test(door: &str) -> Runtime {
+        let mut project = Project::new("Console");
+        for (name, path) in [("Porta", DOOR), ("Trava", STUCK)] {
+            let mut entity = Entity::new(name, None);
+            entity.scripts = vec![ScriptRef::new(path)];
+            project.scenes[0].entities.push(entity);
+        }
+        let options = RuntimeOptions {
+            scripts: std::sync::Arc::new(ScriptSources::from_texts([
+                (DOOR, door),
+                (STUCK, STUCK_SCRIPT),
+            ])),
+            ..Default::default()
+        };
+        Runtime::with_options(&project, &project.start_scene, options).unwrap()
     }
 
     #[test]
@@ -366,18 +482,14 @@ mod tests {
     fn logic_lines_cannot_push_the_others_out_and_clearing_keeps_numbering() {
         let mut feed = feed(&[(ConsoleOrigin::Jogo, "Olá")]);
         for step in 0..LOGIC_KEPT + 50 {
-            feed.push(
-                ConsoleOrigin::Logica,
-                format!("passo {step}"),
-                false,
-                Some(Source {
-                    object: "porta".into(),
-                    name: "Porta".into(),
-                    node: Some("no".into()),
-                    operation: Some("event.step".into()),
-                }),
-                None,
-            );
+            let mut line = Line::new(ConsoleOrigin::Logica, format!("passo {step}"));
+            line.source = Some(Source {
+                object: "porta".into(),
+                name: "Porta".into(),
+                node: Some("no".into()),
+                operation: Some("event.step".into()),
+            });
+            feed.push(line);
         }
         let all = feed.answer(&ConsoleQuery::parse(&json!({"limit": 10_000})).unwrap());
         let lines = all["lines"].as_array().unwrap();
@@ -387,12 +499,14 @@ mod tests {
         assert_eq!(lines[1]["operation"], "event.step");
         assert_eq!(lines[1]["node"], "no");
         feed.clear();
-        feed.push(ConsoleOrigin::Editor, "Depois".into(), true, None, None);
+        let mut warning = Line::new(ConsoleOrigin::Editor, "Depois".into());
+        warning.level = LogLevel::Warn;
+        feed.push(warning);
         let after = feed.answer(&ConsoleQuery::parse(&json!({})).unwrap());
         assert_eq!(
             after["lines"],
             json!([{"seq": LOGIC_KEPT as u64 + 52, "origin": "editor", "text": "Depois",
-                    "warning": true}])
+                    "level": "warn"}])
         );
     }
 
@@ -432,10 +546,14 @@ mod tests {
         assert_eq!(
             after["lines"],
             json!([
-                {"seq": 1001, "origin": "agente", "text": "Erro do agente", "warning": true},
+                {"seq": 1001, "origin": "agente", "text": "Erro do agente", "level": "warn"},
                 {"seq": 1002, "origin": "editor", "text": "Depois"},
             ])
         );
+        // The level filter takes an editor's or agent's warning too.
+        let problems = feed.answer(&ConsoleQuery::parse(&json!({"level": "warn"})).unwrap());
+        assert_eq!(problems["lines"].as_array().unwrap().len(), 1);
+        assert_eq!(problems["lines"][0]["seq"], 1001);
     }
 
     #[test]
@@ -468,6 +586,16 @@ mod tests {
             json!({"path": "Pista/porta.luau", "line": 3})
         );
         assert!(lines[2].get("script").is_none(), "no line to open");
+        // The script filter takes the lines that name the file, in any case.
+        let door =
+            feed.answer(&ConsoleQuery::parse(&json!({"script": "pista/PORTA.luau"})).unwrap());
+        let seqs: Vec<&Json> = door["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|line| &line["seq"])
+            .collect();
+        assert_eq!(seqs, [1, 2]);
     }
 
     #[test]
@@ -546,10 +674,145 @@ mod tests {
         assert_eq!(
             read["lines"],
             json!([
-                {"seq": 1, "origin": "jogo", "text": "Abriu"},
-                {"seq": 2, "origin": "jogo", "text": "Porta aberta",
+                {"seq": 1, "origin": "jogo", "text": "Abriu", "time": 0.0},
+                {"seq": 2, "origin": "jogo", "text": "Porta aberta", "time": 0.0,
                  "script": {"path": "scripts/porta.luau", "line": 12}},
             ])
         );
+    }
+
+    #[test]
+    fn game_lines_carry_their_level_time_and_the_objects_name_when_written() {
+        let mut feed = ConsoleFeed::default();
+        // The object was renamed or went since: the line keeps the name it had.
+        let now = |_: &str| "Renomeada".to_owned();
+        let porta = Some(LogObject {
+            id: "porta".into(),
+            name: "Porta".into(),
+        });
+        feed.copy_log(
+            &LogLine {
+                text: "Porta · cuidado".into(),
+                level: LogLevel::Warn,
+                time: 1.234_567,
+                object: porta.clone(),
+                script: Some(ScriptLocation {
+                    path: DOOR.into(),
+                    line: 4,
+                }),
+            },
+            now,
+        );
+        // A node's line: the object as the line has it, the node from the text.
+        feed.copy_log(
+            &LogLine {
+                text: "[porta / no-1] Abriu".into(),
+                time: 2.,
+                object: porta,
+                ..LogLine::default()
+            },
+            now,
+        );
+        let read = feed.answer(&ConsoleQuery::parse(&json!({})).unwrap());
+        assert_eq!(
+            read["lines"],
+            json!([
+                {"seq": 1, "origin": "jogo", "text": "Porta · cuidado", "level": "warn",
+                 "time": 1.2346, "object": {"id": "porta", "name": "Porta"},
+                 "script": {"path": DOOR, "line": 4}},
+                {"seq": 2, "origin": "jogo", "text": "Abriu", "time": 2.0,
+                 "object": {"id": "porta", "name": "Porta"}, "node": "no-1"},
+            ])
+        );
+    }
+
+    #[test]
+    fn an_errors_count_grows_on_its_line_and_stays_after_a_reload() {
+        let mut feed = ConsoleFeed::default();
+        let mut runtime = scripted_test(FAILING_DOOR);
+        let frame = |runtime: &mut Runtime, feed: &mut ConsoleFeed| {
+            runtime.advance(FIXED_DT, &InputFrame::default());
+            feed.copy_test(runtime);
+        };
+        feed.copy_test(&runtime);
+        for _ in 0..3 {
+            frame(&mut runtime, &mut feed);
+        }
+        let read =
+            |feed: &ConsoleFeed, args: Json| feed.answer(&ConsoleQuery::parse(&args).unwrap());
+        fn count_of(runtime: &Runtime, object: &str) -> ScriptErrorCount {
+            runtime
+                .script_error_counts()
+                .into_iter()
+                .find(|e| runtime.scene().entity(&e.object).unwrap().name == object)
+                .unwrap()
+        }
+        let first = read(&feed, json!({}));
+        let lines = first["lines"].as_array().unwrap();
+        let printed = lines
+            .iter()
+            .find(|l| l["text"] == "Porta · pronta")
+            .unwrap();
+        assert!(printed.get("level").is_none() && printed.get("count").is_none());
+        assert_eq!(printed["time"], 0.0);
+        assert_eq!(printed["object"]["name"], "Porta");
+        assert_eq!(printed["script"], json!({"path": DOOR, "line": 3}));
+        let errors = read(&feed, json!({"level": "error"}));
+        let errors = errors["lines"].as_array().unwrap();
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        let door = errors
+            .iter()
+            .find(|l| l["object"]["name"] == "Porta")
+            .unwrap();
+        let stuck = errors
+            .iter()
+            .find(|l| l["object"]["name"] == "Trava")
+            .unwrap();
+        assert_eq!(door["level"], "error");
+        assert_eq!(door["script"], json!({"path": DOOR, "line": 6}));
+        let door_count = count_of(&runtime, "Porta");
+        assert!(door_count.count >= 3, "{door_count:?}");
+        assert_eq!(door["count"], door_count.count);
+        assert!(door.get("stopped").is_none());
+        assert_eq!(stuck["count"], 1);
+        assert_eq!(stuck["stopped"], true, "{stuck}");
+        assert!(count_of(&runtime, "Trava").stopped);
+        // The count grows on the same line: no new number.
+        let (seq, last_seq) = (door["seq"].clone(), first["last_seq"].clone());
+        for _ in 0..4 {
+            frame(&mut runtime, &mut feed);
+        }
+        let later = read(&feed, json!({"script": DOOR, "level": "error"}));
+        assert_eq!(later["last_seq"], last_seq, "{later}");
+        assert_eq!(later["lines"].as_array().unwrap().len(), 1);
+        assert_eq!(later["lines"][0]["seq"], seq);
+        let grown = count_of(&runtime, "Porta").count;
+        assert!(grown > door_count.count, "{grown}");
+        assert_eq!(later["lines"][0]["count"], grown);
+        // Fixed and reloaded, the runtime forgets the error: the line keeps its last count.
+        let fixed = "local Porta = {}\nfunction Porta.on_start(self)\nend\nreturn Porta\n";
+        let report = runtime.reload_scripts(std::sync::Arc::new(ScriptSources::from_texts([
+            (DOOR, fixed),
+            (STUCK, STUCK_SCRIPT),
+        ])));
+        assert_eq!(report.reloaded, [DOOR], "{report:?}");
+        for _ in 0..3 {
+            frame(&mut runtime, &mut feed);
+        }
+        let kept = read(&feed, json!({"script": DOOR, "level": "error"}));
+        assert_eq!(kept["lines"][0]["seq"], seq);
+        assert_eq!(kept["lines"][0]["count"], grown);
+        // A new test that fails again tells it on a new line, counted from its own start; the
+        // old line keeps what the last test counted.
+        let mut runtime = scripted_test(FAILING_DOOR);
+        feed.new_test();
+        feed.copy_test(&runtime);
+        frame(&mut runtime, &mut feed);
+        let again = read(&feed, json!({"script": DOOR, "level": "error"}));
+        let lines = again["lines"].as_array().unwrap();
+        assert_eq!(lines.len(), 2, "{again}");
+        assert_eq!(lines[0]["seq"], seq);
+        assert_eq!(lines[0]["count"], grown);
+        assert_eq!(lines[1]["count"], 1);
     }
 }

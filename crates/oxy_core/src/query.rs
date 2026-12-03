@@ -9,6 +9,7 @@ use crate::{
     document::*,
     graph::{self, Graph, Node, OperationDef, ParamDef, PortType, Reference},
     input_actions,
+    runtime::LogLevel,
     scene_view::SceneView,
     spatial, surface, variables,
 };
@@ -1971,29 +1972,145 @@ pub enum ConsoleOrigin {
 pub const CONSOLE_LIMIT: usize = 50;
 
 /// Options of the live console read: the lines after `since`, of `origins` (every origin when
-/// empty), the most recent `limit` of them.
+/// empty), at `level` or above, from the script `script`, the most recent `limit` of them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConsoleQuery {
     pub since: Option<u64>,
     pub origins: Vec<ConsoleOrigin>,
     pub limit: usize,
+    /// The least serious level asked for: `Warn` takes warnings and errors.
+    pub level: Option<LogLevel>,
+    /// A script's path as scripts are named, matched as Windows matches file names, case aside.
+    pub script: Option<String>,
 }
 impl ConsoleQuery {
-    /// From the arguments `since`, `limit` and `origin` (one origin or a list).
+    /// The arguments it reads, which a server that forwards them to the editor passes on.
+    pub const KEYS: [&str; 5] = ["since", "origin", "limit", "level", "script"];
+    /// From the arguments `since`, `limit`, `origin` (one origin or a list), `level` (`log`,
+    /// `warn` or `error`) and `script` (a script's path).
     pub fn parse(args: &Json) -> Result<Self, String> {
         let origins = match args.get("origin") {
             Some(Json::String(_)) => arg(args, "origin")?.into_iter().collect(),
             _ => arg(args, "origin")?.unwrap_or_default(),
         };
+        let level = match args.get("level") {
+            None | Some(Json::Null) => None,
+            Some(value) => Some(match value.as_str() {
+                Some("log") => LogLevel::Log,
+                Some("warn") => LogLevel::Warn,
+                Some("error") => LogLevel::Error,
+                _ => return Err(format!("level inválido: {value}; use log, warn ou error")),
+            }),
+        };
+        let script = match args.get("script") {
+            None | Some(Json::Null) => None,
+            Some(Json::String(path)) => Some(crate::script::normal_form(path)?),
+            Some(value) => {
+                return Err(format!(
+                    "script inválido: {value}; use o caminho de um script, como Pista/porta.luau"
+                ));
+            }
+        };
         Ok(Self {
             since: arg(args, "since")?,
             origins,
             limit: arg(args, "limit")?.unwrap_or(CONSOLE_LIMIT),
+            level,
+            script,
         })
     }
-    /// Whether a line of `origin` numbered `seq` is asked for, before the limit.
-    pub fn wants(&self, seq: u64, origin: ConsoleOrigin) -> bool {
+    /// Whether a line numbered `seq`, of `origin` and `level`, that names the script `script`,
+    /// is asked for, before the limit.
+    pub fn wants(
+        &self,
+        seq: u64,
+        origin: ConsoleOrigin,
+        level: LogLevel,
+        script: Option<&str>,
+    ) -> bool {
         self.since.is_none_or(|since| seq > since)
             && (self.origins.is_empty() || self.origins.contains(&origin))
+            && self.level.is_none_or(|least| level >= least)
+            && self.script.as_deref().is_none_or(|wanted| {
+                script.is_some_and(|path| crate::names::same_name(path, wanted))
+            })
+    }
+}
+
+#[cfg(test)]
+mod console_tests {
+    use super::*;
+
+    fn parse(args: Json) -> ConsoleQuery {
+        ConsoleQuery::parse(&args).unwrap()
+    }
+
+    #[test]
+    fn a_console_level_takes_that_level_and_the_more_serious_ones() {
+        use ConsoleOrigin::*;
+        use LogLevel::*;
+        let all = parse(json!({}));
+        assert_eq!(all.level, None);
+        assert!(all.wants(1, Logica, Log, None));
+        let problems = parse(json!({"level": "warn"}));
+        assert!(!problems.wants(1, Jogo, Log, None));
+        assert!(problems.wants(1, Jogo, Warn, None));
+        assert!(problems.wants(1, Editor, Error, None));
+        let errors = parse(json!({"level": "error"}));
+        assert!(!errors.wants(1, Jogo, Warn, None));
+        assert!(errors.wants(1, Jogo, Error, None));
+        assert!(parse(json!({"level": "log"})).wants(1, Logica, Log, None));
+        assert_eq!(parse(json!({"level": null})).level, None);
+        for bad in [json!("aviso"), json!(["warn"]), json!(2), json!("WARN")] {
+            let refused = ConsoleQuery::parse(&json!({"level": bad})).unwrap_err();
+            assert_eq!(
+                refused,
+                format!("level inválido: {bad}; use log, warn ou error")
+            );
+        }
+    }
+
+    #[test]
+    fn a_console_script_matches_its_path_as_windows_names_files() {
+        use ConsoleOrigin::*;
+        use LogLevel::*;
+        let door = parse(json!({"script": "pista\\Porta.luau"}));
+        assert_eq!(door.script.as_deref(), Some("pista/Porta.luau"));
+        assert!(door.wants(1, Jogo, Log, Some("Pista/porta.luau")));
+        assert!(door.wants(1, Editor, Warn, Some("PISTA/PORTA.LUAU")));
+        assert!(!door.wants(1, Jogo, Log, Some("Pista/porta2.luau")));
+        assert!(!door.wants(1, Jogo, Log, Some("Menu/porta.luau")));
+        assert!(!door.wants(1, Jogo, Log, None), "a line without a script");
+        for bad in [json!(""), json!("Pista/porta.txt"), json!("../porta.luau")] {
+            let refused = ConsoleQuery::parse(&json!({"script": bad})).unwrap_err();
+            assert!(
+                refused.starts_with("caminho de script inválido"),
+                "{refused}"
+            );
+        }
+        let refused = ConsoleQuery::parse(&json!({"script": 3})).unwrap_err();
+        assert!(refused.starts_with("script inválido: 3;"), "{refused}");
+    }
+
+    #[test]
+    fn console_filters_combine_with_since_origin_and_limit() {
+        use ConsoleOrigin::*;
+        use LogLevel::*;
+        let query = parse(json!({"since": 4, "origin": ["jogo", "editor"], "limit": 3,
+                                 "level": "warn", "script": "Pista/porta.luau"}));
+        assert_eq!(query.limit, 3);
+        let door = Some("Pista/porta.luau");
+        assert!(query.wants(5, Jogo, Error, door));
+        assert!(query.wants(5, Editor, Warn, door));
+        assert!(!query.wants(4, Jogo, Error, door), "not after since");
+        assert!(!query.wants(5, Agente, Error, door), "another origin");
+        assert!(!query.wants(5, Jogo, Log, door), "below the level");
+        assert!(
+            !query.wants(5, Jogo, Error, Some("Menu/menu.luau")),
+            "another script"
+        );
+        assert_eq!(parse(json!({})).limit, CONSOLE_LIMIT);
+        assert!(ConsoleQuery::parse(&json!({"limit": -1})).is_err());
+        assert!(ConsoleQuery::parse(&json!({"origin": "tudo", "level": "warn"})).is_err());
     }
 }

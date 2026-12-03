@@ -1387,6 +1387,11 @@ pub fn definitions() -> Json {
                        "description": "Only lines of this origin or these origins: editor, \
                         agente (your edits), jogo (game logs, debug.message), logica (logic \
                         actions that ran)."},
+                   "level": {"type": "string", "enum": CONSOLE_LEVELS, "description":
+                       "Only lines at this level or above: warn gives warnings and errors."},
+                   "script": {"type": "string", "description":
+                       "Only lines whose script.path is this script (Pista/porta.luau), case \
+                        ignored."},
                    "limit": {"type": "integer", "minimum": 0, "description":
                        "Lines at most, the most recent (default 50)."}}),
             json!([])
@@ -2005,8 +2010,13 @@ a project (project.oxy.json) or any other file, a file, and a path ending in pro
 (name the folder).";
 
 const CONSOLE_DESCRIPTION: &str = "Live only: the editor's console, read-only, for when the \
-person says something did not work: {lines: [{seq, origin, text, warning?, object? {id, name}, \
-node?, operation?, script? {path, line}}], last_seq, session, omitted?, reset?}. script is the \
+person says something did not work: {lines: [{seq, origin, text, level?, time?, count?, \
+stopped?, object? {id, name}, node?, operation?, script? {path, line}}], last_seq, session, \
+omitted?, reset?}. level is warn or error, absent on plain lines (warn(), script errors, editor \
+messages also shown as notices); time is game time, as in oxy_simulate. A script error has \
+count, the times it happened in its test, and stopped if it stopped the script: count is read \
+now and grows on the same line (same seq); after a reload or the test's end it keeps the last \
+count. script is the \
 script line a game line came from (print, warn, a script error) or that an editor or agent line \
 names (Script não recarregado: Pista/porta.luau:12: …): open it with oxy_scripts read. origin \
 is editor, agente (your edits \
@@ -2015,8 +2025,7 @@ wired to its value input, and node errors, with the object and node they come fr
 per node in a run, \"<object> · <node label> falhou: <reason>\" for an action whose failure \
 no node reads, as character.teleport with success and error unwired) or logica (logic actions \
 the test ran, as the Console \
-lists them, with the object, node and operation). warning marks messages the editor also showed \
-as notices. Lines stay after the test stops (the last 1000; logic keeps its last 300 apart, so \
+lists them, with the object, node and operation). Lines stay after the test stops (the last 1000; logic keeps its last 300 apart, so \
 per-step logic does not push the rest out). seq grows while the editor stays open: pass the \
 answer's last_seq as since to read only what is new. Reopening the editor starts seq over under \
 a new session: when session is not the one of your previous read, read again without since; a \
@@ -2199,6 +2208,8 @@ to bottom from column 0, row 0 at the top left), grid, image_size}.";
 
 /// Values of oxy_console's origin.
 const CONSOLE_ORIGINS: [&str; 4] = ["editor", "agente", "jogo", "logica"];
+/// Values of oxy_console's level.
+const CONSOLE_LEVELS: [&str; 3] = ["log", "warn", "error"];
 
 const PLAY_DESCRIPTION: &str = "Live only: plays a test of the game in the editor for the \
 person to watch, without taking their mouse or keyboard: start shows the game as Jogar does and \
@@ -2955,10 +2966,13 @@ impl Tools {
                     ),
                     "oxy_frame" => ("frame", json!({})),
                     "oxy_undo" => ("undo", json!({})),
+                    // Every option the editor reads, and nothing else (not `project`).
                     "oxy_console" => (
                         "console",
-                        json!({"since": args["since"], "origin": args["origin"],
-                               "limit": args["limit"]}),
+                        query::ConsoleQuery::KEYS
+                            .iter()
+                            .map(|key| ((*key).to_owned(), args[*key].clone()))
+                            .collect(),
                     ),
                     "oxy_play" => (
                         "play",
@@ -10351,9 +10365,33 @@ mod tests {
         }
         assert!(path.contains(".modelo.json"), "{path}");
         let console = schema("oxy_console");
-        for option in ["since", "origin", "limit"] {
+        for option in query::ConsoleQuery::KEYS {
             assert!(console[option]["description"].is_string(), "{option}");
         }
+        // The schema offers what the editor reads, and the project.
+        let mut offered: Vec<&str> = console
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .filter(|key| *key != "project")
+            .collect();
+        offered.sort_unstable();
+        let mut read = query::ConsoleQuery::KEYS.to_vec();
+        read.sort_unstable();
+        assert_eq!(offered, read);
+        assert_eq!(console["level"]["enum"], json!(["log", "warn", "error"]));
+        for text in [
+            "level?",
+            "time?",
+            "count?",
+            "stopped?",
+            "same seq",
+            "keeps the last",
+        ] {
+            assert!(CONSOLE_DESCRIPTION.contains(text), "{text}");
+        }
+        assert!(!CONSOLE_DESCRIPTION.contains("warning"));
         assert_eq!(
             console["origin"]["anyOf"][0]["enum"],
             json!(["editor", "agente", "jogo", "logica"])
@@ -10677,6 +10715,12 @@ mod tests {
             ),
             ("oxy_console", json!({"origin": "tudo"}), "origin inválido"),
             ("oxy_console", json!({"since": "ontem"}), "since inválido"),
+            ("oxy_console", json!({"level": "aviso"}), "level inválido"),
+            (
+                "oxy_console",
+                json!({"script": "porta.txt"}),
+                "caminho de script inválido",
+            ),
         ] {
             let mut args = args;
             args["project"] = json!("Z:/nao/existe");
@@ -11914,8 +11958,9 @@ mod tests {
 
     /// An editor stand-in on the live channel, with a project open: `hello` is the version its
     /// channel says when a connection opens and `announced` the one its file in `dir` says. It
-    /// answers its status, sends `document` as its project, refuses every edit and echoes the
-    /// method of anything else, for as long as the tests run.
+    /// answers its status, sends `document` as its project, refuses every edit, echoes the
+    /// method and parameters of an import or a console read and the method of anything else,
+    /// for as long as the tests run.
     fn fake_editor(dir: &Path, hello: Option<&str>, announced: Option<&str>, document: Json) {
         let status = json!({"project": {"name": "Ao vivo"}});
         fake_editor_with(dir, hello, announced, document, status);
@@ -11957,8 +12002,8 @@ mod tests {
                         "status" => json!({"result": status}),
                         "document" => json!({"result": document}),
                         "apply" => json!({"error": "Comando 1 (novo) não reconhecido"}),
-                        "import" => json!({"result": {
-                            "method": "import", "params": request["params"],
+                        "import" | "console" => json!({"result": {
+                            "method": request["method"], "params": request["params"],
                         }}),
                         "screenshot" => json!({"result": {
                             "width": 4, "height": 2, "view": "perspective", "colliders": false,
@@ -12193,6 +12238,53 @@ mod tests {
             .call("oxy_import", &json!({"path": path, "kind": "texture"}))
             .unwrap_err();
         assert!(error.contains("kind vale para PNG e WAV"), "{error}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn console_options_reach_the_editor_and_bad_ones_never_do() {
+        let dir = std::env::temp_dir().join(format!("oxy-mcp-console-vivo-{}", new_id()));
+        let project = serde_json::to_value(Project::new("Ao vivo")).unwrap();
+        fake_editor(&dir, None, None, project);
+        let mut tools = Tools {
+            agents_dir: Some(dir.clone()),
+            ..Tools::default()
+        };
+        let args = json!({"since": 7, "origin": "jogo", "limit": 5, "level": "warn",
+                          "script": "Pista/porta.luau"});
+        let answer: Json =
+            serde_json::from_str(&tools.call("oxy_console", &args).unwrap().text).unwrap();
+        // Every option the editor's ConsoleQuery reads, as given.
+        assert_eq!(answer["method"], "console");
+        assert_eq!(
+            answer["params"],
+            json!({"since": 7, "origin": "jogo", "limit": 5, "level": "warn",
+                   "script": "Pista/porta.luau"})
+        );
+        // Absent options go as null, which the editor reads as not given.
+        let answer: Json = serde_json::from_str(
+            &tools
+                .call("oxy_console", &json!({"level": "error"}))
+                .unwrap()
+                .text,
+        )
+        .unwrap();
+        assert_eq!(answer["params"]["level"], "error");
+        assert_eq!(answer["params"]["script"], Json::Null);
+        assert_eq!(
+            query::ConsoleQuery::parse(&answer["params"]).unwrap(),
+            query::ConsoleQuery::parse(&json!({"level": "error"})).unwrap()
+        );
+        for (args, expected) in [
+            (json!({"level": ["warn"]}), "level inválido"),
+            (
+                json!({"script": "../porta.luau"}),
+                "caminho de script inválido",
+            ),
+        ] {
+            let error = tools.call("oxy_console", &args).unwrap_err();
+            assert!(error.contains(expected), "{error}");
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 

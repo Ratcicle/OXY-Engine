@@ -299,7 +299,8 @@ mod tests {
         assert_eq!(console["method"], "console");
         assert_eq!(
             console["params"],
-            json!({"since": 7, "origin": ["jogo", "logica"], "limit": null})
+            json!({"since": 7, "origin": ["jogo", "logica"], "limit": null, "level": null,
+                   "script": null})
         );
         let image = std::env::temp_dir().join("placa.png").display().to_string();
         let import = echo(
