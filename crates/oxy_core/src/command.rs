@@ -5656,13 +5656,16 @@ pub(crate) fn find_model(project: &Project, model: &str) -> Result<Id, String> {
 }
 
 /// Why the model `name`, whose pieces did not open, cannot be placed: what oxy_project tells,
-/// and the way to bring one copied by hand from another project.
+/// and the way to bring one copied by hand from another project, only for that cause: deleting
+/// it first leaves its name and ID free for the original.
 fn unavailable_model(name: &str) -> String {
     format!(
         "O modelo {name} está indisponível: o arquivo dele não pôde ser lido ou não serve neste \
-         projeto (o oxy_project diz o motivo em problem). Um modelo copiado de outro projeto cita \
-         texturas e superfícies de lá: importe o .modelo.json original, na pasta do projeto de \
-         origem, com oxy_import, que as traz, e apague esta cópia com delete_asset"
+         projeto; o oxy_project diz o motivo em problem. Só quando o problem fala de uma textura \
+         ou superfície ausente e o arquivo foi copiado à mão de outro projeto: apague esta cópia \
+         com delete_asset e depois importe o .modelo.json original, de dentro da pasta do projeto \
+         de origem, com oxy_import, que traz o que falta e fica com o nome e o ID dela. Por \
+         outro motivo (uma OXY mais nova, um arquivo que não pôde ser lido), não apague nada"
     )
 }
 

@@ -3584,8 +3584,15 @@ impl Tools {
         // Nobody else writes the project meanwhile; refused while the editor has it.
         let _lock = AgentLock::hold(&root, "oxy_import")?;
         let (mut project, mut opened) = open_file(file)?;
-        // A folder asks for the project in folders.
+        // A folder asks for the project in folders. What refuses the model whatever the layout
+        // (the file, its project, what it uses) is found first, by a plan of the import without
+        // the folder that writes nothing, so a refusal leaves the project as it was.
         let first = if project.layout == Layout::Legacy && request.folder.is_some() {
+            let unfoldered = ModelImportRequest {
+                folder: None,
+                ..request.clone()
+            };
+            model_import::plan(&project, &root, &unfoldered)?;
             Some(self.convert_first(file, &mut project, &mut opened.known)?)
         } else {
             None
@@ -12053,6 +12060,102 @@ mod tests {
         let warnings = again["warnings"].to_string();
         assert!(warnings.contains("Bloco 2"), "{warnings}");
         assert!(again.get("converted").is_none(), "{again}");
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn files_a_model_with_a_folder_organizes_an_old_project_only_when_it_comes() {
+        let base = std::env::temp_dir().join(format!("oxy-mcp-modelo-pasta-{}", new_id()));
+        let model = model_source(&base.join("Escalada"));
+        let path = model.display().to_string();
+        let old = |name: &str| {
+            let dir = base.join(name);
+            let file = dir.join(persistence::PROJECT_FILE);
+            let project = editing::blank_project(name, SceneKind::ThreeD).unwrap();
+            persistence::save_project(&file, &project).unwrap();
+            (dir, file)
+        };
+        let mut tools = Tools::default();
+
+        // A file that is not there is refused before the project is organized in folders.
+        let (dir, file) = old("Zumbis");
+        let project_arg = dir.display().to_string();
+        let saved = std::fs::read(&file).unwrap();
+        let missing = base
+            .join("Escalada/Blocoo.modelo.json")
+            .display()
+            .to_string();
+        let error = on_files(
+            &mut tools,
+            &project_arg,
+            "oxy_import",
+            json!({"path": missing, "folder": "Modelos"}),
+        )
+        .unwrap_err();
+        assert!(error.contains("Não foi possível abrir"), "{error}");
+        assert!(!error.contains("organizado em pastas"), "{error}");
+        assert_eq!(
+            std::fs::read(&file).unwrap(),
+            saved,
+            "the project as it was"
+        );
+        assert!(!dir.join("Modelos").exists());
+
+        // The model comes: the project is organized first, and the model and its image go in
+        // the folder.
+        let imported = on_files(
+            &mut tools,
+            &project_arg,
+            "oxy_import",
+            json!({"path": path, "folder": "Modelos"}),
+        )
+        .unwrap();
+        assert!(imported["converted"].is_object(), "{imported}");
+        assert_eq!(imported["path"], "Modelos/Bloco.modelo.json");
+        assert!(dir.join("Modelos/Bloco.modelo.json").is_file());
+        let texture = imported["textures"][0]["path"].as_str().unwrap();
+        assert!(texture.starts_with("Modelos/"), "{imported}");
+        assert!(dir.join(texture).is_file(), "{texture}");
+        let (opened, _) = persistence::open_project(&file).unwrap();
+        assert_eq!(opened.layout, Layout::Tree);
+
+        // A save that fails takes the copies away again.
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let dir = base.join("Pastas");
+            let file = dir.join(persistence::PROJECT_FILE);
+            let mut project = editing::blank_project("Pastas", SceneKind::ThreeD).unwrap();
+            project.layout = Layout::Tree;
+            std::fs::create_dir_all(&dir).unwrap();
+            persistence::save_project_with(
+                &file,
+                &project,
+                &mut persistence::KnownFiles::default(),
+            )
+            .unwrap();
+            let held = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(1)
+                .open(&file)
+                .unwrap();
+            let error = on_files(
+                &mut tools,
+                &dir.display().to_string(),
+                "oxy_import",
+                json!({"path": path}),
+            )
+            .unwrap_err();
+            drop(held);
+            assert!(!error.is_empty());
+            assert!(!dir.join("Textura.png").exists(), "{error}");
+            assert!(!dir.join("Pista").exists(), "{error}");
+            let (opened, _) = persistence::open_project(&file).unwrap();
+            assert!(
+                !opened.assets.iter().any(|a| a.kind == AssetKind::Model),
+                "{error}"
+            );
+        }
         std::fs::remove_dir_all(base).unwrap();
     }
 

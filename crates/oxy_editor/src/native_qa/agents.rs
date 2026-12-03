@@ -195,6 +195,12 @@ const STUDIO_RED: [u8; 4] = [198, 82, 63, 255];
 /// The colour of its texture before the agent paints.
 const STUDIO_BASE: [u8; 4] = [235, 231, 218, 255];
 
+/// The model the agent imports from another project, with its texture and its script, as they
+/// land in the editor's project.
+const STUDIO_MODEL: &str = "Bloco do agente";
+const STUDIO_MODEL_TEXTURE: &str = "Placa.png";
+const STUDIO_MODEL_SCRIPT: &str = "Pista/porta.luau";
+
 /// The input action the agent's batch creates, and its logic listens to.
 const DOOR_ACTION: &str = "Abrir porta";
 
@@ -739,6 +745,8 @@ impl NativeQa {
     /// The Estúdio commands live (package 6): one batch that moves faces and paints the piece
     /// is one undo step, the document the MCP server captures from carries the unsaved pixels,
     /// undo brings the mesh and the pixels back together, and the agent's save writes the PNG.
+    /// Then a model from another project comes live with its image and script, in one step
+    /// that undo takes away with those files and redo brings back.
     fn check_agent_studio(&mut self, label: &str) -> Result<(), String> {
         let piece = |qa: &Self| {
             qa.editor
@@ -883,6 +891,130 @@ impl NativeQa {
                     .and_then(|e| e.mesh.as_ref().map(|m| m.data().clone()));
                 if stored.as_ref() != piece.mesh.as_ref().map(|m| m.data()) {
                     return Err("O arquivo salvo não tem a malha editada".into());
+                }
+            }
+            "agent_studio_model" => {
+                // Another project the person made, with a model that shows its texture and
+                // attaches its script: the agent imports the model live.
+                use oxy_core::{
+                    document::{Asset, AssetKind, Entity, Layout, Primitive, SceneKind, new_id},
+                    persistence,
+                    script::ScriptRef,
+                };
+                let source = self.agent_sources().join(format!("Escalada-{}", new_id()));
+                std::fs::create_dir_all(source.join("Pista")).map_err(|e| e.to_string())?;
+                PaintImage::new(8, 8, [30, 160, 220, 255])?
+                    .save(&source.join(STUDIO_MODEL_TEXTURE))?;
+                std::fs::write(
+                    source.join(STUDIO_MODEL_SCRIPT),
+                    "function on_click()\nend\n",
+                )
+                .map_err(|e| e.to_string())?;
+                let mut project = oxy_core::editing::blank_project("Escalada", SceneKind::ThreeD)?;
+                project.layout = Layout::Tree;
+                let texture = new_id();
+                project.assets.push(Asset {
+                    id: texture.clone(),
+                    name: "Placa".into(),
+                    path: STUDIO_MODEL_TEXTURE.into(),
+                    kind: AssetKind::Texture,
+                    model: None,
+                });
+                let mut block = Entity::new(STUDIO_MODEL, Some(Primitive::Cube));
+                block.material.texture = Some(texture);
+                block.scripts = vec![ScriptRef::new(STUDIO_MODEL_SCRIPT)];
+                let block_id = block.id.clone();
+                let scene = project.start_scene.clone();
+                project.scenes[0].entities.push(block);
+                project.save_model(&scene, &block_id, STUDIO_MODEL)?;
+                persistence::save_project_with(
+                    &source.join(persistence::PROJECT_FILE),
+                    &project,
+                    &mut persistence::KnownFiles::default(),
+                )
+                .map_err(|e| e.to_string())?;
+                let file = source.join(format!("{STUDIO_MODEL}.modelo.json"));
+                let dir = self.agent_dir();
+                std::thread::spawn(move || {
+                    client(
+                        dir,
+                        vec![("import", json!({"path": file.display().to_string()}))],
+                    )
+                });
+            }
+            "agent_studio_model_imported" => {
+                let answers = take_results()?;
+                let imported = answer(&answers, "import", 0)??;
+                let root = self.editor.root();
+                if imported["kind"] != "model"
+                    || imported["name"] != STUDIO_MODEL
+                    || imported["source_project"] != "Escalada"
+                    || imported["textures"][0]["how"] != "copied"
+                    || imported["textures"][0]["path"] != STUDIO_MODEL_TEXTURE
+                    || imported["scripts"]
+                        != json!([{"name": STUDIO_MODEL_SCRIPT, "how": "copied"}])
+                {
+                    return Err(format!("Importação do modelo inesperada: {imported}"));
+                }
+                if !root.join(STUDIO_MODEL_TEXTURE).is_file()
+                    || !root.join(STUDIO_MODEL_SCRIPT).is_file()
+                {
+                    return Err("A imagem ou o script do modelo não vieram para a pasta".into());
+                }
+                let project = &self.editor.state.project;
+                let asset = imported["asset"].as_str().ok_or("Importação sem asset")?;
+                if project.asset(asset).is_none_or(|a| a.model.is_none()) {
+                    return Err("O modelo importado não está no projeto, com as peças".into());
+                }
+                let copied = project
+                    .assets
+                    .iter()
+                    .find(|a| a.path == STUDIO_MODEL_TEXTURE)
+                    .ok_or("A textura do modelo não está no projeto")?;
+                if self.editor.state.images.get(&copied.id).is_none() {
+                    return Err("Os pixels da textura do modelo não estão no cache".into());
+                }
+                if self.editor.qa_undo_label() != Some("Agente: Importar modelo") {
+                    return Err(format!(
+                        "A importação do modelo não é um passo do histórico: {:?}",
+                        self.editor.qa_undo_label()
+                    ));
+                }
+            }
+            "agent_studio_model_undo" | "agent_studio_model_redo" => {
+                let method = if label.ends_with("undo") {
+                    "undo"
+                } else {
+                    "redo"
+                };
+                let dir = self.agent_dir();
+                std::thread::spawn(move || client(dir, vec![(method, json!({}))]));
+            }
+            "agent_studio_model_undone" | "agent_studio_model_redone" => {
+                let redone = label.ends_with("redone");
+                let answers = take_results()?;
+                let method = if redone { "redo" } else { "undo" };
+                let step = answer(&answers, method, 0)??;
+                if step["label"] != "Agente: Importar modelo" {
+                    return Err(format!("{method} levou outro passo: {step}"));
+                }
+                let root = self.editor.root();
+                let model = self
+                    .editor
+                    .state
+                    .project
+                    .assets
+                    .iter()
+                    .any(|a| a.name == STUDIO_MODEL);
+                let files = [STUDIO_MODEL_TEXTURE, STUDIO_MODEL_SCRIPT]
+                    .map(|path| root.join(path).is_file());
+                // Undone, the model goes with the files it wrote (to the project's trash);
+                // redone, they all come back.
+                if model != redone || files != [redone; 2] {
+                    return Err(format!(
+                        "Depois de {method}, modelo no projeto: {model}, imagem e script na \
+                         pasta: {files:?}"
+                    ));
                 }
             }
             _ => return Err(format!("Verificação desconhecida: {label}")),
@@ -1587,7 +1719,8 @@ fn native_agents_live_channel() {
 }
 
 /// Package 6 live: an agent edits a mesh and paints it through the channel, in one undo step,
-/// and the person's undo, the live document and the agent's save see mesh and pixels together.
+/// and the person's undo, the live document and the agent's save see mesh and pixels together;
+/// then it imports a model from another project, undoes and redoes it with its files.
 #[test]
 #[ignore = "Opens real native WGPU editor and a local TCP client"]
 #[cfg(target_os = "windows")]
@@ -1651,6 +1784,17 @@ fn native_agents_studio_live() {
                 Action::Wait(90),
                 Action::Check("agent_studio_saved"),
                 Action::Screenshot("agente-salvou.png"),
+                // A model from another project, imported live in one undo step with the image
+                // and the script it brings.
+                Action::Check("agent_studio_model"),
+                Action::Wait(60),
+                Action::Check("agent_studio_model_imported"),
+                Action::Check("agent_studio_model_undo"),
+                Action::Wait(60),
+                Action::Check("agent_studio_model_undone"),
+                Action::Check("agent_studio_model_redo"),
+                Action::Wait(60),
+                Action::Check("agent_studio_model_redone"),
             ]);
             Ok(Box::new(qa))
         }),

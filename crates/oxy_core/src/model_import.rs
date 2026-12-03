@@ -578,14 +578,17 @@ pub fn plan(
         return Err(LEGACY_FOLDER.into());
     }
 
-    let found = source_root(file);
+    // The folders above the file as the system resolves them: a path through `..` or a link
+    // leads to the project the file really is in.
+    let found = source_root(&asset_import::real(&asset_import::normalized(file)));
     if let Some(found) = &found
         && same_folder(found, root)
     {
         return Err(refusal(
             &wanted,
-            "o arquivo já está na pasta deste projeto, e a Biblioteca já o mostra; a importação \
-             traz modelos de outro projeto",
+            "o arquivo já está na pasta deste projeto, e a importação traz modelos de outro \
+             projeto. Se ele foi copiado à mão de outro projeto, importe o original, de dentro \
+             da pasta daquele projeto",
         ));
     }
     let uses = uses_of(&pieces);
@@ -927,6 +930,53 @@ pub fn plan(
                     });
                 }
                 Ok(None) => {
+                    // Something may have the script's name here all the same: the file in
+                    // another case (the disk does not tell case apart, and scripts are found
+                    // without regard to it), or a link, a folder or a file the tree leaves out.
+                    // It is never written over.
+                    let there = crate::project_tree::outside_reason(root, &path)
+                        .is_none()
+                        .then(|| resolve_asset_path(root, &path).ok())
+                        .flatten()
+                        .and_then(|file| std::fs::symlink_metadata(file).ok());
+                    if let Some(meta) = there {
+                        let disk = if meta.file_type().is_symlink() {
+                            path.clone()
+                        } else {
+                            names::disk_case(root, &path).unwrap_or_else(|_| path.clone())
+                        };
+                        let was = (disk != path).then(|| path.clone());
+                        let here = match was {
+                            Some(_) => persistence::read_script(root, &disk).ok().flatten(),
+                            None => None,
+                        };
+                        let how = match here {
+                            Some(here) if here == text => How::Present,
+                            Some(_) => {
+                                warnings.push(format!(
+                                    "O script {path} já existe neste projeto como {disk}, com \
+                                     outro conteúdo, e não foi substituído: as peças usam o \
+                                     deste projeto; compare-o com o do projeto de origem"
+                                ));
+                                How::Kept
+                            }
+                            None => {
+                                warnings.push(format!(
+                                    "No lugar do script {path}, este projeto já tem um atalho, \
+                                     uma pasta ou um arquivo que a OXY não lê como script; a \
+                                     importação não o substituiu"
+                                ));
+                                How::Kept
+                            }
+                        };
+                        script_lines.push(Brought {
+                            name: disk,
+                            was,
+                            how,
+                            path: None,
+                        });
+                        continue;
+                    }
                     let parent = path.rsplit_once('/').map_or("", |(folder, _)| folder);
                     let place = asset_import::folder_of(root, parent).and_then(|(_, missing)| {
                         match crate::project_tree::outside_reason(root, &path) {

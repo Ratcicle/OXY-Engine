@@ -77,7 +77,16 @@ struct Source {
 }
 
 fn source(label: &str, color: [u8; 4], edit: impl FnOnce(&mut Project, &mut Entity)) -> Source {
-    let root = folder(label);
+    source_in(folder(label), color, edit)
+}
+
+/// [`source`], saved in the folder `root`.
+fn source_in(
+    root: PathBuf,
+    color: [u8; 4],
+    edit: impl FnOnce(&mut Project, &mut Entity),
+) -> Source {
+    fs::create_dir_all(&root).unwrap();
     put(&root, "Textura.png", &png(color));
     put(&root, "Pista/porta.luau", SCRIPT.as_bytes());
     put(&root, "Pista/util.luau", MODULE.as_bytes());
@@ -181,6 +190,17 @@ fn clean(roots: &[&Path]) {
 #[test]
 fn a_model_brings_its_texture_surface_and_scripts_and_places_in_the_other_project() {
     let from = source("origem", RED, |_, _| {});
+    // A journal that does not match the project file, which opening would set aside: the
+    // source project is only read, so it stays, as does everything else there.
+    put(&from.root, ".oxy/pendente.json", br#"{"manifest":"outro"}"#);
+    let source_files = |root: &Path| {
+        (
+            files(root),
+            fs::read(root.join("project.oxy.json")).unwrap(),
+            fs::read(root.join(".oxy/pendente.json")).unwrap(),
+        )
+    };
+    let source_before = source_files(&from.root);
     let (mut project, root) = destination("destino", |_, _| {});
     let mut told = Vec::new();
     let imported = model_import::import_model(
@@ -196,6 +216,11 @@ fn a_model_brings_its_texture_surface_and_scripts_and_places_in_the_other_projec
         },
     )
     .unwrap();
+    assert_eq!(
+        source_files(&from.root),
+        source_before,
+        "the source project is only read"
+    );
     assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
     // IDs free here are kept.
     assert_eq!(imported.asset, from.model);
@@ -342,7 +367,11 @@ fn a_texture_with_the_same_name_is_relinked_only_when_its_image_is_the_same() {
 
 #[test]
 fn a_surface_with_the_same_name_is_relinked_and_one_with_other_values_is_told() {
-    let from = source("origem-gelo", RED, |_, _| {});
+    let from = source("origem-gelo", RED, |project, cube| {
+        let ice = project.surfaces[0].id.clone();
+        cube.attributes
+            .insert("chão".into(), Value::Surface(Some(ice)));
+    });
     let (mut project, root) = destination("destino-gelo", |project, _| {
         let mut ice = SurfaceMaterial::preset(SurfacePreset::Ice);
         ice.id = new_id();
@@ -360,6 +389,7 @@ fn a_surface_with_the_same_name_is_relinked_and_one_with_other_values_is_told() 
     assert_eq!(brought.was.as_deref(), Some("Gelo"));
     assert_eq!(project.surfaces.len(), 1);
     let piece = cube(&project, &imported.asset);
+    assert_eq!(piece.attributes["chão"], Value::Surface(Some(here.clone())));
     assert_eq!(piece.physics3d.unwrap().surface, Some(here));
     assert!(
         imported.warnings.iter().any(|w| w.contains(
@@ -373,7 +403,7 @@ fn a_surface_with_the_same_name_is_relinked_and_one_with_other_values_is_told() 
 }
 
 #[test]
-fn node_logic_that_names_a_sound_refuses_the_model_with_the_list_and_writes_nothing() {
+fn node_logic_naming_a_sound_scene_or_variable_refuses_the_model_and_writes_nothing() {
     let from = source("origem-som", RED, |project, cube| {
         let sound = new_id();
         project.assets.push(Asset {
@@ -386,6 +416,23 @@ fn node_logic_that_names_a_sound_refuses_the_model_with_the_list_and_writes_noth
         let mut play = Node::new("action.sound", [0., 0.]);
         play.params.insert("asset".into(), Value::Text(sound));
         cube.graph.nodes.push(play);
+        let level = Scene::new("Fase 2", SceneKind::ThreeD);
+        let mut change = Node::new("action.scene", [0., 80.]);
+        change
+            .params
+            .insert("scene".into(), Value::Text(level.id.clone()));
+        cube.graph.nodes.push(change);
+        project.scenes.push(level);
+        let coins = new_id();
+        project.variables.push(oxy_core::variables::GameVariable {
+            id: coins.clone(),
+            name: "Moedas".into(),
+            value: Value::Number(0.),
+            persistent: false,
+        });
+        let mut read = Node::new("variable.get", [0., 160.]);
+        read.params.insert("variable".into(), Value::Text(coins));
+        cube.graph.nodes.push(read);
     });
     let (mut project, root) = destination("destino-som", |_, _| {});
     let before = (project.clone(), files(&root));
@@ -404,7 +451,32 @@ fn node_logic_that_names_a_sound_refuses_the_model_with_the_list_and_writes_noth
     );
     assert!(error.contains("peça Peça, nó "), "{error}");
     assert!(error.contains(": o som \"Pulo\""), "{error}");
+    assert!(error.contains(": a cena \"Fase 2\""), "{error}");
+    assert!(error.contains(": a variável \"Moedas\""), "{error}");
     assert!(!error.contains(&from.model), "no IDs: {error}");
+    assert_eq!((project.clone(), files(&root)), before, "nothing written");
+
+    // A scene the source project lacks is told without its ID.
+    let mut change = Node::new("action.scene", [0., 0.]);
+    let lost = new_id();
+    change
+        .params
+        .insert("scene".into(), Value::Text(lost.clone()));
+    let mut piece = Entity::new("Porta", Some(Primitive::Cube));
+    piece.graph.nodes.push(change);
+    let file = from.root.join("Porta.modelo.json");
+    fs::write(
+        &file,
+        oxy_core::model_file::to_bytes(&new_id(), &[piece]).unwrap(),
+    )
+    .unwrap();
+    let error = import(&mut project, &root, &request(&file)).unwrap_err();
+    assert!(
+        error.contains("peça Porta, nó ")
+            && error.contains(": uma cena que o projeto de origem não tem"),
+        "{error}"
+    );
+    assert!(!error.contains(&lost), "no IDs: {error}");
     assert_eq!((project, files(&root)), before, "nothing written");
     clean(&[&from.root, &root]);
 }
@@ -444,12 +516,214 @@ fn a_model_file_without_its_project_comes_only_when_it_needs_nothing_from_it() {
         "{:?}",
         imported.warnings
     );
+
+    // Alone, node logic that names a sound is counted with what is missing.
+    let mut play = Node::new("action.sound", [0., 0.]);
+    play.params.insert("asset".into(), Value::Text(new_id()));
+    let mut noisy = Entity::new("Sino", Some(Primitive::Cube));
+    noisy.graph.nodes.push(play);
+    let file = lone.join("Sino.modelo.json");
+    fs::write(
+        &file,
+        oxy_core::model_file::to_bytes(&new_id(), &[noisy]).unwrap(),
+    )
+    .unwrap();
+    let before = (project.clone(), files(&root));
+    let error = import(&mut project, &root, &request(&file)).unwrap_err();
+    assert!(
+        error.contains("as peças usam lógica de nós que cita sons, cenas ou variáveis, que moram")
+            && error.contains("o arquivo sozinho não basta"),
+        "{error}"
+    );
+    assert_eq!((project.clone(), files(&root)), before);
+
+    // Collision filters come, told that their groups' names stayed behind.
+    let mut wall = Entity::new("Muro", Some(Primitive::Cube));
+    let mut collider = Collider3d::default();
+    collider.filter.category = 1 << 3;
+    wall.physics3d = Some(collider);
+    let file = lone.join("Muro.modelo.json");
+    fs::write(
+        &file,
+        oxy_core::model_file::to_bytes(&new_id(), &[wall]).unwrap(),
+    )
+    .unwrap();
+    let imported = import(&mut project, &root, &request(&file)).unwrap();
+    assert!(
+        imported
+            .warnings
+            .iter()
+            .any(|w| w.starts_with("Os filtros de colisão das peças (Muro)")
+                && w.contains("sem o projeto de origem")),
+        "{:?}",
+        imported.warnings
+    );
     clean(&[&from.root, &lone, &root]);
 }
 
 #[test]
+fn a_texture_or_surface_the_source_lacks_or_cannot_read_refuses_the_model() {
+    let (mut project, root) = destination("destino-faltas", |_, _| {});
+    let before = (project.clone(), files(&root));
+    // The model file names IDs its project lacks (written directly: saving it there would
+    // refuse them).
+    let from = source("origem-faltas", RED, |_, _| {});
+    let mut piece = Entity::new("Peça", Some(Primitive::Cube));
+    piece.material.texture = Some(new_id());
+    fs::write(
+        &from.file,
+        oxy_core::model_file::to_bytes(&from.model, &[piece]).unwrap(),
+    )
+    .unwrap();
+    let error = import(&mut project, &root, &request(&from.file)).unwrap_err();
+    assert!(
+        error.contains("a peça Peça usa uma textura que o projeto de origem não tem"),
+        "{error}"
+    );
+    assert_eq!((project.clone(), files(&root)), before, "nothing written");
+
+    let mut piece = Entity::new("Peça", Some(Primitive::Cube));
+    piece.physics3d = Some(Collider3d {
+        surface: Some(new_id()),
+        ..Default::default()
+    });
+    fs::write(
+        &from.file,
+        oxy_core::model_file::to_bytes(&from.model, &[piece]).unwrap(),
+    )
+    .unwrap();
+    let error = import(&mut project, &root, &request(&from.file)).unwrap_err();
+    assert!(
+        error.contains("uma peça usa uma superfície física que o projeto de origem não tem"),
+        "{error}"
+    );
+    assert_eq!((project.clone(), files(&root)), before, "nothing written");
+
+    // The texture is there, but its PNG cannot be read.
+    let broken = source("origem-png", RED, |_, _| {});
+    fs::write(broken.root.join("Textura.png"), b"not a png").unwrap();
+    let error = import(&mut project, &root, &request(&broken.file)).unwrap_err();
+    assert!(
+        error.contains(
+            "a textura \"Textura\" do projeto de origem não pôde ser lida em Textura.png"
+        ),
+        "{error}"
+    );
+    assert_eq!((project, files(&root)), before, "nothing written");
+    clean(&[&from.root, &broken.root, &root]);
+}
+
+#[test]
+fn a_project_inside_this_projects_folder_is_another_project() {
+    let (mut project, root) = destination("destino-aninhado", |_, _| {});
+    let from = source_in(root.join("Sub"), RED, |_, _| {});
+    let imported = import(&mut project, &root, &request(&from.file)).unwrap();
+    assert_eq!(imported.source_project.as_deref(), Some("Escalada"));
+    assert_eq!(imported.textures[0].how, How::Copied);
+    // A model file in a folder of this project without a project file of its own is this
+    // project's.
+    put(
+        &root,
+        "Solto/Bloco.modelo.json",
+        &fs::read(&from.file).unwrap(),
+    );
+    let error = import(
+        &mut project,
+        &root,
+        &request(&root.join("Solto/Bloco.modelo.json")),
+    )
+    .unwrap_err();
+    assert!(
+        error.contains("o arquivo já está na pasta deste projeto")
+            && error.contains("importe o original, de dentro da pasta daquele projeto"),
+        "{error}"
+    );
+    clean(&[&root]);
+}
+
+#[test]
+fn the_source_project_is_found_where_the_path_really_leads() {
+    // Through `..`, the path passes by this project's folder but leads to a folder without a
+    // project: not this project's file.
+    let (mut project, root) = destination("destino-pontos", |_, _| {});
+    let base = folder("pontos");
+    let lone = base.join("Solta");
+    let plain = {
+        let pieces = vec![Entity::new("Pedra", Some(Primitive::Sphere))];
+        oxy_core::model_file::to_bytes(&new_id(), &pieces).unwrap()
+    };
+    put(&lone, "Pedra.modelo.json", &plain);
+    put(&root, "Modelos/leia.txt", b"");
+    // root/Modelos/../../<base>/Solta/Pedra.modelo.json
+    let around = root
+        .join("Modelos")
+        .join("..")
+        .join("..")
+        .join(base.file_name().unwrap())
+        .join("Solta")
+        .join("Pedra.modelo.json");
+    let imported = import(&mut project, &root, &request(&around)).unwrap();
+    assert_eq!(imported.name, "Pedra");
+    assert_eq!(imported.source_project, None);
+
+    // A junction to this project's folder leads into it: refused as this project's file.
+    #[cfg(windows)]
+    {
+        put(&root, "Modelos/Bloco.modelo.json", &plain);
+        let link = base.join("Atalho");
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(&link)
+            .arg(root.join("Modelos"))
+            .output()
+            .is_ok_and(|out| out.status.success());
+        if made {
+            let error = import(
+                &mut project,
+                &root,
+                &request(&link.join("Bloco.modelo.json")),
+            )
+            .unwrap_err();
+            assert!(
+                error.contains("o arquivo já está na pasta deste projeto"),
+                "{error}"
+            );
+            // The junction goes alone (rmdir without /s), never what it points at.
+            let _ = std::process::Command::new("cmd")
+                .args(["/c", "rmdir"])
+                .arg(&link)
+                .output();
+            assert!(root.join("Modelos/Bloco.modelo.json").is_file());
+        }
+    }
+    clean(&[&root, &base]);
+}
+
+#[test]
 fn ids_and_names_taken_here_get_free_ones_and_the_pieces_follow() {
-    let from = source("origem-ids", RED, |_, _| {});
+    // Every place a piece names a texture or a surface follows the new IDs: the material and
+    // the interface image, the collider, an attribute and a node's parameter.
+    let from = source("origem-ids", RED, |project, cube| {
+        let ice = project.surfaces[0].id.clone();
+        let texture = project
+            .assets
+            .iter()
+            .find(|a| a.kind == AssetKind::Texture)
+            .unwrap()
+            .id
+            .clone();
+        cube.attributes
+            .insert("chão".into(), Value::Surface(Some(ice.clone())));
+        let mut reference = Node::new("value.surface", [0., 0.]);
+        reference
+            .params
+            .insert("value".into(), Value::Surface(Some(ice)));
+        cube.graph.nodes.push(reference);
+        cube.ui = Some(UiElement {
+            texture: Some(texture),
+            ..Default::default()
+        });
+    });
     let (mut project, root) = destination("destino-ids", |project, root| {
         // Another texture and surface with the source's IDs, and a model with its ID and name.
         put(root, "Pedra.png", &png(BLUE));
@@ -492,7 +766,11 @@ fn ids_and_names_taken_here_get_free_ones_and_the_pieces_follow() {
     assert_ne!(ice.id, from.surface);
     let piece = cube(&project, &imported.asset);
     assert_eq!(piece.material.texture, Some(texture.id.clone()));
+    assert_eq!(piece.ui.as_ref().unwrap().texture, Some(texture.id.clone()));
     assert_eq!(piece.physics3d.unwrap().surface, Some(ice.id.clone()));
+    let followed = Value::Surface(Some(ice.id.clone()));
+    assert_eq!(piece.attributes["chão"], followed);
+    assert_eq!(piece.graph.nodes[0].params["value"], followed);
     validate_project(&project).unwrap();
     // A name asked for that a model has takes a free one too.
     let again = import(
@@ -619,6 +897,87 @@ fn scripts_here_are_never_written_over() {
         imported.warnings
     );
     clean(&[&from.root, &root, &lacking.root, &other_root]);
+}
+
+#[test]
+fn a_script_here_in_another_case_or_a_link_in_its_place_never_blocks_the_import() {
+    let from = source("origem-grafia", RED, |_, _| {});
+    let (mut project, root) = destination("destino-grafia", |_, root| {
+        put(root, "pista/porta.luau", SCRIPT.as_bytes());
+        put(root, "pista/util.luau", b"-- outro util\n");
+    });
+    // Only where the disk does not tell case apart, as on Windows.
+    if root.join("PISTA/porta.luau").is_file() {
+        let imported = import(&mut project, &root, &request(&from.file)).unwrap();
+        let scripts: Vec<(&str, Option<&str>, How)> = imported
+            .scripts
+            .iter()
+            .map(|s| (s.name.as_str(), s.was.as_deref(), s.how))
+            .collect();
+        assert_eq!(
+            scripts,
+            [
+                ("pista/porta.luau", Some("Pista/porta.luau"), How::Present),
+                ("pista/util.luau", Some("Pista/util.luau"), How::Kept),
+            ]
+        );
+        assert!(
+            imported.warnings.iter().any(|w| w.starts_with(
+                "O script Pista/util.luau já existe neste projeto como pista/util.luau, com \
+                 outro conteúdo"
+            )),
+            "{:?}",
+            imported.warnings
+        );
+        assert!(imported.files.iter().all(|f| !f.ends_with(".luau")));
+        assert_eq!(
+            fs::read_to_string(root.join("pista/util.luau")).unwrap(),
+            "-- outro util\n"
+        );
+        assert!(project.asset(&imported.asset).is_some());
+    }
+
+    // A folder where the script would go: kept, told, and the model comes.
+    let (mut other, other_root) = destination("destino-pasta", |_, root| {
+        fs::create_dir_all(root.join("Pista/porta.luau")).unwrap();
+    });
+    let imported = import(&mut other, &other_root, &request(&from.file)).unwrap();
+    assert_eq!(imported.scripts[0].how, How::Kept);
+    assert!(
+        imported.warnings.iter().any(|w| w.starts_with(
+            "No lugar do script Pista/porta.luau, este projeto já tem um atalho, uma pasta ou um \
+             arquivo que a OXY não lê como script"
+        )),
+        "{:?}",
+        imported.warnings
+    );
+    assert!(other_root.join("Pista/porta.luau").is_dir());
+    assert!(other.asset(&imported.asset).is_some());
+
+    // A link where the script would go, where the system lets links be made.
+    #[cfg(windows)]
+    {
+        let (mut linked, linked_root) = destination("destino-atalho", |_, root| {
+            put(root, "Outros/porta.luau", SCRIPT.as_bytes());
+        });
+        fs::create_dir_all(linked_root.join("Pista")).unwrap();
+        if std::os::windows::fs::symlink_file(
+            linked_root.join("Outros/porta.luau"),
+            linked_root.join("Pista/porta.luau"),
+        )
+        .is_ok()
+        {
+            let imported = import(&mut linked, &linked_root, &request(&from.file)).unwrap();
+            let porta = &imported.scripts[0];
+            assert_eq!(
+                (porta.name.as_str(), porta.how),
+                ("Pista/porta.luau", How::Kept)
+            );
+            assert!(linked.asset(&imported.asset).is_some());
+        }
+        clean(&[&linked_root]);
+    }
+    clean(&[&from.root, &root, &other_root]);
 }
 
 #[test]
@@ -853,13 +1212,22 @@ fn a_model_copied_by_hand_says_why_it_cannot_be_placed_and_the_import_brings_it(
             .to_string();
         assert!(
             error.contains("O modelo Bloco está indisponível")
-                && error.contains("importe o .modelo.json original"),
+                && error.contains(
+                    "apague esta cópia com delete_asset e depois importe o .modelo.json original"
+                )
+                && error.contains("não apague nada"),
             "{error}"
         );
     }
-    // The original, from its project, comes with what it needs and places.
+    // The copy deleted first, the original, from its project, comes with what it needs, takes
+    // the copy's name and ID, and places.
+    let delete =
+        command::parse(&serde_json::json!([{"op": "delete_asset", "asset": copy.id}])).unwrap();
+    command::apply(&mut project, &scene, &delete).unwrap();
     let imported = import(&mut project, &root, &request(&from.file)).unwrap();
-    assert_eq!(imported.name, "Bloco 2");
+    assert_eq!(imported.name, "Bloco");
+    assert_eq!(imported.asset, copy.id);
+    assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
     let place = command::parse(&serde_json::json!([
         {"op": "place_model", "model": imported.asset}
     ]))
