@@ -167,18 +167,12 @@ impl Editor {
             ));
             return;
         }
-        let declared = self.script_status.declared(path);
-        let targets: Vec<Id> = self
-            .selection
-            .ids
-            .iter()
-            .filter(|id| {
-                self.scene()
-                    .entity(id)
-                    .is_some_and(|e| crate::app::script_drop::attach_changes(e, path, declared))
-            })
-            .cloned()
-            .collect();
+        let targets = crate::app::script_drop::attach_targets(
+            self.scene(),
+            &self.selection.ids,
+            path,
+            self.script_status.declared(path),
+        );
         if targets.is_empty() {
             self.warn(format!("{name} já está anexado aos objetos selecionados."));
             return;

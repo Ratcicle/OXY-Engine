@@ -1115,14 +1115,15 @@ pub fn gap_warnings(gaps: &[AttributeGap]) -> Vec<String> {
             } else {
                 "não têm"
             };
-            let (what, them) = match names.len() {
-                1 => ("o atributo", "o cria"),
-                _ => ("os atributos", "os cria"),
+            let (what, them, create) = match names.len() {
+                1 => ("o atributo", "o cria", "crie-o"),
+                _ => ("os atributos", "os cria", "crie-os"),
             };
             let fix = if model {
-                "peças de modelo mudam pelo modelo: crie-os numa cópia colocada \
-                 (create_missing_attributes) e salve com save_model replace"
-                    .to_owned()
+                format!(
+                    "peças de modelo mudam pelo modelo: {create} numa cópia colocada \
+                     (create_missing_attributes) e salve com save_model replace"
+                )
             } else {
                 format!("create_missing_attributes do oxy_apply {them} com o padrão")
             };

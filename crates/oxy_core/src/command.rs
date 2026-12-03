@@ -3999,6 +3999,10 @@ fn create_missing_attributes(
         }
     }
     let mut declarations = BTreeMap::new();
+    // The scripts not read: their attributes are not created, and the closing note must not
+    // say the objects that attach them have everything. A script the tree lacks is told here,
+    // since the project's checks after a batch only tell the ones the batch made missing.
+    let mut unread: BTreeSet<String> = BTreeSet::new();
     for (path, declared) in
         script::declared_attributes(scripts, &surfaces, paths.iter().map(String::as_str))
     {
@@ -4006,12 +4010,20 @@ fn create_missing_attributes(
             Ok(declared) => {
                 declarations.insert(path.to_owned(), declared);
             }
-            // A script the tree lacks is told by the project's checks.
-            Err(_) if scripts.get(path).is_none() => {}
-            Err(error) => checks.push(Check::Note(format!(
-                "os atributos que {path} declara não foram criados ({error}); corrija o script \
-                 e rode create_missing_attributes de novo"
-            ))),
+            Err(_) if scripts.get(path).is_none() => {
+                unread.insert(path.to_owned());
+                checks.push(Check::Note(format!(
+                    "os atributos que {path} declara não foram criados: o arquivo não existe na \
+                     pasta do projeto; restaure-o ou tire o script dos objetos (detach_script)"
+                )));
+            }
+            Err(error) => {
+                unread.insert(path.to_owned());
+                checks.push(Check::Note(format!(
+                    "os atributos que {path} declara não foram criados ({error}); corrija o \
+                     script e rode create_missing_attributes de novo"
+                )));
+            }
         }
     }
     let mut created_any = false;
@@ -4050,15 +4062,29 @@ fn create_missing_attributes(
         checks.extend(script::gap_warnings(&pieces).into_iter().map(Check::Note));
     }
     if !created_any {
+        // "Has everything" only when every script looked at was read.
+        let read = |s: &ScriptRef| !unread.contains(&s.path);
         let message = match (entity, targets.first()) {
             (Some(_), Some((scene, entity))) => {
-                let name = project
-                    .scene(scene)
-                    .and_then(|s| s.entity(entity))
-                    .map_or("o objeto", |e| e.name.as_str());
-                format!("{name} já tem os atributos que os scripts dele declaram; nada mudou")
+                let e = project.scene(scene).and_then(|s| s.entity(entity));
+                let name = e.map_or("o objeto", |e| e.name.as_str());
+                let scripts = e.map_or(&[][..], |e| &e.scripts[..]);
+                if scripts.iter().all(read) {
+                    format!("{name} já tem os atributos que os scripts dele declaram; nada mudou")
+                } else if scripts.iter().any(read) {
+                    format!(
+                        "{name}: nada mudou; os scripts dele que foram lidos não declaram \
+                         atributos faltando"
+                    )
+                } else {
+                    format!("{name}: nada mudou")
+                }
             }
-            _ => "nenhum objeto das cenas tinha atributos declarados faltando; nada mudou".into(),
+            _ if unread.is_empty() => {
+                "nenhum objeto das cenas tinha atributos declarados faltando; nada mudou".into()
+            }
+            _ if declarations.is_empty() => "nada mudou".into(),
+            _ => "nada mudou; os scripts que foram lidos não declaram atributos faltando".into(),
         };
         checks.push(Check::Note(message));
     }

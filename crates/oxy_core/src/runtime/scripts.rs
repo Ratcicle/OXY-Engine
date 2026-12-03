@@ -757,3 +757,75 @@ fn timer_task(
         },
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::character::MovementRecord;
+    use crate::script::registry::{TYPES, TypeDef};
+    use std::collections::BTreeSet;
+
+    /// The fields `CharacterEvent` declares, with whether each is optional.
+    fn declared() -> Vec<(&'static str, bool)> {
+        let ty = TYPES
+            .iter()
+            .find(|ty| ty.name == "CharacterEvent")
+            .expect("the CharacterEvent type");
+        let TypeDef::Table(fields) = ty.def else {
+            panic!("CharacterEvent is a table of fields");
+        };
+        fields
+            .iter()
+            .map(|f| (f.name, f.ty.ends_with('?')))
+            .collect()
+    }
+
+    /// The keys `on_character` gets for `movement`, in order.
+    fn keys(movement: MovementEvent) -> Vec<&'static str> {
+        let record = MovementRecord {
+            object: "personagem".into(),
+            event: movement,
+            state: Arc::new(CharacterState::new(Vec3::ZERO, 0.)),
+        };
+        let event = RuntimeEvent::Movement(record.clone());
+        character_event(&event, &record.event, &record.state, 0.)
+            .into_iter()
+            .map(|(key, _)| key)
+            .collect()
+    }
+
+    /// The type luau-lsp reads (closed: a name it lacks is an error in `--!strict`) and the
+    /// table the runtime builds name the same fields, without luau-lsp in the test.
+    #[test]
+    fn the_character_event_type_names_the_fields_the_runtime_gives() {
+        let declared = declared();
+        let names: BTreeSet<&str> = declared.iter().map(|(name, _)| *name).collect();
+        assert_eq!(names.len(), declared.len(), "a field declared twice");
+        let side = keys(MovementEvent::SideContact {
+            object: "parede".into(),
+            point: Vec3::X,
+            normal: Vec3::X,
+        });
+        let side_set: BTreeSet<&str> = side.iter().copied().collect();
+        assert_eq!(side_set.len(), side.len(), "a key given twice: {side:?}");
+        assert_eq!(side_set, names);
+        // In another event only contact_point and contact_normal are left out, and they are
+        // typed optional (other optional fields are keys whose value may be nil).
+        let landed = keys(MovementEvent::Landed { impact_speed: 1. });
+        let landed_set: BTreeSet<&str> = landed.iter().copied().collect();
+        assert_eq!(
+            landed_set.len(),
+            landed.len(),
+            "a key given twice: {landed:?}"
+        );
+        let absent: BTreeSet<&str> = names.difference(&landed_set).copied().collect();
+        assert_eq!(absent, BTreeSet::from(["contact_normal", "contact_point"]));
+        for (name, optional) in &declared {
+            assert!(
+                !absent.contains(name) || *optional,
+                "{name} is absent but not optional"
+            );
+        }
+        assert!(landed_set.is_subset(&names));
+    }
+}

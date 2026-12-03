@@ -48,6 +48,25 @@ pub(crate) fn attach_changes(e: &Entity, path: &str, declared: &[String]) -> boo
         || declared.iter().any(|name| !e.attributes.contains_key(name))
 }
 
+/// The objects of `selection` in `scene` that attaching the script `path` changes (see
+/// [`attach_changes`]): what the Library's Anexar and a drop on the Properties attach to.
+pub(crate) fn attach_targets(
+    scene: &Scene,
+    selection: &[Id],
+    path: &str,
+    declared: &[String],
+) -> Vec<Id> {
+    selection
+        .iter()
+        .filter(|id| {
+            scene
+                .entity(id)
+                .is_some_and(|e| attach_changes(e, path, declared))
+        })
+        .cloned()
+        .collect()
+}
+
 /// What dropping the script `path` on `target` does in `scene`, with `selection` selected; none
 /// where the target takes no script (the Library, the Properties with nothing selected, an
 /// object that is gone). `declared` are the attributes the script declares: an object that has
@@ -72,11 +91,14 @@ pub(crate) fn plan(
         return Some(Plan::Told(why.to_owned()));
     }
     let script = file_name(path);
-    let to: Vec<Id> = objects
-        .iter()
-        .filter(|e| attach_changes(e, path, declared))
-        .map(|e| e.id.clone())
-        .collect();
+    let to: Vec<Id> = match target {
+        Target::Properties => attach_targets(scene, selection, path, declared),
+        _ => objects
+            .iter()
+            .filter(|e| attach_changes(e, path, declared))
+            .map(|e| e.id.clone())
+            .collect(),
+    };
     Some(match (objects.as_slice(), to.is_empty()) {
         ([one], true) => Plan::Told(format!("{script} já está anexado a {}.", one.name)),
         (_, true) => Plan::Told(format!(
@@ -1146,6 +1168,37 @@ mod tests {
             told("contagem.luau já está anexado a Porta.")
         );
         attaching_again_fills();
+    }
+
+    /// The Library's Anexar attaches to the selected objects that lack the script and to those
+    /// that have it and lack an attribute it declares; one that has it all is left out.
+    #[test]
+    fn the_librarys_anexar_takes_an_object_that_has_the_script_and_lacks_attributes() {
+        let declared = ["Total".to_owned()];
+        let (mut scene, [floor, door, light]) = scene();
+        let selection = [floor.clone(), door.clone(), light.clone()];
+        assert_eq!(
+            attach_targets(&scene, &selection, COUNT, &declared),
+            [floor.clone(), door.clone(), light.clone()]
+        );
+        // Without declared attributes, the door has nothing to gain.
+        assert_eq!(
+            attach_targets(&scene, &selection, COUNT, &[]),
+            [floor.clone(), light.clone()]
+        );
+        scene
+            .entity_mut(&door)
+            .unwrap()
+            .attributes
+            .insert("Total".into(), Value::Number(0.));
+        assert_eq!(
+            attach_targets(&scene, &selection, COUNT, &declared),
+            [floor.clone(), light.clone()]
+        );
+        // Only the door selected, now complete: nothing to attach (Anexar warns).
+        assert!(attach_targets(&scene, std::slice::from_ref(&door), COUNT, &declared).is_empty());
+        // An object that is gone is left out.
+        assert!(attach_targets(&scene, &["sumiu".to_owned()], COUNT, &declared).is_empty());
     }
 
     /// Attaching `COUNT` again to `door`, which has it after another script, creates the

@@ -1002,8 +1002,12 @@ return M
 
 #[test]
 fn time_and_draws_follow_the_engine_and_streams_keep_apart() {
-    let a = object("A", None);
-    let b = object("B", None);
+    // Fixed IDs: the draws hash the owner's ID, and two random ones gave the same stream
+    // number about once in a thousand runs, failing the comparisons below.
+    let mut a = object("A", None);
+    let mut b = object("B", None);
+    a.id = "aaaaaaaa-0000-4000-8000-000000000001".into();
+    b.id = "aaaaaaaa-0000-4000-8000-000000000002".into();
     let (a_id, b_id) = (a.id.clone(), b.id.clone());
     let mut project = Project::new("Tempo");
     project.scenes[0].entities.extend([a, b]);

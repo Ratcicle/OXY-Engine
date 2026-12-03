@@ -86,7 +86,7 @@ fn project_warnings() -> Vec<&'static str> {
         "Porta não tem os atributos Aberta e Ordem, que Pista/porta.luau declara (ler dá nil); \
          create_missing_attributes do oxy_apply os cria com o padrão",
         "Modelo Bloco, Porta não tem o atributo Aberta, que Pista/porta.luau declara (ler dá \
-         nil); peças de modelo mudam pelo modelo: crie-os numa cópia colocada \
+         nil); peças de modelo mudam pelo modelo: crie-o numa cópia colocada \
          (create_missing_attributes) e salve com save_model replace",
         "Checkpoint 4: o atributo Ordem é texto, mas Pista/checkpoint.luau o declara como \
          número; nada o troca sozinho: mude o valor (set_attribute) ou a declaração",
@@ -377,6 +377,123 @@ fn create_missing_attributes_on_all_objects_fills_the_scenes_and_warns_of_the_mo
     assert_eq!(other.scenes[0], before.scenes[0]);
     let late = other.scene(&second_id).unwrap().entity(&late_id).unwrap();
     assert_eq!(late.attributes.get("Ordem"), Some(&Value::Number(1.)));
+}
+
+/// The warnings of a batch's answer, as texts.
+fn warnings_of(report: &Json) -> Vec<String> {
+    serde_json::from_value(report["warnings"].clone()).unwrap_or_default()
+}
+
+#[test]
+fn create_missing_attributes_tells_the_scripts_it_could_not_read_and_never_says_all_is_there() {
+    let label = "Comando 0 (create_missing_attributes, o 1º do lote): ";
+    let all = commands(json!([{"op": "create_missing_attributes", "all": true}]));
+    let mut images = TextureCache::default();
+
+    // A script that does not load: the others still create, it is told once, nothing refused.
+    let (mut project, checkpoints, door, _) = project();
+    let scene = project.start_scene.clone();
+    let before = project.clone();
+    let broken =
+        ScriptSources::from_texts([(CHECKPOINT, "local M = {\nreturn M\n"), (DOOR, DOOR_TEXT)]);
+    let report =
+        command::apply_and_report_live(&mut project, &mut images, &scene, &all, &broken).unwrap();
+    let e = project.scenes[0].entity(&door).unwrap();
+    assert_eq!(e.attributes.get("Aberta"), Some(&Value::Bool(false)));
+    assert!(!e.attributes.contains_key("Aviso"));
+    for id in &checkpoints {
+        assert_eq!(
+            project.scenes[0].entity(id),
+            before.scenes[0].entity(id),
+            "{id}"
+        );
+    }
+    assert_eq!(report["notes"], json!({"0": ["Porta: Aberta, Ordem"]}));
+    let warnings = warnings_of(&report);
+    let unread: Vec<&String> = warnings
+        .iter()
+        .filter(|w| w.contains("os atributos que Pista/checkpoint.luau declara não foram criados"))
+        .collect();
+    assert_eq!(unread.len(), 1, "{warnings:#?}");
+    assert!(
+        unread[0].starts_with(label)
+            && unread[0].ends_with("corrija o script e rode create_missing_attributes de novo"),
+        "{}",
+        unread[0]
+    );
+    // Again: nothing created, and it does not claim nothing was missing.
+    let again =
+        command::apply_and_report_live(&mut project, &mut images, &scene, &all, &broken).unwrap();
+    assert!(again.get("notes").is_none(), "{again}");
+    let warnings = warnings_of(&again);
+    assert!(
+        warnings.contains(&format!(
+            "{label}nada mudou; os scripts que foram lidos não declaram atributos faltando"
+        )),
+        "{warnings:#?}"
+    );
+    assert!(
+        !warnings
+            .iter()
+            .any(|w| w.contains("nenhum objeto das cenas")),
+        "{warnings:#?}"
+    );
+    // With every script read and nothing left to create, it says so.
+    command::apply_and_report_live(&mut project, &mut images, &scene, &all, &sources()).unwrap();
+    let done = command::apply_and_report_live(&mut project, &mut images, &scene, &all, &sources())
+        .unwrap();
+    assert!(done.get("notes").is_none(), "{done}");
+    assert!(
+        warnings_of(&done).contains(&format!(
+            "{label}nenhum objeto das cenas tinha atributos declarados faltando; nada mudou"
+        )),
+        "{done}"
+    );
+
+    // A script missing from the project folder: told, and the object is not said complete.
+    let (mut project, checkpoints, door, _) = self::project();
+    let scene = project.start_scene.clone();
+    let only_door = ScriptSources::from_texts([(DOOR, DOOR_TEXT)]);
+    let porta = commands(json!([{"op": "create_missing_attributes", "entity": "Porta"}]));
+    let missing = format!(
+        "{label}os atributos que Pista/checkpoint.luau declara não foram criados: o arquivo não \
+         existe na pasta do projeto; restaure-o ou tire o script dos objetos (detach_script)"
+    );
+    let report =
+        command::apply_and_report_live(&mut project, &mut images, &scene, &porta, &only_door)
+            .unwrap();
+    assert_eq!(
+        report["attributes_created"],
+        json!({"0": ["Aberta", "Ordem"]})
+    );
+    assert_eq!(warnings_of(&report), std::slice::from_ref(&missing));
+    let again =
+        command::apply_and_report_live(&mut project, &mut images, &scene, &porta, &only_door)
+            .unwrap();
+    assert!(again.get("attributes_created").is_none(), "{again}");
+    assert_eq!(
+        warnings_of(&again),
+        [
+            missing.clone(),
+            format!(
+                "{label}Porta: nada mudou; os scripts dele que foram lidos não declaram \
+                 atributos faltando"
+            )
+        ]
+    );
+    // An object whose only script is missing.
+    let first = commands(json!([{"op": "create_missing_attributes", "entity": "Checkpoint 1"}]));
+    let report =
+        command::apply_and_report_live(&mut project, &mut images, &scene, &first, &only_door)
+            .unwrap();
+    assert_eq!(
+        warnings_of(&report),
+        [missing, format!("{label}Checkpoint 1: nada mudou")]
+    );
+    let e = project.scenes[0].entity(&checkpoints[0]).unwrap();
+    assert!(!e.attributes.contains_key("Aviso"));
+    let e = project.scenes[0].entity(&door).unwrap();
+    assert!(e.attributes.contains_key("Aberta") && !e.attributes.contains_key("Aviso"));
 }
 
 #[test]
