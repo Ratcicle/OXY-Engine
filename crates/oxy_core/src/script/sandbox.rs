@@ -5,7 +5,7 @@
 //! global draws or addresses in text. `error` and `assert` stay Luau's.
 use super::errors::closest;
 use super::handles;
-use super::host::{Extra, Shared, api, locate, located};
+use super::host::{Extra, Shared, api, locate, located, stack};
 use super::{PROJECT_ALIAS, ScriptSources, load, registry};
 use crate::names;
 use crate::runtime::LogLevel;
@@ -103,7 +103,7 @@ pub(crate) fn create(shared: &Rc<Shared>, extra: Extra) -> mlua::Result<(Lua, Ta
         None => Ok(VmState::Continue),
         Some(limit) => {
             if !s.has_overrun() {
-                s.overran(limit, locate(lua));
+                s.overran_at(limit, stack(lua));
             }
             Err(mlua::Error::runtime(limit.message(&s.limits.get())))
         }

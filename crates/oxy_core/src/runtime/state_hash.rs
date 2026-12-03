@@ -264,6 +264,10 @@ impl Runtime {
             audio,
             failures_logged,
             script_errors,
+            // The stack and Luau's text of each error told, for the reports: they decide no line
+            // of the log, and the scrubbed text and the stack are left out so that a run with
+            // an error hashes as it did before they were kept.
+            script_error_details: _,
         } = run;
         let mut digest = StateDigest::default();
         digest.add(None, "scene", |s| {

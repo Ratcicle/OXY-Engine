@@ -12,7 +12,7 @@
 //! on the grid of a graph's waits. The four answer the number `self:cancel` takes.
 use super::ScriptArg;
 use super::handles::{self, MARK_OBJECT, MARK_SURFACE, decode};
-use super::host::{Limit, Shared, api, locate};
+use super::host::{Limit, Shared, api, stack};
 use crate::document::{Id, Value};
 use crate::runtime::{FIXED_DT, MAX_WAIT, Runtime};
 use mlua::{Function, Lua, MultiValue, Table, Value as LuaValue};
@@ -306,7 +306,7 @@ fn queue(
     match runtime.add_script_timer(owner, script, first, then) {
         Some(id) => Ok(id as f64),
         None => {
-            s.overran(Limit::Timers, locate(lua));
+            s.overran_at(Limit::Timers, stack(lua));
             Err(Limit::Timers.message(&s.limits.get()))
         }
     }

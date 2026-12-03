@@ -297,6 +297,10 @@ pub(crate) struct RunState {
     /// The script errors the log told, by object (empty for a script that did not load) and
     /// place, with the line told and how many times each happened: a repeat only counts.
     script_errors: BTreeMap<(Id, scripts::ErrorPlace), (String, u64)>,
+    /// By the same keys, what the first of each told error carried besides its line: the stack
+    /// and the text Luau gave (see `ScriptError`). For the reports, never part of the state:
+    /// it decides no line of the log, and it goes wherever its entry of `script_errors` goes.
+    script_error_details: BTreeMap<(Id, scripts::ErrorPlace), scripts::ErrorDetail>,
 }
 impl RunState {
     /// A run's start: the draws from `seed`, every variable at its declared value.
@@ -1614,6 +1618,9 @@ impl Runtime {
         self.run.failures_logged.retain(|(owner, _)| keep(owner));
         self.run
             .script_errors
+            .retain(|(owner, _), _| owner.is_empty() || keep(owner));
+        self.run
+            .script_error_details
             .retain(|(owner, _), _| owner.is_empty() || keep(owner));
     }
     pub fn change_scene(&mut self, id: &str) -> Result<(), String> {

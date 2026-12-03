@@ -102,7 +102,7 @@ mod task_tests;
 pub(crate) mod timers;
 mod views;
 
-pub use errors::{ScriptError, ScriptErrorKind};
+pub use errors::{ScriptError, ScriptErrorKind, StackFrame};
 pub(crate) use errors::{by_closeness, closest};
 pub(crate) use handles::collision;
 pub use host::ScriptCall;

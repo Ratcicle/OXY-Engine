@@ -1,7 +1,7 @@
 //! The Luau host: one VM per `Runtime`, created only when the scene attaches a script, holding
 //! the compiled modules and nothing of the game. Calls lend it the `Runtime` (see the module
 //! docs of [`crate::script`] for the borrow and the C++ exception rules this file keeps).
-use super::errors::{ScriptError, ScriptErrorKind, describe};
+use super::errors::{ScriptError, ScriptErrorKind, StackFrame, describe};
 use super::handles::{self, MARK_OBJECT};
 use super::memory::{self, Memory};
 use super::{Callbacks, EXTENSION, ScriptArg, ScriptSources, load, messages, sandbox};
@@ -141,6 +141,14 @@ impl std::fmt::Debug for Module {
     }
 }
 
+/// The first limit a call went past: the script line it was at and, when it was found from
+/// Luau's stack, the project's levels there (see [`stack`]).
+struct Overrun {
+    limit: Limit,
+    at: Option<ScriptLocation>,
+    stack: Vec<StackFrame>,
+}
+
 /// What the host's functions share, captured by each of them as an `Rc` (not through
 /// `Lua::app_data`, a type map lookup per call).
 pub(crate) struct Shared {
@@ -156,7 +164,7 @@ pub(crate) struct Shared {
     interrupts: Cell<u64>,
     step_interrupts: Cell<u64>,
     /// The first limit the call in progress went past, with where it was.
-    overrun: RefCell<Option<(Limit, Option<ScriptLocation>)>>,
+    overrun: RefCell<Option<Overrun>>,
     /// A panic an API function's door caught in this call: the engine failed, whatever the
     /// script did with the error.
     poisoned: RefCell<Option<String>>,
@@ -393,10 +401,28 @@ impl Shared {
         self.overrun.borrow().is_some()
     }
 
+    /// The call went past `limit` at `at`, unless it already went past one.
     pub(crate) fn overran(&self, limit: Limit, at: Option<ScriptLocation>) {
         let mut overrun = self.overrun.borrow_mut();
         if overrun.is_none() {
-            *overrun = Some((limit, at));
+            *overrun = Some(Overrun {
+                limit,
+                at,
+                stack: Vec::new(),
+            });
+        }
+    }
+
+    /// The call went past `limit` where `stack` (see [`stack`]) is, unless it already went
+    /// past one: the error points at its innermost script line.
+    pub(crate) fn overran_at(&self, limit: Limit, stack: Vec<StackFrame>) {
+        let mut overrun = self.overrun.borrow_mut();
+        if overrun.is_none() {
+            *overrun = Some(Overrun {
+                limit,
+                at: innermost(&stack),
+                stack,
+            });
         }
     }
 
@@ -496,7 +522,7 @@ pub(crate) fn door(shared: &Shared) -> Result<&mut Runtime, String> {
     }
     // Past a limit the call reaches nothing more, even after a pcall caught the error.
     let limits = shared.limits.get();
-    if let Some((limit, _)) = &*shared.overrun.borrow() {
+    if let Some(Overrun { limit, .. }) = &*shared.overrun.borrow() {
         return Err(limit.message(&limits));
     }
     let units = shared.units.get() + 1;
@@ -530,7 +556,7 @@ pub(crate) fn api<R>(
     let runtime = match door(shared) {
         Ok(runtime) => runtime,
         Err(e) => {
-            shared.place_overrun(locate(lua));
+            shared.place_overrun(|| stack(lua));
             return Err(located(lua, e));
         }
     };
@@ -592,6 +618,73 @@ pub(crate) unsafe fn locate_raw(l: *mut mlua::ffi::lua_State) -> Option<ScriptLo
         }
     }
     None
+}
+
+/// How many levels [`stack`] and [`stack_raw`] look at, innermost first, as [`locate`] does.
+const STACK_LEVELS: i32 = 32;
+
+/// The project's levels on the stack, innermost first, seen from an mlua function: what a
+/// limit met outside an error Luau raised carries in place of a traceback (see
+/// [`StackFrame`]). The name is the one Luau gave the function where it was written.
+pub(crate) fn stack(lua: &Lua) -> Vec<StackFrame> {
+    (0..STACK_LEVELS as usize)
+        .map_while(|level| {
+            lua.inspect_stack(level, |d| {
+                let path = d.source().source.and_then(|s| script_path(&s))?;
+                Some(StackFrame {
+                    path,
+                    line: d.current_line().map_or(0, |line| line as u32),
+                    function: d.names().name.map(|name| name.into_owned()),
+                })
+            })
+        })
+        .flatten()
+        .collect()
+}
+
+/// The project's levels on the stack of `l`, innermost first, seen from a C function.
+///
+/// # Safety
+/// As [`locate_raw`].
+pub(crate) unsafe fn stack_raw(l: *mut mlua::ffi::lua_State) -> Vec<StackFrame> {
+    let mut frames = Vec::new();
+    for level in 0..STACK_LEVELS {
+        // SAFETY: zeroed is a valid lua_Debug; getinfo fills it for a live level.
+        let mut ar: mlua::ffi::lua_Debug = unsafe { std::mem::zeroed() };
+        if unsafe { mlua::ffi::lua_getinfo(l, level, c"sln".as_ptr(), &mut ar) } == 0 {
+            break;
+        }
+        if ar.source.is_null() {
+            continue;
+        }
+        // SAFETY: getinfo points `source` at the function's NUL-terminated chunk name, and
+        // `name`, when not null, at its NUL-terminated name.
+        let source = unsafe { CStr::from_ptr(ar.source) }.to_string_lossy();
+        if let Some(path) = script_path(&source) {
+            let name = (!ar.name.is_null()).then(|| {
+                unsafe { CStr::from_ptr(ar.name) }
+                    .to_string_lossy()
+                    .into_owned()
+            });
+            frames.push(StackFrame {
+                path,
+                line: ar.currentline.max(0) as u32,
+                function: name,
+            });
+        }
+    }
+    frames
+}
+
+/// The innermost script line of `stack`, as [`locate`] finds it.
+fn innermost(stack: &[StackFrame]) -> Option<ScriptLocation> {
+    stack
+        .iter()
+        .find(|frame| frame.line > 0)
+        .map(|frame| ScriptLocation {
+            path: frame.path.clone(),
+            line: frame.line,
+        })
 }
 
 /// `@Pista/porta.luau` (a chunk name, the script's path after `@`) → `Pista/porta.luau`; none
@@ -957,21 +1050,29 @@ pub(crate) fn surface(key: u64) -> LuaValue {
 }
 
 impl Shared {
-    /// A units overrun found where it happened (the door does not see the script line).
-    pub(crate) fn place_overrun(&self, at: Option<ScriptLocation>) {
-        if let Some((_, place @ None)) = &mut *self.overrun.borrow_mut() {
-            *place = at;
+    /// A units overrun found where it happened (the door does not see the script line): the
+    /// stack `here` reads, only when the overrun has no place yet.
+    pub(crate) fn place_overrun(&self, here: impl FnOnce() -> Vec<StackFrame>) {
+        let unplaced = matches!(&*self.overrun.borrow(), Some(Overrun { at: None, .. }));
+        if !unplaced {
+            return;
+        }
+        let stack = here();
+        if let Some(overrun) = &mut *self.overrun.borrow_mut() {
+            overrun.at = innermost(&stack);
+            overrun.stack = stack;
         }
     }
 
     /// The limit the call went past, as its error, forgetting it; `line` when it has none.
     pub(crate) fn overrun_error(&self, path: &str, line: impl Fn() -> u32) -> Option<ScriptError> {
-        let (limit, at) = self.overrun.take()?;
+        let Overrun { limit, at, stack } = self.overrun.take()?;
         let (path, line) = at.map_or_else(|| (path.to_owned(), line()), |at| (at.path, at.line));
-        Some(
-            ScriptError::new(&path, line, limit.message(&self.limits.get()))
-                .with_kind(ScriptErrorKind::Limit),
-        )
+        Some(ScriptError {
+            stack,
+            ..ScriptError::new(&path, line, limit.message(&self.limits.get()))
+                .with_kind(ScriptErrorKind::Limit)
+        })
     }
 
     /// A panic caught in the call, as its error, forgetting it.

@@ -39,7 +39,7 @@
 //! An object gone reads as an error, but for `obj:exists()`; when it is the object running,
 //! the call ends there instead (see `Shared::gone`).
 use super::errors::closest;
-use super::host::{Limit, NilRead, Phase, Shared, door, locate_raw, peek};
+use super::host::{Limit, NilRead, Phase, Shared, door, locate_raw, peek, stack_raw};
 use super::math;
 use super::memory::{self, Key, Memory, ScriptValue};
 use super::registry::{self, Imp, View};
@@ -917,7 +917,7 @@ unsafe fn push_text(l: *mut ffi::lua_State, text: &str) {
 /// Called from a C function Luau runs, outside any `catch_unwind`.
 unsafe fn raise(l: *mut ffi::lua_State, shared: &Shared, message: String) -> ! {
     unsafe {
-        shared.place_overrun(locate_raw(l));
+        shared.place_overrun(|| stack_raw(l));
         raise_here(l, message)
     }
 }

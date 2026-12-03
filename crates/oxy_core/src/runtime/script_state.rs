@@ -481,6 +481,13 @@ impl Runtime {
         self.run
             .script_errors
             .retain(|(_, place), _| !renewed.iter().any(|path| place.is_in(path)));
+        // A stack through a renewed script names lines of its old text: the next one of that
+        // error, which may stay counted, keeps its new stack.
+        self.run.script_error_details.retain(|(_, place), detail| {
+            !renewed
+                .iter()
+                .any(|path| place.is_in(path) || detail.goes_through(path))
+        });
         // What each attached script hears, as the new VM loaded it.
         self.script_callbacks = self
             .script_callbacks

@@ -8,7 +8,7 @@ use super::*;
 use crate::character::{CharacterState, MovementEvent};
 use crate::script::{
     Callback, Callbacks, Module, Repeat, ScriptArg, ScriptCall, ScriptError, ScriptHost,
-    ScriptTask, Share, Timer, TimerStep, timers,
+    ScriptTask, Share, StackFrame, Timer, TimerStep, timers,
 };
 use std::borrow::Cow;
 use std::collections::btree_map::Entry;
@@ -31,6 +31,26 @@ pub struct ScriptErrorCount {
     pub count: u64,
     /// Whether it stopped the script on the object (a limit went past).
     pub stopped: bool,
+    /// The project's levels the first one went through, innermost first; empty for the kinds
+    /// that have none (see [`ScriptError::stack`]).
+    pub stack: Vec<StackFrame>,
+    /// The text the first one came with before it was translated: Luau's, in English, or the
+    /// refusal of an API function (see [`ScriptError::original`]).
+    pub original: Option<String>,
+}
+
+/// What the first of a told error carried besides its line (see `RunState`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ErrorDetail {
+    stack: Vec<StackFrame>,
+    original: Option<String>,
+}
+
+impl ErrorDetail {
+    /// Whether the stack goes through the script `path`.
+    pub(super) fn goes_through(&self, path: &str) -> bool {
+        self.stack.iter().any(|frame| frame.path == path)
+    }
 }
 
 /// What tells a repeat of a script error on an object: the script line it happened at, and
@@ -173,7 +193,7 @@ impl Runtime {
             match ScriptHost::new(self.script_sources.clone()) {
                 Ok(host) => self.scripts = Some(host),
                 Err(error) => {
-                    self.tell_once(String::new(), ErrorPlace::Text(error.clone()), error, None)
+                    self.tell_once(String::new(), ErrorPlace::Text(error.clone()), error, None);
                 }
             }
         }
@@ -229,7 +249,7 @@ impl Runtime {
                         "{} Os objetos com este script ficam sem ele.",
                         sentence(error)
                     );
-                    self.tell_once(String::new(), ErrorPlace::of(error), text, error.location());
+                    self.tell_error_once(String::new(), error, text);
                 }
             }
         }
@@ -249,21 +269,11 @@ impl Runtime {
         self.event_operations.take();
         for (name, line, near) in &module.unknown {
             let error = crate::script::unknown_callback(path, name, *line, *near);
-            self.tell_once(
-                String::new(),
-                ErrorPlace::of(&error),
-                sentence(&error),
-                error.location(),
-            );
+            self.tell_error_once(String::new(), &error, sentence(&error));
         }
         if let Err(message) = &module.attributes {
             let error = crate::script::undeclared_attributes(path, message);
-            self.tell_once(
-                String::new(),
-                ErrorPlace::of(&error),
-                sentence(&error),
-                error.location(),
-            );
+            self.tell_error_once(String::new(), &error, sentence(&error));
         }
     }
 
@@ -549,12 +559,7 @@ impl Runtime {
         if stops {
             text.push_str(" Script interrompido neste objeto.");
         }
-        self.tell_once(
-            owner.to_owned(),
-            ErrorPlace::of(error),
-            text,
-            error.location(),
-        );
+        self.tell_error_once(owner.to_owned(), error, text);
     }
 
     /// Queues a timer of the script `script` on `owner`: `first` after its delay of game time,
@@ -643,6 +648,23 @@ impl Runtime {
         }
     }
 
+    /// [`tell_once`](Self::tell_once) for `error`, told as `text`, keeping out of the state the
+    /// stack and Luau's text of the first one at its place: the first in the run, or the first
+    /// since a reload renewed a script its stack went through (see `reload_scripts`).
+    fn tell_error_once(&mut self, owner: Id, error: &ScriptError, text: String) {
+        let place = ErrorPlace::of(error);
+        if !error.stack.is_empty() || error.original.is_some() {
+            self.run
+                .script_error_details
+                .entry((owner.clone(), place.clone()))
+                .or_insert_with(|| ErrorDetail {
+                    stack: error.stack.clone(),
+                    original: error.original.clone(),
+                });
+        }
+        self.tell_once(owner, place, text, error.location());
+    }
+
     /// The script errors told in the run: the object (empty for a script that did not load),
     /// the line the log has of the first one at that place and how many times it happened.
     pub fn script_errors(&self) -> impl Iterator<Item = (&str, &str, u64)> {
@@ -669,6 +691,12 @@ impl Runtime {
                         None => (None, 0, false),
                     },
                 };
+                let detail = self
+                    .run
+                    .script_error_details
+                    .get(&(owner.clone(), place.clone()))
+                    .cloned()
+                    .unwrap_or_default();
                 ScriptErrorCount {
                     object: owner.clone(),
                     path,
@@ -676,6 +704,8 @@ impl Runtime {
                     text: text.clone(),
                     count: *count,
                     stopped,
+                    stack: detail.stack,
+                    original: detail.original,
                 }
             })
             .collect()
