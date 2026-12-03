@@ -30,6 +30,9 @@ pub(super) struct Plan {
     /// The files whose assets left the project, to the project's trash before the writes.
     trash: Vec<Op>,
     pub(super) warnings: Vec<String>,
+    /// The sizes told among the warnings: of the files past half of the limit that the save
+    /// leaves with the bytes it planned.
+    sizes: Vec<size::ToldSize>,
     /// The models' files as the save leaves them, by model ID: path and bytes.
     models: Vec<(Id, String, Arc<[u8]>)>,
     /// The models of the project.
@@ -114,12 +117,8 @@ impl Plan {
                 self.limit,
             )));
         }
-        self.warnings.extend(size::model_warning(
-            &asset.name,
-            entities,
-            length,
-            self.limit,
-        ));
+        // Told only where the file ends up with these bytes: not when it is left as it is.
+        let told = size::model_warning(&asset.name, entities, length, self.limit);
         let leaving = self
             .trash
             .iter()
@@ -136,10 +135,12 @@ impl Plan {
         self.models
             .push((asset.id.clone(), asset.path.clone(), bytes.clone()));
         let Some(disk) = disk else {
+            self.tell_size(&asset.path, length, told);
             self.writes.push(FileWrite::create(target, bytes.to_vec()));
             return Ok(());
         };
         if *disk == *bytes {
+            self.tell_size(&asset.path, length, told);
             return Ok(());
         }
         if self.copy {
@@ -176,6 +177,7 @@ impl Plan {
                 disk.clone(),
             ));
         }
+        self.tell_size(&asset.path, length, told);
         self.writes.push(FileWrite {
             target,
             bytes: bytes.to_vec(),
@@ -184,6 +186,18 @@ impl Plan {
             },
         });
         Ok(())
+    }
+
+    /// Tells `line`, when there is one, of the size of `file` (`bytes` bytes) among the warnings.
+    fn tell_size(&mut self, file: &str, bytes: u64, line: Option<String>) {
+        if let Some(line) = line {
+            self.warnings.push(line.clone());
+            self.sizes.push(size::ToldSize {
+                file: file.to_owned(),
+                bytes,
+                line,
+            });
+        }
     }
 
     /// A free path in [`MODEL_BACKUPS`] for a copy of the file of the model `name`:
@@ -262,6 +276,7 @@ pub(super) fn plan(
         writes: Vec::new(),
         trash: Vec::new(),
         warnings: Vec::new(),
+        sizes: Vec::new(),
         models: Vec::new(),
         ids: HashSet::new(),
         saved: HashMap::new(),
@@ -303,8 +318,8 @@ pub(super) fn plan(
             written, length, limit,
         )));
     }
-    plan.warnings
-        .extend(size::project_warning(written, length, limit));
+    let told = size::project_warning(written, length, limit);
+    plan.tell_size(super::PROJECT_FILE, length, told);
     plan.writes.extend(schema_backup(path)?);
     plan.manifest = crate::journal::hash(&manifest);
     plan.writes
@@ -466,6 +481,7 @@ pub(super) fn commit(
         known.note(id, path, bytes);
     }
     known.saved_hash(plan.manifest);
+    known.set_told_sizes(plan.sizes);
     crate::journal::forget(root);
     Ok(plan.warnings)
 }

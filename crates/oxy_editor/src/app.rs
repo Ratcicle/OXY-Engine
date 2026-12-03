@@ -396,6 +396,10 @@ pub struct Editor {
     /// What OXY last read or wrote of the open project's model and image files, which saving
     /// compares the disk with.
     known_files: persistence::KnownFiles,
+    /// The size of each file of the open project a save last raised a notice of, by file: a
+    /// file near the limit is told in the Console on each save, in a notice only when it is news
+    /// (see [`told_notice`]).
+    sizes_told: SizesTold,
     /// The open project's `.oxy/editor.lock`, held while it is open so that agents on files do
     /// not write it.
     pub(crate) lock: Option<oxy_core::project_lock::EditorLock>,
@@ -566,6 +570,7 @@ impl Editor {
             state,
             path: None,
             known_files: Default::default(),
+            sizes_told: Default::default(),
             lock: None,
             converted: None,
             kept_layout: None,
@@ -710,6 +715,7 @@ impl Editor {
                 self.state = Snapshot { project, images };
                 self.path = Some(path);
                 self.known_files = report.known.clone();
+                self.sizes_told = Default::default();
                 self.reset_context();
                 self.rebase_scan();
                 self.library.report = report.assets.clone();
@@ -742,9 +748,9 @@ impl Editor {
                 // Agente mark until the person saves it; and what the first save of a project of
                 // the old layout does. The agent's note tells, as the migration's above: it goes
                 // by itself and stays in the Console and in Avisos.
-                for line in conversion::agent_note(&root) {
-                    self.log(library::agent_note_line(&line));
-                    self.notice_last(AGENT_NOTE_STAYS);
+                for (line, stays) in agent_note_notices(&root) {
+                    self.log(line);
+                    self.notice_last(stays);
                 }
                 if add_recent && report.layout == Layout::Legacy {
                     let path = self.path.clone().expect("Projeto aberto");
@@ -978,6 +984,9 @@ impl Editor {
             )
             .map_err(|error| error.to_string())
         };
+        // What the save told of the files' sizes, among its lines; taken whatever the result,
+        // so none is left for a later save.
+        let sizes = self.known_files.take_told_sizes();
         match result {
             Ok(told) => {
                 self.home.example_copy = false;
@@ -1010,10 +1019,12 @@ impl Editor {
                     self.notice_last(true);
                 }
                 for (index, line) in told.into_iter().enumerate() {
+                    let notice =
+                        told_notice(index, agent_lines, &line, &sizes, &mut self.sizes_told);
                     self.log(line);
-                    // The agent's note of organizing the project goes by itself here too, as
-                    // when the project opens with it; what the save warns of waits.
-                    self.notice_last(index >= agent_lines || AGENT_NOTE_STAYS);
+                    if let Some(stays) = notice {
+                        self.notice_last(stays);
+                    }
                 }
                 for warning in persistence::script_warnings(&self.state.project, &root) {
                     self.log(warning);
@@ -1063,7 +1074,7 @@ impl Editor {
             Ok(done) => {
                 let told = done.lines().cloned().collect();
                 if !by_person {
-                    *agent_lines = done.summary.iter().count() + done.notes.len();
+                    *agent_lines = done.note_lines();
                 }
                 self.converted = Some(done.json());
                 *organized = Some((done.project, done.changed_assets));
@@ -1115,6 +1126,7 @@ impl Editor {
                 };
                 self.path = None;
                 self.known_files = Default::default();
+                self.sizes_told = Default::default();
                 self.lock = None;
                 self.tree_scan = None;
                 self.reset_context();
@@ -2404,6 +2416,43 @@ fn new_project_file(folder: &Path) -> Result<PathBuf, String> {
 /// dismissed. It only tells what was done, so it goes by itself after the seconds of a timed
 /// notice, instead of staying over the end of the bottom dock.
 pub(crate) const AGENT_NOTE_STAYS: bool = false;
+
+/// The note an agent's write that organized the project at `root` in folders left, as opening
+/// the project tells it: each line under the Agente mark, with whether its notice waits to be
+/// dismissed ([`AGENT_NOTE_STAYS`]).
+pub(crate) fn agent_note_notices(root: &Path) -> Vec<(String, bool)> {
+    conversion::agent_note(root)
+        .iter()
+        .map(|line| (library::agent_note_line(line), AGENT_NOTE_STAYS))
+        .collect()
+}
+
+/// The size of each file a save last raised a notice of, by file, since the project opened.
+#[derive(Debug, Default)]
+pub(crate) struct SizesTold(std::collections::HashMap<String, u64>);
+
+/// How the line at `index` of what a save tells is raised, the first `agent_lines` being an
+/// agent's note of organizing the project: `None` only logs it in the Console, `Some(stays)`
+/// raises a notice that waits to be dismissed or goes by itself. The agent's note goes by itself,
+/// as when the project opens with it; a file's size near the limit (one of `sizes`) raises a
+/// notice only when it is news (see [`persistence::size_is_news`]), noted in `told`; what else
+/// the save warns of waits.
+pub(crate) fn told_notice(
+    index: usize,
+    agent_lines: usize,
+    line: &str,
+    sizes: &[persistence::ToldSize],
+    told: &mut SizesTold,
+) -> Option<bool> {
+    let Some(size) = sizes.iter().find(|size| size.line == line) else {
+        return Some(index >= agent_lines || AGENT_NOTE_STAYS);
+    };
+    let news = persistence::size_is_news(size.bytes, told.0.get(&size.file).copied());
+    if news {
+        told.0.insert(size.file.clone(), size.bytes);
+    }
+    news.then_some(true)
+}
 
 /// What the Console says when an agent's tool was still writing the project after the editor
 /// waited for it to open or save it.

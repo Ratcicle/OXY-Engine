@@ -89,8 +89,8 @@ static PAGES: [Page; 4] = [
         blocks: &[
             Block::Text(
                 "O que precisa durar de uma chamada para outra fica na engine, nunca em variáveis \
-                 do próprio script: assim o valor atravessa a recarga do arquivo e, quando houver \
-                 rede, a rede. \
+                 do próprio script: assim o valor atravessa a recarga do arquivo e vai atravessar \
+                 a rede, quando ela chegar. \
                  Há três lugares, e quem escolhe é quem lê o valor.",
             ),
             Block::Text(

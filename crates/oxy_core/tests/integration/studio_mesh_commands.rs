@@ -781,12 +781,21 @@ fn mirror_solidify_and_shading_work_on_the_whole_mesh() {
                     "edit": {"type": "mirror", "axis": "x", "weld": true, "about": about}}]),
         )
         .unwrap_err();
-        for said in [
-            "de um lado só do plano do espelho",
-            "pivô",
-            "desligue a solda",
-        ] {
+        for said in ["de um lado só do plano do espelho", "desligue a solda"] {
             assert!(error.contains(said), "{about}: {error}");
+        }
+        // Through the pivot, moving it is the way; by the origin or a number, `about` is.
+        if about == "pivot" {
+            assert!(error.contains("pivô"), "{about}: {error}");
+        } else {
+            assert!(
+                error.contains(studio_mesh::MIRROR_CROSSES_ABOUT),
+                "{about}: {error}"
+            );
+            assert!(
+                error.contains("about") && !error.contains("pivô"),
+                "{error}"
+            );
         }
         assert!(project == before, "{about}");
     }

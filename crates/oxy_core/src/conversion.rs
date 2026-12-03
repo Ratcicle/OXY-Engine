@@ -185,6 +185,12 @@ impl Converted {
         self.summary.iter().chain(&self.notes).chain(&self.warnings)
     }
 
+    /// How many of the first [`Self::lines`] are the note of the conversion (the summary and
+    /// the notes on the names); the warnings come after them.
+    pub fn note_lines(&self) -> usize {
+        self.summary.iter().count() + self.notes.len()
+    }
+
     /// What an agent's answer says of it.
     pub fn json(&self) -> Json {
         let mut answer = json!({
@@ -1086,7 +1092,7 @@ fn organize(
     if let Err(error) = written {
         return Err(undone(&journal, error.to_string()));
     }
-    let mut warnings = sizes;
+    let mut warnings: Vec<String> = sizes.iter().map(|size| size.line.clone()).collect();
     journal.phase = Phase::Limpeza;
     let cleaned =
         write_journal(&root, &journal, false).and_then(|()| finish(&root, &journal, hook));
@@ -1102,6 +1108,7 @@ fn organize(
         known.note(model.id.clone(), model.path.clone(), model.bytes.clone());
     }
     known.saved(&manifest);
+    known.set_told_sizes(sizes);
     crate::journal::forget(&root);
     if let Some(images) = images {
         images.configure(&root, &plan.project);

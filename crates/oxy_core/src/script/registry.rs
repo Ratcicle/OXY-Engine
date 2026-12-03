@@ -824,48 +824,62 @@ pub(crate) fn later(name: &str) -> String {
     }
 }
 
-/// The version `text` promises the network for, when it names one: "na 0.8", "da 0.10" or
-/// "para a 0.8" anywhere, which in Portuguese only a version reads as, and "in 0.8", "from 0.8"
-/// or "before 0.8" where the text speaks of the network or of its players, in any case. The
-/// network changed versions twice, so the texts say "com a rede" and the roadmap alone says
-/// when. A version of three parts (a row's `since`, "Desde a 0.7.0") and a plain number
-/// (`volume = 0.8`, "from 0.5 to 2" in a text about no player) are no promise.
+/// The version `text` names, which reads as a promise of when the network comes: any number of
+/// two parts written as prose, that is after a word or at the start ("na 0.8", "chega com a
+/// 0.10", "na versão 0.10", "comes in version 0.9", "available from 0.12", "na 1.0"), glued to
+/// a "v" ("v0.10") or alone in parentheses ("(0.10)"), whatever the text speaks of. The network
+/// changed versions twice, so the texts say "com a rede" and the roadmap alone says when.
+/// Not versions, so no promise: a number of three parts (a row's `since`, "Desde a 0.7.0"), a
+/// number written as code, after a sign or inside a call (`volume = 0.8`, `` `0.5` ``,
+/// `time.format(75.5, …)`, `self:every(0.25, …)`), and thousands grouped by points as
+/// Portuguese writes them ("até 1.024 mensagens", "4.096 bytes": a first group of one to three
+/// digits, not 0, then three digits). A number in prose is taken for a version, so a text writes
+/// one as code (`` `0.5` ``). No allow-list: no text of the table or of the Guide needs one.
 #[cfg(test)]
 pub(crate) fn version_promise(text: &str) -> Option<String> {
-    const PORTUGUESE: [&str; 5] = ["na ", "da ", "pela ", "para a ", "até a "];
-    const ENGLISH: [&str; 6] = ["in ", "from ", "before ", "until ", "for ", "by "];
-    const NETWORK: [&str; 8] = [
-        "network",
-        "multiplayer",
-        "online",
-        "player",
-        "match",
-        "host",
-        "authority",
-        "audience",
-    ];
-    let lower = text.to_lowercase();
-    let networked = NETWORK.iter().any(|word| lower.contains(word));
-    let markers = PORTUGUESE
-        .iter()
-        .chain(ENGLISH.iter().filter(|_| networked));
-    for marker in markers {
-        for (at, _) in lower.match_indices(marker) {
-            // A whole word: "na", never the end of "semana".
-            let inside = lower[..at]
-                .chars()
-                .next_back()
-                .is_some_and(char::is_alphanumeric);
-            let Some(minor) = lower[at + marker.len()..].strip_prefix("0.") else {
-                continue;
-            };
-            let digits = minor.chars().take_while(char::is_ascii_digit).count();
-            let mut after = minor[digits..].chars();
-            let third_part =
-                after.next() == Some('.') && after.next().is_some_and(|c| c.is_ascii_digit());
-            if !inside && digits > 0 && !third_part {
-                return Some(format!("{marker}0.{}", &minor[..digits]));
-            }
+    let mut rest = text;
+    while let Some(at) = rest.find(|c: char| c.is_ascii_digit()) {
+        let before = &text[..text.len() - rest.len() + at];
+        let length = rest[at..]
+            .find(|c: char| !c.is_ascii_digit() && c != '.')
+            .unwrap_or(rest.len() - at);
+        // A full stop that ends the sentence is not part of the number.
+        let number = rest[at..at + length].trim_end_matches('.');
+        let after = &rest[at + number.len()..];
+        rest = &rest[at + length..];
+        let mut glued = before.chars().rev();
+        let last = glued.next();
+        // "v0.10", where the "v" is a word by itself.
+        let v_mark = matches!(last, Some('v' | 'V'))
+            && !glued
+                .next()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_');
+        // Inside a name or another number.
+        if last.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.') && !v_mark {
+            continue;
+        }
+        let parts: Vec<&str> = number.split('.').collect();
+        let [major, minor] = parts[..] else {
+            continue;
+        };
+        if minor.is_empty() {
+            continue;
+        }
+        let thousands = minor.len() == 3 && major.len() <= 3 && !major.starts_with('0');
+        if thousands {
+            continue;
+        }
+        let mut written = before.trim_end().chars().rev();
+        let previous = written.next();
+        let prose = v_mark || previous.is_none_or(char::is_alphabetic);
+        // "(0.10)" in a sentence, never a call: `wait(0.5)`.
+        let parenthesized = previous == Some('(')
+            && after.starts_with(')')
+            && !written
+                .next()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_');
+        if prose || parenthesized {
+            return Some(number.to_owned());
         }
     }
     None
@@ -1164,8 +1178,26 @@ mod tests {
     /// A row's `since` is data and stays.
     #[test]
     fn no_text_of_the_table_names_a_version_for_the_network() {
-        // What the texts said while the network was "0.8" is caught, in any case.
+        // What the texts said while the network was "0.8" is caught, in any case, and so is any
+        // other way of naming a version.
         for promise in [
+            "players chega com a 0.10, com a rede e vários jogadores",
+            "chega com a 0.10",
+            "a partir da 0.11",
+            "comes in version 0.9",
+            "available from 0.12",
+            "desde a 0.10",
+            "na versão 0.10",
+            "chega em 0.10",
+            "Comes with 0.10.",
+            "Kept for the 0.10 release.",
+            "The session, from 0.10.",
+            "na 1.0",
+            "0.10 traz a rede",
+            "o selo (0.10) some",
+            "a rede da v0.10",
+            // A number in prose reads as a version: a text writes one as code.
+            "Uma semana 0.8 vezes mais longa.",
             "players chega na 0.8, com a rede e vários jogadores; na 0.7 ainda não existe",
             "Na 0.7 a engine nunca chama esta função, e a conferência avisa.",
             "Os jogadores da partida, a partir da 0.8.",
@@ -1181,17 +1213,22 @@ mod tests {
         }
         assert_eq!(
             version_promise("Na 0.7 não há rede.").as_deref(),
-            Some("na 0.7")
+            Some("0.7")
         );
-        // The version a row came in, the numbers of an example and of a text about no player
-        // are not.
+        // The version a row came in, the numbers of an example, numbers written as code and
+        // thousands are not.
         for plain in [
             "- Em rede: M (partida). Desde a 0.7.0.",
             "The network session, new in 0.7.3.",
             "audio.play(\"Bipe\", { volume = 0.8 })",
             "Um número escrito no código: `3`, `0.5`.",
-            "Uma semana 0.8 vezes mais longa.",
-            "Scales the volume from 0.5 to 2.",
+            "Scales the volume from `0.5` to 2.",
+            "`time.format(75.5, \"mm:ss.cc\")` dá \"01:15.50\".",
+            "self:every(0.25, M.ping)",
+            "task.wait(0.5)",
+            "self.ui.color = vector.create(1, 0.2, 0.2)",
+            "Um script pode mandar até 1.024 mensagens, de até 4.096 bytes.",
+            "uma capa v2 de 3 metros",
             "The players of the match, once there is networking; an error until then.",
             "players chega com a rede e vários jogadores; ainda não existe",
         ] {

@@ -14,6 +14,29 @@ pub const DOCUMENT_LIMIT: u64 = 64 * 1024 * 1024;
 /// How many parts a message about a file's size names.
 const NAMED: usize = 3;
 
+/// How much a file told to be near the limit grows before its size is news again (see
+/// [`size_is_news`]).
+pub const NEWS_STEP: u64 = 8 * 1_048_576;
+
+/// What a save told of the size of a file it wrote, past half of the limit: the file (the
+/// project file's name, or the model's path) with its bytes, and the line told among the save's
+/// warnings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToldSize {
+    /// The file, from the project's folder.
+    pub file: String,
+    /// Its bytes.
+    pub bytes: u64,
+    /// The line the save told of it.
+    pub line: String,
+}
+
+/// Whether a file of `bytes`, whose size was last told at `last_told` bytes (none: not yet), is
+/// news to tell again: the first time, or once it grew [`NEWS_STEP`] past the last told.
+pub fn size_is_news(bytes: u64, last_told: Option<u64>) -> bool {
+    last_told.is_none_or(|last| bytes >= last.saturating_add(NEWS_STEP))
+}
+
 /// From how many bytes on a file read up to `limit` is told to be near it: half.
 pub(crate) fn near(limit: u64) -> u64 {
     limit / 2
@@ -32,6 +55,35 @@ pub fn size_text(bytes: u64) -> String {
     } else {
         format!("{},{} {name}", tenths / 10, tenths % 10)
     }
+}
+
+/// `bytes` past `limit`, and `limit`, as a refusal says them: as [`size_text`], unless both read
+/// the same there ("64 MB" for a file a few KB past 64 MB); then with hundredths in the limit's
+/// unit, the size rounded up and the limit down, so the size always reads above the limit:
+/// "64,01 MB" and "64 MB".
+pub(crate) fn sizes_apart(bytes: u64, limit: u64) -> (String, String) {
+    let (size, most) = (size_text(bytes), size_text(limit));
+    if size != most {
+        return (size, most);
+    }
+    // Below 1 KB both are exact, so they differ: here the unit is KB or MB.
+    let (unit, name) = if limit < 1_048_576 {
+        (1024, "KB")
+    } else {
+        (1_048_576, "MB")
+    };
+    let hundredths = |hundredths: u64| {
+        let (whole, part) = (hundredths / 100, hundredths % 100);
+        match part {
+            0 => format!("{whole} {name}"),
+            part if part % 10 == 0 => format!("{whole},{} {name}", part / 10),
+            part => format!("{whole},{part:02} {name}"),
+        }
+    };
+    (
+        hundredths((bytes * 100).div_ceil(unit)),
+        hundredths(limit * 100 / unit),
+    )
 }
 
 /// A writer that only counts what it is given.
@@ -107,11 +159,10 @@ const ADVICE: &str = "Cada objeto guarda a sua malha editada inteira, e cada có
 /// Why the project file of `project` (as written: `written`, without the models' pieces in a
 /// project in folders), of `bytes` bytes, is not saved: it is past `limit`.
 pub(crate) fn project_refusal(written: &Project, bytes: u64, limit: u64) -> String {
+    let (size, most) = sizes_apart(bytes, limit);
     let text = format!(
-        "O arquivo do projeto ficaria com {}, acima do limite de {} que a OXY lê: nada foi \
-         gravado, e os arquivos continuam como estavam.",
-        size_text(bytes),
-        size_text(limit)
+        "O arquivo do projeto ficaria com {size}, acima do limite de {most} que a OXY lê: nada \
+         foi gravado, e os arquivos continuam como estavam."
     );
     format!(
         "{} {ADVICE}",
@@ -122,11 +173,10 @@ pub(crate) fn project_refusal(written: &Project, bytes: u64, limit: u64) -> Stri
 /// Why the file of the model `name`, of `bytes` bytes and with these `pieces`, is not saved: it
 /// is past `limit`.
 pub(crate) fn model_refusal(name: &str, pieces: &[Entity], bytes: u64, limit: u64) -> String {
+    let (size, most) = sizes_apart(bytes, limit);
     let text = format!(
-        "O arquivo do modelo {name} ficaria com {}, acima do limite de {} que a OXY lê: nada foi \
-         gravado, e os arquivos continuam como estavam.",
-        size_text(bytes),
-        size_text(limit)
+        "O arquivo do modelo {name} ficaria com {size}, acima do limite de {most} que a OXY lê: \
+         nada foi gravado, e os arquivos continuam como estavam."
     );
     format!(
         "{} {ADVICE}",
@@ -137,11 +187,10 @@ pub(crate) fn model_refusal(name: &str, pieces: &[Entity], bytes: u64, limit: u6
 /// Why the one document of an exported game, of `bytes` bytes, is not written: it is past
 /// `limit`, which the game reads. Without a full stop: the export's refusal ends it.
 pub(crate) fn export_refusal(exported: &Project, bytes: u64, limit: u64) -> String {
+    let (size, most) = sizes_apart(bytes, limit);
     let mut text = format!(
-        "O projeto do jogo, com todos os modelos dentro, ficaria com {}, acima do limite de {} \
-         que o jogo lê",
-        size_text(bytes),
-        size_text(limit)
+        "O projeto do jogo, com todos os modelos dentro, ficaria com {size}, acima do limite de \
+         {most} que o jogo lê"
     );
     let heaviest = heaviest_of_project(exported);
     if !heaviest.is_empty() {
@@ -195,7 +244,12 @@ pub(crate) fn check_tree<'a>(
     manifest: u64,
     models: impl IntoIterator<Item = (&'a str, u64)>,
     limit: u64,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<ToldSize>, String> {
+    let told = |file: &str, bytes: u64, line: String| ToldSize {
+        file: file.to_owned(),
+        bytes,
+        line,
+    };
     let mut warnings = Vec::new();
     if manifest >= near(limit) {
         // Weighed as written: without the models' pieces.
@@ -206,7 +260,10 @@ pub(crate) fn check_tree<'a>(
         if manifest > limit {
             return Err(project_refusal(&written, manifest, limit));
         }
-        warnings.extend(project_warning(&written, manifest, limit));
+        warnings.extend(
+            project_warning(&written, manifest, limit)
+                .map(|line| told(PROJECT_FILE, manifest, line)),
+        );
     }
     for (id, bytes) in models {
         let Some(asset) = project.asset(id).filter(|_| bytes >= near(limit)) else {
@@ -216,7 +273,10 @@ pub(crate) fn check_tree<'a>(
         if bytes > limit {
             return Err(model_refusal(&asset.name, pieces, bytes, limit));
         }
-        warnings.extend(model_warning(&asset.name, pieces, bytes, limit));
+        warnings.extend(
+            model_warning(&asset.name, pieces, bytes, limit)
+                .map(|line| told(&asset.path, bytes, line)),
+        );
     }
     Ok(warnings)
 }
@@ -331,6 +391,49 @@ mod tests {
     }
 
     #[test]
+    fn a_size_is_news_the_first_time_and_after_it_grew_a_step() {
+        let half = DOCUMENT_LIMIT / 2;
+        assert!(size_is_news(half, None), "the first time");
+        assert!(
+            !size_is_news(half, Some(half)),
+            "the same size on the next save"
+        );
+        assert!(!size_is_news(half + NEWS_STEP - 1, Some(half)));
+        assert!(size_is_news(half + NEWS_STEP, Some(half)), "grew a step");
+        assert!(!size_is_news(half - 1_048_576, Some(half)), "it shrank");
+    }
+
+    #[test]
+    fn a_refusal_never_reads_as_the_limit_itself() {
+        for (bytes, limit, size, most) in [
+            (DOCUMENT_LIMIT + 1, DOCUMENT_LIMIT, "64,01 MB", "64 MB"),
+            (DOCUMENT_LIMIT + 52_000, DOCUMENT_LIMIT, "64,05 MB", "64 MB"),
+            (DOCUMENT_LIMIT + 60_000, DOCUMENT_LIMIT, "64,1 MB", "64 MB"),
+            (70 * 1_048_576, DOCUMENT_LIMIT, "70 MB", "64 MB"),
+            (1501, 1500, "1,47 KB", "1,46 KB"),
+            (1001, 1000, "1001 bytes", "1000 bytes"),
+        ] {
+            assert_eq!(sizes_apart(bytes, limit), (size.into(), most.into()));
+        }
+        let project = Project::new("Corrida");
+        let text = project_refusal(&project, DOCUMENT_LIMIT + 1, DOCUMENT_LIMIT);
+        assert!(
+            text.starts_with("O arquivo do projeto ficaria com 64,01 MB, acima do limite de 64 MB"),
+            "{text}"
+        );
+        let text = model_refusal("Torre", &[], DOCUMENT_LIMIT + 1, DOCUMENT_LIMIT);
+        assert!(
+            text.contains("ficaria com 64,01 MB, acima do limite de 64 MB"),
+            "{text}"
+        );
+        let text = export_refusal(&project, DOCUMENT_LIMIT + 1, DOCUMENT_LIMIT);
+        assert!(
+            text.contains("ficaria com 64,01 MB, acima do limite de 64 MB"),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn a_refusal_names_the_sizes_and_what_weighs_most_by_name() {
         let mut project = Project::new("Corrida");
         project.scenes[0].name = "Menu".into();
@@ -371,12 +474,23 @@ mod tests {
         assert_eq!(check_tree(&project, 100, models(100), 1000), Ok(Vec::new()));
         let told = check_tree(&project, 600, models(700), 1000).unwrap();
         assert_eq!(told.len(), 2, "{told:?}");
-        assert!(told[0].starts_with("O arquivo do projeto ficou com 600 bytes"));
+        assert_eq!((told[0].file.as_str(), told[0].bytes), (PROJECT_FILE, 600));
         assert!(
-            !told[0].contains("modelo Torre"),
+            told[0]
+                .line
+                .starts_with("O arquivo do projeto ficou com 600 bytes")
+        );
+        assert!(
+            !told[0].line.contains("modelo Torre"),
             "weighed without the pieces"
         );
-        assert!(told[1].starts_with("O arquivo do modelo Torre ficou com 700 bytes"));
+        assert_eq!(told[1].bytes, 700);
+        assert_eq!(told[1].file, project.asset(&model).unwrap().path);
+        assert!(
+            told[1]
+                .line
+                .starts_with("O arquivo do modelo Torre ficou com 700 bytes")
+        );
         let refused = check_tree(&project, 1001, models(100), 1000).unwrap_err();
         assert!(refused.starts_with("O arquivo do projeto ficaria com 1001 bytes"));
         let refused = check_tree(&project, 100, models(1001), 1000).unwrap_err();

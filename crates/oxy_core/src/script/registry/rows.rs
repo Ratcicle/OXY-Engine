@@ -3200,8 +3200,8 @@ pub static API: &[ApiFn] = &[
         returns: "()",
         summary: "Toca uma vez o som `name`, pelo nome que ele tem na Biblioteca.",
         doc: "O nome vale também sem diferenciar maiúsculas nem os espaços das pontas. \
-              `audience` é aceito desde já, mas só vai escolher quem ouve com a rede e vários \
-              jogadores: hoje o único jogador ouve todo som.",
+              `audience` é aceito desde já, mas só vai escolher quem ouve quando houver rede e \
+              vários jogadores: hoje o único jogador ouve todo som.",
         help_en: "Plays a sound of the project once, by its name in the Biblioteca \
                   ({volume?, audience?}; audience changes nothing until there is networking).",
         errors: &[

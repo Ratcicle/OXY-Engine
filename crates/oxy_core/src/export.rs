@@ -1125,12 +1125,14 @@ mod tests {
         let error = export_within(&request, checked, |_| {}, length - 1).unwrap_err();
         assert!(matches!(error, ExportError::Invalid(_)), "{error}");
         let text = error.to_string();
+        // One byte past the limit still reads above it.
+        let (size, most) = persistence::sizes_apart(length, length - 1);
+        assert_ne!(size, most);
         assert!(
             text.starts_with(&format!(
                 "O projeto não pode ser exportado: O projeto do jogo, com todos os modelos \
-                 dentro, ficaria com {}, acima do limite de {} que o jogo lê; o que mais pesa: ",
-                persistence::size_text(length),
-                persistence::size_text(length - 1)
+                 dentro, ficaria com {size}, acima do limite de {most} que o jogo lê; o que mais \
+                 pesa: "
             )),
             "{text}"
         );

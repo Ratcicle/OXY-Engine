@@ -395,21 +395,103 @@ mod tests {
 
     /// What an agent's write that organized the project in folders did is told when the project
     /// opens, under the Agente mark, in a notice that goes away by itself; it stays in Avisos.
+    /// When the agent's save goes through the editor, its note goes by itself too, while what
+    /// the save warns of waits; a person's save raises every line as before.
     #[test]
     fn the_agents_note_goes_by_itself() {
-        let line = library::agent_note_line(
-            "O agente organizou o projeto em pastas ao gravá-lo: 9 sons em Sons/.",
-        );
+        let root = std::env::temp_dir().join(format!("oxy-editor-agent-note-{}", new_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join(persistence::PROJECT_FILE);
+        let mut project = editing::blank_project("Antigo", SceneKind::TwoD).unwrap();
+        project.layout = Layout::Legacy;
+        persistence::save_project(&file, &project).unwrap();
+        let mut done = conversion::convert(
+            &file,
+            &project,
+            None,
+            &mut persistence::KnownFiles::default(),
+            conversion::Who::Agent,
+        )
+        .unwrap();
+        // Opening: as `open_project` raises the note.
+        let opened = agent_note_notices(&root);
+        assert_eq!(opened.len(), 1, "{opened:?}");
         let mut notices = Notices::default();
-        // As opening the project raises it.
-        notices.push(line.clone(), AGENT_NOTE_STAYS, 10.);
+        for (line, stays) in &opened {
+            notices.push(line.clone(), *stays, 10.);
+        }
         assert_eq!(notices.shown(16.9), Some(0));
         assert_eq!(notices.shown(17.1), None);
         assert_eq!(notices.unread(), 1);
-        assert_eq!(notices.texts().collect::<Vec<_>>(), [line.as_str()]);
+        assert_eq!(notices.texts().collect::<Vec<_>>(), [opened[0].0.as_str()]);
         // A failure raised with it still waits to be dismissed.
         notices.push("Falha ao salvar".into(), true, 10.);
         assert_eq!(notices.shown(17.1), Some(1));
+        let _ = std::fs::remove_dir_all(&root);
+
+        // Saving: as the save loop raises the lines, the agent's note first.
+        done.notes.push("Um nome foi ajustado.".into());
+        done.warnings.push("Um aviso do salvamento.".into());
+        let told: Vec<String> = done.lines().cloned().collect();
+        let raised = |agent_lines: usize| {
+            let mut sizes = SizesTold::default();
+            told.iter()
+                .enumerate()
+                .map(|(index, line)| told_notice(index, agent_lines, line, &[], &mut sizes))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(done.note_lines(), 2);
+        let agents = raised(done.note_lines());
+        assert_eq!(agents, [Some(false), Some(false), Some(true)]);
+        let mut notices = Notices::default();
+        for (line, raised) in told.iter().zip(&agents) {
+            notices.push(line.clone(), raised.unwrap(), 10.);
+        }
+        assert_eq!(notices.shown(17.1), Some(2), "the warning waits");
+        notices.entries[2].unread = false;
+        assert_eq!(notices.shown(17.1), None, "the note went by itself");
+        assert_eq!(notices.texts().count(), 3);
+        // A person's save: every line waits.
+        assert_eq!(raised(0), [Some(true); 3]);
+    }
+
+    /// A file near the limit is told in the Console on every save, but in a notice only when it
+    /// is news: the first time this session, or once it grew a step past the size last told.
+    #[test]
+    fn a_files_size_raises_a_notice_only_when_it_is_news() {
+        let half = persistence::DOCUMENT_LIMIT / 2;
+        let size = |bytes: u64| persistence::ToldSize {
+            file: persistence::PROJECT_FILE.into(),
+            bytes,
+            line: format!("O arquivo do projeto ficou com {bytes} bytes"),
+        };
+        let mut told = SizesTold::default();
+        let mut save = |bytes: u64| {
+            let sizes = [size(bytes)];
+            let lines = ["Outro aviso".to_owned(), sizes[0].line.clone()];
+            lines
+                .iter()
+                .enumerate()
+                .map(|(index, line)| told_notice(index, 0, line, &sizes, &mut told))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(save(half), [Some(true), Some(true)], "the first time");
+        assert_eq!(
+            save(half),
+            [Some(true), None],
+            "the same size: only the Console"
+        );
+        assert_eq!(
+            save(half + 1_048_576),
+            [Some(true), None],
+            "grew less than a step"
+        );
+        assert_eq!(
+            save(half + persistence::NEWS_STEP),
+            [Some(true), Some(true)],
+            "grew a step"
+        );
+        assert_eq!(save(half + persistence::NEWS_STEP + 1), [Some(true), None]);
     }
 
     /// A notice raised after a file dialog held the frame (Abrir projeto…, then the old layout's

@@ -134,28 +134,35 @@ impl AgentLock {
     /// process, since when and the tool. Refused at once while the editor has the project open
     /// ([`EDITOR_OPEN`], or [`EDITOR_OPEN_WITH_AGENTS`] when its note says it allows agents);
     /// while another agent's write holds it, waits up to [`WRITE_WAIT`] for that write to end
-    /// and is then refused, saying who holds it.
+    /// and is then refused, saying who holds it. The editor is looked at again on each retry and
+    /// once the lock is taken, so an editor that opened the project during the wait refuses the
+    /// write too.
     pub fn hold(root: &Path, tool: &str) -> Result<Self, String> {
         Self::hold_within(root, tool, WRITE_WAIT)
     }
 
     /// [`Self::hold`], waiting up to `wait` for another agent's write.
     pub fn hold_within(root: &Path, tool: &str, wait: Duration) -> Result<Self, String> {
-        if editor_holds(root) {
-            let agents = note(&root.join(EDITOR_LOCK)).is_some_and(|note| note["agents"] == true);
-            return Err(if agents {
-                EDITOR_OPEN_WITH_AGENTS
-            } else {
-                EDITOR_OPEN
-            }
-            .into());
+        if let Some(refusal) = editor_refusal(root) {
+            return Err(refusal);
         }
         let start = Instant::now();
         let mut held = loop {
             match Held::take(root, AGENT_LOCK) {
-                Ok(held) => break held,
+                Ok(held) => {
+                    // The editor waits on this lock when it opens a project, so looking at its
+                    // lock after taking this one leaves no gap: an editor that opened the
+                    // project during the wait holds it by now. Dropping `held` lets go.
+                    if let Some(refusal) = editor_refusal(root) {
+                        return Err(refusal);
+                    }
+                    break held;
+                }
                 // Held by another write, or its folder went with the lock that write let go.
                 Err(error) if fs_ops::busy(&error) || error.kind() == io::ErrorKind::NotFound => {
+                    if let Some(refusal) = editor_refusal(root) {
+                        return Err(refusal);
+                    }
                     if start.elapsed() >= wait {
                         // A lock that is not there was not what kept this one from being made.
                         let lock = root.join(AGENT_LOCK);
@@ -183,6 +190,23 @@ impl AgentLock {
         let _ = held.write(&format!("{note:#}\n"));
         Ok(Self { _held: held })
     }
+}
+
+/// Why an agent's write is refused while an editor has the project at `root` open:
+/// [`EDITOR_OPEN`], or [`EDITOR_OPEN_WITH_AGENTS`] when the editor's note says it allows agents.
+fn editor_refusal(root: &Path) -> Option<String> {
+    if !editor_holds(root) {
+        return None;
+    }
+    let agents = note(&root.join(EDITOR_LOCK)).is_some_and(|note| note["agents"] == true);
+    Some(
+        if agents {
+            EDITOR_OPEN_WITH_AGENTS
+        } else {
+            EDITOR_OPEN
+        }
+        .into(),
+    )
 }
 
 /// What an agent's write is told when another agent's write still held the project at `root`
@@ -380,6 +404,29 @@ mod tests {
         drop(second);
         assert!(!root.join(".oxy").exists());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_editor_that_opens_during_the_wait_refuses_the_write() {
+        for (agents, refusal) in [(false, EDITOR_OPEN), (true, EDITOR_OPEN_WITH_AGENTS)] {
+            let root = temp();
+            let first = AgentLock::hold(&root, "oxy_import").unwrap();
+            let waiting = {
+                let root = root.clone();
+                std::thread::spawn(move || {
+                    AgentLock::hold_within(&root, "oxy_apply", WRITE_WAIT).map(drop)
+                })
+            };
+            std::thread::sleep(Duration::from_millis(150));
+            let editor = EditorLock::hold(&root, agents).unwrap();
+            drop(first);
+            assert_eq!(waiting.join().unwrap().unwrap_err(), refusal);
+            assert!(!agent_writing(&root), "the waiting write holds nothing");
+            assert!(editor_holds(&root), "the editor keeps the project");
+            drop(editor);
+            fs::remove_dir_all(root).unwrap();
+        }
     }
 
     #[cfg(windows)]

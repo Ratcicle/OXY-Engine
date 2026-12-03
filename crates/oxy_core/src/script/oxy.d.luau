@@ -670,7 +670,7 @@ declare camera: {
 
 declare audio: {
     --- Toca uma vez o som `name`, pelo nome que ele tem na Biblioteca.
-    --- O nome vale também sem diferenciar maiúsculas nem os espaços das pontas. `audience` é aceito desde já, mas só vai escolher quem ouve com a rede e vários jogadores: hoje o único jogador ouve todo som.
+    --- O nome vale também sem diferenciar maiúsculas nem os espaços das pontas. `audience` é aceito desde já, mas só vai escolher quem ouve quando houver rede e vários jogadores: hoje o único jogador ouve todo som.
     --- A conferência avisa de um som que o projeto não tem.
     play: (name: string, options: PlayOptions?) -> (),
     --- Toca um som em loop, na música ou nos efeitos.

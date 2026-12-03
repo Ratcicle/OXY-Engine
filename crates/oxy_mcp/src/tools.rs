@@ -753,8 +753,7 @@ pub fn definitions() -> Json {
              paged by offset and limit, with folders_total) or legacy (an old project, all its \
              assets in assets/; conversion_pending: organized in folders by the next save \
              live, the person's or oxy_save, where folder commands wait for it, or by the next \
-             write on files); file_size {project, limit, largest_model? {name, bytes}, \
-             warnings?}: bytes of its files as last saved (a save past limit is refused); \
+             write on files); file_size: its files' bytes as last saved, and the limit; \
              scripts [{path, used_by}]: every .luau of the project folder. With folder, what that \
              folder holds instead: {folder, items: [{kind: Folder|Texture|Audio|Model|Script, \
              name, path, items? (a folder's count), id?, state?, problem?, used_by_count?}], \
@@ -2817,13 +2816,20 @@ fn camera_text(camera: &CameraState, size: [u32; 2]) -> Json {
 
 impl Tools {
     /// Answers the tool `name` called with `args`. An answer that came from an editor of another
-    /// version than this server's says so: `version_warning` in an answer, and after the text of
-    /// a refusal, which may be the very command or field the other version does not know.
+    /// version than this server's says so: `version_warning` in an answer that is a JSON object,
+    /// and in brackets after the text of a plain-text answer (the editor view's screenshot, whose
+    /// image stays) and of a refusal, which may be the very command or field the other version
+    /// does not know.
     pub fn call(&mut self, name: &str, args: &Json) -> Result<Output, String> {
         self.mismatch = None;
         let answer = self.answer(name, args);
         match (answer, self.mismatch.take()) {
-            (Ok(output), Some(warning)) => Ok(with_text_field(output, "version_warning", &warning)),
+            (Ok(mut output), Some(warning)) => Ok(if output.text.starts_with('{') {
+                with_text_field(output, "version_warning", &warning)
+            } else {
+                output.text.push_str(&format!(" [{warning}]"));
+                output
+            }),
             (Err(error), Some(warning)) => Err(format!("{error} [{warning}]")),
             (answer, None) => answer,
         }
@@ -3069,12 +3075,12 @@ impl Tools {
                 format!("{what}: o editor e o servidor são de versões diferentes.")
             }
             Some(_) => format!(
-                "{what}: os dois dizem a versão {server}, mas builds de desenvolvimento da mesma \
-                 versão podem ser diferentes. Use o oxy-mcp da pasta desse editor."
+                "{what}: os dois dizem a versão {server}, mas duas compilações de desenvolvimento \
+                 da mesma versão podem ser diferentes. Use o oxy-mcp da pasta desse editor."
             ),
             None => format!(
-                "{what}: o editor deve ser de outra versão que a deste servidor MCP ({server}). \
-                 Use o oxy-mcp da pasta desse editor."
+                "{what}: o editor deve ser de uma versão diferente da deste servidor MCP \
+                 ({server}). Use o oxy-mcp da pasta desse editor."
             ),
         }
     }
@@ -11665,6 +11671,10 @@ mod tests {
                         "status" => json!({"result": {"project": {"name": "Ao vivo"}}}),
                         "document" => json!({"result": document}),
                         "apply" => json!({"error": "Comando 1 (novo) não reconhecido"}),
+                        "screenshot" => json!({"result": {
+                            "width": 4, "height": 2, "view": "perspective", "colliders": false,
+                            "png_base64": "iVBORw0KGgo=",
+                        }}),
                         method => json!({"result": {"method": method, "third": 1_f32 / 3.}}),
                     };
                     answer["id"] = request["id"].clone();
@@ -11732,6 +11742,19 @@ mod tests {
             error,
             format!("Comando 1 (novo) não reconhecido [{warning}]")
         );
+        // An answer in plain text ends with it in brackets, and its image stays.
+        let shot = tools.call("oxy_screenshot", &json!({})).unwrap();
+        assert!(
+            shot.text.starts_with("Vista do editor, 4×2"),
+            "{}",
+            shot.text
+        );
+        assert!(
+            shot.text.ends_with(&format!(" [{warning}]")),
+            "{}",
+            shot.text
+        );
+        assert_eq!(shot.image.as_deref(), Some("iVBORw0KGgo="));
         // A call that reached no editor says nothing of versions.
         let catalog = call(&mut tools, "oxy_catalog", json!({"what": "api"}));
         assert!(!format!("{catalog:?}").contains("Versões diferentes"));
@@ -11747,6 +11770,8 @@ mod tests {
         assert_eq!(tree.as_object().unwrap().len(), 2, "{tree}");
         let error = call(&mut tools, "oxy_apply", rename).unwrap_err();
         assert_eq!(error, "Comando 1 (novo) não reconhecido");
+        let shot = tools.call("oxy_screenshot", &json!({})).unwrap();
+        assert_eq!(shot.text, "Vista do editor, 4×2 (\"perspective\").");
 
         // An editor whose channel says no version: the one of its file counts.
         let dir = base.join("arquivo");
@@ -11799,8 +11824,9 @@ mod tests {
             error,
             format!(
                 "O projeto aberto no editor tem o campo `mundo`, que este servidor MCP não \
-                 conhece: os dois dizem a versão {server}, mas builds de desenvolvimento da \
-                 mesma versão podem ser diferentes. Use o oxy-mcp da pasta desse editor."
+                 conhece: os dois dizem a versão {server}, mas duas compilações de \
+                 desenvolvimento da mesma versão podem ser diferentes. Use o oxy-mcp da pasta \
+                 desse editor."
             )
         );
         // Content that cannot be used for another reason is explained too.
@@ -11813,7 +11839,7 @@ mod tests {
         assert!(
             error.starts_with(
                 "Este servidor MCP não conseguiu ler o projeto que o editor enviou (falta o \
-                 campo `name`): o editor deve ser de outra versão"
+                 campo `name`): o editor deve ser de uma versão diferente da deste servidor MCP"
             ),
             "{error}"
         );

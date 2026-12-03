@@ -2075,7 +2075,7 @@ Sons da Biblioteca, pelo nome que eles têm lá: uma vez nos efeitos, em loop na
 
 Toca uma vez o som `name`, pelo nome que ele tem na Biblioteca.
 
-O nome vale também sem diferenciar maiúsculas nem os espaços das pontas. `audience` é aceito desde já, mas só vai escolher quem ouve com a rede e vários jogadores: hoje o único jogador ouve todo som.
+O nome vale também sem diferenciar maiúsculas nem os espaços das pontas. `audience` é aceito desde já, mas só vai escolher quem ouve quando houver rede e vários jogadores: hoje o único jogador ouve todo som.
 
 - `name` (`string`): o nome do som na Biblioteca
 - `options` (`PlayOptions?`): `{ volume = 0.5, audience = obj }`

@@ -232,6 +232,13 @@ pub fn mirror_crosses(mesh: &EditableMesh, axis: Axis, pivot: f32) -> bool {
     shifted(mesh, axis, pivot).is_ok_and(|shifted| mirror::crosses(&shifted, axis))
 }
 
+/// Why a weld is refused when the plane given by the origin or by a coordinate (`about`) crosses
+/// the piece; through the pivot it is [`mirror::CROSSES`], which tells to move the pivot.
+pub const MIRROR_CROSSES_ABOUT: &str = "Com a solda ligada, a peça precisa ficar de um lado só do \
+    plano do espelho, e o plano nessa posição a atravessa: há vértices dos dois lados. Escolha em \
+    `about` a coordenada da borda onde as metades se encontram, corte a peça no plano e apague um \
+    dos lados, ou desligue a solda.";
+
 /// What a mirror asked for without `weld` tells when it left the weld off.
 pub const MIRROR_NOT_WELDED: &str = "A peça atravessa o plano do espelho: a cópia saiu sem solda, \
     como uma casca separada";
@@ -1134,6 +1141,11 @@ pub fn edit(
                 }
                 !crosses
             });
+            // Moving the pivot does nothing to a plane given by the origin or a number: the
+            // refusal names `about` instead (the same check the core's refusal makes).
+            if weld && *about != MirrorAbout::Pivot && mirror_crosses(mesh, axis.axis(), at) {
+                return Err(MIRROR_CROSSES_ABOUT.to_owned());
+            }
             mirror_about(mesh, axis.axis(), weld, at)?
         }
         MeshEdit::Solidify { thickness } => solidify::apply(mesh, &selection, *thickness)?,

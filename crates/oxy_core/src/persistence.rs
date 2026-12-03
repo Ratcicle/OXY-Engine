@@ -28,7 +28,12 @@ pub use open::{
     Adopted, AssetState, Checked, KnownFiles, OpenReport, adopt, check_assets, open_project,
     relink_asset, relink_script, scan, shared_names,
 };
-pub use size::{DOCUMENT_LIMIT, SavedSizes, saved_size_warnings, saved_sizes, size_text};
+#[cfg(test)]
+pub(crate) use size::sizes_apart;
+pub use size::{
+    DOCUMENT_LIMIT, NEWS_STEP, SavedSizes, ToldSize, saved_size_warnings, saved_sizes,
+    size_is_news, size_text,
+};
 pub(crate) use size::{check_tree, export_refusal};
 
 /// Why a project, asset or save operation failed. Messages are shown to the user as-is.
@@ -2646,11 +2651,12 @@ mod tests {
         let error = save_project_within(&path, &project, &mut known, limit).unwrap_err();
         assert!(matches!(error, PersistenceError::TooLarge(_)), "{error}");
         let text = error.to_string();
+        // One byte past the limit still reads above it.
+        let (size, most) = size::sizes_apart(model_length, limit);
+        assert_ne!(size, most);
         assert!(
             text.starts_with(&format!(
-                "O arquivo do modelo Torre ficaria com {}, acima do limite de {}",
-                size_text(model_length),
-                size_text(limit)
+                "O arquivo do modelo Torre ficaria com {size}, acima do limite de {most}"
             )),
             "{text}"
         );
@@ -2674,6 +2680,34 @@ mod tests {
         assert_eq!(near.len(), 1, "{near:?}");
         assert!(near[0].contains("modelo Torre estava com") && near[0].contains("último salv"));
         assert_eq!(saved_sizes(&dir.join("Outra"), &project), None);
+        // The editor is handed what was told of the size, apart.
+        let file = project.asset(&model).unwrap().path.clone();
+        assert_eq!(
+            known.take_told_sizes(),
+            [ToldSize {
+                file: file.clone(),
+                bytes: model_length,
+                line: told[0].clone(),
+            }]
+        );
+        // A file changed outside OXY is left as it is, and its size is not told as written.
+        let target = resolve_asset_path(&dir, &file).unwrap();
+        let mut outside = fs::read(&target).unwrap();
+        outside.extend_from_slice(b"\n");
+        fs::write(&target, &outside).unwrap();
+        let told = save_project_within(&path, &project, &mut known, model_length).unwrap();
+        assert!(
+            told.iter().any(|line| line.contains("mudou fora da OXY")),
+            "{told:?}"
+        );
+        assert!(
+            !told
+                .iter()
+                .any(|line| line.starts_with("O arquivo do modelo Torre ficou com")),
+            "{told:?}"
+        );
+        assert!(known.take_told_sizes().is_empty());
+        assert_eq!(fs::read(&target).unwrap(), outside);
         fs::remove_dir_all(dir).unwrap();
     }
     /// Every file and folder under `root`, relative to it.

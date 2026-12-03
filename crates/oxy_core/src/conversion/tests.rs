@@ -679,11 +679,22 @@ fn pixels_not_saved_yet_go_to_the_new_name() {
 #[test]
 fn an_agent_conversion_leaves_a_note_for_the_editor() {
     let old = Old::new("agente");
-    let converted = old.convert(Who::Agent).unwrap();
+    let mut converted = old.convert(Who::Agent).unwrap();
     let summary = converted.summary.clone().unwrap();
     assert!(
         summary.starts_with("O agente organizou o projeto em pastas"),
         "{summary}"
+    );
+    // The note comes first in the lines told, the warnings after it.
+    assert!(!converted.notes.is_empty());
+    converted.warnings.push("Um aviso".into());
+    let note: Vec<&String> = std::iter::once(&summary).chain(&converted.notes).collect();
+    let lines: Vec<&String> = converted.lines().collect();
+    assert_eq!(converted.note_lines(), note.len());
+    assert_eq!(lines[..converted.note_lines()], note[..]);
+    assert_eq!(
+        lines[converted.note_lines()..],
+        converted.warnings.iter().collect::<Vec<_>>()[..]
     );
     let note = agent_note(&old.root);
     assert_eq!(note[0], summary);

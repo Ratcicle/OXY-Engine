@@ -55,8 +55,19 @@ pub struct KnownFiles {
     images: BTreeMap<Id, (String, Stamp)>,
     stamps: BTreeMap<String, Stamp>,
     journal: Journal,
+    /// What the last save told of the size of the files it wrote, until taken.
+    told_sizes: Vec<super::size::ToldSize>,
 }
 impl KnownFiles {
+    /// What the last save told of the size of the files it wrote, past half of the limit (each
+    /// line is also among the save's warnings); taken, so a later save that tells none leaves
+    /// none.
+    pub fn take_told_sizes(&mut self) -> Vec<super::size::ToldSize> {
+        std::mem::take(&mut self.told_sizes)
+    }
+    pub(crate) fn set_told_sizes(&mut self, sizes: Vec<super::size::ToldSize>) {
+        self.told_sizes = sizes;
+    }
     /// What OXY did to the files since the project file was saved.
     pub fn journal(&self) -> &Journal {
         &self.journal
