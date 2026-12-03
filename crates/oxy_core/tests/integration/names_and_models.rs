@@ -154,13 +154,15 @@ fn surfaces_objects_bindings_cameras_tracks_and_actions_go_by_name() {
             {"op": "create_surface", "preset": "ice"},
             {"op": "create_surface", "preset": "ice"},
             {"op": "create_entity", "kind": {"type": "group"}, "name": "Porta"},
+            {"op": "create_entity", "kind": {"type": "shape", "shape": "Sphere"},
+             "name": "Cabeça", "parent": "Herói"},
         ])),
     )
     .unwrap();
     for (value, expected) in [
         (
             json!({"op": "update_surface", "surface": "Gelo escorregado", "friction": 0.1}),
-            "A superfície \"Gelo escorregado\" não existe no projeto; surface aceita o nome ou o \
+            "surface: a superfície \"Gelo escorregado\" não existe no projeto; aceita o nome ou o \
              ID de uma superfície. Superfícies: Gelo escorregadio, Gelo, Lama",
         ),
         (
@@ -170,7 +172,14 @@ fn surfaces_objects_bindings_cameras_tracks_and_actions_go_by_name() {
         (
             json!({"op": "update_entity", "entity": "Degrau",
                    "patch": {"physics3d": {"surface": "Areia"}}}),
-            "physics3d.surface aceita o nome ou o ID de uma superfície",
+            "physics3d.surface: a superfície \"Areia\" não existe no projeto; aceita o nome ou o \
+             ID de uma superfície",
+        ),
+        (
+            json!({"op": "set_attribute", "entity": "Vida", "name": "Piso",
+                   "value": {"Surface": "Gelo2"}}),
+            "O atributo Piso: a superfície \"Gelo2\" não existe no projeto; aceita o nome ou o ID \
+             de uma superfície",
         ),
         (
             json!({"op": "set_attribute", "entity": "Vida", "name": "Alvo",
@@ -201,6 +210,11 @@ fn surfaces_objects_bindings_cameras_tracks_and_actions_go_by_name() {
             json!({"op": "set_clip", "entity": "Herói", "name": "Outro", "duration": 1,
                    "tracks": [{"target": "Porta", "keyframes": [{"time": 0}]}]}),
             "Uma trilha anima o próprio objeto (\"self\") ou uma peça dentro de Herói; Porta não é",
+        ),
+        (
+            json!({"op": "set_clip", "entity": "Herói", "name": "Outro", "duration": 1,
+                   "tracks": [{"target": "cabeça", "keyframes": [{"time": 0}]}]}),
+            "2 peças de Herói se chamam cabeça; use o ID de uma delas",
         ),
     ] {
         refused(&mut project, &scene, value, expected);
@@ -250,16 +264,38 @@ fn place_edit_replace(
              "parent": "$0", "position": [0.0, 0.5, 0.0]},
             {"op": "set_transform", "entity": "$0", "rotation": [0.0, 0.0, 10.0],
              "scale": [1.5, 1.5, 1.5]},
+            // The root's own animation, which placing turned turns and replacing turns back.
+            {"op": "set_clip", "entity": "$0", "name": "Ir", "duration": 1,
+             "tracks": [{"keyframes": [{"time": 0},
+                                       {"time": 1, "position": [1.0, 0.0, 0.0]}]}]},
             {"op": "save_model", "entity": "$0", "name": "Cadeira"},
             {"op": "place_model", "model": "Cadeira", "name": "Antes"},
             {"op": "place_model", "model": "Cadeira", "name": "Cadeira 1",
              "position": [2.0, 0.0, 0.0], "rotation": [0.0, 90.0, 0.0],
              "scale": [2.0, 2.0, 2.0]},
             {"op": "create_entity", "kind": {"type": "shape", "shape": "Cube"}, "name": "Encosto",
-             "parent": "$5", "position": [0.0, 1.0, -0.5]},
+             "parent": "$6", "position": [0.0, 1.0, -0.5]},
         ])),
     );
     assert!(saved.get("notes").is_none(), "{saved}");
+    let model_root_keys = |project: &Project| -> Vec<oxy_core::animation::Keyframe> {
+        let model = project.model_named("Cadeira").unwrap();
+        let root = model
+            .model
+            .as_ref()
+            .unwrap()
+            .iter()
+            .find(|e| e.parent.is_none())
+            .unwrap();
+        root.clips[0].tracks[0].keyframes.clone()
+    };
+    let stored = model_root_keys(project);
+    // The turned copy's path turned with it.
+    let turned_keys = &named(project, scene, "Cadeira 1").clips[0].tracks[0].keyframes;
+    assert_ne!(
+        turned_keys[1].transform.rotation,
+        stored[1].transform.rotation
+    );
     let before = named(project, scene, "Antes");
     assert_eq!(turned(before), ([0., 0., 10.], [1.5, 1.5, 1.5]));
     let placed = named(project, scene, "Cadeira 1");
@@ -309,6 +345,40 @@ fn place_edit_replace(
     assert_eq!(root.name, "Cadeira");
     assert_eq!(turned(root), ([0., 0., 10.], [1.5, 1.5, 1.5]));
     assert_eq!(root.transform.position, [0.; 3]);
+    // The root's animation came back with its rotation and scale: as saved first, and a
+    // placement goes the path one before the update went.
+    let near = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-4);
+    let keys = model_root_keys(project);
+    assert_eq!(keys.len(), stored.len());
+    for (key, first) in keys.iter().zip(&stored) {
+        for (a, b) in [
+            (key.transform.position, first.transform.position),
+            (key.transform.rotation, first.transform.rotation),
+            (key.transform.scale, first.transform.scale),
+        ] {
+            assert!(near(a, b), "{keys:?} != {stored:?}");
+        }
+    }
+    let path = |e: &Entity| -> Vec<Transform> {
+        e.clips[0].tracks[0]
+            .keyframes
+            .iter()
+            .map(|key| {
+                let mut transform = key.transform.clone();
+                for (axis, rest) in transform.position.iter_mut().zip(e.transform.position) {
+                    *axis -= rest;
+                }
+                transform
+            })
+            .collect()
+    };
+    let (now, then) = (path(after), path(named(project, scene, "Antes")));
+    for (a, b) in now.iter().zip(&then) {
+        assert!(
+            near(a.position, b.position) && near(a.rotation, b.rotation) && near(a.scale, b.scale),
+            "{now:?} != {then:?}"
+        );
+    }
     // The copy it came from stays as it was.
     let placed = named(project, scene, "Cadeira 1");
     assert_eq!(turned(placed), ([0., 90., 0.], [2., 2., 2.]));

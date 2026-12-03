@@ -845,7 +845,8 @@ fn the_catalog_lists_the_nodes_brief_on_request_and_in_full_when_asked() {
     assert!(
         format.contains("evaluated when the node that consumes them runs")
             && format.contains("fresh attribute.get")
-            && format.contains("once per execution"),
+            && format.contains("once per execution")
+            && format.contains("stored as the ID; node parameters take IDs"),
         "{format}"
     );
     // The camera family, read brief, tells its nodes apart and gives their units.

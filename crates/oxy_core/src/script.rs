@@ -771,6 +771,21 @@ pub fn absent_to_run(project: &Project, sources: &ScriptSources) -> Vec<(String,
     absent_where(project, sources, |m| m.stops_run(&placed))
 }
 
+/// The rest of [`absent_by_file`], which a run goes on without: the files only pieces of
+/// models no object of a scene came from attach (see [`MissingScript::stops_run`]). A file an
+/// object of a scene, or a piece of a model one came from, also attaches is left out, whoever
+/// else attaches it: [`absent_to_run`] tells it.
+pub fn absent_unplaced(project: &Project, sources: &ScriptSources) -> Vec<(String, usize)> {
+    let placed = placed_models(project);
+    let absent = missing(project, |path| sources.get(path).is_some());
+    let stopping: HashSet<&str> = absent
+        .iter()
+        .filter(|missing| missing.stops_run(&placed))
+        .map(|missing| missing.path.as_str())
+        .collect();
+    absent_where(project, sources, |m| !stopping.contains(m.path.as_str()))
+}
+
 /// [`absent_by_file`] of the objects `keep` keeps.
 fn absent_where(
     project: &Project,

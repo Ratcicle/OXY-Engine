@@ -703,6 +703,45 @@ fn the_status_of_the_scripts_counts_them_and_tells_what_keeps_them_from_running(
         "Porta: o script Pista/sumiu.luau não existe na pasta do projeto"
     );
     assert!(errors[1].starts_with("Pista/quebrado.luau:"), "{errors:?}");
+    assert!(status.get("warnings").is_none(), "{status}");
+    // A file only a piece of a model no object of the scene came from attaches is a warning:
+    // a run goes on without it.
+    let scene = project.start_scene.clone();
+    let mut fan = Entity::new("Ventilador", None);
+    fan.scripts = vec![ScriptRef::new("Comum/animar.luau")];
+    let fan_id = fan.id.clone();
+    project.scenes[0].entities.push(fan);
+    project.save_model(&scene, &fan_id, "Ventilador").unwrap();
+    project.scenes[0].entities.retain(|e| e.id != fan_id);
+    let line = "Modelo Ventilador, Ventilador: o script Comum/animar.luau não existe na pasta do \
+                projeto";
+    let status = query::scripts_status(&project, &root);
+    assert_eq!(status["errors"].as_array().unwrap().len(), 2, "{status}");
+    assert_eq!(
+        status["warnings"],
+        json!([format!(
+            "{line}; nenhum objeto das cenas veio do modelo: jogar e simular seguem, e um script \
+             que o colocar para com erro; exportar fica recusado até que você restaure o arquivo \
+             ou remova o script do objeto"
+        )]),
+        "{status}"
+    );
+    // Placed in the scene, the model's file is one a run needs.
+    let model = project.model_named("Ventilador").unwrap().id.clone();
+    project.instantiate_model(&model, &scene).unwrap();
+    let status = query::scripts_status(&project, &root);
+    assert!(status.get("warnings").is_none(), "{status}");
+    assert!(
+        status["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e.as_str().unwrap().ends_with(
+                "Modelo Ventilador, Ventilador: o script Comum/animar.luau não existe na pasta \
+                 do projeto"
+            )),
+        "{status}"
+    );
     fs::remove_dir_all(root).unwrap();
 }
 

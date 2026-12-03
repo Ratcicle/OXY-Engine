@@ -1236,13 +1236,25 @@ pub fn script_warnings(project: &Project, root: &Path) -> Vec<String> {
 }
 /// The lines of [`script_warnings`] about `missing`, scripts the objects of `project` attach:
 /// first those a run needs, then those only pieces of models no object of a scene came from
-/// attach (see [`script::MissingScript::stops_run`]), which keep only the export from going.
+/// attach, which keep only the export from going (see [`missing_warnings_of`]).
 fn missing_warnings(project: &Project, missing: &[script::MissingScript]) -> Vec<String> {
-    let placed = script::placed_models(project);
-    let (stops, unplaced): (Vec<_>, Vec<_>) = missing
+    missing_warnings_of(project, missing, missing)
+}
+/// The lines of [`script_warnings`] about `shown`, some of `all` the scripts missing from
+/// `project`: first the files a run needs, then those only pieces of models no object of a
+/// scene came from attach. A file goes in the second group only when no entry of `all` that
+/// stops a run (see [`script::MissingScript::stops_run`]) has its path: a file an object of a
+/// scene also lacks keeps the run from going, whoever else attaches it.
+fn missing_warnings_of(
+    project: &Project,
+    all: &[script::MissingScript],
+    shown: &[script::MissingScript],
+) -> Vec<String> {
+    let stopping = stopping_paths(project, all);
+    let (stops, unplaced): (Vec<_>, Vec<_>) = shown
         .iter()
         .cloned()
-        .partition(|missing| missing.stops_run(&placed));
+        .partition(|missing| stopping.contains(missing.path.as_str()));
     let mut lines: Vec<String> = script::missing_by_file(&stops)
         .into_iter()
         .map(|(line, objects)| {
@@ -1259,6 +1271,16 @@ fn missing_warnings(project: &Project, missing: &[script::MissingScript]) -> Vec
     );
     lines
 }
+/// The paths of `missing` a run of `project` needs: those an entry that stops a run has (see
+/// [`script::MissingScript::stops_run`]).
+fn stopping_paths<'a>(project: &Project, missing: &'a [script::MissingScript]) -> HashSet<&'a str> {
+    let placed = script::placed_models(project);
+    missing
+        .iter()
+        .filter(|missing| missing.stops_run(&placed))
+        .map(|missing| missing.path.as_str())
+        .collect()
+}
 /// What a script missing from pieces of a model no object of a scene came from says after the
 /// file, for a file `objects` pieces attach: jogar goes on, a script that places the model
 /// fails, and the export is refused.
@@ -1273,12 +1295,16 @@ pub(crate) fn unplaced_note(objects: usize) -> String {
 /// only pieces of models no object of a scene came from attach and the tree lacks, in the lines
 /// opening gives them (see [`script_warnings`]); a run goes on without them.
 pub fn unplaced_script_warnings(project: &Project, root: &Path) -> Vec<String> {
-    let placed = script::placed_models(project);
-    let Ok(mut missing) = missing_scripts(project, root) else {
+    let Ok(missing) = missing_scripts(project, root) else {
         return Vec::new();
     };
-    missing.retain(|missing| !missing.stops_run(&placed));
-    missing_warnings(project, &missing)
+    let stopping = stopping_paths(project, &missing);
+    let unplaced: Vec<_> = missing
+        .iter()
+        .filter(|missing| !stopping.contains(missing.path.as_str()))
+        .cloned()
+        .collect();
+    missing_warnings_of(project, &missing, &unplaced)
 }
 /// The lines of [`script_warnings`] that an edit adds to the project it left, `after`: the
 /// scripts its objects attach that the tree at `root` lacks, but those `known` before the
@@ -1288,15 +1314,19 @@ pub fn added_script_warnings(
     after: &Project,
     root: &Path,
 ) -> Vec<String> {
-    let Ok(mut missing) = missing_scripts(after, root) else {
+    let Ok(missing) = missing_scripts(after, root) else {
         return Vec::new();
     };
-    missing.retain(|missing| {
-        !known
-            .iter()
-            .any(|old| old.object == missing.object && old.path == missing.path)
-    });
-    missing_warnings(after, &missing)
+    let added: Vec<_> = missing
+        .iter()
+        .filter(|missing| {
+            !known
+                .iter()
+                .any(|old| old.object == missing.object && old.path == missing.path)
+        })
+        .cloned()
+        .collect();
+    missing_warnings_of(after, &missing, &added)
 }
 /// The scripts of the project at `root` for a run that needs every one its objects attach, as
 /// the editor's test: the first file missing from the tree, or that cannot be read, refuses it,

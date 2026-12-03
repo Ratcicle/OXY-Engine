@@ -5064,8 +5064,8 @@ pub(crate) fn find_surface(project: &Project, surface: &str, field: &str) -> Res
     match named.as_slice() {
         [one] => Ok(one.id.clone()),
         [] if project.surfaces.is_empty() => Err(format!(
-            "A superfície \"{}\" não existe: o projeto não tem superfícies; crie uma com \
-             create_surface",
+            "{field}: a superfície \"{}\" não existe: o projeto não tem superfícies; crie uma \
+             com create_surface",
             surface.trim()
         )),
         [] => {
@@ -5074,7 +5074,7 @@ pub(crate) fn find_surface(project: &Project, surface: &str, field: &str) -> Res
                 crate::script::by_closeness(surface, names.iter().copied(), SURFACES_LISTED);
             let more = names.len().saturating_sub(closest.len());
             Err(format!(
-                "A superfície \"{}\" não existe no projeto; {field} aceita o nome ou o ID de uma \
+                "{field}: a superfície \"{}\" não existe no projeto; aceita o nome ou o ID de uma \
                  superfície. {}: {}{}",
                 surface.trim(),
                 if more > 0 {

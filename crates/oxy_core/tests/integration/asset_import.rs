@@ -307,24 +307,39 @@ fn a_wav_longer_than_the_game_plays_is_refused_warned_of_and_kept_from_the_expor
     // export refuses it while something may play it.
     let file = dir.join(&imported.path);
     std::fs::write(&file, wav(601 * 100, 100)).unwrap();
-    let warning = format!(
-        "música (som): o arquivo {}: {limit}; corte o som ou divida-o em partes menores; \
-         tocá-lo dá erro no jogo, e a exportação o recusa",
-        imported.path
-    );
-    let validation = query::validation_in(&project, Some(&dir));
-    assert!(
-        validation["warnings"]
-            .as_array()
-            .unwrap()
-            .contains(&json!(warning)),
-        "{validation}"
+    let warned = |project: &Project, tail: &str| {
+        let warning = format!(
+            "música (som): o arquivo {}: {limit}; corte o som ou divida-o em partes menores; \
+             {tail}",
+            imported.path
+        );
+        let validation = query::validation_in(project, Some(&dir));
+        assert!(
+            validation["warnings"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(warning)),
+            "{validation}"
+        );
+    };
+    // Nothing plays it yet: the validation says the export takes it, as the export does.
+    warned(
+        &project,
+        "nada o toca agora, mas ele iria para o jogo exportado",
     );
     let check = oxy_core::export::check(&project, Some(&dir), &Default::default());
     assert!(check.errors.is_empty(), "{check:?}");
     assert!(
         check.warnings.iter().any(|w| w.contains(limit)),
         "{check:?}"
+    );
+    // The check of an exported game's data folder lets an unplayed sound through too.
+    let project_file = dir.join(oxy_core::persistence::PROJECT_FILE);
+    oxy_core::persistence::save_project(&project_file, &project).unwrap();
+    let verified = oxy_core::export::verify(&dir, 0.1);
+    assert!(
+        !verified.errors.iter().any(|e| e.contains(limit)),
+        "{verified:?}"
     );
     command::apply(
         &mut project,
@@ -344,6 +359,19 @@ fn a_wav_longer_than_the_game_plays_is_refused_warned_of_and_kept_from_the_expor
             "música: o arquivo {}: {limit}; corte o som ou divida-o em partes menores",
             imported.path
         )]
+    );
+    warned(&project, "tocá-lo dá erro no jogo, e a exportação o recusa");
+    // A data folder whose sound something plays fails its check, as a WAV made longer after
+    // the export would.
+    oxy_core::persistence::save_project(&project_file, &project).unwrap();
+    let verified = oxy_core::export::verify(&dir, 0.1);
+    assert!(!verified.ok, "{verified:?}");
+    assert!(
+        verified.errors.contains(&format!(
+            "música: o arquivo {}: {limit}; corte o som ou divida-o em partes menores",
+            imported.path
+        )),
+        "{verified:?}"
     );
     std::fs::remove_dir_all(dir).unwrap();
 }

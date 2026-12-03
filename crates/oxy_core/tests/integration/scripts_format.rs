@@ -235,6 +235,51 @@ fn a_missing_attached_script_opens_and_saves_with_a_warning_and_stops_the_test()
 }
 
 #[test]
+fn a_file_an_object_of_a_scene_and_an_unplaced_model_both_lack_is_one_line_that_stops_the_run() {
+    let root = folder("ausente-dos-dois");
+    // A piece of the model Cadeira, which no object of the scene came from, and the door Porta
+    // attach one file the tree lacks.
+    let mut project = Project::new("Porta");
+    let scene = project.scenes[0].id.clone();
+    let mut piece = Entity::new("Peça", Some(Primitive::Cube));
+    piece.scripts = vec![ScriptRef::new("Pista/porta.luau")];
+    let id = piece.id.clone();
+    project.scenes[0].entities.push(piece);
+    project.save_model(&scene, &id, "Cadeira").unwrap();
+    let mut door = Entity::new("Porta", Some(Primitive::Cube));
+    door.scripts = vec![ScriptRef::new("Pista/porta.luau")];
+    project.scenes[0].entities = vec![door];
+    validate_project(&project).unwrap();
+    let both = "Porta e Modelo Cadeira, Peça: o script Pista/porta.luau não existe na pasta do \
+                projeto";
+    // The door keeps the run from going, so the file is one line that says so, never that the
+    // run goes on.
+    assert_eq!(
+        persistence::script_warnings(&project, &root),
+        [format!(
+            "{both}; jogar e exportar ficam recusados até que você restaure o arquivo ou remova \
+             o script dos objetos"
+        )]
+    );
+    assert!(persistence::unplaced_script_warnings(&project, &root).is_empty());
+    assert!(persistence::load_scripts_to_run(&project, &root).is_err());
+    // An edit that adds the model's piece while the door already lacked the file warns of it
+    // as one a run needs.
+    let known: Vec<_> = persistence::missing_scripts(&project, &root)
+        .unwrap()
+        .into_iter()
+        .filter(|missing| missing.model.is_none())
+        .collect();
+    assert_eq!(
+        persistence::added_script_warnings(&known, &project, &root),
+        [format!(
+            "Modelo Cadeira, Peça: o script Pista/porta.luau não existe na pasta do projeto{STOPS}"
+        )]
+    );
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
 fn scripts_are_read_from_the_whole_tree_each_file_on_its_own() {
     let root = folder("fontes");
     assert!(persistence::load_scripts(&root).unwrap().files.is_empty());

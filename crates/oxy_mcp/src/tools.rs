@@ -196,6 +196,18 @@ fn add_open_lines<'a>(answer: &mut Json, lines: impl IntoIterator<Item = &'a Str
     }
 }
 
+/// Adds `lines` to the `warnings` of `answer`, after those already there, when there are any.
+fn add_warnings(answer: &mut Json, lines: impl IntoIterator<Item = String>) {
+    let lines: Vec<Json> = lines.into_iter().map(Json::from).collect();
+    if lines.is_empty() || !answer.is_object() {
+        return;
+    }
+    match answer["warnings"].as_array_mut() {
+        Some(warnings) => warnings.extend(lines),
+        None => answer["warnings"] = Json::Array(lines),
+    }
+}
+
 /// The options the tool `tool` declares, by name.
 fn options_of(tool: &str) -> Vec<String> {
     static DEFINITIONS: std::sync::OnceLock<Json> = std::sync::OnceLock::new();
@@ -670,9 +682,10 @@ pub fn definitions() -> Json {
             "Lists open OXY editors that allow AI agents (project {name, path, unsaved_changes, \
              layout: tree|legacy, conversion_pending? (an old project the next save, the \
              person's or oxy_save, organizes in folders), scripts? {files (the .luau files of its folder), objects \
-             (how many attach a script), errors? (what keeps them from running, as oxy_scripts \
-             check finds it: a script that does not load, a file an object attaches that the \
-             folder lacks), errors_total?, checker}}, active scene, whether the editor is busy \
+             (how many attach a script), errors? (what keeps them from running: a script that \
+             does not load, a file a run needs that the folder lacks), errors_total?, warnings? \
+             (files only models no scene object came from attach: runs go on, export refused), \
+             checker}}, active scene, whether the editor is busy \
              and why, editor: its version, version_warning? when that is not this server's: \
              every answer from that editor then carries version_warning) and explains how tools \
              pick a target. server says which oxy-mcp answers: {version, build (16 hex digits \
@@ -2178,7 +2191,7 @@ it goes on while the editor window is in the background; the bar shows Agente jo
 Assumir button, which hands the test to the person (driven_by becomes person), as Retomar does \
 on a paused test. stop, resume and input work only on a test you play (driven_by agent), never \
 on the person's; pause works on any. While a test runs, edits are refused. The answer is the new play state, as in oxy_status (driven_by, \
-advancing, queued_until, time…). Game time goes on only while advancing is true (the person \
+advancing, queued_until, time…); start may add warnings, what the test goes on without. Game time goes on only while advancing is true (the person \
 opening Lógica, for one, pauses the test). Play in real time differs from run to run; check \
 results that must repeat with oxy_simulate.";
 
@@ -3790,9 +3803,7 @@ impl Tools {
             .into_iter()
             .filter(|line| !opened.contains(line))
             .collect();
-        if !unplaced.is_empty() {
-            answer["warnings"] = json!(unplaced);
-        }
+        add_warnings(&mut answer, unplaced);
         let mut output = Output::json(answer);
         output.image = image;
         Ok(output)
@@ -4332,10 +4343,7 @@ impl LiveTextures {
             self.omitted.join(", "),
             oxy_core::studio::shot::MAX_TEXTURE_BYTES / (1024 * 1024)
         );
-        match text["warnings"].as_array_mut() {
-            Some(warnings) => warnings.push(json!(warning)),
-            None => text["warnings"] = json!([warning]),
-        }
+        add_warnings(text, [warning]);
     }
 }
 
@@ -5733,7 +5741,50 @@ mod tests {
         .unwrap();
         let refused = call("oxy_simulate", json!({"seconds": 0.1, "ui": false})).unwrap_err();
         assert!(refused.starts_with("Não é possível simular:"), "{refused}");
+
+        // Live, opening told nothing: the run tells it in `warnings`.
+        let agents = dir.join("agentes");
+        let status = json!({"project": {"name": "Ao vivo", "path": file.display().to_string()}});
+        fake_editor_with(
+            &agents,
+            None,
+            None,
+            serde_json::to_value(&project).unwrap(),
+            status,
+        );
+        let mut live = Tools {
+            agents_dir: Some(agents),
+            ..Tools::default()
+        };
+        let report: Json = live
+            .call("oxy_simulate", &json!({"seconds": 0.1, "ui": false}))
+            .map(|output| serde_json::from_str(&output.text).unwrap())
+            .unwrap();
+        assert_eq!(report["warnings"], json!([line]), "{report}");
+        assert!(report.get("open_warnings").is_none(), "{report}");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn warnings_add_to_those_an_answer_already_has() {
+        let mut answer = json!({"time": 1});
+        add_warnings(&mut answer, Vec::new());
+        assert!(answer.get("warnings").is_none());
+        add_warnings(
+            &mut answer,
+            ["As texturas Pele têm pintura não salva".to_owned()],
+        );
+        add_warnings(
+            &mut answer,
+            ["Modelo Ventilador, Ventilador: falta".to_owned()],
+        );
+        assert_eq!(
+            answer["warnings"],
+            json!([
+                "As texturas Pele têm pintura não salva",
+                "Modelo Ventilador, Ventilador: falta"
+            ])
+        );
     }
 
     #[test]
@@ -6323,8 +6374,8 @@ mod tests {
         .unwrap_err();
         assert!(
             error.contains(
-                "A superfície \"Gelinho\" não existe no projeto; surface aceita o nome \
-                            ou o ID de uma superfície. Superfícies: Gelo"
+                "surface: a superfície \"Gelinho\" não existe no projeto; aceita o nome ou \
+                 o ID de uma superfície. Superfícies: Gelo"
             ),
             "{error}"
         );
@@ -10310,6 +10361,7 @@ mod tests {
             "as Retomar does on a paused test",
             "stop, resume and input work only on a test you play",
             "never on the person's",
+            "start may add warnings",
         ] {
             assert!(PLAY_DESCRIPTION.contains(text), "{text}");
         }
@@ -11780,6 +11832,18 @@ mod tests {
     /// answers its status, sends `document` as its project, refuses every edit and echoes the
     /// method of anything else, for as long as the tests run.
     fn fake_editor(dir: &Path, hello: Option<&str>, announced: Option<&str>, document: Json) {
+        let status = json!({"project": {"name": "Ao vivo"}});
+        fake_editor_with(dir, hello, announced, document, status);
+    }
+
+    /// [`fake_editor`] whose `status` answers `status`.
+    fn fake_editor_with(
+        dir: &Path,
+        hello: Option<&str>,
+        announced: Option<&str>,
+        document: Json,
+        status: Json,
+    ) {
         use std::io::{BufRead, BufReader, Write};
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -11805,7 +11869,7 @@ mod tests {
                     let Ok(line) = line else { break };
                     let request: Json = serde_json::from_str(&line).unwrap();
                     let mut answer = match request["method"].as_str().unwrap() {
-                        "status" => json!({"result": {"project": {"name": "Ao vivo"}}}),
+                        "status" => json!({"result": status}),
                         "document" => json!({"result": document}),
                         "apply" => json!({"error": "Comando 1 (novo) não reconhecido"}),
                         "screenshot" => json!({"result": {
