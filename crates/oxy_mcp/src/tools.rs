@@ -516,12 +516,12 @@ after the end, a reload's start included, earlier then holding the runs it playe
 [{index, time, position}], done_at? (the last point left, its wait and jump done; or the step logic began \
 holding the character on the way to the last point, see reason held), stuck? {index, time, \
 position, distance, reason, last_support? {id, name}}, held_by? (the reasons, as [\"parada\"], \
-that character.block nodes hold the character's movement by when the bot let go: with reason \
+that logic holds the character's movement by (character.block or obj.character:block) when the bot let go: with reason \
 held, or with done_at), earlier? [{started_at?, reached, done_at?, stuck?, held_by?}] (the runs \
 before the latest, oldest first, when the scene started again; one cut short has neither \
 done_at nor stuck)}: those fields are the latest run's. reason fell (in the air 1 s or more, or \
 over 1 m below where it last stood), held (no progress while logic holds the character's \
-movement with character.block on the movement channel; on the way to the last point, a hold \
+movement with character.block or obj.character:block on the movement channel; on the way to the last point, a hold \
 that began after the bot reached the point before (on a path of one point, after it took over) \
 ends the path at once instead, with done_at and held_by from that step, as logic that holds the \
 character once it gets where the path leads), blocked (no \
@@ -4611,7 +4611,8 @@ mod tests {
             "once P's top is within 1 m of the landing's, whatever P's size",
             "no fixed waits that depend on when the bot gets there",
             "held_by? (the reasons, as [\"parada\"]",
-            "held (no progress while logic holds the character's movement with character.block",
+            "held (no progress while logic holds the character's movement with character.block or \
+             obj.character:block",
             "ends the path at once instead, with done_at and held_by from that step, as logic \
              that holds the character once it gets where the path leads",
             "waiting (a wait_for's object did not come within reach before its timeout)",
