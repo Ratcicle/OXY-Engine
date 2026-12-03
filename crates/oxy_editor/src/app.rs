@@ -707,7 +707,10 @@ impl Editor {
             path
         };
         let root = path.parent().unwrap_or(Path::new(".")).to_owned();
-        let agent_writing = oxy_core::project_lock::wait_for_agents(&root);
+        // Held before the files are read, so an agent's write that starts meanwhile is refused;
+        // let go when the open fails.
+        let (taken, agent_writing) =
+            oxy_core::project_lock::EditorLock::hold_to_open(&root, self.preferences.allow_agents);
         match persistence::open_project(&path) {
             Ok((project, report)) => {
                 let mut images = TextureCache::default();
@@ -725,7 +728,7 @@ impl Editor {
                     self.remember_project();
                 }
                 self.log("Projeto aberto e validado.");
-                self.hold_lock(&root);
+                self.keep_lock(&root, taken);
                 if let Some(warning) = tree_files::synced_folder(&root) {
                     self.log(warning);
                     self.notice_last(true);
@@ -781,21 +784,40 @@ impl Editor {
         self.lock = None;
         match oxy_core::project_lock::EditorLock::hold(root, self.preferences.allow_agents) {
             Ok(lock) => self.lock = Some(lock),
-            Err(error) if oxy_core::fs_ops::busy(&error) => {
-                self.log(
-                    "O projeto já está aberto em outro editor da OXY; salvar nos dois faz um \
-                     apagar o que o outro gravou.",
-                );
-                self.notice_last(true);
-            }
-            Err(error) => {
-                self.log(format!(
-                    "Não foi possível reservar o projeto para este editor ({error}); agentes nos \
-                     arquivos poderão gravá-lo enquanto ele estiver aberto aqui."
-                ));
-                self.notice_last(true);
-            }
+            Err(error) => self.lock_refused(error),
         }
+    }
+    /// Keeps `taken`, the lock of the project just opened in `root`, taken before it was read,
+    /// letting go of the last one. When it was not taken, or was busy while this editor held a
+    /// lock (the same project, opened again), holds it anew as [`Self::hold_lock`].
+    fn keep_lock(
+        &mut self,
+        root: &Path,
+        taken: Option<std::io::Result<oxy_core::project_lock::EditorLock>>,
+    ) {
+        match taken {
+            Some(Ok(lock)) => self.lock = Some(lock),
+            Some(Err(error)) if !(oxy_core::fs_ops::busy(&error) && self.lock.is_some()) => {
+                self.lock = None;
+                self.lock_refused(error);
+            }
+            _ => self.hold_lock(root),
+        }
+    }
+    /// Tells why this editor could not hold the lock of its project.
+    fn lock_refused(&mut self, error: std::io::Error) {
+        if oxy_core::fs_ops::busy(&error) {
+            self.log(
+                "O projeto já está aberto em outro editor da OXY; salvar nos dois faz um apagar o \
+                 que o outro gravou.",
+            );
+        } else {
+            self.log(format!(
+                "Não foi possível reservar o projeto para este editor ({error}); agentes nos \
+                 arquivos poderão gravá-lo enquanto ele estiver aberto aqui."
+            ));
+        }
+        self.notice_last(true);
     }
     /// Asks what to do with unsaved changes before a pending transition.
     fn unsaved_dialog(&mut self, ctx: &egui::Context) {

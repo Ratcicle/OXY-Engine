@@ -826,15 +826,19 @@ pub(crate) fn later(name: &str) -> String {
 
 /// The version `text` names, which reads as a promise of when the network comes: any number of
 /// two parts written as prose, that is after a word or at the start ("na 0.8", "chega com a
-/// 0.10", "na versão 0.10", "comes in version 0.9", "available from 0.12", "na 1.0"), glued to
-/// a "v" ("v0.10") or alone in parentheses ("(0.10)"), whatever the text speaks of. The network
-/// changed versions twice, so the texts say "com a rede" and the roadmap alone says when.
+/// 0.10", "na versão 0.10", "comes in version 0.9", "available from 0.12", "na 1.0"), after a
+/// sentence's punctuation ("jogadores: 0.10", "a rede, 0.10", "chega — 0.10", "\"0.10\"",
+/// "**0.10**"), glued to a "v" ("v0.10") or after a parenthesis that is not a call ("(0.10)",
+/// "(0.10, com a rede)"), whatever the text speaks of. The network changed versions twice, so
+/// the texts say "com a rede" and the roadmap alone says when.
 /// Not versions, so no promise: a number of three parts (a row's `since`, "Desde a 0.7.0"), a
-/// number written as code, after a sign or inside a call (`volume = 0.8`, `` `0.5` ``,
-/// `time.format(75.5, …)`, `self:every(0.25, …)`), and thousands grouped by points as
+/// number written as code, inside backticks, after a sign or inside a call or a table
+/// (`volume = 0.8`, `` `0.5` ``, `time.format(75.5, …)`, `self:every(0.25, …)`,
+/// `vector.create(1, 0.2, 0.2)`), a time ("01:15.50") and thousands grouped by points as
 /// Portuguese writes them ("até 1.024 mensagens", "4.096 bytes": a first group of one to three
 /// digits, not 0, then three digits). A number in prose is taken for a version, so a text writes
 /// one as code (`` `0.5` ``). No allow-list: no text of the table or of the Guide needs one.
+/// Code goes through [`version_promise_in_code`] instead.
 #[cfg(test)]
 pub(crate) fn version_promise(text: &str) -> Option<String> {
     let mut rest = text;
@@ -845,7 +849,6 @@ pub(crate) fn version_promise(text: &str) -> Option<String> {
             .unwrap_or(rest.len() - at);
         // A full stop that ends the sentence is not part of the number.
         let number = rest[at..at + length].trim_end_matches('.');
-        let after = &rest[at + number.len()..];
         rest = &rest[at + length..];
         let mut glued = before.chars().rev();
         let last = glued.next();
@@ -869,20 +872,85 @@ pub(crate) fn version_promise(text: &str) -> Option<String> {
         if thousands {
             continue;
         }
+        // Inside backticks, as code.
+        if before.matches('`').count() % 2 == 1 {
+            continue;
+        }
         let mut written = before.trim_end().chars().rev();
         let previous = written.next();
-        let prose = v_mark || previous.is_none_or(char::is_alphabetic);
-        // "(0.10)" in a sentence, never a call: `wait(0.5)`.
-        let parenthesized = previous == Some('(')
-            && after.starts_with(')')
-            && !written
-                .next()
-                .is_some_and(|c| c.is_alphanumeric() || c == '_');
-        if prose || parenthesized {
+        let spaced = before.ends_with(char::is_whitespace);
+        let prose = v_mark
+            || match previous {
+                None => true,
+                Some(c) if c.is_alphabetic() => true,
+                // A sentence's punctuation and a space, never a time ("01:15.50") nor the list
+                // of a call or a table (`vector.create(1, 0.2, 0.2)`).
+                Some(':' | ',' | ';') => spaced && !in_call(before),
+                Some('—' | '–' | '"' | '“' | '«') => true,
+                // Emphasis ("**0.10**"), never a product (`2 * 0.5`, `2*0.5`).
+                Some('*') => {
+                    !spaced
+                        && !before
+                            .trim_end_matches('*')
+                            .ends_with(|c: char| c.is_alphanumeric() || c == ')')
+                }
+                // A parenthesis in a sentence, never a call: "(0.10)", "(0.10, com a rede)",
+                // not `wait(0.5)`.
+                Some('(') => !written
+                    .next()
+                    .is_some_and(|c| c.is_alphanumeric() || c == '_'),
+                _ => false,
+            };
+        if prose {
             return Some(number.to_owned());
         }
     }
     None
+}
+
+/// Whether the end of `text` is inside a call (`f(`) or a table (`{`) left open.
+#[cfg(test)]
+fn in_call(text: &str) -> bool {
+    let mut open = Vec::new();
+    let mut last = None;
+    for c in text.chars() {
+        match c {
+            '(' => open.push(last.is_some_and(|l: char| l.is_alphanumeric() || l == '_')),
+            '{' => open.push(true),
+            ')' | '}' => {
+                open.pop();
+            }
+            _ => {}
+        }
+        if !c.is_whitespace() {
+            last = Some(c);
+        }
+    }
+    open.contains(&true)
+}
+
+/// [`version_promise`] for Luau `code`: only its comments are prose (`return 0.5` and
+/// `x or 0.25` are not versions), and a comment writes a number as code too (`` `0.5` ``).
+#[cfg(test)]
+pub(crate) fn version_promise_in_code(code: &str) -> Option<String> {
+    code.lines().find_map(|line| {
+        let mut quote = None;
+        let mut chars = line.char_indices();
+        while let Some((at, c)) = chars.next() {
+            match (quote, c) {
+                (Some(q), _) if c == q => quote = None,
+                (Some(_), '\\') => {
+                    chars.next();
+                }
+                (None, '"' | '\'' | '`') => quote = Some(c),
+                (None, '-') if line[at + 1..].starts_with('-') => {
+                    return version_promise(line[at..].trim_start_matches(['-', '!']));
+                }
+                _ => {}
+            }
+        }
+        None
+    })
 }
 
 /// The row named `name`.
@@ -1208,6 +1276,17 @@ mod tests {
             "Whether this machine hosts the match, from 0.8.",
             "({volume?, audience?}; audience changes nothing before 0.8).",
             "A PLAYER ARGUMENT COMES IN 0.10.",
+            // After a sentence's punctuation.
+            "Rede e vários jogadores: 0.10.",
+            "a rede, 0.10",
+            "chega — 0.10",
+            "chega – 0.10",
+            "a rede; 0.10",
+            "(0.10, com a rede)",
+            "\"0.10\"",
+            "a “0.10”",
+            "**0.10**",
+            "*0.10*",
         ] {
             assert!(version_promise(promise).is_some(), "{promise}");
         }
@@ -1231,15 +1310,43 @@ mod tests {
             "uma capa v2 de 3 metros",
             "The players of the match, once there is networking; an error until then.",
             "players chega com a rede e vários jogadores; ainda não existe",
+            "Use `wait 0.5` aqui.",
+            "O tempo dá \"01:15.50\".",
+            "f(1,0.5) e `2 * 0.5`",
+            "dobra: 2 * 0.5",
+            "a tabela { x = 1, y = 0.5 }",
         ] {
             assert_eq!(version_promise(plain), None, "{plain}");
         }
+        // Code: only its comments are prose.
+        for code in [
+            "return 0.5",
+            "local v = x or 0.25",
+            "if a and 0.5 then end",
+            "for i = 1, 10 do task.wait(0.5) end",
+            "print(\"-- na 0.10\")",
+            "--!strict",
+            "-- espera `0.5` s",
+        ] {
+            assert_eq!(version_promise_in_code(code), None, "{code}");
+        }
+        for code in [
+            "-- chega na 0.10",
+            "local v = 1 -- a rede: 0.10",
+            "--- Comes in 0.10.",
+        ] {
+            assert!(version_promise_in_code(code).is_some(), "{code}");
+        }
+        // Prose, and code apart: only its comments are prose.
         let mut texts: Vec<(String, String)> = Vec::new();
+        let mut code: Vec<(String, String)> = Vec::new();
         let mut add = |place: &str, text: &str| texts.push((place.to_owned(), text.to_owned()));
+        let mut add_code = |place: &str, text: &str| code.push((place.to_owned(), text.to_owned()));
         for f in API {
-            for text in [f.summary, f.doc, f.help_en, f.example, f.domain.label()] {
+            for text in [f.summary, f.doc, f.help_en, f.domain.label()] {
                 add(f.name, text);
             }
+            add_code(f.name, f.example);
             for text in f.errors {
                 add(f.name, text);
             }
@@ -1260,7 +1367,7 @@ mod tests {
             }
         }
         for (node, luau) in SYNTAX {
-            add(node, luau);
+            add_code(node, luau);
         }
         for kind in NameKind::ALL {
             add(kind.what(), kind.checked());
@@ -1271,17 +1378,27 @@ mod tests {
         let player = LuaValue::Boolean(true);
         let refused = crate::script::game::no_player(&player, "input.pressed").unwrap_err();
         add("no_player", &refused);
-        let made = [
-            ("oxy.d.luau", crate::script::generate::definitions()),
-            ("api-scripts.md", crate::script::generate::markdown()),
-        ];
-        for (file, text) in &made {
-            for line in text.lines() {
-                add(file, line);
+        add_code("oxy.d.luau", &crate::script::generate::definitions());
+        // The reference's code blocks are code, the rest prose.
+        let mut fenced = false;
+        for line in crate::script::generate::markdown().lines() {
+            if line.trim_start().starts_with("```") {
+                fenced = !fenced;
+            } else if fenced {
+                add_code("api-scripts.md", line);
+            } else {
+                add("api-scripts.md", line);
             }
         }
-        for (place, text) in texts {
-            let found = version_promise(&text);
+        let found = code
+            .iter()
+            .map(|(place, text)| (place, text, version_promise_in_code(text)))
+            .chain(
+                texts
+                    .iter()
+                    .map(|(place, text)| (place, text, version_promise(text))),
+            );
+        for (place, text, found) in found {
             assert!(
                 found.is_none(),
                 "{place} cita a versão da rede ({found:?}): diga \"com a rede e vários \

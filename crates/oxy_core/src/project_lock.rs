@@ -113,6 +113,16 @@ impl EditorLock {
         lock.set_agents(agents)?;
         Ok(lock)
     }
+    /// For an editor about to read the project at `root`: holds its lock ([`Self::hold`]) and
+    /// only then waits for an agent's write that holds the project ([`wait_for_agents`]), so a
+    /// write that starts meanwhile sees the editor and is refused instead of writing what the
+    /// editor reads. The lock is `None` when `root` is not a folder (opening it fails anyway, and
+    /// taking the lock would make the folder); dropping it lets go when the open fails. Also
+    /// whether an agent was still writing when the wait ended.
+    pub fn hold_to_open(root: &Path, agents: bool) -> (Option<io::Result<Self>>, bool) {
+        let lock = root.is_dir().then(|| Self::hold(root, agents));
+        (lock, wait_for_agents(root))
+    }
     /// Notes again whether the editor allows agents.
     pub fn set_agents(&mut self, agents: bool) -> io::Result<()> {
         let note = serde_json::json!({
@@ -150,9 +160,10 @@ impl AgentLock {
         let mut held = loop {
             match Held::take(root, AGENT_LOCK) {
                 Ok(held) => {
-                    // The editor waits on this lock when it opens a project, so looking at its
-                    // lock after taking this one leaves no gap: an editor that opened the
-                    // project during the wait holds it by now. Dropping `held` lets go.
+                    // An editor opening the project holds its lock before it waits on this one
+                    // and reads the files (`EditorLock::hold_to_open`), so looking at its lock
+                    // after taking this one leaves no gap: either the editor holds it by now, or
+                    // it will wait for this write. Dropping `held` lets go.
                     if let Some(refusal) = editor_refusal(root) {
                         return Err(refusal);
                     }
@@ -427,6 +438,43 @@ mod tests {
             drop(editor);
             fs::remove_dir_all(root).unwrap();
         }
+    }
+
+    /// The editor holds its lock before it waits for an agent's write and reads the project, so
+    /// a write waiting for that agent never slips in between the end of the wait and the lock.
+    #[cfg(windows)]
+    #[test]
+    fn an_editor_opening_the_project_holds_it_before_waiting_for_agents() {
+        let root = temp();
+        let first = AgentLock::hold(&root, "oxy_import").unwrap();
+        let waiting = {
+            let root = root.clone();
+            std::thread::spawn(move || {
+                AgentLock::hold_within(&root, "oxy_apply", WRITE_WAIT).map(drop)
+            })
+        };
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(first);
+        });
+        let (editor, agent_was_writing) = EditorLock::hold_to_open(&root, false);
+        let editor = editor.expect("a folder").unwrap();
+        assert!(!agent_was_writing, "the first write ended within the wait");
+        // The project is the editor's to read: no write got in, nor gets in now.
+        assert_eq!(waiting.join().unwrap().unwrap_err(), EDITOR_OPEN);
+        assert_eq!(
+            AgentLock::hold_within(&root, "oxy_apply", Duration::ZERO).unwrap_err(),
+            EDITOR_OPEN
+        );
+        release.join().unwrap();
+        drop(editor);
+        assert!(!root.join(".oxy").exists(), "a failed open lets go");
+        // A folder that is not there is not made.
+        let gone = root.join("sumiu");
+        let (editor, _) = EditorLock::hold_to_open(&gone, false);
+        assert!(editor.is_none());
+        assert!(!gone.exists());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(windows)]

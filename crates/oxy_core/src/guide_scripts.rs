@@ -445,15 +445,20 @@ mod tests {
     #[test]
     fn no_page_names_a_version_for_the_network() {
         for page in pages() {
-            let mut texts = vec![page.title, page.heading];
+            let mut texts = vec![
+                (page.title, registry::version_promise(page.title)),
+                (page.heading, registry::version_promise(page.heading)),
+            ];
             for block in page.blocks {
                 texts.push(match block {
-                    Block::Text(text) | Block::Step(text) | Block::Heading(text) => text,
-                    Block::Code { code, .. } => code,
+                    Block::Text(text) | Block::Step(text) | Block::Heading(text) => {
+                        (text, registry::version_promise(text))
+                    }
+                    // Only the code's comments are prose.
+                    Block::Code { code, .. } => (code, registry::version_promise_in_code(code)),
                 });
             }
-            for text in texts {
-                let found = registry::version_promise(text);
+            for (text, found) in texts {
                 assert!(found.is_none(), "{}: {found:?} em {text}", page.title);
             }
         }
