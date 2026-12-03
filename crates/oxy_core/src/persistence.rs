@@ -94,7 +94,7 @@ pub enum PersistenceError {
     DestinationConflict(String),
     #[error("Não foi possível copiar {name}: {source}")]
     CopySource { name: String, source: io::Error },
-    #[error("Modelos são salvos pelo Estúdio; importe PNG ou WAV")]
+    #[error("Modelos vêm do Estúdio ou do oxy_import; aqui, importe PNG ou WAV")]
     ModelImport,
     #[error("Não foi possível ler origem {}: {source}", .path.display())]
     ReadSource { path: PathBuf, source: io::Error },

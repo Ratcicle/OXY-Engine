@@ -29,7 +29,7 @@ to 4 decimals (4 significant digits below 1; under 0.00001 they read 0): long li
 (limit, offset, next_offset), oxy_entity summarizes logic and geometry unless asked in full, and \
 world positions and boxes (oxy_scene fields, oxy_entity) measure distances across parent groups; \
 oxy_studio reads meshes, their components, UVs, texture pixels and animation keys exactly. Edit the project only through oxy_apply (atomic batches, validated with the editor's own rules) \
-and oxy_import (PNG and WAV files the person points you to). In a project in folders (oxy_project \
+and oxy_import (PNG and WAV files, or another project's .modelo.json, the person points you to). In a project in folders (oxy_project \
 layout: tree) the project folder is the Library: .png, .wav, <Name>.modelo.json and .luau files in \
 any folder, named after their files (unique per kind); oxy_project lists folders and scripts, and \
 with folder what one holds. Move, rename and delete files and folders with oxy_apply (create_folder, \

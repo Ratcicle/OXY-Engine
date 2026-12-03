@@ -5590,7 +5590,8 @@ fn copy_entities(
 /// without the extension), else by name (ignoring case).
 pub(crate) fn find_model(project: &Project, model: &str) -> Result<Id, String> {
     if let Some(asset) = project.asset(model) {
-        return if asset.kind == AssetKind::Model && asset.model.is_some() {
+        // An unavailable model is found as by its name; placing it says why it cannot be.
+        return if asset.kind == AssetKind::Model {
             Ok(asset.id.clone())
         } else {
             Err(format!("O recurso {} não é um modelo", asset.name))
@@ -5654,6 +5655,17 @@ pub(crate) fn find_model(project: &Project, model: &str) -> Result<Id, String> {
     }
 }
 
+/// Why the model `name`, whose pieces did not open, cannot be placed: what oxy_project tells,
+/// and the way to bring one copied by hand from another project.
+fn unavailable_model(name: &str) -> String {
+    format!(
+        "O modelo {name} está indisponível: o arquivo dele não pôde ser lido ou não serve neste \
+         projeto (o oxy_project diz o motivo em problem). Um modelo copiado de outro projeto cita \
+         texturas e superfícies de lá: importe o .modelo.json original, na pasta do projeto de \
+         origem, com oxy_import, que as traz, e apague esta cópia com delete_asset"
+    )
+}
+
 /// Places a copy of `model` (ID or name) in `scene`, its root under `parent` at `position`.
 /// Answers every piece, the root first, and the IDs the copy took (each piece, node and
 /// animation of the model to its copy).
@@ -5675,6 +5687,9 @@ fn place_model(
     name: Option<&str>,
 ) -> Result<(Vec<Id>, CopyMap), String> {
     let asset = find_model(project, model)?;
+    if let Some(unavailable) = project.asset(&asset).filter(|a| a.model.is_none()) {
+        return Err(unavailable_model(&unavailable.name));
+    }
     let target = project.scene(scene).unwrap();
     if let Some(parent) = parent {
         check_entities(target, std::slice::from_ref(parent))?;

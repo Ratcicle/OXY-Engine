@@ -472,6 +472,9 @@ impl Editor {
             }
             "import" => {
                 let scene = self.agent_scene(params)?;
+                if let Some(model) = oxy_core::model_import::ModelImportRequest::parse(params)? {
+                    return self.import_model_agent(model);
+                }
                 let batch = oxy_core::asset_import::ImportBatch::parse(params)?;
                 self.import_agent(&batch, &scene)
             }

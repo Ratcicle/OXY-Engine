@@ -33,6 +33,7 @@ use crate::{
     surface::SurfaceMaterial,
 };
 use serde::Serialize;
+use serde_json::Value as Json;
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
@@ -49,6 +50,82 @@ pub struct ModelImportRequest {
     /// In the tree layout, the folder of the model and of the images it brings (the root by
     /// default), made when missing.
     pub folder: Option<String>,
+    /// Textures here whose files are not what the project shows (painted in the editor and not
+    /// saved): never relinked to, since the bytes on disk say nothing of them.
+    pub unsaved: Vec<Id>,
+}
+
+/// Whether `path` names a model's file (`.modelo.json`), however it is cased.
+pub fn is_model_path(path: &str) -> bool {
+    model_file::stem(&path.trim().replace('\\', "/")).is_some()
+}
+
+impl ModelImportRequest {
+    /// The import of a model from oxy_import's arguments (`path`, `name`, `folder`; `scene` and
+    /// `project` are the tool's), or none when they name no `.modelo.json`. A model in `paths`,
+    /// or with an option only images and sounds take, is refused.
+    pub fn parse(args: &Json) -> Result<Option<Self>, String> {
+        if let Some(Json::Array(paths)) = args.get("paths") {
+            let model = paths.iter().position(|entry| {
+                entry
+                    .as_str()
+                    .or_else(|| entry.get("path").and_then(Json::as_str))
+                    .is_some_and(is_model_path)
+            });
+            return match model {
+                Some(i) => Err(format!(
+                    "paths[{i}] (o {}º arquivo) é um modelo: importe cada .modelo.json sozinho, \
+                     com path.",
+                    i + 1
+                )),
+                None => Ok(None),
+            };
+        }
+        let Some(path) = args
+            .get("path")
+            .and_then(Json::as_str)
+            .filter(|path| is_model_path(path))
+        else {
+            return Ok(None);
+        };
+        for (key, value) in args.as_object().into_iter().flatten() {
+            match key.as_str() {
+                "path" | "name" | "folder" | "scene" | "project" | "paths" => {}
+                _ if value.is_null() => {}
+                "apply_to" => {
+                    return Err(
+                        "apply_to não vale para modelos: depois de importar, coloque o modelo \
+                         numa cena com oxy_apply place_model."
+                            .into(),
+                    );
+                }
+                "kind" => {
+                    return Err(
+                        "kind vale para PNG e WAV; um .modelo.json importa sempre um modelo."
+                            .into(),
+                    );
+                }
+                "data_base64" => return Err("Informe path ou data_base64, não os dois.".into()),
+                other => return Err(format!("Importação inválida: campo `{other}` desconhecido")),
+            }
+        }
+        let text = |key: &str| -> Result<Option<String>, String> {
+            match args.get(key) {
+                None | Some(Json::Null) => Ok(None),
+                Some(Json::String(text)) => Ok(Some(text.clone())),
+                Some(_) => Err(format!("{key} inválido: use um texto.")),
+            }
+        };
+        // The root is where the model goes without a folder ("" or "/" name it).
+        let folder =
+            text("folder")?.filter(|folder| !folder.trim().trim_matches(['/', '\\']).is_empty());
+        Ok(Some(Self {
+            path: path.to_owned(),
+            name: text("name")?,
+            folder,
+            unsaved: Vec::new(),
+        }))
+    }
 }
 
 /// Why a folder is refused in the old layout, which keeps models inside the project file.
@@ -112,13 +189,39 @@ pub struct ModelImported {
     /// The files the import wrote (images and scripts), from the project's folder.
     #[serde(skip)]
     pub files: Vec<String>,
+    /// The pixels of each texture copied, by its asset, for the editor's texture cache.
+    #[serde(skip)]
+    pub images: Vec<(Id, PaintImage)>,
 }
 
-/// A texture to copy: the asset it becomes and the PNG's bytes.
+impl ModelImported {
+    /// The model's and the copied textures' names and files as `project` has them now: a save
+    /// that organized an old project in folders gave them new ones.
+    pub fn follow(&mut self, project: &Project) {
+        if let Some(asset) = project.asset(&self.asset) {
+            self.name.clone_from(&asset.name);
+            self.path.clone_from(&asset.path);
+        }
+        // The copies are told in the order their images were kept.
+        let copied = self
+            .textures
+            .iter_mut()
+            .filter(|texture| texture.how == How::Copied);
+        for (texture, (id, _)) in copied.zip(&self.images) {
+            if let Some(asset) = project.asset(id) {
+                texture.name.clone_from(&asset.name);
+                texture.path = Some(asset.path.clone());
+            }
+        }
+    }
+}
+
+/// A texture to copy: the asset it becomes, the PNG's bytes and its pixels.
 #[derive(Clone, Debug)]
 struct TextureCopy {
     asset: Asset,
     bytes: Vec<u8>,
+    image: PaintImage,
 }
 
 /// An import checked against a project, ready for [`apply`]: nothing of it is written yet.
@@ -582,22 +685,24 @@ pub fn plan(
                     ),
                 ));
             };
-            let image = read_texture(source_root, original).map_err(|why| refusal(&wanted, why))?;
+            let (bytes, image) =
+                read_texture(source_root, original).map_err(|why| refusal(&wanted, why))?;
             let same_name = copy.assets.iter().find(|a| {
                 a.kind == AssetKind::Texture
                     && a.name.trim().to_lowercase() == original.name.trim().to_lowercase()
             });
             let equal = same_name.is_some_and(|here| {
-                textures
-                    .iter()
-                    .find(|t: &&TextureCopy| t.asset.id == here.id)
-                    .map(|t| t.bytes.clone())
-                    .or_else(|| {
-                        resolve_asset_path(root, &here.path)
-                            .ok()
-                            .and_then(|path| std::fs::read(path).ok())
-                    })
-                    .is_some_and(|bytes| bytes == image)
+                !request.unsaved.contains(&here.id)
+                    && textures
+                        .iter()
+                        .find(|t: &&TextureCopy| t.asset.id == here.id)
+                        .map(|t| t.bytes.clone())
+                        .or_else(|| {
+                            resolve_asset_path(root, &here.path)
+                                .ok()
+                                .and_then(|path| std::fs::read(path).ok())
+                        })
+                        .is_some_and(|here| here == bytes)
             });
             if let (Some(here), true) = (same_name, equal) {
                 texture_map.insert(id.clone(), here.id.clone());
@@ -649,7 +754,8 @@ pub fn plan(
             });
             textures.push(TextureCopy {
                 asset,
-                bytes: image,
+                bytes,
+                image,
             });
         }
     }
@@ -916,6 +1022,7 @@ pub fn plan(
             warnings,
             made: Vec::new(),
             files: Vec::new(),
+            images: Vec::new(),
         },
     })
 }
@@ -936,8 +1043,8 @@ fn piece_names(filters: &[(String, u32, u32)]) -> String {
     text
 }
 
-/// The PNG of the texture `asset` of the project at `root`, read and checked.
-fn read_texture(root: &Path, asset: &Asset) -> Result<Vec<u8>, String> {
+/// The PNG of the texture `asset` of the project at `root`, read and decoded.
+fn read_texture(root: &Path, asset: &Asset) -> Result<(Vec<u8>, PaintImage), String> {
     let unreadable = |why: String| {
         format!(
             "a textura \"{}\" do projeto de origem não pôde ser lida em {} ({why}); abra o \
@@ -954,9 +1061,12 @@ fn read_texture(root: &Path, asset: &Asset) -> Result<Vec<u8>, String> {
         )));
     }
     let bytes = std::fs::read(&file).map_err(|e| unreadable(e.to_string()))?;
-    PaintImage::from_png(&bytes).map_err(unreadable)?;
-    Ok(bytes)
+    let image = PaintImage::from_png(&bytes).map_err(unreadable)?;
+    Ok((bytes, image))
 }
+
+/// What [`apply`] wrote: the files, from the project's folder, and each copied texture's pixels.
+type Written = (Vec<String>, Vec<(Id, PaintImage)>);
 
 /// Writes what `plan` brings into the project in `root` and adds it to `project`: the folders,
 /// then the images and scripts in one transaction, `before` told of each first (see
@@ -988,9 +1098,10 @@ pub fn apply(
         )
     })?;
     let made = asset_import::make_folders(root, &folders, before)?;
-    let written = (|| -> Result<Vec<String>, String> {
+    let written = (|| -> Result<Written, String> {
         let mut writes = Vec::new();
         let mut files = Vec::new();
+        let mut images = Vec::new();
         for texture in textures {
             before(Making::File {
                 path: &texture.asset.path,
@@ -1001,6 +1112,7 @@ pub fn apply(
                 texture.bytes,
             ));
             files.push(texture.asset.path);
+            images.push((texture.asset.id, texture.image));
         }
         for (path, text) in scripts {
             before(Making::Script(&path))?;
@@ -1011,13 +1123,14 @@ pub fn apply(
             files.push(path);
         }
         persistence::transaction_write(writes).map_err(|e| e.to_string())?;
-        Ok(files)
+        Ok((files, images))
     })();
     match written {
-        Ok(files) => {
+        Ok((files, images)) => {
             *project = copy;
             answer.made = made;
             answer.files = files;
+            answer.images = images;
             Ok(answer)
         }
         Err(error) => {

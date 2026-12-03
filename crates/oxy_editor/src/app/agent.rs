@@ -1,14 +1,14 @@
-//! Edits requested by AI agents. Each batch of project commands, and each import of PNGs or WAVs,
-//! is one undo step labelled "Agente: …", logged in the console with the Agente origin, and
-//! refused while a person is in the middle of something the edit could collide with. Agents
-//! also play tests of the game without taking the mouse (see [`Driver`]), and save when the
-//! person allowed it in Preferências do editor.
+//! Edits requested by AI agents. Each batch of project commands, and each import (PNGs, WAVs or
+//! a model of another project), is one undo step labelled "Agente: …", logged in the console with
+//! the Agente origin, and refused while a person is in the middle of something the edit could
+//! collide with. Agents also play tests of the game without taking the mouse (see [`Driver`]),
+//! and save when the person allowed it in Preferências do editor.
 use super::*;
 use oxy_core::{
     asset_import::{self, ImportBatch, ImportKind},
     command::{self, Command},
     headless::{self, InputEvent},
-    script_files,
+    model_import, script_files,
 };
 use serde_json::{Value as Json, json};
 
@@ -408,6 +408,95 @@ impl Editor {
                     }
                 }
                 batch.answer(&imported)
+            }
+            Err(error) => {
+                self.history
+                    .cancel(&mut self.state.project, &mut self.state.images);
+                self.log(format!("{AGENT_PREFIX}{error}"));
+                Err(error)
+            }
+        }
+    }
+    /// Imports a model from another project's `.modelo.json` for an agent (see
+    /// `model_import`): the model, the textures, surfaces and scripts it brings, in one undo
+    /// step that carries the copied images, so the texture cache holds their pixels and undo
+    /// takes them away again. As for PNGs, the images and scripts are written at once (in a
+    /// project in folders each file and folder goes with the step); the model's file waits for
+    /// the person's save, as a model saved in the Estúdio.
+    pub(crate) fn import_model_agent(
+        &mut self,
+        mut request: model_import::ModelImportRequest,
+    ) -> Result<Json, String> {
+        if let Some(reason) = self.agent_busy() {
+            return Err(reason.into());
+        }
+        if self.path.is_none() {
+            return Err(
+                "O projeto ainda não tem pasta: peça para a pessoa salvá-lo antes de importar \
+                 recursos."
+                    .into(),
+            );
+        }
+        let root = self.root();
+        // A texture painted and not saved is never relinked to by its file's bytes.
+        request.unsaved = self
+            .state
+            .project
+            .assets
+            .iter()
+            .filter(|asset| self.state.images.is_dirty(&asset.id))
+            .map(|asset| asset.id.clone())
+            .collect();
+        let label = "Agente: Importar modelo".to_owned();
+        // What changed outside OXY is told before the walk takes the import's files.
+        self.scan_project();
+        self.history
+            .begin(label.clone(), &self.state.project, &self.state.images);
+        let mut creating = (self.state.project.layout == Layout::Tree)
+            .then(|| oxy_core::journal::Creating::new(&root, &mut self.known_files, &label));
+        let imported =
+            model_import::import_model(&mut self.state.project, &root, &request, &mut |making| {
+                creating.as_mut().map_or(Ok(()), |c| c.before(making))
+            });
+        let files = creating
+            .map(|creating| creating.finish(imported.is_ok()))
+            .unwrap_or_default();
+        match imported {
+            Ok(mut imported) => {
+                let images = std::mem::take(&mut imported.images);
+                let copied: Vec<Id> = images.iter().map(|(id, _)| id.clone()).collect();
+                for (id, image) in images {
+                    self.state.images.insert(id, image);
+                }
+                let made = !files.is_empty();
+                if let Err(error) = self.history.commit_with_files(
+                    &self.state.project,
+                    &mut self.state.images,
+                    files,
+                ) {
+                    self.log(error);
+                }
+                if made {
+                    self.rebase_scan();
+                }
+                self.log(format!(
+                    "{AGENT_PREFIX}Modelo importado de outro projeto: {}",
+                    imported.name
+                ));
+                for warning in &imported.warnings {
+                    self.log(format!("{AGENT_PREFIX}{warning}"));
+                }
+                if !imported.scripts.is_empty() {
+                    // The Properties, the Hierarchy and the code tab see the scripts it wrote.
+                    self.script_status.look_again();
+                }
+                self.after_external_edit();
+                for id in &copied {
+                    self.refresh_texture(id);
+                }
+                // The images are the editor's now: the answer keeps only what it tells.
+                imported.images = Vec::new();
+                serde_json::to_value(&imported).map_err(|e| e.to_string())
             }
             Err(error) => {
                 self.history

@@ -413,7 +413,7 @@ fn sources_are_refused_by_place_type_header_and_size_before_anything_is_written(
         ),
         (
             json!({"path": path_arg(&dir.join("leia.txt"))}),
-            ".png e .wav",
+            ".png, .wav e .modelo.json",
         ),
         (
             json!({"path": path_arg(&png_file), "kind": "audio"}),

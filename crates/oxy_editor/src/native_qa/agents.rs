@@ -1173,7 +1173,7 @@ impl NativeQa {
                     return Err(format!("Importação do som inesperada: {sound}"));
                 }
                 let error = get("import", 2)?.err().ok_or("Arquivo .txt foi aceito")?;
-                if !error.contains(".png e .wav") {
+                if !error.contains(".png, .wav e .modelo.json") {
                     return Err(format!("Recusa do .txt sem motivo claro: {error}"));
                 }
                 let error = get("import", 3)?.err().ok_or("Imagem aceita como som")?;

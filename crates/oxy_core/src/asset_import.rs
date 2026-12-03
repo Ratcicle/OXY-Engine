@@ -161,7 +161,7 @@ impl ImportRequest {
             (Some(_), Some(_)) => return Err("Informe path ou data_base64, não os dois.".into()),
             (None, None) => {
                 return Err(
-                    "Informe path (um arquivo .png ou .wav), data_base64 ou paths \
+                    "Informe path (um arquivo .png, .wav ou .modelo.json), data_base64 ou paths \
                      (vários arquivos)."
                         .into(),
                 );
@@ -541,8 +541,12 @@ pub(crate) fn overlaps(a: &Path, b: &Path) -> bool {
 /// and ending in .png or .wav. Answers the kind it gives.
 fn check_path(path: &str) -> Result<ImportKind, String> {
     let file = local_disk_path(path, false)?;
-    ImportKind::of_extension(file)
-        .ok_or_else(|| format!("Só se importam arquivos .png e .wav, não {}.", path.trim()))
+    ImportKind::of_extension(file).ok_or_else(|| {
+        format!(
+            "Só se importam arquivos .png, .wav e .modelo.json, não {}.",
+            path.trim()
+        )
+    })
 }
 
 /// The name shown in the editor: one line, no control characters, at most

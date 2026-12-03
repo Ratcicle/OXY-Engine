@@ -730,3 +730,140 @@ fn a_project_of_the_old_layout_keeps_the_model_in_its_file() {
     assert_eq!(pieces(&opened, &imported.asset).len(), 2);
     clean(&[&from.root, &root]);
 }
+
+#[test]
+fn the_editor_gets_the_copied_pixels_and_never_relinks_a_texture_painted_and_not_saved() {
+    let from = source("origem-pintada", RED, |_, _| {});
+    // The same image on disk, but painted in the editor and not saved: copied, not relinked.
+    let (mut project, root) = destination("destino-pintada", |project, root| {
+        put(root, "Textura.png", &png(RED));
+        project.assets.push(Asset {
+            id: new_id(),
+            name: "Textura".into(),
+            path: "Textura.png".into(),
+            kind: AssetKind::Texture,
+            model: None,
+        });
+    });
+    let painted = texture_named(&project, "Textura").id;
+    let imported = import(
+        &mut project,
+        &root,
+        &ModelImportRequest {
+            unsaved: vec![painted.clone()],
+            ..request(&from.file)
+        },
+    )
+    .unwrap();
+    let brought = &imported.textures[0];
+    assert_eq!(
+        (brought.how, brought.name.as_str()),
+        (How::Copied, "Textura 2")
+    );
+    let copied = texture_named(&project, "Textura 2");
+    assert_ne!(copied.id, painted);
+    // The editor's texture cache takes the copy's pixels from the answer, not from the disk.
+    assert_eq!(
+        imported.images,
+        [(copied.id.clone(), PaintImage::from_png(&png(RED)).unwrap())]
+    );
+    let told = serde_json::to_value(&imported).unwrap();
+    assert!(
+        told.get("images").is_none() && told.get("files").is_none(),
+        "{told}"
+    );
+    clean(&[&from.root, &root]);
+}
+
+#[test]
+fn the_tool_arguments_name_a_model_by_its_file() {
+    use serde_json::json;
+    let parse = ModelImportRequest::parse;
+    // PNG, WAV and lists without models are the other import's.
+    assert_eq!(parse(&json!({"path": "C:\\a\\pulo.wav"})), Ok(None));
+    assert_eq!(parse(&json!({"paths": ["C:\\a\\b.png"]})), Ok(None));
+    assert_eq!(
+        parse(
+            &json!({"path": " C:\\Jogos\\Bloco.MODELO.json ", "name": "Bloco", "folder": "/",
+                      "scene": "Pista", "project": "C:\\Jogos"})
+        ),
+        Ok(Some(ModelImportRequest {
+            path: " C:\\Jogos\\Bloco.MODELO.json ".into(),
+            name: Some("Bloco".into()),
+            folder: None,
+            unsaved: Vec::new(),
+        }))
+    );
+    let refused = |args: serde_json::Value, text: &str| {
+        let error = parse(&args).unwrap_err();
+        assert!(error.contains(text), "{error}");
+    };
+    refused(
+        json!({"path": "C:\\a\\Bloco.modelo.json", "apply_to": "Porta"}),
+        "apply_to não vale para modelos",
+    );
+    refused(
+        json!({"path": "C:\\a\\Bloco.modelo.json", "kind": "texture"}),
+        "kind vale para PNG e WAV",
+    );
+    refused(
+        json!({"path": "C:\\a\\Bloco.modelo.json", "data_base64": "AA=="}),
+        "não os dois",
+    );
+    refused(
+        json!({"path": "C:\\a\\Bloco.modelo.json", "nome": "x"}),
+        "campo `nome` desconhecido",
+    );
+    refused(
+        json!({"path": "C:\\a\\Bloco.modelo.json", "name": 3}),
+        "name inválido",
+    );
+    refused(
+        json!({"paths": ["C:\\a\\b.png", {"path": "C:\\a\\Bloco.modelo.json"}]}),
+        "paths[1] (o 2º arquivo) é um modelo",
+    );
+}
+
+#[test]
+fn a_model_copied_by_hand_says_why_it_cannot_be_placed_and_the_import_brings_it() {
+    use oxy_core::command;
+    let from = source("origem-copiado", RED, |_, _| {});
+    // L08: the file copied into the other project's folder names a texture and a surface by IDs
+    // that project lacks, so it opens unavailable.
+    let (_, root) = destination("destino-copiado", |_, _| {});
+    put(
+        &root,
+        "Copiado/Bloco.modelo.json",
+        &fs::read(&from.file).unwrap(),
+    );
+    let (mut project, _) = persistence::open_project(&root.join("project.oxy.json")).unwrap();
+    let scene = project.start_scene.clone();
+    let copy = project
+        .assets
+        .iter()
+        .find(|a| a.kind == AssetKind::Model)
+        .unwrap()
+        .clone();
+    assert!(copy.model.is_none());
+    for model in [copy.id.as_str(), "bloco"] {
+        let place =
+            command::parse(&serde_json::json!([{"op": "place_model", "model": model}])).unwrap();
+        let error = command::apply(&mut project, &scene, &place)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("O modelo Bloco está indisponível")
+                && error.contains("importe o .modelo.json original"),
+            "{error}"
+        );
+    }
+    // The original, from its project, comes with what it needs and places.
+    let imported = import(&mut project, &root, &request(&from.file)).unwrap();
+    assert_eq!(imported.name, "Bloco 2");
+    let place = command::parse(&serde_json::json!([
+        {"op": "place_model", "model": imported.asset}
+    ]))
+    .unwrap();
+    command::apply(&mut project, &scene, &place).unwrap();
+    clean(&[&from.root, &root]);
+}
