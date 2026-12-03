@@ -1354,7 +1354,7 @@ fn header_state(root: &Path, asset: &Asset) -> Option<AssetState> {
 }
 
 /// Every ID the project has: its own, its scenes', objects', assets', surfaces' and variables'.
-fn identifiers(project: &Project) -> HashSet<Id> {
+pub(crate) fn identifiers(project: &Project) -> HashSet<Id> {
     let mut taken: HashSet<Id> = HashSet::from([project.id.clone()]);
     taken.extend(project.scenes.iter().map(|s| s.id.clone()));
     taken.extend(

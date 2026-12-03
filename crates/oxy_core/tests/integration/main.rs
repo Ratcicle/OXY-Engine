@@ -43,6 +43,7 @@ mod mesh_shapes;
 mod mesh_solidify;
 mod mesh_uv;
 mod migration;
+mod model_import;
 mod movement_body;
 mod movement_commands;
 mod movement_nodes;

@@ -579,11 +579,17 @@ pub fn apply_texture(entity: &mut Entity, asset: &str, size: Option<[u32; 2]>) {
 }
 
 /// What an import makes in the project, told right before it is made (see
-/// [`crate::journal::Creating`]): a folder, or the file of the asset `id` at `path`.
+/// [`crate::journal::Creating`]): a folder, the file of the asset `id` at `path`, or a script.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Making<'a> {
     Folder(&'a str),
-    File { path: &'a str, id: &'a str },
+    File {
+        path: &'a str,
+        id: &'a str,
+    },
+    /// A script file at the path, which no asset registers (a model brought from another
+    /// project brings the scripts its pieces attach, see [`crate::model_import`]).
+    Script(&'a str),
 }
 
 /// Why a folder of an import is refused in the old layout.
@@ -818,7 +824,7 @@ fn in_place(
 /// The folder `text` of the project at `root` in the disk's case, with the folders on its way
 /// that are missing, each before those inside it; refused when a part names a file, a link or
 /// another project, where what is written would be outside the tree.
-fn folder_of(root: &Path, text: &str) -> Result<(String, Vec<String>), String> {
+pub(crate) fn folder_of(root: &Path, text: &str) -> Result<(String, Vec<String>), String> {
     let mut current = String::new();
     let mut missing: Vec<String> = Vec::new();
     for part in folder_parts(text)? {
@@ -848,7 +854,7 @@ fn folder_of(root: &Path, text: &str) -> Result<(String, Vec<String>), String> {
 
 /// Makes the folders `missing` of the project at `root`, each before those inside it, `before`
 /// told of each first. Answers them; none stays when one fails.
-fn make_folders(
+pub(crate) fn make_folders(
     root: &Path,
     missing: &[String],
     before: &mut dyn FnMut(Making) -> Result<(), String>,
@@ -870,7 +876,7 @@ fn make_folders(
 }
 
 /// Takes away the folders `made` (each before those inside it) when they are still empty.
-fn remove_folders(root: &Path, made: &[String]) {
+pub(crate) fn remove_folders(root: &Path, made: &[String]) {
     for folder in made.iter().rev() {
         if let Ok(place) = resolve_asset_path(root, folder) {
             let _ = crate::fs_ops::remove_empty_dir(&place);

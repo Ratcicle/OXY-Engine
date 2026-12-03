@@ -29,6 +29,7 @@ pub mod journal;
 pub mod metrics;
 pub mod migration;
 pub mod model_file;
+pub mod model_import;
 pub mod movement_body;
 pub mod movement_presets;
 pub mod names;

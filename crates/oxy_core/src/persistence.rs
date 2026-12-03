@@ -23,11 +23,11 @@ mod files;
 mod open;
 mod size;
 pub use files::departed;
-pub(crate) use open::name_of;
 pub use open::{
     Adopted, AssetState, Checked, KnownFiles, OpenReport, adopt, check_assets, open_project,
     relink_asset, relink_script, scan, shared_names,
 };
+pub(crate) use open::{identifiers, name_of};
 #[cfg(test)]
 pub(crate) use size::sizes_apart;
 pub use size::{
