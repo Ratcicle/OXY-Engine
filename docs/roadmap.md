@@ -131,7 +131,7 @@ Cada jogo constrói sistemas que o seguinte reaproveita. Combate, IA e animaçã
      - Pintura: formas, gradiente, seleção na imagem (mover, copiar e colar pixels) e carimbo, na tela e pelo MCP;
      - UV: desdobramento automático por ângulo, com as costuras passadas por comando, e o botão na aba UV depois de um ensaio com as peças reais;
      - Animação: espelhar ao vivo.
-   - **Editor:** tela inicial com o parkour em scripts primeiro, botão "Criar atributos que faltam" no cartão do script e "Atualizar modelo" numa cópia colocada.
+   - **Editor:** tela inicial com o parkour em scripts primeiro, botão "Criar atributos que faltam" no cartão do script, "Atualizar modelo" numa cópia colocada e a Biblioteca em lista ou em ícones (acrescentada em 03/12/2026: imagens com miniatura, modelos com o ícone de cubo, tamanho dos ícones ajustável).
 
    **Decisões (30/11/2026):**
    - **"Guia dividido"** já tinha sido entregue na 0.7.0; sobra a arrumação das chaves dos tópicos.
