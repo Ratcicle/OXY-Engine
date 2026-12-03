@@ -542,7 +542,9 @@ fn write(
 
 /// What the check warns of in the scripts of `reports`, script by script: what loading found
 /// (see [`script::check_loading`]), then the lint of the names they give, against `project` when
-/// there is one (see [`script::lint`]).
+/// there is one (see [`script::lint`]); then, with `project`, the attributes those that load
+/// declare that the objects attaching them lack or have with another type (see
+/// [`script::attribute_gaps`]).
 fn warnings(
     sources: &script::ScriptSources,
     reports: &[script::ScriptReport],
@@ -556,13 +558,25 @@ fn warnings(
             .map(|report| report.path.as_str()),
         project,
     );
-    reports
+    let mut warnings: Vec<String> = reports
         .iter()
         .flat_map(|report| {
             let named = linted.iter().filter(|w| w.path == report.path);
             report.warnings.iter().chain(named).map(ToString::to_string)
         })
-        .collect()
+        .collect();
+    // The attributes these scripts declare that objects attaching them lack, or have with
+    // another type.
+    if let Some(project) = project {
+        let checked: BTreeSet<&str> = reports
+            .iter()
+            .filter(|report| report.error.is_none())
+            .map(|report| report.path.as_str())
+            .collect();
+        let gaps = script::attribute_gaps(project, sources, |path| checked.contains(path));
+        warnings.extend(script::gap_warnings(&gaps));
+    }
+    warnings
 }
 
 /// The file `path` of the project's folder as answers show it, with one kind of slash.

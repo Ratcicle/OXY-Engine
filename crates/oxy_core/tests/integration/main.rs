@@ -75,6 +75,7 @@ mod scripts_events;
 mod scripts_files;
 mod scripts_format;
 mod scripts_host;
+mod scripts_missing_attributes;
 mod scripts_names;
 mod scripts_objects;
 mod scripts_project;

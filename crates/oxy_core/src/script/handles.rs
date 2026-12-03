@@ -760,7 +760,8 @@ pub(crate) fn missing_attribute(runtime: &Runtime, id: &str, name: &str, own: bo
     if own {
         format!(
             "o atributo {name} não existe neste objeto{near}; declare-o em Modulo.attributes \
-             (anexar o script de novo cria o que falta) ou crie-o no objeto"
+             e anexe o script de novo depois do teste, o que cria os que faltam, ou crie-o no \
+             objeto"
         )
     } else {
         let object = entity.map_or("o objeto", |e| e.name.as_str());

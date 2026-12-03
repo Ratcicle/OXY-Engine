@@ -1406,10 +1406,13 @@ pub static API: &[ApiFn] = &[
               y)`. Anexar o script cria no objeto, no mesmo passo de desfazer, os que ele não \
               tem; um que ele tem com outro tipo fica como está, com um aviso, e dois scripts do \
               objeto que declaram o mesmo nome com tipos diferentes também geram um aviso. Um \
-              atributo declarado depois de anexar só aparece ao anexar de novo.",
+              atributo declarado depois de anexar aparece ao anexar o script de novo, que só \
+              cria o que falta (o Anexar da Biblioteca e o arrastar também; um agente usa o \
+              `create_missing_attributes` do `oxy_apply`).",
         help_en: "Module.attributes = {Name = default}: the attributes attach_script gives an \
                   object that lacks them (param.object(), param.surface(name?) and \
-                  param.vector2(x, y) for the types with no literal).",
+                  param.vector2(x, y) for the types with no literal); oxy_apply \
+                  create_missing_attributes gives them to objects that already attach it.",
         errors: &[
             "um padrão que não é número, texto, booleano, vetor nem marcador `param`: anexar \
              avisa e não cria nenhum",

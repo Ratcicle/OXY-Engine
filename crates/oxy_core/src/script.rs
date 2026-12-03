@@ -931,6 +931,219 @@ pub fn declared_attributes<'a>(
         .collect()
 }
 
+/// What [`declared_attributes`] reads of the scripts `paths`, by path, for those whose
+/// declaration can be read; the others are left out (their check tells why).
+pub fn declarations<'a>(
+    sources: &ScriptSources,
+    surfaces: &[SurfaceMaterial],
+    paths: impl IntoIterator<Item = &'a str>,
+) -> BTreeMap<String, Declared> {
+    declared_attributes(sources, surfaces, paths)
+        .into_iter()
+        .filter_map(|(path, declared)| Some((path.to_owned(), declared.ok()?)))
+        .collect()
+}
+
+/// Gives `e` the attributes of `declared` it lacks, with their defaults, in the order of
+/// `declared`; one it has keeps its value, whatever its type. Answers the names created. The one
+/// rule attach_script and create_missing_attributes create attributes by.
+pub fn give_declared(e: &mut Entity, declared: &Declared) -> Vec<String> {
+    let mut created = Vec::new();
+    for (name, default) in declared {
+        if !e.attributes.contains_key(name) {
+            e.attributes.insert(name.clone(), default.clone());
+            created.push(name.clone());
+        }
+    }
+    created
+}
+
+/// What one script an object attaches declares that the object lacks, or has with another
+/// type (see [`object_gaps`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScriptGap {
+    pub path: String,
+    /// The attributes the script declares that the object lacks, with their defaults, in the
+    /// order of the declaration (by name). One an earlier script of the object also declares
+    /// is told there.
+    pub missing: Vec<(String, Value)>,
+    /// The attributes the object has with another type than the script declares: the name,
+    /// the object's type and the declared one, as messages name types.
+    pub conflicts: Vec<(String, &'static str, &'static str)>,
+}
+
+/// What the scripts `e` attaches, in their order, declare that it lacks or has with another
+/// type, by `declarations` (see [`declarations`]); scripts whose declaration is not there, and
+/// those with nothing to tell, are left out.
+pub fn object_gaps(e: &Entity, declarations: &BTreeMap<String, Declared>) -> Vec<ScriptGap> {
+    let same = |a: &Value, b: &Value| std::mem::discriminant(a) == std::mem::discriminant(b);
+    let mut told: BTreeSet<&str> = BTreeSet::new();
+    let mut gaps = Vec::new();
+    for script in &e.scripts {
+        let Some(declared) = declarations.get(&script.path) else {
+            continue;
+        };
+        let mut gap = ScriptGap {
+            path: script.path.clone(),
+            missing: Vec::new(),
+            conflicts: Vec::new(),
+        };
+        for (name, default) in declared {
+            match e.attributes.get(name) {
+                Some(held) if !same(held, default) => {
+                    gap.conflicts
+                        .push((name.clone(), value_kind(held), value_kind(default)));
+                }
+                Some(_) => {}
+                None if told.insert(name) => gap.missing.push((name.clone(), default.clone())),
+                None => {}
+            }
+        }
+        if !gap.missing.is_empty() || !gap.conflicts.is_empty() {
+            gaps.push(gap);
+        }
+    }
+    gaps
+}
+
+/// An object of a scene or a piece of a model whose scripts declare attributes it lacks or has
+/// with another type (see [`attribute_gaps`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AttributeGap {
+    /// The object's ID, which tells two objects of one name apart; never shown.
+    pub object: Id,
+    /// The scene it is in; None for a piece of a model.
+    pub scene: Option<Id>,
+    /// The object as messages name it: a model's piece after its model.
+    pub name: String,
+    pub gap: ScriptGap,
+}
+
+/// What the scripts `wanted` keeps of those the objects of `project` attach, in scenes and
+/// models, declare that the objects lack or have with another type, as `sources` has them: one
+/// entry per object and script, in the order of the scenes, the models, their objects and each
+/// object's scripts. A script that does not load or whose declaration cannot be read is left
+/// out: its check tells why.
+pub fn attribute_gaps(
+    project: &Project,
+    sources: &ScriptSources,
+    wanted: impl Fn(&str) -> bool,
+) -> Vec<AttributeGap> {
+    let paths: BTreeSet<&str> = every_entity(project)
+        .flat_map(|(_, e)| e.scripts.iter().map(|s| s.path.as_str()))
+        .filter(|path| wanted(path) && sources.get(path).is_some())
+        .collect();
+    if paths.is_empty() {
+        return Vec::new();
+    }
+    let declarations = declarations(sources, &project.surfaces, paths.iter().copied());
+    let scenes = project
+        .scenes
+        .iter()
+        .map(|scene| (Some(&scene.id), None, scene.entities.as_slice()));
+    let models = project
+        .assets
+        .iter()
+        .filter_map(|asset| Some((None, Some(asset.name.as_str()), asset.model.as_deref()?)));
+    let mut found = Vec::new();
+    for (scene, model, entities) in scenes.chain(models) {
+        for e in entities {
+            for gap in object_gaps(e, &declarations) {
+                if !wanted(&gap.path) {
+                    continue;
+                }
+                found.push(AttributeGap {
+                    object: e.id.clone(),
+                    scene: scene.cloned(),
+                    name: match model {
+                        Some(model) => format!("Modelo {model}, {}", e.name),
+                        None => e.name.clone(),
+                    },
+                    gap,
+                });
+            }
+        }
+    }
+    found
+}
+
+/// `items` in a sentence: `a`, `a e b`, `a, b e c`.
+fn listed(items: &[&str]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => (*one).to_owned(),
+        [first @ .., last] => format!("{} e {last}", first.join(", ")),
+    }
+}
+
+/// What `gaps` warns of, for agents: one line per script and set of missing attributes, with
+/// the objects that lack them (the first few by name, then how many more), the line for pieces
+/// of models apart, since create_missing_attributes only creates on objects of scenes; then
+/// one line per object and script whose attributes have another type than declared.
+pub fn gap_warnings(gaps: &[AttributeGap]) -> Vec<String> {
+    /// A script, the names it declares that objects lack and whether they are pieces of models.
+    type Lack<'a> = (&'a str, Vec<&'a str>, bool);
+    // Each lack with the objects that have it, in the order they first come.
+    let mut lacking: Vec<(Lack, Vec<&str>)> = Vec::new();
+    for found in gaps.iter().filter(|found| !found.gap.missing.is_empty()) {
+        let key = (
+            found.gap.path.as_str(),
+            found
+                .gap
+                .missing
+                .iter()
+                .map(|(name, _)| name.as_str())
+                .collect(),
+            found.scene.is_none(),
+        );
+        match lacking.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, objects)) => objects.push(&found.name),
+            None => lacking.push((key, vec![&found.name])),
+        }
+    }
+    let mut lines: Vec<String> = lacking
+        .into_iter()
+        .map(|((path, names, model), objects)| {
+            let first = || objects[..OBJECTS_LISTED].join(", ");
+            let who = match objects.len().saturating_sub(OBJECTS_LISTED) {
+                0 => listed(&objects),
+                1 => format!("{} e mais 1 objeto", first()),
+                more => format!("{} e mais {more} objetos", first()),
+            };
+            let lack = if objects.len() == 1 {
+                "não tem"
+            } else {
+                "não têm"
+            };
+            let (what, them) = match names.len() {
+                1 => ("o atributo", "o cria"),
+                _ => ("os atributos", "os cria"),
+            };
+            let fix = if model {
+                "peças de modelo mudam pelo modelo: crie-os numa cópia colocada \
+                 (create_missing_attributes) e salve com save_model replace"
+                    .to_owned()
+            } else {
+                format!("create_missing_attributes do oxy_apply {them} com o padrão")
+            };
+            format!(
+                "{who} {lack} {what} {}, que {path} declara (ler dá nil); {fix}",
+                listed(&names)
+            )
+        })
+        .collect();
+    for found in gaps {
+        for (name, held, declared) in &found.gap.conflicts {
+            lines.push(format!(
+                "{}: o atributo {name} é {held}, mas {} o declara como {declared}; nada o \
+                 troca sozinho: mude o valor (set_attribute) ou a declaração",
+                found.name, found.gap.path
+            ));
+        }
+    }
+    lines
+}
+
 /// What a script defines and declares, read by loading it as the runtime does.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Outline {

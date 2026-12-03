@@ -155,7 +155,9 @@ impl Editor {
         }
     }
 
-    /// Anexar: the script `path` on the selected objects that lack it, as one undo step.
+    /// Anexar: the script `path` on the selected objects that lack it, and the attributes it
+    /// declares on those that have it and lack some (see `script_drop::attach_changes`), as one
+    /// undo step.
     pub(super) fn attach_from_library(&mut self, path: &str) {
         self.library.focus = false;
         let name = model::file_name(path).to_owned();
@@ -165,6 +167,7 @@ impl Editor {
             ));
             return;
         }
+        let declared = self.script_status.declared(path);
         let targets: Vec<Id> = self
             .selection
             .ids
@@ -172,7 +175,7 @@ impl Editor {
             .filter(|id| {
                 self.scene()
                     .entity(id)
-                    .is_some_and(|e| !e.scripts.iter().any(|s| s.path == path))
+                    .is_some_and(|e| crate::app::script_drop::attach_changes(e, path, declared))
             })
             .cloned()
             .collect();

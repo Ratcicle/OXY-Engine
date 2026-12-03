@@ -119,8 +119,8 @@ return M
     let e = failed(call(&mut rt, "missing"));
     assert_eq!(
         e.message,
-        "o atributo Nada não existe neste objeto; declare-o em Modulo.attributes (anexar o \
-         script de novo cria o que falta) ou crie-o no objeto"
+        "o atributo Nada não existe neste objeto; declare-o em Modulo.attributes e anexe o \
+         script de novo depois do teste, o que cria os que faltam, ou crie-o no objeto"
     );
     let e = failed(call(&mut rt, "typo"));
     assert!(

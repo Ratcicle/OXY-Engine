@@ -322,6 +322,12 @@ fn oxy_validate_names_the_misspelled_names_of_the_folders_scripts() {
         })
         .collect();
     warnings.extend(door_warnings());
+    // Then the attributes the door's script declares that it lacks.
+    warnings.push(
+        "Porta não tem o atributo Aberta, que scripts/porta.luau declara (ler dá nil); \
+         create_missing_attributes do oxy_apply o cria com o padrão"
+            .into(),
+    );
     assert_eq!(validation["warnings"], json!(warnings));
     // A project of nodes only, without the folder, validates as before.
     let (plain, _) = project_without_scripts();

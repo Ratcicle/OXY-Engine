@@ -679,8 +679,8 @@ return M
         ("infinite", "o atributo Numero não aceita infinito nem NaN"),
         (
             "missing",
-            "o atributo Novo não existe neste objeto; declare-o em Modulo.attributes (anexar o \
-             script de novo cria o que falta) ou crie-o no objeto",
+            "o atributo Novo não existe neste objeto; declare-o em Modulo.attributes e anexe o \
+             script de novo depois do teste, o que cria os que faltam, ou crie-o no objeto",
         ),
     ] {
         let e = failed(call(&mut rt, &id, function));

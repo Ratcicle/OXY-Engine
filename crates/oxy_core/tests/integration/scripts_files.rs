@@ -485,7 +485,8 @@ fn a_reload_warns_of_attributes_a_new_text_declares_that_objects_lack() {
         report.warnings,
         [
             "scripts/vida.luau declara agora Escudo e Nome, que Porta e Porta 2 não têm: ler dá nil \
-          até você parar o teste e anexar o script de novo, o que cria os atributos que faltam"
+          até você parar o teste e anexar o script de novo a eles (Anexar, na Biblioteca), o que \
+          cria os atributos que faltam"
         ]
     );
     // The reload wrote nothing in the game's log nor changed its state.

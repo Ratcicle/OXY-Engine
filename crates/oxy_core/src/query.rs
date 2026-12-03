@@ -380,8 +380,9 @@ pub fn validation(project: &Project) -> Json {
 /// they give that it lacks, names of the API they read that it lacks; the `.luau` files that
 /// cannot be scripts (over 1 MB, not UTF-8 text, held by another program), and what the tree
 /// warns of (see `script_files::tree_warnings`): `.LUAU` files, links, names that are not UTF-8,
-/// a configuration that gives the project's alias another folder; and how its assets stand on
-/// the disk (see [`validation_with`]).
+/// a configuration that gives the project's alias another folder; the attributes the scripts
+/// objects attach declare that they lack or have with another type (see
+/// `script::attribute_gaps`); and how its assets stand on the disk (see [`validation_with`]).
 pub fn validation_in(project: &Project, root: Option<&std::path::Path>) -> Json {
     validation_with(project, root, &|_| false)
 }
@@ -433,6 +434,13 @@ pub fn validation_with(
                         .iter()
                         .map(|(path, reason)| format!("O script {path} {reason}")),
                 );
+                // Attributes the objects' scripts declare that the objects lack, or have with
+                // another type.
+                warnings.extend(crate::script::gap_warnings(&crate::script::attribute_gaps(
+                    project,
+                    &sources,
+                    |_| true,
+                )));
                 warnings.extend(crate::script_files::tree_warnings(root, &tree));
             }
             // A folder too large for a project, or one that cannot be listed now.
@@ -926,7 +934,8 @@ pub fn mark_missing_scripts(answer: &mut Json, root: &std::path::Path) -> BTreeM
 /// [`crate::script::outlines`]): `callbacks`, `attributes` (the names `Module.attributes`
 /// declares), `state` (each field `Module.state` declares, with its kind), `error` when it does
 /// not load, and `warnings` for callbacks that never run on that object (see
-/// [`crate::script::unheard_callbacks`]).
+/// [`crate::script::unheard_callbacks`]) and for the attributes it declares that the object
+/// lacks or has with another type (see [`crate::script::object_gaps`]).
 pub fn describe_scripts(answer: &mut Json, project: &Project, scene: &str, root: &std::path::Path) {
     let seen = mark_missing_scripts(answer, root);
     let present: Vec<&str> = seen
@@ -943,11 +952,24 @@ pub fn describe_scripts(answer: &mut Json, project: &Project, scene: &str, root:
             .into_iter()
             .map(|(path, outline)| (path, outline.map_err(|error| error.to_string())))
             .collect();
+    let declarations =
+        crate::script::declarations(&sources, &project.surfaces, outlines.keys().copied());
     let scene = project.find_scene(scene, "scene").ok();
     for object in answer_objects(answer) {
         let entity = object["id"]
             .as_str()
             .and_then(|id| scene.and_then(|s| s.entity(id)));
+        let gaps = entity.map_or_else(Vec::new, |e| {
+            crate::script::object_gaps(e, &declarations)
+                .into_iter()
+                .map(|gap| crate::script::AttributeGap {
+                    object: e.id.clone(),
+                    scene: scene.map(|s| s.id.clone()),
+                    name: e.name.clone(),
+                    gap,
+                })
+                .collect()
+        });
         let Some(Json::Array(scripts)) = object.get_mut("scripts") else {
             continue;
         };
@@ -977,12 +999,19 @@ pub fn describe_scripts(answer: &mut Json, project: &Project, scene: &str, root:
                 script["state"] = Json::Object(state);
             }
             let path = script["path"].as_str().unwrap_or_default().to_owned();
-            let unheard = match (scene, entity) {
+            let mut unheard = match (scene, entity) {
                 (Some(scene), Some(e)) => {
                     crate::script::unheard_callbacks(e, scene.kind, &path, &outline.callbacks)
                 }
                 _ => Vec::new(),
             };
+            // The attributes it declares that the object lacks, or has with another type.
+            let own: Vec<crate::script::AttributeGap> = gaps
+                .iter()
+                .filter(|gap| gap.gap.path == path)
+                .cloned()
+                .collect();
+            unheard.extend(crate::script::gap_warnings(&own));
             if !unheard.is_empty() {
                 script["warnings"] = json!(unheard);
             }

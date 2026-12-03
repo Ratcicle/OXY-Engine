@@ -554,7 +554,8 @@ missing: true when the project folder lacks the file, else, as the script loads,
 on_* it defines), attributes (the names Module.attributes declares), state ({field: type} of \
 Module.state, typed as oxy_project's variables, plus Table), error (why it does not load) and \
 warnings (callbacks that never run on this object: on_area_enter without an area, on_click on \
-what takes no clicks)), animation clips, \
+what takes no clicks; declared attributes it lacks or has with another type, which \
+create_missing_attributes fills)), animation clips, \
 each keyframe with rotation_degrees too, as set_clip takes it, which update_entity refuses in \
 keyframes, as they keep radians; empty (null) parts are left out) plus world {position, \
 rotation_degrees, scale}, visual_bounds and collider_bounds as oxy_scene describes them, \
@@ -1037,7 +1038,9 @@ pub fn definitions() -> Json {
              editor's test and the export refuse it until the file is back or detach_script; \
              only pieces of a model no scene object came from: runs go on, a script placing it \
              fails, the export refuses), what oxy_scripts check warns of the project's scripts \
-             (functions named like events that are none, the lint of names), WAV sounds longer \
+             (functions named like events that are none, the lint of names), attributes the \
+             scripts declare that objects attaching them lack (oxy_apply \
+             create_missing_attributes) or hold with another type, WAV sounds longer \
              than the 10 minutes the game plays (the export refuses one it may play), what \
              its folder holds that is no script by mistake (.LUAU, links, a subfolder's \
              .luaurc giving @project another folder), how its assets stand on the disk (a file \
@@ -1580,7 +1583,10 @@ shape nor an interface \
 button) come back in warnings, with the lint of names of \
 oxy_scripts check once per script, on its last attach in the batch. Again on an attached script: \
 moves it to index and \
-creates what is missing. A path in another case attaches the file in the case the disk has, \
+creates what is missing. create_missing_attributes {entity} or {all: true, scene?}: gives scene \
+objects (every scene with all and no scene) the attributes their scripts declare and they lack, \
+with defaults; notes lists per object what it created. Another type is warned, never changed; \
+model pieces are only warned (they change through their model). A path in another case attaches the file in the case the disk has, \
 with a warning; a file the project lacks is refused, with the one meant (oxy_scripts write \
 creates it). The \
 first attach in a project without this version's VS Code types writes them (vscode in the \
@@ -1933,7 +1939,9 @@ project lacks (sound, game variable, attribute no object has and no script decla
 model, input action, clip, marker, object or surface: audio.play(\"Checkpointt\"), \
 obj.attr.Vidaa, action == \"pular\" in on_input, compared exactly), a text outside a \
 parameter's choices and an API name scripts lack (audio.paly), each once at its first line with \
-the nearest name (write warns the same and saves); types are not checked (types_unavailable: VS \
+the nearest name (write warns the same and saves), and attributes the script declares that objects \
+attaching it lack or hold with another type (oxy_apply create_missing_attributes fills them); \
+types are not checked (types_unavailable: VS \
 Code checks them). vscode: writes what VS Code with the luau-lsp extension (1.70.1) needs: \
 .oxy/tipos/oxy.d.luau (the API's types), .luaurc with the alias \"project\": \"./\" (added to \
 the person's) and the luau-lsp keys .vscode/settings.json lacks, never changing a key it has: \

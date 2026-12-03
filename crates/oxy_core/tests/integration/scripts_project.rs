@@ -466,12 +466,18 @@ fn the_scene_tree_and_objects_tell_their_scripts() {
     assert_eq!(scripts[0]["attributes"], json!(["Aviso", "Ordem"]));
     assert_eq!(scripts[0]["state"], json!({"vezes": "Number"}));
     let warnings = scripts[0]["warnings"].as_array().unwrap();
-    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert_eq!(warnings.len(), 3, "{warnings:?}");
     assert!(
         warnings[0]
             .as_str()
             .unwrap()
             .starts_with("Controle não tem área")
+    );
+    // The attributes it declares that the object lacks come last.
+    assert_eq!(
+        warnings[2],
+        "Controle não tem os atributos Aviso e Ordem, que Pista/area.luau declara (ler dá nil); \
+         create_missing_attributes do oxy_apply os cria com o padrão"
     );
     assert!(
         scripts[1]["error"]

@@ -648,6 +648,21 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         index: Option<usize>,
     },
+    /// Gives objects of scenes the attributes the scripts they attach declare in
+    /// `Module.attributes` that they lack, with their defaults, by the rule attach_script
+    /// creates them by (see [`script::give_declared`]): the object `entity`, or with `all` every
+    /// object of the scene `scene` or, without it, of every scene. An attribute an object has
+    /// keeps its value, whatever its type; one of another type than declared is warned about.
+    /// Pieces of models are never changed: with `all` and no scene, those that lack attributes
+    /// are warned about. Needs the project's scripts (see [`apply_with_scripts`]).
+    CreateMissingAttributes {
+        #[serde(default)]
+        scene: Option<Id>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        entity: Option<Id>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        all: bool,
+    },
     /// Takes the script `path` off the object; the attributes it declared stay.
     DetachScript {
         #[serde(default)]
@@ -1020,6 +1035,7 @@ impl Command {
             Self::RemoveComponent { .. } => "Remover componente",
             Self::FitCollider { .. } => "Ajustar colisor",
             Self::AttachScript { .. } => "Anexar script",
+            Self::CreateMissingAttributes { .. } => "Criar atributos que faltam",
             Self::DetachScript { .. } => "Remover script",
             Self::SetScriptEnabled { enabled: true, .. } => "Ligar script",
             Self::SetScriptEnabled { .. } => "Desligar script",
@@ -1077,8 +1093,8 @@ pub struct Applied {
     /// ([`Placeholder::Copied`]).
     #[serde(skip)]
     pub copies: Vec<Arc<CopyMap>>,
-    /// The attributes attach_script gave the object, by name: those its script declares that
-    /// the object lacked.
+    /// The attributes attach_script, or create_missing_attributes on one object, gave the
+    /// object, by name: those its scripts declare that the object lacked.
     #[serde(skip)]
     pub attributes: Vec<String>,
     /// What a command of the Estúdio left selected on a mesh, which `{"from": N}` of a later
@@ -1480,7 +1496,7 @@ fn plan(
             .into_iter()
             .map(|line| format!("{}: {line}", which(index, &op)))
             .collect();
-        // The attributes attach_script gave the object.
+        // The attributes attach_script (or create_missing_attributes) gave the object.
         let attributes = had
             .and_then(|(scene, entity, keys)| {
                 let e = draft.scene(&scene)?.entity(&entity)?;
@@ -1520,15 +1536,21 @@ fn plan(
     Ok((draft, drawn, applied))
 }
 
-/// The object an attach_script command attaches to, as (scene, object), with the attributes it
-/// has before the command.
+/// The object an attach_script command attaches to, or the one create_missing_attributes gives
+/// attributes to, as (scene, object), with the attributes it has before the command.
 fn attach_target(
     project: &Project,
     command: &Command,
     default: &str,
 ) -> Option<(Id, Id, BTreeSet<String>)> {
-    let Command::AttachScript { scene, entity, .. } = command else {
-        return None;
+    let (scene, entity) = match command {
+        Command::AttachScript { scene, entity, .. } => (scene, entity),
+        Command::CreateMissingAttributes {
+            scene,
+            entity: Some(entity),
+            ..
+        } => (scene, entity),
+        _ => return None,
     };
     let scene = scene_id(project, scene, default).ok()?;
     let e = project.scene(&scene)?.entity(entity)?;
@@ -2487,9 +2509,12 @@ pub fn needs_tree_layout(commands: &[Command]) -> bool {
 /// Whether a command of `commands` needs the project's scripts (see [`apply_with_scripts`]):
 /// hosts read the folder only then.
 pub fn needs_scripts(commands: &[Command]) -> bool {
-    commands
-        .iter()
-        .any(|command| matches!(command, Command::AttachScript { .. }))
+    commands.iter().any(|command| {
+        matches!(
+            command,
+            Command::AttachScript { .. } | Command::CreateMissingAttributes { .. }
+        )
+    })
 }
 
 /// The names of the `wanted` IDs in `project`: scenes, objects of scenes and models, nodes
@@ -3908,6 +3933,138 @@ fn link_one(graph: &mut graph::Graph, edge: &Edge, objects: &HashSet<Id>) -> Res
     graph.connect(edge, objects)
 }
 
+/// create_missing_attributes (see [`Command::CreateMissingAttributes`]) on `project`, `target`
+/// being its scene, entity and all: `notes` takes, per object changed, the attributes created;
+/// `checks` the types that differ (see [`Check::DeclaredAttributes`]), the scripts whose
+/// declaration could not be read, the pieces of models that lack attributes and, when nothing
+/// was created, that nothing changed.
+fn create_missing_attributes(
+    project: &mut Project,
+    default: &str,
+    (scene, entity, all): (&Option<Id>, &Option<Id>, bool),
+    checks: &mut Vec<Check>,
+    notes: &mut Vec<String>,
+    scripts: &ScriptSources,
+) -> Result<(), String> {
+    // The objects it looks at, as (scene, object).
+    let targets: Vec<(Id, Id)> = match (entity, all) {
+        (Some(_), true) => {
+            return Err(
+                "create_missing_attributes leva entity (um objeto) ou all: true (todos), não os \
+                 dois"
+                    .into(),
+            );
+        }
+        (None, false) => {
+            return Err(
+                "create_missing_attributes precisa de entity (um objeto, pelo ID ou pelo \
+                        nome) ou de all: true (todos os objetos)"
+                    .into(),
+            );
+        }
+        (Some(entity), false) => {
+            let id = scene_id(project, scene, default)?;
+            let e = entity_mut(scene_mut(project, &id), entity)?;
+            if e.scripts.is_empty() {
+                return Err(format!(
+                    "{} não anexa nenhum script: não há atributos declarados para criar",
+                    e.name
+                ));
+            }
+            vec![(id, e.id.clone())]
+        }
+        (None, true) => {
+            let only = match scene {
+                Some(_) => Some(scene_id(project, scene, default)?),
+                None => None,
+            };
+            project
+                .scenes
+                .iter()
+                .filter(|s| only.as_ref().is_none_or(|only| *only == s.id))
+                .flat_map(|s| {
+                    s.entities
+                        .iter()
+                        .filter(|e| !e.scripts.is_empty())
+                        .map(|e| (s.id.clone(), e.id.clone()))
+                })
+                .collect()
+        }
+    };
+    let surfaces = project.surfaces.clone();
+    let mut paths: BTreeSet<String> = BTreeSet::new();
+    for (scene, entity) in &targets {
+        if let Some(e) = project.scene(scene).and_then(|s| s.entity(entity)) {
+            paths.extend(e.scripts.iter().map(|s| s.path.clone()));
+        }
+    }
+    let mut declarations = BTreeMap::new();
+    for (path, declared) in
+        script::declared_attributes(scripts, &surfaces, paths.iter().map(String::as_str))
+    {
+        match declared {
+            Ok(declared) => {
+                declarations.insert(path.to_owned(), declared);
+            }
+            // A script the tree lacks is told by the project's checks.
+            Err(_) if scripts.get(path).is_none() => {}
+            Err(error) => checks.push(Check::Note(format!(
+                "os atributos que {path} declara não foram criados ({error}); corrija o script \
+                 e rode create_missing_attributes de novo"
+            ))),
+        }
+    }
+    let mut created_any = false;
+    for (scene, entity) in &targets {
+        let Some(e) = project.scene_mut(scene).and_then(|s| s.entity_mut(entity)) else {
+            continue;
+        };
+        let mut created = Vec::new();
+        let mut declared = Vec::new();
+        for script in e.scripts.clone() {
+            if let Some(attributes) = declarations.get(&script.path) {
+                created.extend(script::give_declared(e, attributes));
+                declared.push((script.path.clone(), attributes.clone()));
+            }
+        }
+        if !created.is_empty() {
+            created_any = true;
+            notes.push(format!("{}: {}", e.name, created.join(", ")));
+        }
+        checks.push(Check::DeclaredAttributes {
+            scene: scene.clone(),
+            entity: e.id.clone(),
+            declared,
+        });
+    }
+    // Pieces of models change through their model.
+    if all && scene.is_none() {
+        let pieces: Vec<script::AttributeGap> = script::attribute_gaps(project, scripts, |_| true)
+            .into_iter()
+            .filter(|gap| gap.scene.is_none() && !gap.gap.missing.is_empty())
+            .map(|mut gap| {
+                gap.gap.conflicts.clear();
+                gap
+            })
+            .collect();
+        checks.extend(script::gap_warnings(&pieces).into_iter().map(Check::Note));
+    }
+    if !created_any {
+        let message = match (entity, targets.first()) {
+            (Some(_), Some((scene, entity))) => {
+                let name = project
+                    .scene(scene)
+                    .and_then(|s| s.entity(entity))
+                    .map_or("o objeto", |e| e.name.as_str());
+                format!("{name} já tem os atributos que os scripts dele declaram; nada mudou")
+            }
+            _ => "nenhum objeto das cenas tinha atributos declarados faltando; nada mudou".into(),
+        };
+        checks.push(Check::Note(message));
+    }
+    Ok(())
+}
+
 /// Applies one command to `project`, answering the IDs it created; `checks` takes what the
 /// batch checks once it ends, and `copies` what a copy command copied ([`Applied::copies`]).
 fn apply_one(
@@ -4472,11 +4629,7 @@ fn apply_one(
                 match result {
                     Ok(attributes) => {
                         if each == path {
-                            for (name, default) in &attributes {
-                                e.attributes
-                                    .entry(name.clone())
-                                    .or_insert_with(|| default.clone());
-                            }
+                            script::give_declared(e, &attributes);
                         }
                         declared.push((each.to_owned(), attributes));
                     }
@@ -4505,6 +4658,17 @@ fn apply_one(
                 entity: e.id.clone(),
                 declared,
             });
+            Ok(vec![])
+        }
+        C::CreateMissingAttributes { scene, entity, all } => {
+            create_missing_attributes(
+                project,
+                default,
+                (scene, entity, *all),
+                checks,
+                notes,
+                scripts,
+            )?;
             Ok(vec![])
         }
         C::ClearLogic { scene, entity } => {
