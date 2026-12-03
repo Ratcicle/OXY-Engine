@@ -535,7 +535,8 @@ impl Editor {
     /// Jogar), stop, pause, resume or input. Its test never takes the mouse or the keyboard. The
     /// agent may pause any test, but stops, resumes and sends inputs only to the one it plays:
     /// the person's, theirs from the start or since Assumir or Retomar, stays theirs. Answers
-    /// the play state, as `status` gives it, and for a start what the test goes on without in
+    /// the play state, as `status` gives it with the test's script errors (for a stop, those
+    /// the test had when it stopped), and for a start what the test goes on without in
     /// `warnings` (see `start_with`).
     pub(crate) fn agent_play(&mut self, params: &Json) -> Result<Json, String> {
         let action = params["action"].as_str().unwrap_or_default();
@@ -558,6 +559,11 @@ impl Editor {
             return Err(refusal.into());
         }
         let mut warnings = Vec::new();
+        // The test is gone once stopped: its errors are read first.
+        let stopped_errors = match (action, &self.play.runtime) {
+            ("stop", Some(runtime)) => super::agent_channel::test_script_errors(runtime),
+            _ => Default::default(),
+        };
         match (action, paused) {
             ("start", Some(_)) => {
                 return Err("Já há um teste do jogo em andamento no editor.".into());
@@ -599,7 +605,10 @@ impl Editor {
                 ));
             }
         }
-        let mut status = self.play_status();
+        let mut status = self.play_status(true);
+        if let Some(play) = status.as_object_mut() {
+            play.extend(stopped_errors);
+        }
         if !warnings.is_empty() {
             status["warnings"] = serde_json::json!(warnings);
         }

@@ -23,11 +23,11 @@ use crate::{
     input_timeline::{InputChange, InputTimeline, TimedInput},
     random,
     runtime::{
-        FIXED_DT, InputFrame, LogLine, NodeTrace, Recording, Runtime, RuntimeOptions,
-        ScriptLocation,
+        FIXED_DT, InputFrame, LogLevel, LogLine, NodeTrace, Recording, Runtime, RuntimeOptions,
+        ScriptErrorCount, ScriptLocation,
     },
     save::{self, SaveRequest, SaveSlot},
-    script::{ScriptHost, ScriptSources},
+    script::{ScriptHost, ScriptSources, StackFrame},
     variables,
 };
 use glam::{Mat4, Quat, Vec3};
@@ -590,6 +590,10 @@ pub struct SceneChange {
 pub struct Log {
     pub time: f64,
     pub text: String,
+    /// warn (a script's warn(), the summary of the lines a script file wrote past its cap in a
+    /// step) or error (a script error); none on plain lines, node lines included.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub level: Option<LogLevel>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub object: Option<Named>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -886,7 +890,8 @@ pub struct ScriptTime {
 /// A script error of the run (see [`crate::runtime::ScriptErrorCount`]): the object whose
 /// script it was (none for a script that did not load), the file and line (no file for what the
 /// engine tells of the scripts as a whole, as the step's work spent), the log line of the first
-/// one and how many times it happened there.
+/// one, how many times it happened there, and the stack and untranslated text of the first one.
+/// The editor's live test reports its errors in this shape too.
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct ScriptErrorReport {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -901,6 +906,32 @@ pub struct ScriptErrorReport {
     /// The error stopped the script on that object (a limit went past).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub stopped: bool,
+    /// The project's levels the first one went through, innermost first; empty for the kinds
+    /// that have none (see [`crate::script::ScriptError::stack`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub traceback: Vec<StackFrame>,
+    /// The text the first one came with before it was translated (Luau's, in English, without
+    /// addresses); none when `text` already holds it, as an API refusal's does.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub original: Option<String>,
+}
+impl ScriptErrorReport {
+    /// The report of `error`, its object (when it has one) named by `named`.
+    pub fn new(error: ScriptErrorCount, named: impl FnOnce(&str) -> Named) -> Self {
+        let original = error
+            .original
+            .filter(|original| !error.text.contains(original.as_str()));
+        Self {
+            object: (!error.object.is_empty()).then(|| named(&error.object)),
+            path: error.path,
+            line: error.line,
+            text: error.text,
+            count: error.count,
+            stopped: error.stopped,
+            traceback: error.stack,
+            original,
+        }
+    }
 }
 fn is_zero_line(line: &u32) -> bool {
     *line == 0
@@ -1030,6 +1061,7 @@ fn log_entry(lookup: Lookup, traces: &[NodeTrace], time: f64, log: &LogLine) -> 
     let mut entry = Log {
         time: rounded(time),
         text: line.into(),
+        level: (log.level != LogLevel::Log).then_some(log.level),
         object: None,
         node: None,
         script: log.script.clone(),
@@ -3173,14 +3205,7 @@ pub fn run_with_images(
         report.script_errors = runtime
             .script_error_counts()
             .into_iter()
-            .map(|error| ScriptErrorReport {
-                object: (!error.object.is_empty()).then(|| lookup.named(&error.object)),
-                path: error.path,
-                line: error.line,
-                text: error.text,
-                count: error.count,
-                stopped: error.stopped,
-            })
+            .map(|error| ScriptErrorReport::new(error, |id| lookup.named(id)))
             .collect();
     }
     recorder.finish(&mut report);

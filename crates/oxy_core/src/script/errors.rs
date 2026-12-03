@@ -20,7 +20,7 @@ pub enum ScriptErrorKind {
 /// library, `error`) are left out: the message already names the function that refused, and
 /// nothing there opens in the editor. Scripts compile with optimization level 2, so a local
 /// function the compiler inlined has no level of its own: its lines show in its caller's.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct StackFrame {
     /// The script file, as `Pista/porta.luau`.
     pub path: String,
@@ -28,6 +28,7 @@ pub struct StackFrame {
     pub line: u32,
     /// The function's name as Luau knows it (`on_click`, `abrir`); none for a function without
     /// one.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub function: Option<String>,
 }
 

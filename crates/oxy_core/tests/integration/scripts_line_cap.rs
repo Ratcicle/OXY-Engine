@@ -170,6 +170,10 @@ fn the_simulation_reports_the_summary() {
     );
     assert_eq!(summary.script.as_ref().map(|s| s.line), Some(6));
     assert!(report.truncated.is_empty(), "{:?}", report.truncated);
+    // The answer marks the summary as a warning, and a plain print has no level.
+    let logs = serde_json::to_value(&report.logs).unwrap();
+    assert_eq!(logs[2 * limit + 1]["level"], "warn");
+    assert!(logs[0].get("level").is_none(), "{}", logs[0]);
 }
 
 #[test]

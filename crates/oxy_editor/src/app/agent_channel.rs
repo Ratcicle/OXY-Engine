@@ -26,6 +26,43 @@ use std::{
     time::Duration,
 };
 
+/// The script errors a running test told, as oxy_simulate reports them (with the stack and the
+/// untranslated text of the first one), capped as its lists are: `script_errors` and
+/// `script_errors_truncated` (how many were left out), each only when there is something. They
+/// are the runtime's current ones: a reload that renews a script forgets its errors, as the end
+/// of a simulation run does. An object gone from the scene, which its errors leave with, is never
+/// named by its ID.
+pub(crate) fn test_script_errors(runtime: &Runtime) -> serde_json::Map<String, Json> {
+    use oxy_core::headless::{MAX_ENTRIES, Named, ScriptErrorReport};
+    let errors = runtime.script_error_counts();
+    let left_out = errors.len().saturating_sub(MAX_ENTRIES);
+    let name = |id: &str| {
+        runtime
+            .scene()
+            .entity(id)
+            .or_else(|| runtime.project().scenes.iter().find_map(|s| s.entity(id)))
+            .map_or_else(|| "objeto removido".to_owned(), |e| e.name.clone())
+    };
+    let reports: Vec<ScriptErrorReport> = errors
+        .into_iter()
+        .take(MAX_ENTRIES)
+        .map(|error| {
+            ScriptErrorReport::new(error, |id| Named {
+                id: id.into(),
+                name: name(id),
+            })
+        })
+        .collect();
+    let mut fields = serde_json::Map::new();
+    if !reports.is_empty() {
+        fields.insert("script_errors".into(), json!(reports));
+    }
+    if left_out > 0 {
+        fields.insert("script_errors_truncated".into(), json!(left_out));
+    }
+    fields
+}
+
 /// How long a connection waits for the editor to answer one request.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(60);
 /// An export copies the game and runs it before it answers.
@@ -306,8 +343,10 @@ impl Editor {
             None => Ok(self.scene_id.clone()),
         }
     }
-    /// The test of the game as agents read it, in `status` and in answers to `play`.
-    pub(crate) fn play_status(&self) -> Json {
+    /// The test of the game as agents read it, in `status` and in answers to `play`; with
+    /// `errors`, the test's script errors too (see [`test_script_errors`]), which only
+    /// oxy_status and oxy_play ask for: the other tools read the status to find editors.
+    pub(crate) fn play_status(&self, errors: bool) -> Json {
         let Some(runtime) = &self.play.runtime else {
             // The last test's seed stays for the person's report after it stops.
             return match self.play.seed {
@@ -347,6 +386,9 @@ impl Editor {
         if left_out > 0 {
             play["variables_truncated"] = json!(left_out);
         }
+        if errors && let Some(play) = play.as_object_mut() {
+            play.extend(test_script_errors(runtime));
+        }
         play
     }
     fn agent_request(
@@ -376,7 +418,7 @@ impl Editor {
                     "undo": self.history.undo_label(),
                     "redo": self.history.redo_label(),
                     // While a test runs, edits are refused until it stops.
-                    "play": self.play_status(),
+                    "play": self.play_status(params["script_errors"] == true),
                     "can_save": save_refusal.is_none(),
                 });
                 if let Some(reason) = save_refusal {
@@ -637,4 +679,71 @@ fn display_asked(
         return Ok(None);
     }
     oxy_render::Display::asked(own, mode, edges).map(Some)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oxy_core::runtime::FIXED_DT;
+    use oxy_core::script::ScriptRef;
+
+    const DOOR: &str = "Pista/porta.luau";
+
+    /// A test of `count` objects named Porta 1, Porta 2… running `door`.
+    fn scripted(door: &str, count: usize) -> Runtime {
+        let mut project = Project::new("Erros");
+        for n in 1..=count {
+            let mut entity = Entity::new(format!("Porta {n}"), None);
+            entity.scripts = vec![ScriptRef::new(DOOR)];
+            project.scenes[0].entities.push(entity);
+        }
+        let options = RuntimeOptions {
+            scripts: Arc::new(ScriptSources::from_texts([(DOOR, door)])),
+            ..Default::default()
+        };
+        Runtime::with_options(&project, &project.start_scene, options).unwrap()
+    }
+
+    #[test]
+    fn the_tests_script_errors_come_as_oxy_simulate_reports_them_capped() {
+        // No errors: nothing is added to the play state.
+        let quiet = scripted("local M = {}\nfunction M.on_step(self)\nend\nreturn M\n", 1);
+        assert!(test_script_errors(&quiet).is_empty());
+        // Luau's error two levels down: the object by name, the stack and the English text.
+        let door = "local M = {}\nfunction M.ler(valor)\n    return valor.campo\nend\n\
+                    function M.on_step(self)\n    M.ler(nil)\nend\nreturn M\n";
+        let mut runtime = scripted(door, 1);
+        for _ in 0..2 {
+            runtime.advance(FIXED_DT, &InputFrame::default());
+        }
+        let fields = Json::Object(test_script_errors(&runtime));
+        let errors = fields["script_errors"].as_array().unwrap();
+        assert_eq!(errors.len(), 1, "{fields}");
+        let error = &errors[0];
+        assert_eq!(error["object"]["name"], "Porta 1");
+        assert_eq!((&error["path"], &error["line"]), (&json!(DOOR), &json!(3)));
+        assert_eq!(error["count"], 2);
+        assert_eq!(
+            error["traceback"],
+            json!([
+                {"path": DOOR, "line": 3, "function": "ler"},
+                {"path": DOOR, "line": 6, "function": "on_step"},
+            ])
+        );
+        assert_eq!(error["original"], "attempt to index nil with 'campo'");
+        assert!(fields.get("script_errors_truncated").is_none());
+        // Past the cap of a simulation's lists, the rest are counted.
+        let many = oxy_core::headless::MAX_ENTRIES + 2;
+        let refusing =
+            "local M = {}\nfunction M.on_start(self)\n    audio.play(42)\nend\nreturn M\n";
+        let runtime = scripted(refusing, many);
+        let fields = Json::Object(test_script_errors(&runtime));
+        assert_eq!(
+            fields["script_errors"].as_array().unwrap().len(),
+            oxy_core::headless::MAX_ENTRIES
+        );
+        assert_eq!(fields["script_errors_truncated"], 2);
+        // An API refusal is in Portuguese already: no original.
+        assert!(fields["script_errors"][0].get("original").is_none());
+    }
 }

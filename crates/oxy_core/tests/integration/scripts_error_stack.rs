@@ -5,9 +5,11 @@
 //! stay out of the state hash, and a reload that renews a script drops them with the error.
 use oxy_core::{
     document::*,
+    headless::{self, SimulationRequest},
     runtime::{FIXED_DT, InputFrame, Runtime, RuntimeOptions, ScriptErrorCount},
     script::{ScriptCall, ScriptError, ScriptRef, ScriptSources, StackFrame},
 };
+use serde_json::json;
 use std::sync::Arc;
 
 const DOOR: &str = "Pista/porta.luau";
@@ -243,4 +245,66 @@ fn a_reload_that_renews_a_script_drops_the_stack_with_the_error() {
         error.original.as_deref(),
         Some("attempt to index nil with 'campo'")
     );
+}
+
+#[test]
+fn the_simulation_reports_the_stack_the_text_and_the_level() {
+    const BELL: &str = "Pista/sino.luau";
+    let (mut project, door) = project();
+    let mut bell = Entity::new("Sino", None);
+    bell.scripts = vec![ScriptRef::new(BELL)];
+    project.scenes[0].entities.push(bell);
+    let bell_source = "local M = {}\nfunction M.on_start(self)\n    audio.play(42)\nend\n\
+                       function M.on_step(self)\n    warn('cuidado')\n    print('tudo certo')\nend\n\
+                       return M\n";
+    let request: SimulationRequest =
+        serde_json::from_value(json!({"seconds": 3. * f64::from(FIXED_DT)})).unwrap();
+    let scripts = sources(&[
+        (DOOR, &door_source(0)),
+        (UTIL, UTIL_SOURCE),
+        (BELL, bell_source),
+    ]);
+    let (report, _) = headless::run_with_scripts(&project, scripts, &request).unwrap();
+    let report = serde_json::to_value(&report).unwrap();
+    let errors = report["script_errors"].as_array().unwrap();
+    let error_at = |path: &str| {
+        errors
+            .iter()
+            .find(|e| e["path"] == path)
+            .unwrap_or_else(|| panic!("sem erro em {path}: {errors:#?}"))
+    };
+    // Luau's error inside the module: its levels, innermost first, and its English text.
+    let module = error_at(UTIL);
+    assert_eq!(module["object"]["id"], door.as_str());
+    assert_eq!(module["count"], 3);
+    assert_eq!(
+        module["traceback"],
+        json!([
+            {"path": UTIL, "line": 3, "function": "quebrar"},
+            {"path": DOOR, "line": 4, "function": "ajudar"},
+            {"path": DOOR, "line": 8, "function": "on_step"},
+        ])
+    );
+    assert_eq!(module["original"], "attempt to index nil with 'campo'");
+    // The API refusal is already in Portuguese: the text ends with it, so no original is sent.
+    let refusal = error_at(BELL);
+    assert_eq!(
+        refusal["traceback"],
+        json!([{"path": BELL, "line": 3, "function": "on_start"}])
+    );
+    assert!(refusal.get("original").is_none(), "{refusal}");
+    assert!(refusal.get("stopped").is_none(), "{refusal}");
+    // The log lines carry their level; plain lines have none.
+    let logs = report["logs"].as_array().unwrap();
+    let level_of = |text: &str| {
+        logs.iter()
+            .find(|l| l["text"].as_str().unwrap().contains(text))
+            .unwrap_or_else(|| panic!("sem a linha {text}: {logs:#?}"))
+            .get("level")
+            .cloned()
+    };
+    assert_eq!(level_of("cuidado"), Some(json!("warn")));
+    assert_eq!(level_of("tentou ler 'campo'"), Some(json!("error")));
+    assert_eq!(level_of("audio.play precisa"), Some(json!("error")));
+    assert_eq!(level_of("tudo certo"), None);
 }

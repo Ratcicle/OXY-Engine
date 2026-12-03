@@ -3,11 +3,13 @@
 //! last read. Numbering starts over when the editor is reopened: `session` names each run, and
 //! a `since` past the last line reads from the start again (`reset`). Lines are copied from the
 //! console and from the play test once per frame, so the game's lines remain after the test
-//! stops. A script error the test repeats is one line whose count is kept current in place
-//! while that test runs, so it never takes a new number. The Console panel itself is unchanged.
+//! stops. A script error the test repeats is one line whose count, stack and untranslated text
+//! are kept current in place while that test runs, so it never takes a new number. The Console
+//! panel itself is unchanged.
 use super::*;
 use oxy_core::query::{ConsoleOrigin, ConsoleQuery};
 use oxy_core::runtime::{LogLevel, LogLine, ScriptErrorCount, ScriptLocation};
+use oxy_core::script::StackFrame;
 use serde_json::{Value as Json, json};
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -25,12 +27,20 @@ struct Source {
     operation: Option<String>,
 }
 
-/// How often a script error happened so far, as its test counts it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// How often a script error happened so far, as its test counts it, and what the test keeps of
+/// its first occurrence besides the line.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Told {
     count: u64,
     /// Whether it stopped the script on its object (a limit went past).
     stopped: bool,
+    /// The project's levels it went through, innermost first (see
+    /// [`ScriptErrorCount::stack`]); empty until the test's count is read, and for the kinds
+    /// that have none.
+    stack: Vec<StackFrame>,
+    /// Its text before translation, when the line does not already hold it (see
+    /// [`oxy_core::headless::ScriptErrorReport::original`]).
+    original: Option<String>,
 }
 
 struct Line {
@@ -239,7 +249,7 @@ impl ConsoleFeed {
         }
         line.told = Some(Told {
             count: 1,
-            stopped: false,
+            ..Told::default()
         });
         let owner = log
             .object
@@ -251,8 +261,11 @@ impl ConsoleFeed {
         lines.retain(|(id, _)| *id != owner);
         lines.push((owner, seq));
     }
-    /// Gives the latest line of each of the test's `errors` its current count. A line whose
-    /// error the test forgot (its script reloaded, its object went) keeps the last count.
+    /// Gives the latest line of each of the test's `errors` its current count, stack and
+    /// untranslated text: they are read here, at each copy and before each answer, so a line
+    /// copied before the count grew has them too. A line whose error the test forgot (its
+    /// script reloaded, its object went) keeps the last ones; a stack the test drops on a
+    /// reload stays on the line until the error happens again with the new text.
     fn count_errors(&mut self, errors: &[ScriptErrorCount]) {
         for error in errors {
             let Some(lines) = self.told.get(&error.text) else {
@@ -272,6 +285,14 @@ impl ConsoleFeed {
             if let Some(told) = &mut self.lines[at].told {
                 told.count = told.count.max(error.count);
                 told.stopped |= error.stopped;
+                if !error.stack.is_empty() {
+                    told.stack.clone_from(&error.stack);
+                }
+                if let Some(original) = &error.original
+                    && !error.text.contains(original.as_str())
+                {
+                    told.original = Some(original.clone());
+                }
             }
         }
     }
@@ -307,10 +328,16 @@ impl ConsoleFeed {
                 if let Some(time) = line.time {
                     entry["time"] = json!(rounded(time));
                 }
-                if let Some(told) = line.told {
+                if let Some(told) = &line.told {
                     entry["count"] = json!(told.count);
                     if told.stopped {
                         entry["stopped"] = json!(true);
+                    }
+                    if !told.stack.is_empty() {
+                        entry["traceback"] = json!(told.stack);
+                    }
+                    if let Some(original) = &told.original {
+                        entry["original"] = json!(original);
                     }
                 }
                 if let Some(source) = &line.source {
@@ -900,5 +927,95 @@ mod tests {
         assert_eq!(lines[0]["seq"], seq);
         assert_eq!(lines[0]["count"], grown);
         assert_eq!(lines[1]["count"], 1);
+    }
+
+    #[test]
+    fn an_errors_stack_and_text_are_joined_when_read_and_stay_after_a_reload() {
+        // `ler` is a field of the module, so the compiler keeps its level.
+        const READING_DOOR: &str = "local Porta = {}\nfunction Porta.ler(valor)\n    \
+            return valor.campo\nend\nfunction Porta.on_step(self)\n    Porta.ler(nil)\n\
+            end\nreturn Porta\n";
+        let mut feed = ConsoleFeed::default();
+        let mut runtime = scripted_test(READING_DOOR);
+        feed.copy_test(&runtime);
+        // The error's line copied alone, before the test's count is read: no stack yet.
+        runtime.advance(FIXED_DT, &InputFrame::default());
+        let written = runtime.logs_written();
+        for line in unseen(&runtime.logs, written, feed.game_seen) {
+            feed.copy_log(line, |_| "objeto removido".to_owned());
+        }
+        feed.game_seen = written;
+        let read = |feed: &ConsoleFeed| {
+            let answer = feed.answer(&ConsoleQuery::parse(&json!({"script": DOOR})).unwrap());
+            assert_eq!(answer["lines"].as_array().unwrap().len(), 1, "{answer}");
+            answer["lines"][0].clone()
+        };
+        let early = read(&feed);
+        assert!(early.get("traceback").is_none(), "{early}");
+        // The next copy reads the count: the same line gets the stack and Luau's English text.
+        for _ in 0..2 {
+            runtime.advance(FIXED_DT, &InputFrame::default());
+            feed.copy_test(&runtime);
+        }
+        let line = read(&feed);
+        assert_eq!(line["seq"], early["seq"]);
+        assert_eq!(line["count"], 3);
+        let stack = json!([
+            {"path": DOOR, "line": 3, "function": "ler"},
+            {"path": DOOR, "line": 6, "function": "on_step"},
+        ]);
+        assert_eq!(line["traceback"], stack, "{line}");
+        assert_eq!(line["original"], "attempt to index nil with 'campo'");
+        assert!(
+            line["text"]
+                .as_str()
+                .unwrap()
+                .contains("tentou ler 'campo'")
+        );
+        // The memory limit's error has no stack, and the engine wrote its text itself.
+        let errors = feed.answer(&ConsoleQuery::parse(&json!({"level": "error"})).unwrap());
+        let stuck = errors["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|l| l["object"]["name"] == "Trava")
+            .unwrap();
+        assert_eq!(stuck["stopped"], true, "{stuck}");
+        assert!(stuck.get("traceback").is_none() && stuck.get("original").is_none());
+        // Reloaded with the fix, the test forgets the error: the line keeps what it had.
+        let fixed = "local Porta = {}\nfunction Porta.on_step(self)\nend\nreturn Porta\n";
+        runtime.reload_scripts(std::sync::Arc::new(ScriptSources::from_texts([
+            (DOOR, fixed),
+            (STUCK, STUCK_SCRIPT),
+        ])));
+        runtime.advance(FIXED_DT, &InputFrame::default());
+        feed.copy_test(&runtime);
+        assert!(
+            runtime
+                .script_error_counts()
+                .iter()
+                .all(|e| e.stack.is_empty())
+        );
+        let kept = read(&feed);
+        assert_eq!(kept["traceback"], stack);
+        assert_eq!(kept["original"], "attempt to index nil with 'campo'");
+        // An API refusal is in Portuguese already: its line has the stack, and no original.
+        let mut runtime = scripted_test(FAILING_DOOR);
+        feed.new_test();
+        feed.copy_test(&runtime);
+        runtime.advance(FIXED_DT, &InputFrame::default());
+        feed.copy_test(&runtime);
+        let answer = feed.answer(&ConsoleQuery::parse(&json!({"script": DOOR})).unwrap());
+        let refusal = answer["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|l| l["level"] == "error" && l["seq"] != early["seq"])
+            .unwrap();
+        assert_eq!(
+            refusal["traceback"],
+            json!([{"path": DOOR, "line": 6, "function": "on_step"}])
+        );
+        assert!(refusal.get("original").is_none(), "{refusal}");
     }
 }

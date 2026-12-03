@@ -709,7 +709,9 @@ pub fn definitions() -> Json {
              test and still there after it stops: oxy_simulate with this seed gives each \
              random.number node the same numbers in the same order), variables? (the game \
              variables now, {name: tagged value}, \"name · key\" for the value of a key, up to \
-             300 as in oxy_simulate), variables_truncated? (how many were left out)}; while it \
+             300 as in oxy_simulate), variables_truncated? (how many were left out), \
+             script_errors? (the test's, now, as oxy_simulate's; a reload of the script drops \
+             them), script_errors_truncated?}; while it \
              runs, edits are refused. can_save says whether oxy_save may save now, and \
              save_refusal why not. Call this first.",
             json!({}),
@@ -2011,13 +2013,14 @@ a project (project.oxy.json) or any other file, a file, and a path ending in pro
 
 const CONSOLE_DESCRIPTION: &str = "Live only: the editor's console, read-only, for when the \
 person says something did not work: {lines: [{seq, origin, text, level?, time?, count?, \
-stopped?, object? {id, name}, node?, operation?, script? {path, line}}], last_seq, session, \
+stopped?, traceback?, original?, object? {id, name}, node?, operation?, script? {path, line}}], \
+last_seq, session, \
 omitted?, reset?}. level is warn (warn(), editor or agent messages also shown as notices) or \
 error (script errors); plain and node lines have none, so a level filter drops them; time is \
 game time, as in oxy_simulate. A script error has \
 count, the times it happened in its test, and stopped if it stopped the script: count is read \
 now and grows on the same line (same seq); after a reload or the test's end it keeps the last \
-count. script is the \
+count; traceback and original are as in oxy_simulate's script_errors. script is the \
 script line a game line came from (print, warn, a script error) or that an editor or agent line \
 names (Script não recarregado: Pista/porta.luau:12: …): open it with oxy_scripts read. origin \
 is editor, agente (your edits \
@@ -2036,8 +2039,10 @@ counts older lines left out by limit. oxy_status says whether a test is running.
 const SIMULATE_DESCRIPTION: &str = "Runs the game without a window on an in-memory copy of \
 the project (nothing is saved or changed), its objects' scripts read from the project's scripts \
 folder as the editor's test reads them, and reports what happened: scene changes (reload: true \
-when a scene restarts), logs with object and node names (debug.message writes the value wired to \
-its value input after the text; an action whose failure no node reads, as character.teleport \
+when a scene restarts), logs with object and node names and level? (warn: a script's warn(), or \
+\"… mais N linhas de <file> neste passo\" when a script file printed or warned past 50 lines in \
+one step, the rest dropped; error: a script error; none on plain and node lines) (debug.message \
+writes the value wired to its value input after the text; an action whose failure no node reads, as character.teleport \
 with success and error unwired, logs \"<object> · <node label> falhou: <reason>\" once per node \
 in the run), a summary of the logic actions that ran, \
 sounds [{time, text: the audio's name, kind?, started?, channel, volume?, effective_volume, \
@@ -2087,7 +2092,9 @@ Luau and the engine in one step: script memory read and written back, messages),
 (none for a script that did not load), path? (none for what the engine tells of the scripts \
 as a whole, as the step's work spent), line?, text (the log line of the first one), \
 count (how many times it happened there), stopped? (a limit stopped the script on that \
-object)}] each script error once per object and line (a copy removed during the run takes its \
+object), traceback? [{path, line, function?}] (the project's script levels the first one went \
+through, innermost first), original? (its text before translation, Luau's English, when text \
+lacks it)}] each script error once per object and line (a copy removed during the run takes its \
 own with it); check_vm_reset checks that no script keeps state in its VM. \
 Lists keep the most recent 300 entries and `truncated` counts what was dropped. Times are \
 seconds rounded to 0.1 ms. Set screenshot=true to also get the game camera view at the end, \
@@ -2218,7 +2225,8 @@ it goes on while the editor window is in the background; the bar shows Agente jo
 Assumir button, which hands the test to the person (driven_by becomes person), as Retomar does \
 on a paused test. stop, resume and input work only on a test you play (driven_by agent), never \
 on the person's; pause works on any. While a test runs, edits are refused. The answer is the new play state, as in oxy_status (driven_by, \
-advancing, queued_until, time…); start may add warnings, what the test goes on without. Game time goes on only while advancing is true (the person \
+advancing, queued_until, time, script_errors…; after stop, the errors the test had when it \
+stopped); start may add warnings, what the test goes on without. Game time goes on only while advancing is true (the person \
 opening Lógica, for one, pauses the test). Play in real time differs from run to run; check \
 results that must repeat with oxy_simulate.";
 
@@ -3025,8 +3033,13 @@ impl Tools {
     fn status(&mut self) -> Result<Output, String> {
         let mut editors = Vec::new();
         for info in self.discover() {
-            // Only this read checks the scripts: the other tools ask for the status to find editors.
-            let status = self.live(info.port, "status", json!({"scripts": true}));
+            // Only this read checks the scripts and lists the test's script errors: the other
+            // tools ask for the status to find editors.
+            let status = self.live(
+                info.port,
+                "status",
+                json!({"scripts": true, "script_errors": true}),
+            );
             match status {
                 Ok(mut status) => {
                     // Both versions, and what it means when they differ.
@@ -6082,9 +6095,18 @@ mod tests {
             (CATALOG_DESCRIPTION, "nodes: true"),
             (CATALOG_DESCRIPTION, "api (names as scripts write them"),
             (SIMULATE_DESCRIPTION, "script_errors [{object?"),
+            (SIMULATE_DESCRIPTION, "traceback? [{path, line, function?}]"),
+            (
+                SIMULATE_DESCRIPTION,
+                "original? (its text before translation",
+            ),
+            (SIMULATE_DESCRIPTION, "level? (warn: a script's warn()"),
+            (SIMULATE_DESCRIPTION, "past 50 lines in"),
             (SIMULATE_DESCRIPTION, "unknown_options"),
             (CHECK_VM_RESET, "vm_reset {identical"),
             (CONSOLE_DESCRIPTION, "script? {path, line}"),
+            (CONSOLE_DESCRIPTION, "stopped?, traceback?, original?"),
+            (PLAY_DESCRIPTION, "after stop, the errors the test had"),
             (ENTITY_DESCRIPTION, "callbacks (the on_* it defines)"),
             (ENTITY_DESCRIPTION, "unknown_options"),
             (
@@ -11970,15 +11992,19 @@ mod tests {
         fake_editor_with(dir, hello, announced, document, status);
     }
 
-    /// [`fake_editor`] whose `status` answers `status`.
+    /// [`fake_editor`] whose `status` answers `status`; answers the parameters of every
+    /// `status` it is asked, oldest first. Asked for `script_errors`, as the editor it adds the
+    /// running test's errors to `play`.
     fn fake_editor_with(
         dir: &Path,
         hello: Option<&str>,
         announced: Option<&str>,
         document: Json,
         status: Json,
-    ) {
+    ) -> std::sync::Arc<std::sync::Mutex<Vec<Json>>> {
         use std::io::{BufRead, BufReader, Write};
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let statuses = asked.clone();
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
         std::fs::create_dir_all(dir).unwrap();
@@ -12003,7 +12029,16 @@ mod tests {
                     let Ok(line) = line else { break };
                     let request: Json = serde_json::from_str(&line).unwrap();
                     let mut answer = match request["method"].as_str().unwrap() {
-                        "status" => json!({"result": status}),
+                        "status" => {
+                            statuses.lock().unwrap().push(request["params"].clone());
+                            let mut status = status.clone();
+                            if request["params"]["script_errors"] == true {
+                                status["play"] = json!({"running": true, "script_errors": [
+                                    {"text": "Porta · Pista/porta.luau:3: …", "count": 2},
+                                ]});
+                            }
+                            json!({"result": status})
+                        }
                         "document" => json!({"result": document}),
                         "apply" => json!({"error": "Comando 1 (novo) não reconhecido"}),
                         "import" | "console" => json!({"result": {
@@ -12022,6 +12057,57 @@ mod tests {
                 }
             }
         });
+        asked
+    }
+
+    #[test]
+    fn only_oxy_status_asks_the_editor_for_the_tests_script_errors() {
+        let dir = std::env::temp_dir().join(format!("oxy-mcp-erros-teste-{}", new_id()));
+        let project = serde_json::to_value(Project::new("Ao vivo")).unwrap();
+        let asked = fake_editor_with(
+            &dir,
+            None,
+            None,
+            project,
+            json!({"project": {"name": "Ao vivo"}}),
+        );
+        let mut tools = Tools {
+            agents_dir: Some(dir.clone()),
+            ..Tools::default()
+        };
+        let mut call = |tool: &str, args: Json| -> Json {
+            serde_json::from_str(&tools.call(tool, &args).unwrap().text).unwrap()
+        };
+        let described = definitions()
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "oxy_status")
+            .unwrap()["description"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(described.contains("script_errors? (the test's, now, as oxy_simulate's"));
+        let status = call("oxy_status", json!({}));
+        assert_eq!(
+            status["editors"][0]["play"]["script_errors"][0]["count"], 2,
+            "{status}"
+        );
+        assert_eq!(
+            asked.lock().unwrap().as_slice(),
+            [json!({"scripts": true, "script_errors": true})]
+        );
+        // Finding the editor for another tool asks the bare status: no errors are worked out.
+        asked.lock().unwrap().clear();
+        call("oxy_scene", json!({}));
+        call("oxy_console", json!({}));
+        let statuses = asked.lock().unwrap().clone();
+        assert!(!statuses.is_empty());
+        assert!(
+            statuses.iter().all(|params| params == &json!({})),
+            "{statuses:?}"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A project of the tree layout saved in `root`, as another project the person made: the
