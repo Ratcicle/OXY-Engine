@@ -421,7 +421,8 @@ fn sources_are_refused_by_place_type_header_and_size_before_anything_is_written(
         ),
         (
             json!({"data_base64": encoding::base64(&wav(10, 8000)), "apply_to": "x"}),
-            "apply_to só vale para imagens",
+            // Points to the script API, not to a legacy node.
+            "um script toca o som pelo nome, com audio.play",
         ),
         (
             json!({"data_base64": "não é base64"}),
@@ -563,7 +564,7 @@ fn several_files_import_together_in_order_or_not_at_all() {
         ),
         (
             json!({"paths": [{"path": path_arg(&jump), "apply_to": sprite}]}),
-            "apply_to só vale para imagens",
+            "apply_to só vale para imagens: um script toca o som",
         ),
     ] {
         let error = ImportBatch::parse(&args).unwrap_err();

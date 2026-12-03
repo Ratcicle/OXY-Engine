@@ -442,7 +442,7 @@ topmost visible button there takes, as in the game (images and texts take no cli
 button under a panel still does; ui covered_by tells what a person sees over a button), and a \
 point on no button is logged (Clique ignorado: nenhum botão visível da interface em (x, y)); \
 world objects only by entity; {type: escape, at}: what Esc does in the game, \
-pausing or resuming it when the scene has a pause menu (an event.pause node), else a log line \
+pausing or resuming it when the scene has a pause menu (on_pause or event.pause), else a log line \
 says it has none. They survive scene changes and reloads; a key held across one stays held.";
 const COLLIDERS: &str = "Draws colliders (green) and sensor areas (yellow) over the image, \
 invisible objects' too, as the editor's collider view does.";
@@ -1519,17 +1519,13 @@ require(\"@project/Folder/name\"), in the same undo step; the answer adds rewrit
 those scripts before editing them). A require with a built path or used as a value \
 (pcall(require, ...)), or in a script declaring its own require, is not rewritten: warnings name \
 its file and line
-- Scene changes without a fixed scene: action.scene's scene input (text) replaces its scene \
-parameter. Restart: connect scene.current.scene -> action.scene.scene, and the logic reopens \
-whatever scene it is in, copied or placed anywhere. Next scene: value.scene gives the ID of the \
-scene its scene param names (people pick it by name in the editor): connect \
-value.scene.value -> action.scene.scene, or keep the ID in a Text attribute (set_attribute, or \
-value.scene.value -> attribute.set.value in logic) and connect attribute.get.value -> \
-action.scene.scene. value.scene.name is that scene's name, to key records per scene in a menu \
-without typing it (value.scene.name -> variable.set.key). An empty text or one that is not a \
-scene ID stops the node with an error. \
-While the input is connected the parameter is ignored: delete_scene does not refuse over it and \
-empties it
+- Scene changes: a script calls scene.restart() or scene.change(name). In legacy logic, \
+action.scene's scene input (text) replaces its scene parameter: scene.current.scene -> \
+action.scene.scene reopens whatever scene the logic is in, copied or placed anywhere; \
+value.scene.value (the ID of the scene its param names) or a Text attribute holding it \
+(attribute.get.value -> action.scene.scene) goes to another; value.scene.name is that scene's \
+name. An empty text or one that is not a scene ID stops the node with an error. While the input \
+is connected the parameter is ignored: delete_scene does not refuse over it and empties it
 - set_transform {entity, position?, rotation? (degrees), scale?, move_tracks?}: keyframes that \
 animate the object follow it (a moved platform keeps its path around its new place) when \
 move_tracks is true; by default when its own animations move it. set_visible {entity, visible}; \
@@ -1547,10 +1543,11 @@ Keyframes are local transforms; channels left out are the target's current ones.
 is how a keyframe goes on to the next: linear (default; rotation takes the short way), hold \
 (keeps it until the next) or smooth (a curve through the keyframes with no corner at them; \
 rotation follows the stored degrees, so 0 to 360 is a whole turn; a project holding one does \
-not open in OXY 0.7.0). Play it with an \
-action.animation node (param clip). A clip poses its tracks while it plays and on the step it \
-ends; ended or paused, it leaves them where logic puts them (transform.write, which refuses \
-what a playing clip poses). delete_clip {entity, clip}, refused while a node plays it
+not open in OXY 0.7.0). A script plays it with \
+obj.animation:play(name); events reach on_marker. A clip poses its tracks while it plays and on \
+the step it ends; ended or paused, it leaves them where logic puts them (obj.position and \
+transform.write refuse what a playing clip poses). delete_clip {entity, clip}, refused while a \
+node plays it
 - apply_movement_profile {entity, profile: direct|parkour|chained}: writes the profile's values \
 (oxy_catalog movement_profiles) into a 3D character; they stay editable
 - set_attribute {entity, name, value?} (no value removes); attribute values are always tagged, \
@@ -1659,14 +1656,15 @@ answers its ID. update_variable {variable, name?, value?, persistent?}: a plain 
 the variable's type, another type takes a tagged value; delete_variable {variable}, refused \
 while a node uses it. variable is the ID or the name; no two variables share a name (any case), \
 and names have no · (reports write a key's value as \"name · key\"). Up to 256 variables, texts \
-up to 4096 bytes. Logic: variable.get (value) and variable.set (exec, value of the variable's \
-type, else the node stops with an error); their variable parameter (ref variable) takes the ID \
-or the name and stores the ID. Their key (text, param or input) keeps one value per key, such as \
-scene.current.name for one value per scene: empty, the variable's own value; a key never \
+up to 4096 bytes. Scripts: vars.get(name, key?) and vars.set(name, value, key?), a value of the \
+variable's type. Legacy logic: variable.get and variable.set; their variable parameter takes the \
+ID or the name and stores the ID. A key keeps one value per key, such as the scene's name for \
+one value per scene: none, the variable's own value; a key never \
 written reads the initial value; up to 1024 keys per variable, each up to 4096 bytes. \
-Progress: save.write (exec) saves every persistent variable with its keys, save.clear (exec) \
-puts them back at their initial values and erases the progress, save.state (exists: bool) says \
-whether there is any; nothing is saved without save.write. The exported game keeps it in \
+Progress: save.write() saves every persistent variable with its keys, save.clear() \
+puts them back at their initial values and erases the progress, save.exists() says \
+whether there is any (nodes save.write, save.clear, save.state); nothing is saved without \
+save.write. The exported game keeps it in \
 %APPDATA%\\OXY Engine\\Jogos\\<project id>\\progresso.json, the editor test in memory until \
 another project opens; oxy_simulate takes and reports it (save, saves).
 - convert_to_mesh {entity}: turns a ready-made 3D shape into an editable mesh of the same look, \
@@ -1879,8 +1877,8 @@ once, as oxy_apply says: .oxy/backup or project.oxy.json.schema-N.….backup.jso
 like an ID: give it one the person knows with rename_asset)}; with paths, {imported: [one such entry per \
 file, in the order of \
 paths]}. Use the asset's name or ID in set_material texture and in an interface element's \
-ui.texture (update_entity), its ID in the asset parameter of an action.sound (once), action.sound_loop or \
-action.sound_stop node.";
+ui.texture (update_entity). A script plays a sound by its name (audio.play, audio.loop); the \
+legacy action.sound and action.sound_loop nodes take its ID in asset.";
 
 const SCRIPTS_DESCRIPTION: &str = "Luau scripts: the .luau files in any folder of the project \
 folder, by their path from it (Pista/porta.luau; folders starting with '.' are outside), which \
@@ -2005,7 +2003,7 @@ its value input after the text; an action whose failure no node reads, as charac
 with success and error unwired, logs \"<object> · <node label> falhou: <reason>\" once per node \
 in the run), a summary of the logic actions that ran, \
 sounds [{time, text: the audio's name, kind?, started?, channel, volume?, effective_volume, \
-fade?}] (no kind: played once by action.sound, always on the effects channel; loop, stop and \
+fade?}] (no kind: played once by audio.play or action.sound, always on the effects channel; loop, stop and \
 volume: what logic changed in what plays, only when it changed; a loop has started: true when \
 it starts or starts over, and none when it was already playing and only took another volume; \
 channel music|effects, all for a stop, master for a volume; effective_volume: how loud it is \
@@ -5061,7 +5059,8 @@ mod tests {
         assert_eq!(choices("mode"), ["set", "add"]);
         assert_eq!(choices("space"), ["world", "local"]);
         assert!(
-            APPLY_DESCRIPTION.contains("transform.write, which refuses what a playing clip poses")
+            APPLY_DESCRIPTION
+                .contains("obj.position and transform.write refuse what a playing clip poses")
         );
     }
 
@@ -5091,11 +5090,12 @@ mod tests {
         );
         assert_eq!(reference["params"][0]["id"], "scene");
         assert_eq!(reference["params"][0]["ref"], "scene");
+        // Scripts come first; the legacy wiring stays documented for graphs that have it.
         for text in [
-            "value.scene.value -> action.scene.scene",
-            "value.scene.value -> attribute.set.value",
+            "a script calls scene.restart() or scene.change(name)",
+            "value.scene.value (the ID of the scene its param names)",
             "action.scene and value.scene nodes keep their scene",
-            "value.scene.name -> variable.set.key",
+            "value.scene.name is that scene's name",
         ] {
             assert!(APPLY_DESCRIPTION.contains(text), "{text}");
         }

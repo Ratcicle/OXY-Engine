@@ -34,7 +34,7 @@ const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 pub enum ImportKind {
     /// A PNG image, for materials, sprites and interface images.
     Texture,
-    /// A WAV sound, for action.sound nodes.
+    /// A WAV sound, which scripts play by name (audio.play).
     Audio,
 }
 impl ImportKind {
@@ -186,7 +186,10 @@ impl ImportRequest {
             }
         }
         if request.apply_to.is_some() && request.kind() == Some(ImportKind::Audio) {
-            return Err("apply_to só vale para imagens: um som toca pelo nó action.sound.".into());
+            return Err(
+                "apply_to só vale para imagens: um script toca o som pelo nome, com audio.play."
+                    .into(),
+            );
         }
         // The root is where a file goes without a folder ("" or "/" name it).
         if let Some(folder) = &request.folder
@@ -269,7 +272,10 @@ impl ImportRequest {
             ));
         }
         if self.apply_to.is_some() && found == ImportKind::Audio {
-            return Err("apply_to só vale para imagens: um som toca pelo nó action.sound.".into());
+            return Err(
+                "apply_to só vale para imagens: um script toca o som pelo nome, com audio.play."
+                    .into(),
+            );
         }
         let (image, seconds) = match found {
             ImportKind::Texture => (Some(PaintImage::from_png(&bytes)?), None),
@@ -624,7 +630,10 @@ pub fn import_with(
     let mut target = None;
     if let Some(given) = &request.apply_to {
         if source.kind != ImportKind::Texture {
-            return Err("apply_to só vale para imagens: um som toca pelo nó action.sound.".into());
+            return Err(
+                "apply_to só vale para imagens: um script toca o som pelo nome, com audio.play."
+                    .into(),
+            );
         }
         // By ID or by name, as oxy_apply takes objects: a name several objects of the scene
         // share is refused with where each one is.
