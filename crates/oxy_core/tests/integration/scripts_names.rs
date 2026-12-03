@@ -195,6 +195,53 @@ fn surface_names_written_to_properties_are_checked() {
     );
 }
 
+#[test]
+fn a_surface_named_only_in_a_text_attribute_is_unused_and_one_in_a_surface_attribute_is_not() {
+    // A piece whose script applies the surface its attribute names (the L44 measurement).
+    let (mut project, door) = project();
+    let ice = project.surfaces[0].id.clone();
+    let text = "local M = {}\nfunction M.on_start(self)\n    self.collider.surface = \
+                self.attr.Superficie\nend\nreturn M\n";
+    let root = folder(&[(PATH, text)]);
+    let e = project.scenes[0].entity_mut(&door).unwrap();
+    e.scripts = vec![script::ScriptRef::new(PATH)];
+    e.attributes
+        .insert("Superficie".into(), Value::Text("Gelo".into()));
+    // Kept as a text, no one can tell the surface is used: it lists without uses and deletes.
+    let summary = query::summary_in(&project, Some(&root), &json!({}), &|_| false).unwrap();
+    let listed = &summary["surfaces"][0];
+    assert_eq!(listed["name"], "Gelo");
+    assert_eq!(listed["used_by"], json!([]), "{listed}");
+    let mut deleted = project.clone();
+    let scene = deleted.start_scene.clone();
+    command::apply(
+        &mut deleted,
+        &scene,
+        &[Command::DeleteSurface {
+            surface: "Gelo".into(),
+        }],
+    )
+    .unwrap();
+    assert!(deleted.surfaces.is_empty());
+    // Kept as a surface (an attribute declared with param.surface), it is the surface's ID: a
+    // use that keeps it from being deleted.
+    project.scenes[0]
+        .entity_mut(&door)
+        .unwrap()
+        .attributes
+        .insert("Superficie".into(), Value::Surface(Some(ice)));
+    let refused = command::apply(
+        &mut project,
+        &scene,
+        &[Command::DeleteSurface {
+            surface: "Gelo".into(),
+        }],
+    )
+    .unwrap_err();
+    assert!(refused.message.contains("ainda está em uso"), "{refused}");
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
 /// A project folder of its own, with the scripts `files` in it (the tools take the project as
 /// the editor has it).
 fn folder(files: &[(&str, &str)]) -> PathBuf {
@@ -285,6 +332,31 @@ fn oxy_validate_names_the_misspelled_names_of_the_folders_scripts() {
     );
     std::fs::remove_dir_all(&root).unwrap();
     std::fs::remove_dir_all(&nowhere).unwrap();
+}
+
+#[test]
+fn oxy_validate_tells_what_oxy_scripts_check_warns_of_the_events() {
+    let (mut project, door) = project();
+    project.scenes[0].entity_mut(&door).unwrap().scripts = vec![script::ScriptRef::new(PATH)];
+    // A misspelled event, an attributes table that declares nothing and a misspelled sound.
+    let text = "local M = {}\nM.attributes = 3\nfunction M.on_aera_enter(self) end\n\
+                function M.on_start(self)\n    audio.play('Bipee')\nend\nreturn M\n";
+    let root = folder(&[(PATH, text)]);
+    let checked = scripts(&root, &project, json!({"action": "check"}));
+    let told = checked["warnings"].as_array().unwrap().clone();
+    assert_eq!(told.len(), 3, "{checked}");
+    assert!(
+        told[0]
+            .as_str()
+            .unwrap()
+            .starts_with("scripts/porta.luau:3: on_aera_enter não é um evento dos scripts"),
+        "{checked}"
+    );
+    // The validation tells the same lines, in the same order, after the sounds' files.
+    let validation = query::validation_in(&project, Some(&root));
+    let warnings = validation["warnings"].as_array().unwrap();
+    assert_eq!(warnings[warnings.len() - 3..], told[..], "{validation}");
+    std::fs::remove_dir_all(&root).unwrap();
 }
 
 fn project_without_scripts() -> (Project, Id) {

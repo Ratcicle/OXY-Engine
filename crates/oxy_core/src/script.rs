@@ -671,6 +671,30 @@ pub struct MissingScript {
     /// The object as messages name it: a model's piece after its model.
     pub name: String,
     pub path: String,
+    /// The model the object is a piece of; None for an object of a scene.
+    pub model: Option<Id>,
+}
+
+impl MissingScript {
+    /// Whether a run of the project needs the file: an object of a scene attaches it, or a
+    /// piece of a model some object of a scene came from (`placed`, see [`placed_models`]). A
+    /// model none came from reaches a run only through a script that places it by name
+    /// (`scene.spawn_model`), which then fails naming it; the export still needs the file.
+    pub fn stops_run(&self, placed: &HashSet<&str>) -> bool {
+        self.model
+            .as_deref()
+            .is_none_or(|model| placed.contains(model))
+    }
+}
+
+/// The models some object of a scene of `project` came from, by ID (its `model_source`).
+pub fn placed_models(project: &Project) -> HashSet<&str> {
+    project
+        .scenes
+        .iter()
+        .flat_map(|scene| &scene.entities)
+        .filter_map(|e| e.model_source.as_deref())
+        .collect()
 }
 
 impl std::fmt::Display for MissingScript {
@@ -687,12 +711,21 @@ impl std::fmt::Display for MissingScript {
 /// The scripts the objects of `project` attach, in scenes and models, that `exists` does not
 /// find, in the order of the scenes, the models and their objects.
 pub fn missing(project: &Project, exists: impl Fn(&str) -> bool) -> Vec<MissingScript> {
-    every_entity(project)
-        .flat_map(|(holder, e)| {
-            let name = if holder.model {
-                format!("Modelo {holder}, {}", e.name)
-            } else {
-                e.name.clone()
+    let scenes = project
+        .scenes
+        .iter()
+        .map(|scene| (None, scene.entities.as_slice()));
+    let models = project
+        .assets
+        .iter()
+        .filter_map(|asset| Some((Some(asset), asset.model.as_deref()?)));
+    scenes
+        .chain(models)
+        .flat_map(|(model, entities)| entities.iter().map(move |e| (model, e)))
+        .flat_map(|(model, e)| {
+            let name = match model {
+                Some(model) => format!("Modelo {}, {}", model.name, e.name),
+                None => e.name.clone(),
             };
             let exists = &exists;
             e.scripts
@@ -702,6 +735,7 @@ pub fn missing(project: &Project, exists: impl Fn(&str) -> bool) -> Vec<MissingS
                     object: e.id.clone(),
                     name: name.clone(),
                     path: s.path.clone(),
+                    model: model.map(|model| model.id.clone()),
                 })
         })
         .collect()
@@ -726,12 +760,31 @@ pub fn missing_by_file(missing: &[MissingScript]) -> Vec<(String, usize)> {
 /// into, with why (`Porta: o script Pista/porta.luau tem mais de 1 MB`; see
 /// [`ScriptSources::why_none`]).
 pub fn absent_by_file(project: &Project, sources: &ScriptSources) -> Vec<(String, usize)> {
-    let lacking = missing(project, |path| {
+    absent_where(project, sources, |_| true)
+}
+
+/// [`absent_by_file`] for a run: the files objects of the scenes, or pieces of the models they
+/// came from, attach. Those only pieces of models no object of a scene came from attach are
+/// left out (see [`MissingScript::stops_run`]): a script that places such a model fails.
+pub fn absent_to_run(project: &Project, sources: &ScriptSources) -> Vec<(String, usize)> {
+    let placed = placed_models(project);
+    absent_where(project, sources, |m| m.stops_run(&placed))
+}
+
+/// [`absent_by_file`] of the objects `keep` keeps.
+fn absent_where(
+    project: &Project,
+    sources: &ScriptSources,
+    keep: impl Fn(&MissingScript) -> bool,
+) -> Vec<(String, usize)> {
+    let mut lacking = missing(project, |path| {
         sources.get(path).is_some() || sources.why_none(path).is_some()
     });
-    let unreadable = missing(project, |path| {
+    let mut unreadable = missing(project, |path| {
         sources.get(path).is_some() || sources.why_none(path).is_none()
     });
+    lacking.retain(&keep);
+    unreadable.retain(&keep);
     let mut lines = missing_by_file(&lacking);
     lines.extend(by_file(&unreadable, |path| {
         format!(
@@ -1394,6 +1447,7 @@ mod tests {
             object: new_id(),
             name: name.into(),
             path: path.into(),
+            model: None,
         };
         let mut missing = vec![
             found("Porta", "scripts/porta.luau"),

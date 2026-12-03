@@ -134,8 +134,9 @@ pub fn add(
             e.camera_rig = Some(rig);
         }
         C::Collider3d | C::Sensor3d | C::Platform => {
+            let size = new_box(e, component);
             e.physics3d.get_or_insert_with(|| Collider3d {
-                shape: CollisionShape::Box { size: e.dimensions },
+                shape: CollisionShape::Box { size },
                 sensor: component == C::Sensor3d,
                 ..Default::default()
             });
@@ -161,6 +162,24 @@ pub fn add(
         }
     }
     Ok(())
+}
+
+/// Whether `e` is a flat shape of its own, a Plane or a Disc without a mesh, which shows nothing
+/// along its Y.
+pub fn flat(e: &Entity) -> bool {
+    e.mesh.is_none() && matches!(e.primitive, Some(Primitive::Plane | Primitive::Disc))
+}
+
+/// The box a new 3D collider of `component` gets on `e`: its dimensions, but a solid collider
+/// (not a sensor's area) on a flat shape is a plate as thin as [`crate::spatial::fit_collider`]
+/// makes it, at the shape's height, so what stands on it stands where the shape shows. The box
+/// is kept in the document once made, so this changes no collider a project already has.
+fn new_box(e: &Entity, component: ComponentKind) -> [f32; 3] {
+    let mut size = e.dimensions;
+    if component != ComponentKind::Sensor3d && flat(e) {
+        size[1] = crate::spatial::FIT_MIN_SIZE;
+    }
+    size
 }
 
 /// Why `component` cannot be removed from `e` yet, if something depends on it.

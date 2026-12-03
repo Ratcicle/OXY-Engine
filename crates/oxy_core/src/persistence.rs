@@ -677,7 +677,9 @@ pub fn import_asset_into(
         AssetKind::Texture => {
             PaintImage::from_png(&bytes).map_err(PersistenceError::Image)?;
         }
-        AssetKind::Audio => validate_wav(&bytes).map_err(PersistenceError::InvalidAudio)?,
+        AssetKind::Audio => {
+            validate_wav_to_import(&bytes).map_err(PersistenceError::InvalidAudio)?;
+        }
         AssetKind::Model => {}
     }
     let name = source
@@ -1195,8 +1197,9 @@ pub(crate) fn missing_fix(objects: usize) -> &'static str {
 /// Checks that every script an object attaches, in a scene or a model, is in the tree of the
 /// project at `root`: the first one missing is the error. Opening and saving do not ask for it
 /// (a script renamed or deleted outside OXY must not keep the project from opening or saving:
-/// they warn, see [`script_warnings`]); playing it in the editor and exporting it do. The files
-/// are looked for only when some object attaches a script.
+/// they warn, see [`script_warnings`]); exporting it does, and playing it does for the files a
+/// run needs (see [`load_scripts_to_run`]). The files are looked for only when some object
+/// attaches a script.
 pub fn validate_script_files(project: &Project, root: &Path) -> Result<(), PersistenceError> {
     match missing_scripts(project, root)?.into_iter().next() {
         Some(missing) => Err(PersistenceError::ScriptMissing {
@@ -1223,17 +1226,24 @@ pub fn missing_scripts(
 /// What opening or saving the project at `root` warns about its scripts, one line per file:
 /// every script its objects attach that the tree lacks, by its path and the names of the
 /// objects (see [`script::missing_by_file`]). The project opens and saves all the same;
-/// playing it in the editor and exporting it are refused until the file is back or no object
-/// attaches it.
+/// exporting it is refused until the file is back or no object attaches it, and so is playing
+/// it, unless only pieces of models no object of a scene came from attach the file.
 pub fn script_warnings(project: &Project, root: &Path) -> Vec<String> {
     match missing_scripts(project, root) {
-        Ok(missing) => missing_warnings(&missing),
+        Ok(missing) => missing_warnings(project, &missing),
         Err(error) => vec![format!("Não foi possível conferir os scripts: {error}")],
     }
 }
-/// The lines of [`script_warnings`] about `missing`.
-fn missing_warnings(missing: &[script::MissingScript]) -> Vec<String> {
-    script::missing_by_file(missing)
+/// The lines of [`script_warnings`] about `missing`, scripts the objects of `project` attach:
+/// first those a run needs, then those only pieces of models no object of a scene came from
+/// attach (see [`script::MissingScript::stops_run`]), which keep only the export from going.
+fn missing_warnings(project: &Project, missing: &[script::MissingScript]) -> Vec<String> {
+    let placed = script::placed_models(project);
+    let (stops, unplaced): (Vec<_>, Vec<_>) = missing
+        .iter()
+        .cloned()
+        .partition(|missing| missing.stops_run(&placed));
+    let mut lines: Vec<String> = script::missing_by_file(&stops)
         .into_iter()
         .map(|(line, objects)| {
             format!(
@@ -1241,7 +1251,34 @@ fn missing_warnings(missing: &[script::MissingScript]) -> Vec<String> {
                 missing_fix(objects)
             )
         })
-        .collect()
+        .collect();
+    lines.extend(
+        script::missing_by_file(&unplaced)
+            .into_iter()
+            .map(|(line, objects)| format!("{line}; {}", unplaced_note(objects))),
+    );
+    lines
+}
+/// What a script missing from pieces of a model no object of a scene came from says after the
+/// file, for a file `objects` pieces attach: jogar goes on, a script that places the model
+/// fails, and the export is refused.
+pub(crate) fn unplaced_note(objects: usize) -> String {
+    format!(
+        "nenhum objeto das cenas veio do modelo: jogar e simular seguem, e um script que o \
+         colocar para com erro; exportar fica recusado até que você {}",
+        missing_fix(objects)
+    )
+}
+/// What a run of `project`, saved in the folder `root`, warns of its scripts: the files that
+/// only pieces of models no object of a scene came from attach and the tree lacks, in the lines
+/// opening gives them (see [`script_warnings`]); a run goes on without them.
+pub fn unplaced_script_warnings(project: &Project, root: &Path) -> Vec<String> {
+    let placed = script::placed_models(project);
+    let Ok(mut missing) = missing_scripts(project, root) else {
+        return Vec::new();
+    };
+    missing.retain(|missing| !missing.stops_run(&placed));
+    missing_warnings(project, &missing)
 }
 /// The lines of [`script_warnings`] that an edit adds to the project it left, `after`: the
 /// scripts its objects attach that the tree at `root` lacks, but those `known` before the
@@ -1259,19 +1296,20 @@ pub fn added_script_warnings(
             .iter()
             .any(|old| old.object == missing.object && old.path == missing.path)
     });
-    missing_warnings(&missing)
+    missing_warnings(after, &missing)
 }
 /// The scripts of the project at `root` for a run that needs every one its objects attach, as
 /// the editor's test: the first file missing from the tree, or that cannot be read, refuses it,
-/// with the objects that attach it (see [`script::absent_by_file`]); a file nothing attaches
-/// that cannot be read does not. The message says what to do. Without attached scripts nothing
-/// is read: none would run.
+/// with the objects that attach it (see [`script::absent_to_run`]); a file nothing attaches
+/// that cannot be read does not, nor one only pieces of models no object of a scene came from
+/// attach (the run warns of it, see [`unplaced_script_warnings`]). The message says what to
+/// do. Without attached scripts nothing is read: none would run.
 pub fn load_scripts_to_run(project: &Project, root: &Path) -> Result<ScriptSources, String> {
     if !script::any_attached(project) {
         return Ok(ScriptSources::default());
     }
     let sources = load_scripts(root).map_err(|error| error.to_string())?;
-    match script::absent_by_file(project, &sources).into_iter().next() {
+    match script::absent_to_run(project, &sources).into_iter().next() {
         Some((line, objects)) => Err(format!("{line}; {}", missing_fix(objects))),
         None => Ok(sources),
     }
@@ -1410,6 +1448,36 @@ pub(crate) fn validate_wav(bytes: &[u8]) -> Result<(), String> {
         return Err("WAV deve ser mono/estéreo com frequência válida".into());
     }
     Ok(())
+}
+/// [`validate_wav`] for a sound to import, which also refuses one longer than the player plays
+/// (see [`crate::audio::too_long`]): a project that has one opens all the same, and the
+/// validation warns of it (see [`sound_too_long`]).
+pub(crate) fn validate_wav_to_import(bytes: &[u8]) -> Result<(), String> {
+    validate_wav(bytes)?;
+    let reader = hound::WavReader::new(std::io::Cursor::new(bytes))
+        .map_err(|e| format!("WAV inválido: {e}"))?;
+    match crate::audio::too_long(reader.duration(), reader.spec().sample_rate) {
+        Some(why) => Err(format!(
+            "Este WAV não pode ser importado: {why}; corte-o ou divida-o em partes menores."
+        )),
+        None => Ok(()),
+    }
+}
+/// Why the sound `asset` of the project saved in the folder `root` does not play, its file
+/// being longer than the player plays: `o arquivo Sons/musica.wav dura …`. None for an image or
+/// a model, a sound that plays, or one whose file cannot be read (its problem is told apart,
+/// see [`asset_problem`]).
+pub fn sound_too_long(root: &Path, asset: &Asset) -> Option<String> {
+    if asset.kind != AssetKind::Audio {
+        return None;
+    }
+    let file = resolve_asset_path(root, &asset.path).ok()?;
+    let reader = hound::WavReader::open(file).ok()?;
+    let why = crate::audio::too_long(reader.duration(), reader.spec().sample_rate)?;
+    Some(format!(
+        "o arquivo {}: {why}; corte o som ou divida-o em partes menores",
+        asset.path
+    ))
 }
 /// Writes `bytes` at `path`, replacing the file there if any: for the project file and OXY's
 /// own files (see [`transaction_write`]).

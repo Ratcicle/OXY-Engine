@@ -177,7 +177,7 @@ pub fn shape_size(e: &Entity) -> [f32; 3] {
 }
 
 /// Smallest side of a fitted box, so a flat shape (a plane) still gets a valid collider.
-const FIT_MIN_SIZE: f32 = 0.001;
+pub(crate) const FIT_MIN_SIZE: f32 = 0.001;
 
 /// Whether a box collider of `size`, in `e`'s axes under the world `scale`, wraps `e`'s own
 /// shape as [`fit_collider`] does, or as a box the size of its dimensions does: each side the
@@ -273,14 +273,15 @@ fn uniform(v: Vec3) -> bool {
 /// - convex and mesh take the object's own shape, as the editor's Convexo da peça and Malha
 ///   estática da peça, with no margin and not the pieces under it.
 ///
-/// The 3D character's body is refused.
+/// The 3D character's body is refused. Answers a note for a sphere around a stretched shape,
+/// which reaches past it along its shorter sides.
 pub fn fit_collider(
     scene: &mut Scene,
     id: &str,
     children: bool,
     margin: f32,
     shape: Option<FitShape>,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     if !margin.is_finite() || margin < 0. {
         return Err("margin precisa ser um número finito de metros, 0 ou mais".into());
     }
@@ -355,7 +356,7 @@ pub fn fit_collider(
             .ok_or("Objeto sem colisor")?;
         collider.shape = generated.shape;
         collider.center = [0.; 3];
-        return Ok(());
+        return Ok(None);
     }
     let ids = if children {
         scene.descendants(id)
@@ -384,7 +385,7 @@ pub fn fit_collider(
         let mut bounds = visual_bounds(scene, &pieces)?;
         bounds.min -= Vec3::splat(margin);
         bounds.max += Vec3::splat(margin);
-        return set_collider_bounds(scene, id, bounds);
+        return set_collider_bounds(scene, id, bounds).map(|()| None);
     };
     let world = invertible_world(scene, id)?;
     let scale = physical_scale(world);
@@ -419,6 +420,20 @@ pub fn fit_collider(
         return Err("Não foi possível medir as peças para o colisor".into());
     }
     let half = size * 0.5;
+    // A sphere around a stretched shape reaches past it along its shorter sides.
+    let note =
+        (wanted == FitShape::Sphere && half.min_element() < half.max_element() * 0.99).then(|| {
+            let world = |v: f32| (v * scale.x * 1000.).round() / 1000.;
+            format!(
+                "{name}: a esfera tem raio igual à maior meia-medida da forma ({} m) e passa \
+                 além dela nos lados menores (meias-medidas {} × {} × {} m); shape auto ou \
+                 convex seguem a forma",
+                world(half.max_element()),
+                world(half.x),
+                world(half.y),
+                world(half.z)
+            )
+        });
     let shape = match wanted {
         FitShape::Sphere => CollisionShape::Sphere {
             radius: half.max_element(),
@@ -440,7 +455,7 @@ pub fn fit_collider(
         .ok_or("Objeto sem colisor")?;
     collider.shape = shape;
     collider.center = center.to_array();
-    Ok(())
+    Ok(note)
 }
 
 /// World box of what `id` and its children show, hidden pieces included. Cameras, interface

@@ -1444,8 +1444,10 @@ impl Editor {
         }
     }
     /// Starts a test in `scene`, shown in the Scene tab. The person's holds the mouse and reads
-    /// the keyboard; an agent's takes neither.
-    pub(crate) fn start_with(&mut self, scene: &Id, driver: Driver) -> Result<(), String> {
+    /// the keyboard; an agent's takes neither. Answers what the test goes on without, also told
+    /// in the Console: the scripts missing from models no object of a scene came from (see
+    /// `persistence::unplaced_script_warnings`).
+    pub(crate) fn start_with(&mut self, scene: &Id, driver: Driver) -> Result<Vec<String>, String> {
         if self.mesh_operation_active() {
             return Err("Termine o gesto de modelagem ou pressione Esc antes de jogar.".into());
         }
@@ -1460,10 +1462,12 @@ impl Editor {
         let scripts = test_scripts(&self.state.project, self.path.as_deref())
             .map_err(|error| format!("Não é possível jogar: {error}."))?;
         // An image, sound or model the test uses whose file cannot be read now.
+        let mut warnings = Vec::new();
         if let Some(root) = self.path.as_deref().and_then(Path::parent) {
             let images = &self.state.images;
             persistence::assets_to_run(&self.state.project, root, |id| images.is_dirty(id))
                 .map_err(|error| format!("Não é possível jogar: {error}."))?;
+            warnings = persistence::unplaced_script_warnings(&self.state.project, root);
         }
         let scripts = std::sync::Arc::new(scripts);
         let options = RuntimeOptions {
@@ -1487,7 +1491,10 @@ impl Editor {
         self.play.last_runtime_scene = Some(scene.clone());
         self.frame.last_frame = Instant::now();
         self.studio.playing = false;
-        Ok(())
+        for warning in &warnings {
+            self.log(warning.clone());
+        }
+        Ok(warnings)
     }
     fn stop(&mut self) {
         // What the last frame saved, and its logs, reach the Console and agents after the test.
@@ -2617,6 +2624,17 @@ mod play_tests {
             test_scripts(&project, Some(&path)).unwrap_err(),
             "Contador: o script scripts/contador.luau não existe na pasta do projeto; restaure o \
              arquivo ou remova o script do objeto"
+        );
+        // Kept only by a model no object of the scene came from, it is a warning: the test
+        // goes on, and a script that places the model fails naming it.
+        let mut modeled = project.clone();
+        let scene = modeled.start_scene.clone();
+        modeled.save_model(&scene, &id, "Contador").unwrap();
+        modeled.scenes[0].entities.clear();
+        assert!(test_scripts(&modeled, Some(&path)).is_ok());
+        assert_eq!(
+            persistence::unplaced_script_warnings(&modeled, &root).len(),
+            1
         );
         // A project never saved has no folder for scripts; without any, it plays as always.
         assert!(

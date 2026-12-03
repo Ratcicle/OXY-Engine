@@ -468,7 +468,7 @@ pub fn unused_scripts(project: &Project, sources: &script::ScriptSources) -> Vec
 
 /// The warnings of how the assets of `project`, saved at `root`, stand on the disk (see
 /// [`persistence::check_assets`]) and of the names two files of a kind share, as opening tells
-/// them.
+/// them, and of the sounds longer than the game plays (see [`persistence::sound_too_long`]).
 pub fn asset_warnings(
     project: &Project,
     root: &Path,
@@ -478,9 +478,16 @@ pub fn asset_warnings(
     let mut lines: Vec<String> = project
         .assets
         .iter()
-        .filter_map(|asset| match checked.get(&asset.id)? {
-            Checked::Problem(_, line) => Some(line.clone()),
-            Checked::Unsaved => None,
+        .filter_map(|asset| match checked.get(&asset.id) {
+            Some(Checked::Problem(_, line)) => Some(line.clone()),
+            Some(Checked::Unsaved) => None,
+            // A sound whose file reads well may still be longer than the game plays.
+            None => persistence::sound_too_long(root, asset).map(|why| {
+                format!(
+                    "{} (som): {why}; tocá-lo dá erro no jogo, e a exportação o recusa",
+                    asset.name
+                )
+            }),
         })
         .collect();
     if project.layout == Layout::Tree {

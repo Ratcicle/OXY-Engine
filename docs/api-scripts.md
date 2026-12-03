@@ -479,7 +479,7 @@ O nome do modelo vale sem diferenciar maiúsculas; um texto que não é o nome d
 
 - `model` (`string`): o nome do modelo na Biblioteca, ou o caminho do arquivo dele
 - `options` (`SpawnOptions?`): `{ position = v }`, e `rotation`, `parent` e `attributes`
-- Para com erro: um modelo que o projeto não tem (o erro lista os modelos); um modelo de formas 2D numa cena 3D, ou o contrário; uma opção desconhecida ou um valor de outro tipo; um atributo em `attributes` que a raiz da cópia não tem (nada é criado).
+- Para com erro: um modelo que o projeto não tem (o erro lista os modelos); um modelo de formas 2D numa cena 3D, ou o contrário; uma opção desconhecida ou um valor de outro tipo; um atributo em `attributes` que a raiz da cópia não tem (nada é criado); um modelo com uma peça que anexa um script que falta na pasta do projeto (o erro diz a peça e o arquivo; nada é colocado).
 - A conferência avisa de um modelo que o projeto não tem.
 - Em rede: M (partida). Desde a 0.7.0.
 

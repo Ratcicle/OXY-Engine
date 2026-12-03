@@ -1733,6 +1733,14 @@ enum Check {
         texture: Id,
         color: [f32; 4],
     },
+    /// add_component gave the flat shape `entity` a box collider of `size`: `note` says how it
+    /// lies (see `flat_collider_note`), while the object keeps that box.
+    FlatCollider {
+        scene: Id,
+        entity: Id,
+        size: [f32; 3],
+        note: String,
+    },
     /// What a command tells as it is.
     Note(String),
 }
@@ -2050,6 +2058,15 @@ impl Check {
                     ready_reference(project, level, e)
                 ))
             }
+            Self::FlatCollider {
+                scene,
+                entity,
+                size,
+                note,
+            } => {
+                let e = project.scene(scene)?.entity(entity)?;
+                (box_size(e)? == *size).then(|| note.clone())
+            }
             Self::Note(text) => Some(text.clone()),
         }
     }
@@ -2073,6 +2090,31 @@ fn box_size(e: &Entity) -> Option<[f32; 3]> {
             _ => None,
         },
         None => e.collider.as_ref().map(|c| c.size),
+    }
+}
+
+/// What add_component tells of the 3D collider it gave `e`, a flat shape (see
+/// [`authoring::flat`]) that had none (`had_collider` false): a solid one is a thin plate at the
+/// shape's height, a sensor's area keeps the height of the dimensions.
+fn flat_collider_note(e: &Entity, component: ComponentKind, had_collider: bool) -> Option<String> {
+    use ComponentKind as C;
+    if had_collider || !authoring::flat(e) {
+        return None;
+    }
+    let shape = shape_label(e.primitive?);
+    let name = &e.name;
+    match component {
+        C::Collider3d | C::Platform => Some(format!(
+            "{name} é um {shape}, uma forma plana: o colisor 3D nasceu como uma placa de 1 mm na \
+             altura da forma, onde o que pisa nele fica; para uma placa mais grossa, mude \
+             physics3d.shape com update_entity"
+        )),
+        C::Sensor3d => Some(format!(
+            "{name} é um {shape}, uma forma plana: a área do sensor tem a altura das dimensões \
+             ({} m), metade acima e metade abaixo da forma",
+            e.dimensions[1]
+        )),
+        _ => None,
     }
 }
 
@@ -4358,7 +4400,19 @@ fn apply_one(
                 .entity(entity)
                 .cloned()
                 .ok_or_else(|| absent(entity))?;
+            let had_collider = next.physics3d.is_some();
             authoring::add(kind, project, &mut next, *component)?;
+            if let (Some(note), Some(size)) = (
+                flat_collider_note(&next, *component, had_collider),
+                box_size(&next),
+            ) {
+                checks.push(Check::FlatCollider {
+                    scene: id.clone(),
+                    entity: next.id.clone(),
+                    size,
+                    note,
+                });
+            }
             *entity_mut(scene_mut(project, &id), entity)? = next;
             Ok(vec![])
         }
@@ -4506,13 +4560,15 @@ fn apply_one(
             shape,
         } => {
             let id = scene_id(project, scene, default)?;
-            spatial::fit_collider(
+            if let Some(note) = spatial::fit_collider(
                 scene_mut(project, &id),
                 entity,
                 *children,
                 margin.unwrap_or(0.),
                 *shape,
-            )?;
+            )? {
+                checks.push(Check::Note(note));
+            }
             Ok(vec![])
         }
         C::ApplyMovementProfile {

@@ -1268,3 +1268,55 @@ fn the_parkour_countdown_hides_its_panel_by_itself_step_for_step_with_the_graph(
         |rt: &Runtime| -> Vec<String> { rt.sounds.iter().map(|s| s.asset.clone()).collect() };
     assert_eq!(sounds(&by_script), sounds(&by_graph));
 }
+
+#[test]
+fn a_model_whose_script_is_missing_is_refused_by_name_when_a_script_places_it() {
+    // No object of the scene came from Bala, so the run goes on without its script (see
+    // persistence::load_scripts_to_run); placing it is what fails.
+    let (project, id) = models_project();
+    let source = r#"local M = {}
+function M.fire(self)
+    local bala = scene.spawn_model("Bala")
+    self.attr.Resultado = bala.name
+end
+return M
+"#;
+    let mut rt = run(&project, &[(PATH, source)]);
+    let objects = rt.scene().entities.len();
+    let e = failed(call(&mut rt, &id, "fire"));
+    assert_eq!(
+        e.message,
+        "O modelo \"Bala\" não pode ser colocado: a peça Bala anexa um script que falta (o \
+         script scripts/bala.luau não existe na pasta do projeto); restaure o arquivo ou remova \
+         o script do modelo"
+    );
+    assert_eq!((e.path.as_str(), e.line), (PATH, 3));
+    // Nothing was placed, and the run told the error once, at the line that placed it.
+    step(&mut rt, 2);
+    assert_eq!(rt.scene().entities.len(), objects);
+    assert_eq!(result(&rt, &id), "");
+    // A run whose test calls it through the engine, as oxy_simulate does, names it too.
+    let mut run_project = project.clone();
+    run_project.scenes[0].entity_mut(&id).unwrap().scripts =
+        vec![ScriptRef::new("scripts/lança.luau")];
+    let start = r#"local M = {}
+function M.on_start(self) scene.spawn_model("Bala") end
+return M
+"#;
+    let (report, _) = headless::run_with_scripts(
+        &run_project,
+        Arc::new(ScriptSources::from_texts([("scripts/lança.luau", start)])),
+        &serde_json::from_value::<SimulationRequest>(json!({"seconds": 0.1})).unwrap(),
+    )
+    .unwrap();
+    let told = serde_json::to_value(&report.script_errors).unwrap();
+    assert_eq!(told[0]["path"], "scripts/lança.luau", "{told}");
+    assert_eq!(told[0]["line"], 2, "{told}");
+    assert!(
+        told[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("O modelo \"Bala\" não pode ser colocado"),
+        "{told}"
+    );
+}

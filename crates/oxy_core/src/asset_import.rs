@@ -274,7 +274,7 @@ impl ImportRequest {
         let (image, seconds) = match found {
             ImportKind::Texture => (Some(PaintImage::from_png(&bytes)?), None),
             ImportKind::Audio => {
-                persistence::validate_wav(&bytes)?;
+                persistence::validate_wav_to_import(&bytes)?;
                 let reader = hound::WavReader::new(std::io::Cursor::new(&bytes))
                     .map_err(|e| format!("WAV inválido: {e}"))?;
                 let rate = f64::from(reader.spec().sample_rate.max(1));

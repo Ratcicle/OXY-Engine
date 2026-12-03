@@ -374,7 +374,9 @@ pub fn validation(project: &Project) -> Json {
 
 /// [`validation`] of the project saved in the folder `root`, whose warnings also name the
 /// scripts its objects attach that the tree lacks (see `persistence::script_warnings`), what
-/// the lint of names finds in the tree's scripts (see `script::lint`): names of the project
+/// loading the tree's scripts warns of as oxy_scripts check does (see `script::check_loading`:
+/// functions named like events that are none, attributes declared so that attaching creates
+/// none), what the lint of names finds in them (see `script::lint`): names of the project
 /// they give that it lacks, names of the API they read that it lacks; the `.luau` files that
 /// cannot be scripts (over 1 MB, not UTF-8 text, held by another program), and what the tree
 /// warns of (see `script_files::tree_warnings`): `.LUAU` files, links, names that are not UTF-8,
@@ -407,12 +409,24 @@ pub fn validation_with(
         warnings.extend(crate::persistence::script_warnings(project, root));
         match crate::persistence::load_scripts_in_tree(root) {
             Ok((sources, tree)) => {
-                let paths = sources.files.keys().map(String::as_str);
-                warnings.extend(
-                    crate::script::lint(&sources, paths, Some(project))
-                        .iter()
-                        .map(ToString::to_string),
-                );
+                let paths: Vec<&str> = sources.files.keys().map(String::as_str).collect();
+                // What oxy_scripts check warns of, file by file: functions named like events
+                // that are none and attributes declared so that attaching creates none, then
+                // the names the lint finds.
+                let attached = crate::script::attached_paths(project);
+                let reports = crate::script::check_loading(&sources, paths.iter().copied(), |p| {
+                    attached.contains(p)
+                });
+                let linted = crate::script::lint(&sources, paths.iter().copied(), Some(project));
+                for report in &reports {
+                    warnings.extend(report.warnings.iter().map(ToString::to_string));
+                    warnings.extend(
+                        linted
+                            .iter()
+                            .filter(|w| w.path == report.path)
+                            .map(ToString::to_string),
+                    );
+                }
                 warnings.extend(
                     sources
                         .unreadable
@@ -1600,11 +1614,11 @@ pub fn catalog() -> Json {
                 "Cube", "Sphere", "Cylinder", "Plane", "Pyramid", "Cone", "Tube",
                 "Torus", "Disc", "Icosphere", "BeveledCube",
             ],
-            "parameters": "A shape's size is the object's dimensions [x, y, z] and its sides segments (3 to 256); the rest is in primitive_parameters, which update_entity patches: latitude (Sphere), height_divisions (Cylinder, Cone, Tube), plane_divisions [x, z] (Plane), wall_fraction (the wall of a Tube, or the tube of a Torus, over the outer radius: a Torus stays round with dimensions y = wall_fraction × x / 2), tube_segments (sides around the tube of a Torus, 3 to 256), subdivisions (Icosphere, 1 to 5: 20 triangles, then 4 times more each step), bevel [x, y, z] (BeveledCube: the bevel's width over each dimension, under 0.5) and bevel_segments (1 is a flat chamfer, up to 16 round it). Disc is flat on the ground like Plane. The four last shapes, and the fields from tube_segments on, came after 0.7.0 without a new project format: the released 0.7.0 does not open a project that uses one of those shapes or changes one of those fields from its default.",
+            "parameters": "A shape's size is the object's dimensions [x, y, z] and its sides segments (3 to 256); the rest is in primitive_parameters, which update_entity patches: latitude (Sphere), height_divisions (Cylinder, Cone, Tube), plane_divisions [x, z] (Plane), wall_fraction (the wall of a Tube, or the tube of a Torus, over the outer radius: a Torus stays round with dimensions y = wall_fraction × x / 2), tube_segments (sides around the tube of a Torus, 3 to 256), subdivisions (Icosphere, 1 to 5: 20 triangles, then 4 times more each step), bevel [x, y, z] (BeveledCube: the bevel's width over each dimension, under 0.5) and bevel_segments (1 is a flat chamfer, up to 16 round it). Disc is flat on the ground like Plane. A Cube's material texture is an atlas of 3 columns by 2 rows, one cell per face, from the image's top left: +Z, +X, -Z on the top row, -X, +Y (top), -Y (bottom) below; the sides upright as seen from outside, the top's up towards -Z, the bottom's towards +Z (a 384 × 256 image has 128 × 128 cells). BeveledCube has the same cells in the image's upper three quarters, its bevels in the lowest quarter. The four last shapes, and the fields from tube_segments on, came after 0.7.0 without a new project format: the released 0.7.0 does not open a project that uses one of those shapes or changes one of those fields from its default.",
         },
         "ui_elements": {
             "kinds": ["Text", "Image", "Button", "Bar"],
-            "fields": "An interface element is the object's ui, which update_entity patches: kind; anchor (TopLeft, TopRight, BottomLeft, BottomRight or Center), position [x, y] (the offset from that corner) and size [width, height], in pixels of the game view; text, where {value} or {valor} shows the bound attribute; color [r, g, b, a] from 0 to 1 (an Image without texture is a panel in it); texture (an image by name, any case, by the path of its file or by ID, stored as its ID); binding_object (left out, the object itself) and binding_attribute; max_value (a Bar's full value). text_align (Left, the default, Center or Right) places each line of a Text across its width. text_size is the font size in pixels, 10 to 96, of a Text or a Button label; left out (null in a patch) it is automatic: half the height from 12 to 32 on a Text, 16 on a Button (15 on one with an image). Both stay out of the document while left at the default.",
+            "fields": "An interface element is the object's ui, which update_entity patches: kind; anchor (TopLeft, TopRight, BottomLeft, BottomRight or Center), position [x, y] (the offset from that corner) and size [width, height], in pixels of the game view; text, where {value} or {valor} shows the bound attribute; color [r, g, b, a] from 0 to 1 (an Image without texture is a panel in it); texture (an image by name, any case, by the path of its file or by ID, stored as its ID); binding_object (left out, the object itself) and binding_attribute; max_value (a Bar's full value). text_align (Left, the default, Center or Right) places each line of a Text across its width. text_size is the font size in pixels, 10 to 96, of a Text or a Button label; left out (null in a patch) it is automatic: half the height from 12 to 32 on a Text, 16 on a Button (15 on one with an image). Both stay out of the document while left at the default. An Image's texture keeps its proportions, as large as fits, centred in the element's rect and multiplied by its color (white shows it as it is); the reported rect is the element's. A Button's image goes in its upper band (6 px in from the edges, 65% of the height) by the same rule, untinted, its label below.",
         },
         "presets": presets(),
         "movement_profiles": movement_profiles(),

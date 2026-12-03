@@ -446,7 +446,8 @@ impl Editor {
     /// Jogar), stop, pause, resume or input. Its test never takes the mouse or the keyboard. The
     /// agent may pause any test, but stops, resumes and sends inputs only to the one it plays:
     /// the person's, theirs from the start or since Assumir or Retomar, stays theirs. Answers
-    /// the play state, as `status` gives it.
+    /// the play state, as `status` gives it, and for a start what the test goes on without in
+    /// `warnings` (see `start_with`).
     pub(crate) fn agent_play(&mut self, params: &Json) -> Result<Json, String> {
         let action = params["action"].as_str().unwrap_or_default();
         if self.home.visible {
@@ -467,6 +468,7 @@ impl Editor {
         if let Some(refusal) = refusal {
             return Err(refusal.into());
         }
+        let mut warnings = Vec::new();
         match (action, paused) {
             ("start", Some(_)) => {
                 return Err("Já há um teste do jogo em andamento no editor.".into());
@@ -478,7 +480,7 @@ impl Editor {
                 let scene = params["scene"].as_str().unwrap_or(&self.scene_id);
                 let found = self.state.project.find_scene(scene, "scene")?;
                 let (scene, name) = (found.id.clone(), found.name.clone());
-                self.start_with(&scene, Driver::Agent)?;
+                warnings = self.start_with(&scene, Driver::Agent)?;
                 self.log(format!("{AGENT_PREFIX}Teste iniciado em {name}"));
             }
             ("stop" | "pause" | "resume" | "input", None) => return Err(NO_TEST.into()),
@@ -508,7 +510,11 @@ impl Editor {
                 ));
             }
         }
-        Ok(self.play_status())
+        let mut status = self.play_status();
+        if !warnings.is_empty() {
+            status["warnings"] = serde_json::json!(warnings);
+        }
+        Ok(status)
     }
     /// Why an agent may not save now, if it may not: the person did not allow it, the editor is
     /// busy, or saving would ask the person for a folder.

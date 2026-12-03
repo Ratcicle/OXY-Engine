@@ -290,8 +290,32 @@ pub struct PcmAudio {
     pub samples: Vec<i16>,
 }
 
-/// The longest WAV played, in seconds.
-const MAX_SECONDS: u64 = 600;
+/// The longest WAV played, in seconds: importing refuses a longer one, the validation warns of
+/// one already in the project and the export refuses one a run may play (see [`too_long`]).
+pub const MAX_WAV_SECONDS: u32 = 600;
+
+/// What a WAV of `frames` frames at `rate` per second says of its length when the player would
+/// refuse it, as `o som dura 10 min 1 s, mais que os 10 min que o jogo toca`; None when it plays.
+pub fn too_long(frames: u32, rate: u32) -> Option<String> {
+    if rate == 0 || u64::from(frames) <= u64::from(rate) * u64::from(MAX_WAV_SECONDS) {
+        return None;
+    }
+    let seconds = u64::from(frames).div_ceil(u64::from(rate));
+    Some(format!(
+        "o som dura {}, mais que os {} que o jogo toca",
+        minutes(seconds),
+        minutes(MAX_WAV_SECONDS.into())
+    ))
+}
+
+/// `seconds` as `10 min`, `10 min 1 s` or `45 s`.
+fn minutes(seconds: u64) -> String {
+    match (seconds / 60, seconds % 60) {
+        (0, s) => format!("{s} s"),
+        (m, 0) => format!("{m} min"),
+        (m, s) => format!("{m} min {s} s"),
+    }
+}
 
 pub fn read_wav(path: &Path) -> Result<PcmAudio, String> {
     let mut reader =
@@ -300,8 +324,8 @@ pub fn read_wav(path: &Path) -> Result<PcmAudio, String> {
     if !(1..=2).contains(&spec.channels) || spec.sample_rate == 0 {
         return Err("Áudio v0.1 aceita WAV mono ou estéreo com frequência válida.".into());
     }
-    if u64::from(reader.duration()) > u64::from(spec.sample_rate) * MAX_SECONDS {
-        return Err("WAV excede o limite de 10 minutos para reprodução simples.".into());
+    if let Some(why) = too_long(reader.duration(), spec.sample_rate) {
+        return Err(format!("Este WAV não toca: {why}."));
     }
     let samples = match spec.sample_format {
         hound::SampleFormat::Float => reader
@@ -462,7 +486,17 @@ mod tests {
         let rate = 200;
         assert!(read_wav(&write("dez.wav", rate, 2, 600 * rate as usize)).is_ok());
         let error = read_wav(&write("mais.wav", rate, 2, 601 * rate as usize)).unwrap_err();
-        assert!(error.contains("10 minutos"), "{error}");
+        assert_eq!(
+            error,
+            "Este WAV não toca: o som dura 10 min 1 s, mais que os 10 min que o jogo toca."
+        );
+        // A frame past the limit is a second more, as people count it.
+        assert_eq!(
+            too_long(600 * rate + 1, rate).unwrap(),
+            "o som dura 10 min 1 s, mais que os 10 min que o jogo toca"
+        );
+        assert_eq!(too_long(600 * rate, rate), None);
+        assert_eq!(minutes(45), "45 s");
         std::fs::remove_dir_all(folder).unwrap();
     }
 }

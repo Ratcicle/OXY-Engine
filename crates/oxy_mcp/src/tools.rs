@@ -71,8 +71,8 @@ fn run_for_capture(
 
 /// The scripts a run of `project`, kept in the folder `root`, needs: those of its tree when its
 /// objects attach one, as the editor's test reads them (a file an object attaches that the tree
-/// lacks or cannot read refuses the run), or when the setup's attach_script attaches one; none
-/// otherwise.
+/// lacks or cannot read refuses the run, unless only pieces of models no object of a scene came
+/// from attach it), or when the setup's attach_script attaches one; none otherwise.
 fn run_scripts(
     project: &Project,
     root: Option<&Path>,
@@ -1020,8 +1020,11 @@ pub fn definitions() -> Json {
              object lacking the part they switch and variable.set nodes whose value parameter \
              is not of the variable's type (both stop with an error in the game), scripts \
              objects attach that the project folder lacks (the project opens and saves, but the \
-             editor's test and the export refuse it until the file is back or detach_script), \
-             the lint of names of the project's scripts, as oxy_scripts check gives it, what \
+             editor's test and the export refuse it until the file is back or detach_script; \
+             only pieces of a model no scene object came from: runs go on, a script placing it \
+             fails, the export refuses), what oxy_scripts check warns of the project's scripts \
+             (functions named like events that are none, the lint of names), WAV sounds longer \
+             than the 10 minutes the game plays (the export refuses one it may play), what \
              its folder holds that is no script by mistake (.LUAU, links, a subfolder's \
              .luaurc giving @project another folder), how its assets stand on the disk (a file \
              missing, unreadable or unusable, a saved path Windows reads otherwise or another \
@@ -1579,7 +1582,8 @@ turn an object's nodes into a script: write it (oxy_scripts write), attach_scrip
 clear_logic in one batch, then oxy_simulate to compare
 - add_component {entity, component: character|collider3d|sensor3d|platform|\
 camera_control|collider2d|sensor2d|controller2d}; remove_component {entity, component}. A box collider takes the shape's dimensions \
-when added and follows the object's scale, not later dimension changes
+when added (solid on a Plane/Disc: 1 mm high) and follows the object's scale, not later \
+dimension changes
 - fit_collider {entity, children?: bool (default false), margin?: metres (default 0), shape?: \
 box|sphere|capsule|convex|mesh|auto (default: the shape it has)}: fits the object's collider to \
 its shape, or with children to its shape and every piece under it, plus margin on every side, \
@@ -1855,7 +1859,7 @@ refused saying what the field received, with the scenes [{id, name}].";
 
 const IMPORT_DESCRIPTION: &str = "Imports PNG images and WAV sounds as project assets, as the \
 editor's Importar does: each source is checked (extension, header, full content, at most 64 MB, \
-16 MB inline) and copied into the project, never over a file. In a project in folders the copy \
+16 MB inline; a WAV over the 10 minutes the game plays is refused) and copied into the project, never over a file. In a project in folders the copy \
 is <name>.<ext> in folder (the root by default, made when missing): a name an asset of its kind \
 has is refused with a free one suggested (names are unique per kind), and a file already in the \
 project folder is registered where it is, nothing copied (in_place: true). In an old project the \
@@ -3779,6 +3783,18 @@ impl Tools {
         let mut answer = serde_json::to_value(report).map_err(|e| e.to_string())?;
         live.tell(&mut answer);
         add_open_lines(&mut answer, &opened);
+        // Scripts missing from models no object of a scene came from: the run went on, unless
+        // opening already told them.
+        let unplaced: Vec<String> = root
+            .as_deref()
+            .map(|root| persistence::unplaced_script_warnings(&project, root))
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|line| !opened.contains(line))
+            .collect();
+        if !unplaced.is_empty() {
+            answer["warnings"] = json!(unplaced);
+        }
         let mut output = Output::json(answer);
         output.image = image;
         Ok(output)
@@ -5665,6 +5681,58 @@ mod tests {
             json!([{"path": "scripts/girar.luau", "callbacks": ["on_start"]}])
         );
         assert!(APPLY_DESCRIPTION.contains("set_script_enabled {entity, path, enabled}"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_script_missing_only_from_a_model_never_placed_warns_and_the_run_goes_on() {
+        let dir =
+            std::env::temp_dir().join(format!("oxy-mcp-unplaced-{}", oxy_core::document::new_id()));
+        let file = dir.join(persistence::PROJECT_FILE);
+        let mut project = editing::blank_project("Pista", SceneKind::ThreeD).unwrap();
+        let scene = project.start_scene.clone();
+        let mut fan = Entity::new("Ventilador", Some(Primitive::Cube));
+        fan.scripts = vec![oxy_core::script::ScriptRef::new("Comum/animar.luau")];
+        let fan_id = fan.id.clone();
+        project.scenes[0].entities.push(fan);
+        project.save_model(&scene, &fan_id, "Ventilador").unwrap();
+        project.scenes[0].entities.retain(|e| e.id != fan_id);
+        persistence::save_project(&file, &project).unwrap();
+        let mut tools = Tools::default();
+        let project_arg = dir.display().to_string();
+        let mut call = |tool: &str, extra: Json| -> Result<Json, String> {
+            let mut args = json!({"project": project_arg});
+            args.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            tools
+                .call(tool, &args)
+                .map(|output| serde_json::from_str(&output.text).unwrap())
+        };
+        let line = "Modelo Ventilador, Ventilador: o script Comum/animar.luau não existe na pasta \
+                    do projeto; nenhum objeto das cenas veio do modelo: jogar e simular seguem, e \
+                    um script que o colocar para com erro; exportar fica recusado até que você \
+                    restaure o arquivo ou remova o script do objeto";
+        let report = call("oxy_simulate", json!({"seconds": 0.1, "ui": false})).unwrap();
+        assert_eq!(report["open_warnings"], json!([line]), "{report}");
+        // Told once: what opening said is not said again.
+        assert!(report.get("warnings").is_none(), "{report}");
+        let validation = call("oxy_validate", json!({})).unwrap();
+        assert!(
+            validation["warnings"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(line)),
+            "{validation}"
+        );
+        // Placed in the scene, the model stops the run.
+        call(
+            "oxy_apply",
+            json!({"commands": [{"op": "place_model", "model": "Ventilador"}]}),
+        )
+        .unwrap();
+        let refused = call("oxy_simulate", json!({"seconds": 0.1, "ui": false})).unwrap_err();
+        assert!(refused.starts_with("Não é possível simular:"), "{refused}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -769,6 +769,8 @@ pub static API: &[ApiFn] = &[
             "um modelo de formas 2D numa cena 3D, ou o contrário",
             "uma opção desconhecida ou um valor de outro tipo",
             "um atributo em `attributes` que a raiz da cópia não tem (nada é criado)",
+            "um modelo com uma peça que anexa um script que falta na pasta do projeto (o erro \
+             diz a peça e o arquivo; nada é colocado)",
         ],
         example: "local bala = scene.spawn_model(\"Bala\", { position = vector.create(0, 1, 0) \
                   })\nprint(bala.name)",

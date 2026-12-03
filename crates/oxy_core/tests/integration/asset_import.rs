@@ -278,6 +278,77 @@ fn a_wav_sent_inline_is_found_by_its_header_and_reports_its_length() {
 }
 
 #[test]
+fn a_wav_longer_than_the_game_plays_is_refused_warned_of_and_kept_from_the_export() {
+    let dir = folder("wav-longo");
+    let (mut project, scene, _) = project_with_targets(&dir);
+    // 10 minutes and 1 second, at 100 samples a second.
+    let long = dir.join("música.wav");
+    std::fs::write(&long, wav(601 * 100, 100)).unwrap();
+    let limit = "o som dura 10 min 1 s, mais que os 10 min que o jogo toca";
+    let asked = request(json!({"path": path_arg(&long)})).unwrap();
+    let error = asked.read().map(|_| ()).unwrap_err();
+    assert_eq!(
+        error,
+        format!("Este WAV não pode ser importado: {limit}; corte-o ou divida-o em partes menores.")
+    );
+    // The editor's own import refuses it too.
+    let before = project.assets.len();
+    let error = oxy_core::persistence::import_asset(&mut project, &dir, &long, AssetKind::Audio)
+        .unwrap_err();
+    assert!(error.to_string().contains(limit), "{error}");
+    assert_eq!(project.assets.len(), before);
+    // Exactly 10 minutes import.
+    std::fs::write(&long, wav(600 * 100, 100)).unwrap();
+    let asked = request(json!({"path": path_arg(&long)})).unwrap();
+    let read = asked.read().unwrap();
+    let imported = asset_import::import(&mut project, &dir, &scene, &asked, &read).unwrap();
+    assert_eq!(imported.seconds, Some(600.));
+    // A file made longer outside OXY: the project still opens, the validation warns, and the
+    // export refuses it while something may play it.
+    let file = dir.join(&imported.path);
+    std::fs::write(&file, wav(601 * 100, 100)).unwrap();
+    let warning = format!(
+        "música (som): o arquivo {}: {limit}; corte o som ou divida-o em partes menores; \
+         tocá-lo dá erro no jogo, e a exportação o recusa",
+        imported.path
+    );
+    let validation = query::validation_in(&project, Some(&dir));
+    assert!(
+        validation["warnings"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(warning)),
+        "{validation}"
+    );
+    let check = oxy_core::export::check(&project, Some(&dir), &Default::default());
+    assert!(check.errors.is_empty(), "{check:?}");
+    assert!(
+        check.warnings.iter().any(|w| w.contains(limit)),
+        "{check:?}"
+    );
+    command::apply(
+        &mut project,
+        &scene,
+        &command::parse(&json!([
+            {"op": "create_entity", "kind": {"type": "group"}, "name": "Som"},
+            {"op": "add_node", "entity": "$0", "operation": "action.sound",
+             "params": {"asset": {"Text": imported.asset}}},
+        ]))
+        .unwrap(),
+    )
+    .unwrap();
+    let check = oxy_core::export::check(&project, Some(&dir), &Default::default());
+    assert_eq!(
+        check.errors,
+        [format!(
+            "música: o arquivo {}: {limit}; corte o som ou divida-o em partes menores",
+            imported.path
+        )]
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn sources_are_refused_by_place_type_header_and_size_before_anything_is_written() {
     let dir = folder("refused");
     let png_file = dir.join("imagem.png");

@@ -298,8 +298,9 @@ impl Runtime {
     /// the copy's root. Its IDs come from (owner, script) and the copies it made before, as
     /// `script_spawn_copy`'s, so a run that makes the same copies gives them the same IDs. A
     /// model of several roots comes under a group, as placing it in the editor does; a model of
-    /// shapes of the other kind (2D or 3D) than the scene is refused. The copy's objects that
-    /// attach scripts hear on_start once the tasks already queued ran.
+    /// shapes of the other kind (2D or 3D) than the scene is refused, and so is one whose piece
+    /// attaches a script the run lacks. The copy's objects that attach scripts hear on_start
+    /// once the tasks already queued ran.
     pub fn script_spawn_model(
         &mut self,
         model: &str,
@@ -336,6 +337,24 @@ impl Runtime {
             .and_then(|a| a.model.as_deref())
             .unwrap_or_default();
         crate::command::check_kind(pieces, scene.kind, &scene.name)?;
+        // A script a piece attaches that the run lacks: the run went on because no object of a
+        // scene came from the model (see `MissingScript::stops_run`), so placing it says why.
+        let sources = &self.script_sources;
+        if let Some((piece, path)) = pieces.iter().find_map(|piece| {
+            let script = piece
+                .scripts
+                .iter()
+                .find(|s| sources.get(&s.path).is_none())?;
+            Some((piece, &script.path))
+        }) {
+            let name = self.project.asset(&asset).map_or("", |a| a.name.as_str());
+            return Err(format!(
+                "O modelo \"{name}\" não pode ser colocado: a peça {} anexa um script que falta \
+                 ({}); restaure o arquivo ou remova o script do modelo",
+                piece.name,
+                sources.absent(path)
+            ));
+        }
         self.physics_dirty = true;
         self.index.take();
         self.input_modes.take();

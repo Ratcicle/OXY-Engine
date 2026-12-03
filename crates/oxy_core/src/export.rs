@@ -6,7 +6,7 @@ use crate::{
     asset_import::{self, normalized, overlaps, real},
     command,
     document::{AssetKind, Id, Project, new_id, validate_project},
-    fs_ops::{busy, move_no_replace, retrying},
+    fs_ops::{busy, move_no_replace, retrying, shown},
     headless::{self, SimulationRequest},
     names,
     persistence::{self, PROJECT_FILE},
@@ -112,8 +112,9 @@ pub struct ExportCheck {
 
 /// Checks `project` for export: it must pass validation, every image and sound must be at
 /// `source_root` and readable, unless it is in `unsaved` (painted and not saved, exported from
-/// memory), and its scripts must be there and load (see `script_errors`). The warnings are
-/// those of [`command::warnings`].
+/// memory), no sound a run may play may be longer than the player plays (see
+/// [`persistence::sound_too_long`]), and its scripts must be there and load (see
+/// `script_errors`). The warnings are those of [`command::warnings`].
 pub fn check(project: &Project, source_root: Option<&Path>, unsaved: &HashSet<Id>) -> ExportCheck {
     let mut errors = Vec::new();
     let mut warnings = Vec::new();
@@ -149,6 +150,16 @@ pub fn check(project: &Project, source_root: Option<&Path>, unsaved: &HashSet<Id
             } else {
                 warnings.push(format!(
                     "{}: {problem}; nada usa o recurso, e ele fica fora do jogo",
+                    asset.name
+                ));
+            }
+        } else if let Some(problem) = persistence::sound_too_long(root, asset) {
+            // The player refuses it when it plays, which only a run would tell.
+            if persistence::asset_used(project, asset) {
+                errors.push(format!("{}: {problem}", asset.name));
+            } else {
+                warnings.push(format!(
+                    "{}: {problem}; nada o toca agora, mas ele vai para o jogo",
                     asset.name
                 ));
             }
@@ -275,7 +286,8 @@ pub struct VerifyReport {
 
 /// Checks the game in the data folder `data`: the project loads as the player loads it (every
 /// image and sound read in full, every script its objects attach found in the tree of `data`,
-/// and every script there, all of which the export checked, checked again) and its start scene
+/// and every script there, all of which the export checked, checked again; no sound it may
+/// play longer than the player plays) and its start scene
 /// runs for `seconds` without a window, its scripts with it.
 pub fn verify(data: &Path, seconds: f64) -> VerifyReport {
     let mut report = VerifyReport {
@@ -301,6 +313,14 @@ pub fn verify(data: &Path, seconds: f64) -> VerifyReport {
                     .into_iter()
                     .map(|(line, _)| line),
             );
+            // A sound the game may play that is longer than the player plays.
+            report
+                .errors
+                .extend(project.assets.iter().filter_map(|asset| {
+                    let problem = persistence::sound_too_long(data, asset)?;
+                    persistence::asset_used(&project, asset)
+                        .then(|| format!("{}: {problem}", asset.name))
+                }));
             // The copies, which a script saved after the export's check or edited in the
             // game's folder may have changed.
             for (path, file) in &scripts.files {
@@ -397,7 +417,7 @@ pub enum ExportError {
     #[error(
         "O player dos jogos ({}) não foi encontrado em {}. Extraia o ZIP da OXY Engine inteiro: o player fica ao lado do editor.",
         PLAYER_EXE,
-        folder_of(.0).display()
+        shown(folder_of(.0))
     )]
     PlayerMissing(PathBuf),
     #[error("O projeto não pode ser exportado: {}", .0.join("; "))]
@@ -406,13 +426,13 @@ pub enum ExportError {
     UnsafeDestination(String),
     #[error(
         "Já existe uma exportação deste jogo em {}. Peça para substituí-la ou escolha outro destino.",
-        .0.display()
+        shown(.0)
     )]
     Exists(PathBuf),
     /// The game's folder, an earlier export or an empty folder, could not move aside.
     #[error(
         "A pasta {} está em uso por outro programa, como o jogo exportado aberto: feche-o e tente de novo. Nada mudou no destino.",
-        .0.display()
+        shown(.0)
     )]
     InUse(PathBuf),
     #[error("{context}: {source}. Nada mudou no destino.")]
@@ -424,7 +444,7 @@ pub enum ExportError {
     Verify(Box<VerifyReport>),
     #[error(
         "Não foi possível pôr o jogo exportado no lugar nem devolver a exportação anterior, que ficou em {}: {source}",
-        .kept.display()
+        shown(.kept)
     )]
     Restore { kept: PathBuf, source: io::Error },
 }
@@ -612,13 +632,13 @@ fn destination(destination: &Path) -> Result<PathBuf, ExportError> {
     if normal.parent().is_none() {
         return Err(ExportError::UnsafeDestination(format!(
             "A raiz de um disco ({}) não recebe jogos exportados; escolha uma pasta dentro dele.",
-            normal.display()
+            shown(&normal)
         )));
     }
     if normal.exists() && !normal.is_dir() {
         return Err(ExportError::UnsafeDestination(format!(
             "{} não é uma pasta; escolha uma pasta para receber o jogo.",
-            normal.display()
+            shown(&normal)
         )));
     }
     Ok(normal)
@@ -636,7 +656,7 @@ fn guard_target(
     {
         return Err(ExportError::UnsafeDestination(format!(
             "A pasta do jogo ({}) não pode ficar dentro da pasta do projeto nem contê-la; escolha outro destino.",
-            target.display()
+            shown(&target)
         )));
     }
     if protected
@@ -645,7 +665,7 @@ fn guard_target(
     {
         return Err(ExportError::UnsafeDestination(format!(
             "A pasta do jogo ({}) não pode ficar dentro da pasta da OXY Engine nem contê-la; escolha outro destino.",
-            target.display()
+            shown(&target)
         )));
     }
     Ok(())
@@ -662,7 +682,7 @@ fn previous(target: &Path, id: &str, replace: bool) -> Result<Previous, ExportEr
     if !meta.is_dir() {
         return Err(ExportError::UnsafeDestination(format!(
             "{} já existe e não é uma pasta; escolha outro destino.",
-            target.display()
+            shown(target)
         )));
     }
     let empty = fs::read_dir(target)
@@ -685,12 +705,12 @@ fn previous(target: &Path, id: &str, replace: bool) -> Result<Previous, ExportEr
         }
         Some(marker) => Err(ExportError::UnsafeDestination(format!(
             "A pasta {} tem a exportação de outro jogo ({}); escolha outro destino.",
-            target.display(),
+            shown(target),
             marker.title
         ))),
         None => Err(ExportError::UnsafeDestination(format!(
             "A pasta {} já existe e tem outros arquivos; a exportação só usa uma pasta nova, vazia ou com uma exportação anterior deste jogo.",
-            target.display()
+            shown(target)
         ))),
     }
 }
@@ -990,7 +1010,7 @@ fn swap(
         retrying(|| fs::remove_dir_all(&kept)).err().map(|_| {
             format!(
                 "A exportação anterior ficou em {}; apague essa pasta quando puder.",
-                kept.display()
+                shown(&kept)
             )
         })
     }))
@@ -1424,6 +1444,10 @@ mod tests {
         ] {
             let error = refused(&destination, &[]);
             assert!(error.contains(expected), "{destination:?}: {error}");
+            // Paths read as people write them, without the `\\?\` of canonical ones.
+            if !expected.starts_with("dispositivo") {
+                assert!(!error.contains(r"\\?\"), "{destination:?}: {error}");
+            }
         }
         // A game folder that would be the project's, or hold it.
         let mut named = Fixture::new("destinos-nome");

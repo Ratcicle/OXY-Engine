@@ -61,6 +61,10 @@ fn door() -> Project {
 /// What a missing script warns of, after the object and the file.
 const STOPS: &str = "; jogar e exportar ficam recusados até que você restaure o arquivo ou remova \
                      o script do objeto";
+/// What a script missing from a model no object of a scene came from warns of.
+const UNPLACED: &str = "; nenhum objeto das cenas veio do modelo: jogar e simular seguem, e um \
+                        script que o colocar para com erro; exportar fica recusado até que você \
+                        restaure o arquivo ou remova o script do objeto";
 
 #[test]
 fn a_missing_attached_script_opens_and_saves_with_a_warning_and_stops_the_test() {
@@ -85,7 +89,7 @@ fn a_missing_attached_script_opens_and_saves_with_a_warning_and_stops_the_test()
             format!("Porta: o script scripts/comum/som.luau não existe na pasta do projeto{STOPS}"),
             format!(
                 "Modelo Bloco, Peça: o script scripts/comum/peça.luau não existe na pasta do \
-                 projeto{STOPS}"
+                 projeto{UNPLACED}"
             ),
         ]
     );
@@ -116,6 +120,46 @@ fn a_missing_attached_script_opens_and_saves_with_a_warning_and_stops_the_test()
     assert_eq!(
         missing(&root).as_deref(),
         Some("Modelo Bloco, Peça: o script scripts/comum/peça.luau não existe na pasta do projeto")
+    );
+    // No object of the scene came from Bloco: a test goes on, warning of it as opening does,
+    // while the export still refuses it.
+    let unplaced = format!(
+        "Modelo Bloco, Peça: o script scripts/comum/peça.luau não existe na pasta do projeto\
+         {UNPLACED}"
+    );
+    let sources = persistence::load_scripts_to_run(&project, &root).unwrap();
+    assert_eq!(sources.files.len(), 2);
+    assert_eq!(
+        persistence::unplaced_script_warnings(&project, &root),
+        persistence::script_warnings(&project, &root)
+    );
+    assert_eq!(persistence::script_warnings(&project, &root), [unplaced]);
+    let refused = oxy_core::export::check(&project, Some(&root), &Default::default()).errors;
+    assert_eq!(
+        refused,
+        [
+            "Modelo Bloco, Peça: o script scripts/comum/peça.luau não existe na pasta do projeto; \
+          restaure o arquivo ou remova o script do objeto"
+        ]
+    );
+    // Placed in the scene, the model's script is one a test needs, its copy's too.
+    let mut placed = project.clone();
+    let model = placed.assets[0].id.clone();
+    let scene = placed.start_scene.clone();
+    placed.instantiate_model(&model, &scene).unwrap();
+    let both = "Peça e Modelo Bloco, Peça: o script scripts/comum/peça.luau não existe na pasta \
+                do projeto";
+    assert_eq!(
+        persistence::load_scripts_to_run(&placed, &root).unwrap_err(),
+        format!("{both}; restaure o arquivo ou remova o script dos objetos")
+    );
+    assert!(persistence::unplaced_script_warnings(&placed, &root).is_empty());
+    assert_eq!(
+        persistence::script_warnings(&placed, &root),
+        [format!(
+            "{both}; jogar e exportar ficam recusados até que você restaure o arquivo ou remova \
+             o script dos objetos"
+        )]
     );
     write(&root, "scripts/comum/peça.luau", "return {}\n");
     assert_eq!(missing(&root), None);
