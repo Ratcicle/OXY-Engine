@@ -336,6 +336,75 @@ fn characters_tell_their_own_scripts_how_they_move() {
 }
 
 #[test]
+fn the_character_event_has_the_properties_names_and_keeps_the_nodes_names() {
+    // L16: own_velocity, horizontal_velocity, support_point and support_normal as the
+    // properties read them; relative, horizontal, point and normal kept as synonyms. In a side
+    // event, point and normal are the contact's: contact_point and contact_normal name them,
+    // and support_point and support_normal stay the support's.
+    let mut project = Project::new("Evento");
+    let scene = &mut project.scenes[0];
+    scene.kind = SceneKind::ThreeD;
+    let mut floor = Entity::new("Chão", Some(Primitive::Cube));
+    floor.dimensions = [40., 1., 40.];
+    floor.transform.position = [0., -0.5, 0.];
+    floor.physics3d = Some(Collider3d {
+        shape: CollisionShape::Box {
+            size: floor.dimensions,
+        },
+        ..Default::default()
+    });
+    let mut wall = Entity::new("Parede", Some(Primitive::Cube));
+    wall.dimensions = [0.4, 3., 6.];
+    wall.transform.position = [2., 1.5, 0.];
+    wall.physics3d = Some(Collider3d {
+        shape: CollisionShape::Box {
+            size: wall.dimensions,
+        },
+        ..Default::default()
+    });
+    let mut body = Entity::new("Corredor", None);
+    body.character3d = Some(CharacterConfig::default());
+    body.transform.position[1] = 1.;
+    attach(&mut body, &["scripts/corpo.luau"]);
+    scene.entities.extend([floor, wall, body]);
+    let source = r#"--!strict
+local M = {}
+function M.on_step(self: Object, dt: number)
+    if self.character.grounded then
+        self.character:set_velocity(vector.create(3, 0, 0))
+    end
+end
+function M.on_character(self: Object, event: CharacterEvent)
+    local synonyms = event.own_velocity == event.relative
+        and event.horizontal_velocity == event.horizontal
+    if event.kind == "land" then
+        print("land", synonyms, event.support_point == event.point,
+            event.support_normal == event.normal, event.support_normal.y > 0.9,
+            event.contact_point == nil, event.contact_normal == nil)
+    elseif event.kind == "side" then
+        local point, normal = event.contact_point, event.contact_normal
+        print("side", synonyms, point == event.point, normal == event.normal,
+            normal ~= nil and math.abs(normal.x) > 0.9, event.contact and event.contact.name,
+            event.support_normal.y > 0.9, event.support_point ~= point)
+    end
+end
+return M
+"#;
+    let mut rt = run(&project, &[("scripts/corpo.luau", source)]);
+    step(&mut rt, 120);
+    let all: Vec<&str> = rt.logs.iter().map(|l| l.text.as_str()).collect();
+    assert!(
+        all.contains(&"Corredor · land true true true true true true"),
+        "{all:?}"
+    );
+    assert!(
+        all.contains(&"Corredor · side true true true true Parede true true"),
+        "{all:?}"
+    );
+    assert_eq!(rt.script_errors().count(), 0, "{all:?}");
+}
+
+#[test]
 fn copies_hear_on_start_once_the_queue_reaches_them() {
     let mut project = Project::new("Cópias");
     let mut mould = Entity::new("Molde", None);

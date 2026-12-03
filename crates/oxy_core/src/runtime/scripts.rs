@@ -5,6 +5,7 @@
 //! once per run with how often they happened (in the run's state, since they decide which
 //! lines the log gets).
 use super::*;
+use crate::character::{CharacterState, MovementEvent};
 use crate::script::{
     Callback, Callbacks, Module, Repeat, ScriptArg, ScriptCall, ScriptError, ScriptHost,
     ScriptTask, Share, Timer, TimerStep, timers,
@@ -110,18 +111,58 @@ fn callback_args(event: &RuntimeEvent, time: f64, project: &Project) -> Vec<Scri
             vec![ScriptArg::Value(Value::Object(Some(other.clone())))]
         }
         RuntimeEvent::Animation { marker, clip, .. } => vec![text(marker), text(clip)],
-        // Provisional: the kind and the values the graph's Evento de personagem gives.
-        RuntimeEvent::Movement(record) => {
-            let mut fields = vec![(
-                "kind",
-                Value::Text(movement_nodes::event_kind(&record.event).into()),
-            )];
-            fields.extend(movement_nodes::event_values(event, time));
-            vec![ScriptArg::Record(fields)]
-        }
+        RuntimeEvent::Movement(record) => vec![ScriptArg::Record(character_event(
+            event,
+            &record.event,
+            &record.state,
+            time,
+        ))],
         RuntimeEvent::Pause(paused) => vec![ScriptArg::Value(Value::Bool(*paused))],
         _ => Vec::new(),
     }
+}
+
+/// The fields of `on_character`'s event (the `CharacterEvent` type): the kind, the values the
+/// graph's Evento de personagem gives under its ports' names, which stay as synonyms, and the
+/// names of `obj.character`'s properties. `support_point` and `support_normal` are always the
+/// support's, zero in the air, as the properties read; in a "side" event the node's `point` and
+/// `normal` are the contact's, and `contact_point` and `contact_normal` name them, present only
+/// there. The node graph's values are left as they are: it is frozen.
+fn character_event(
+    event: &RuntimeEvent,
+    movement: &MovementEvent,
+    state: &CharacterState,
+    time: f64,
+) -> Vec<(&'static str, Value)> {
+    let mut fields = vec![(
+        "kind",
+        Value::Text(movement_nodes::event_kind(movement).into()),
+    )];
+    let values = movement_nodes::event_values(event, time);
+    let value = |key: &str| {
+        values
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| v.clone())
+            .expect("a field of the character event")
+    };
+    let state_value =
+        |key: &str| movement_nodes::state_value(state, key).expect("a character state field");
+    let mut aliases = vec![
+        ("own_velocity", value("relative")),
+        ("horizontal_velocity", value("horizontal")),
+        ("support_point", state_value("point")),
+        ("support_normal", state_value("normal")),
+    ];
+    if matches!(movement, MovementEvent::SideContact { .. }) {
+        aliases.extend([
+            ("contact_point", value("point")),
+            ("contact_normal", value("normal")),
+        ]);
+    }
+    fields.extend(values);
+    fields.extend(aliases);
+    fields
 }
 
 impl Runtime {

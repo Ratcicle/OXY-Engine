@@ -769,6 +769,96 @@ fn luau_lsp_reads_the_types_without_false_errors_and_catches_wrong_names() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// Loops over lists of objects, which `Object`'s generic timers made both solvers refuse
+/// (`Object` is not `Object`, the type gate of 0.7.3), and the character's event read by its new
+/// names and by the node's.
+const LOOPS: &str = r#"--!strict
+local Loops = {}
+
+function Loops.on_start(self: Object)
+    for _, o in scene.with_attribute("Checkpoint atual") do
+        if o:has_attribute("Checkpoint atual") then
+            print(o.name)
+        end
+    end
+    for _, f in self:children() do
+        f:send("ligar", 1)
+        f:after(1, Loops.ping, 2)
+    end
+end
+
+function Loops.ping(self: Object, n: number)
+    print(self.name, n)
+end
+
+function Loops.on_character(self: Object, event: CharacterEvent)
+    if event.kind == "side" and event.contact_point and event.contact_normal then
+        print(event.contact_point == event.point, event.contact_normal == event.normal)
+    end
+    print(event.own_velocity, event.relative, event.horizontal_velocity, event.horizontal)
+    print(event.support_point, event.point, event.support_normal, event.normal, event.impact)
+    if event.contact then
+        print(event.contact.name)
+    end
+end
+
+return Loops
+"#;
+
+/// A typed script: its timers still have their data checked.
+const TYPED_TIMERS: &str = r#"--!strict
+local M = {}
+M.attributes = { Vida = 3 }
+M.state = { vezes = 0 }
+type Self = ScriptObject<typeof(M.attributes), typeof(M.state)>
+
+function M.com_numero(self: Self, n: number)
+    print(n + self.attr.Vida)
+end
+
+function M.on_start(self: Self)
+    self:after(1, M.com_numero, 3)
+    self:after(1, M.com_numero, "x")
+end
+
+return M
+"#;
+
+#[test]
+fn luau_lsp_reads_loops_over_objects_and_the_character_event_in_both_solvers() {
+    // Optional, as the test above.
+    let Some(lsp) = std::env::var_os("OXY_LUAU_LSP").map(PathBuf::from) else {
+        return;
+    };
+    let root = folder(&[
+        ("scripts/lacos.luau", LOOPS),
+        (
+            "scripts/lacos_soltos.luau",
+            &LOOPS.replace("--!strict\n", ""),
+        ),
+        (
+            "scripts/evento_errado.luau",
+            &LOOPS.replace("event.support_point,", "event.suport_point,"),
+        ),
+        ("scripts/temporizador.luau", TYPED_TIMERS),
+    ]);
+    script_files::setup_vscode(&root).unwrap();
+    for new_solver in [false, true] {
+        let good = ["scripts/lacos.luau", "scripts/lacos_soltos.luau"];
+        let (clean, said) = analyze(&lsp, &root, &good, new_solver);
+        assert!(
+            clean && diagnostics(&said).is_empty(),
+            "solver novo {new_solver}: {said}"
+        );
+        let (clean, said) = analyze(&lsp, &root, &["scripts/evento_errado.luau"], new_solver);
+        assert!(!clean && said.contains("suport_point"), "{said}");
+        let (clean, said) = analyze(&lsp, &root, &["scripts/temporizador.luau"], new_solver);
+        assert!(!clean && said.contains("temporizador.luau:13"), "{said}");
+        assert!(!said.contains("temporizador.luau:12"), "{said}");
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn luau_lsp_resolves_the_requires_the_engine_takes_with_the_luaurc_oxy_writes() {
     // Optional, as the test above: the parity of `require` in the host's tests, on disk.

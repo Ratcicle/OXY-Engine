@@ -235,9 +235,16 @@ pub static API: &[ApiFn] = &[
         returns: "()",
         summary: "Um evento do personagem 3D do objeto: pulo, pouso e outros.",
         doc: "Só do personagem do próprio objeto: quem quer saber do personagem de outro objeto \
-              recebe uma mensagem dele.",
+              recebe uma mensagem dele. O evento traz o estado do personagem com os nomes das \
+              propriedades de `obj.character` (`own_velocity`, `support_point`); num \"side\", \
+              `contact`, `contact_point` e `contact_normal` dizem onde ele encostou. Os nomes \
+              antigos (`relative`, `horizontal`, `point`, `normal`) continuam valendo.",
         help_en: "An event of the object's own 3D character: event.kind is jump, land, leave, \
-                  surface, posture or side, with the values of the Evento de personagem node.",
+                  surface, posture or side; the other fields carry the character's state under \
+                  obj.character's property names (own_velocity, horizontal_velocity, \
+                  support_point, support_normal), impact on land, previous_surface on surface, \
+                  and contact, contact_point, contact_normal on side. The node's names \
+                  (relative, horizontal, point, normal) stay as synonyms.",
         errors: &[],
         example: "function M.on_character(self: Object, event: CharacterEvent)\n    if \
                   event.kind == \"land\" then\n        print(\"pousou\", event.impact)\n    \

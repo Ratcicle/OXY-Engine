@@ -15,23 +15,36 @@ use super::registry::{
 use crate::graph;
 use serde::Serialize;
 
-/// How the types of one object type read: the object itself, its attributes and its memory.
+/// How the types of one object type read: the object itself, its attributes, its memory and
+/// whether its methods keep their type parameters.
 struct Shape {
     object: &'static str,
     attr: &'static str,
     state: &'static str,
+    generic: bool,
 }
 
 const PLAIN: Shape = Shape {
     object: "Object",
     attr: "{ [string]: any }",
     state: "any",
+    generic: true,
+};
+
+/// `Object` itself: its timers (`after`, `every`, `sequence`) take `any` for their data. With
+/// the type parameters, a loop over a list of objects (`for _, o in scene.with_attribute(…)`)
+/// made both of luau-lsp's solvers refuse an `Object` as `Object` (the type gate of 0.7.3, §7);
+/// `ScriptObject` keeps them, so a typed script still has its timers' data checked.
+const OBJECT: Shape = Shape {
+    generic: false,
+    ..PLAIN
 };
 
 const TYPED: Shape = Shape {
     object: "ScriptObject<A, S>",
     attr: "A & {}",
     state: "S & {}",
+    generic: true,
 };
 
 /// `ty` with the registry's marks replaced for `shape`.
@@ -62,7 +75,8 @@ fn defined_param(param: &ApiParam, shape: &Shape) -> String {
 }
 
 /// The type of a function or method: `<X...>(self: Object, seconds: number, …) -> number`; a
-/// view's method takes the view (`self: Character`).
+/// view's method takes the view (`self: Character`). A shape without type parameters reads
+/// each as `any`: `(self: Object, seconds: number, fn: (Object, ...any) -> (), ...any)`.
 fn function_type(f: &ApiFn, shape: &Shape) -> String {
     let mut params: Vec<String> = Vec::new();
     if f.kind == ApiKind::Method {
@@ -72,12 +86,45 @@ fn function_type(f: &ApiFn, shape: &Shape) -> String {
         }
     }
     params.extend(f.params.iter().map(|p| typed_param(p, shape)));
-    format!(
-        "{}({}) -> {}",
-        f.generics,
-        params.join(", "),
-        resolve(f.returns, shape)
-    )
+    let text = format!("({}) -> {}", params.join(", "), resolve(f.returns, shape));
+    if shape.generic {
+        format!("{}{text}", f.generics)
+    } else {
+        erase_generics(&text, f.generics)
+    }
+}
+
+/// `text` with the type parameters `generics` (`<X...>`, `<T>`) read as `any`: a pack `X...`
+/// as `...any`, a type `T` as `any`.
+fn erase_generics(text: &str, generics: &str) -> String {
+    let names: Vec<&str> = generics
+        .trim_start_matches('<')
+        .trim_end_matches('>')
+        .split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .collect();
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        if !(c.is_alphabetic() || c == '_') {
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
+            continue;
+        }
+        let end = rest
+            .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .unwrap_or(rest.len());
+        let (word, after) = rest.split_at(end);
+        if after.starts_with("...") && names.contains(&format!("{word}...").as_str()) {
+            out.push_str("...any");
+            rest = &after[3..];
+        } else {
+            out.push_str(if names.contains(&word) { "any" } else { word });
+            rest = after;
+        }
+    }
+    out
 }
 
 /// The `---` lines of help before a declaration, indented by `indent`.
@@ -125,7 +172,7 @@ fn types(out: &mut String) {
             }
             TypeDef::Object { typed } => {
                 out.push_str(&format!("export type {}{} = {{\n", t.name, t.generics));
-                view_body(out, View::Object, if typed { &TYPED } else { &PLAIN });
+                view_body(out, View::Object, if typed { &TYPED } else { &OBJECT });
                 out.push_str("}\n\n");
             }
             TypeDef::View(view) => {
@@ -585,6 +632,28 @@ mod tests {
             "    after: <X...>(self: ScriptObject<A, S>, seconds: number, fn: (ScriptObject<A, \
              S>, X...) -> (), X...) -> number,"
         ));
+        // Object's timers take any data (see OBJECT); ScriptObject's keep theirs checked.
+        for line in [
+            "    after: (self: Object, seconds: number, fn: (Object, ...any) -> (), ...any) -> \
+             number,",
+            "    every: (self: Object, seconds: number, fn: (Object, ...any) -> (), ...any) -> \
+             number,",
+            "    sequence: (self: Object, interval: number, fn: (Object, any) -> (), items: { any \
+             }) -> number,",
+            "    sequence: <T>(self: ScriptObject<A, S>, interval: number, fn: (ScriptObject<A, \
+             S>, T) -> (), items: { T }) -> number,",
+        ] {
+            assert!(text.contains(line), "{line}");
+        }
+        assert!(!text.contains("<X...>(self: Object"));
+        // The character's event is typed, its old names declared too.
+        for line in [
+            "    own_velocity: vector,\n",
+            "    contact_point: vector?,\n",
+            "    relative: vector,\n",
+        ] {
+            assert!(text.contains(line), "{line}");
+        }
         assert!(text.contains("declare function warn(...: any): ()"));
         assert!(text.contains("    object: () -> Object?,"));
         // Views are types of their own, whose methods take the view.

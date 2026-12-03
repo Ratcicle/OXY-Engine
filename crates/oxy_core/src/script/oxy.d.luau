@@ -19,8 +19,65 @@ export type Step = { any }
 --- Valor de uma variável do jogo.
 export type VarValue = boolean | number | string | vector
 
---- Um evento do personagem 3D: `kind` é "jump", "land", "leave", "surface", "posture" ou "side", e os outros campos trazem os valores do nó Evento de personagem (`impact`, a velocidade do pouso, entre eles).
-export type CharacterEvent = { kind: string, [string]: any }
+--- Um evento do personagem 3D: o que houve (`kind`) e o estado do personagem naquele passo, com os nomes das propriedades de `obj.character`. Os nomes do nó Evento de personagem (`relative`, `horizontal`, `point`, `normal`) continuam valendo.
+export type CharacterEvent = {
+    --- O que houve: "jump" (pulou), "land" (pousou), "leave" (saiu do chão), "surface" (a superfície sob os pés mudou), "posture" (a postura mudou) ou "side" (encostou de lado num objeto).
+    kind: "jump" | "land" | "leave" | "surface" | "posture" | "side",
+    --- A posição dos pés no mundo, em metros, como `obj.character.position`.
+    position: vector,
+    --- A velocidade total, em m/s, com a do apoio.
+    velocity: vector,
+    --- A velocidade própria, em m/s, sem a do apoio, como `obj.character.own_velocity`.
+    own_velocity: vector,
+    --- A velocidade total no plano, em m/s: a mesma com y = 0.
+    horizontal_velocity: vector,
+    --- A rapidez horizontal, em m/s.
+    speed: number,
+    --- Se o personagem está no chão.
+    grounded: boolean,
+    --- Se o personagem está no ar, subindo.
+    rising: boolean,
+    --- Se o personagem está no ar, caindo.
+    falling: boolean,
+    --- A postura, em português, como o nó a dá; `obj.character.posture` dá a mesma em inglês ("standing", "crouched", "sliding").
+    posture: "Em pé" | "Agachado" | "Deslizando",
+    --- O objeto em que o personagem pisa; nil no ar.
+    support: Object?,
+    --- A superfície física sob os pés; nil no ar ou na padrão.
+    surface: Surface?,
+    --- O ponto de apoio sob os pés, no mundo; zero no ar. Num evento "side" também é o do apoio: o do contato é `contact_point`.
+    support_point: vector,
+    --- Para onde o chão sob os pés aponta; zero no ar. Num evento "side" também é a do apoio: a do contato é `contact_normal`.
+    support_normal: vector,
+    --- A velocidade do apoio, em m/s; zero no ar.
+    support_velocity: vector,
+    --- Se algum motivo bloqueia o movimento.
+    movement_blocked: boolean,
+    --- Se algum motivo bloqueia o olhar.
+    look_blocked: boolean,
+    --- Os motivos que bloqueiam o movimento, num texto separado por vírgulas; vazio sem bloqueio.
+    movement_reasons: string,
+    --- Os motivos que bloqueiam o olhar, num texto separado por vírgulas; vazio sem bloqueio.
+    look_reasons: string,
+    --- Num "land", a rapidez da queda no pouso, em m/s; 0 nos outros.
+    impact: number,
+    --- Num "surface", a superfície de antes; nil nos outros ou quando era a padrão.
+    previous_surface: Surface?,
+    --- Num "side", o objeto encostado; nil nos outros.
+    contact: Object?,
+    --- Num "side", o ponto do contato, no mundo; nil nos outros.
+    contact_point: vector?,
+    --- Num "side", para onde a face encostada aponta; nil nos outros.
+    contact_normal: vector?,
+    --- O nome do nó para `own_velocity`, que continua valendo.
+    relative: vector,
+    --- O nome do nó para `horizontal_velocity`, que continua valendo.
+    horizontal: vector,
+    --- O nome do nó: `support_point` e, num "side", `contact_point`. Continua valendo.
+    point: vector,
+    --- O nome do nó: `support_normal` e, num "side", `contact_normal`. Continua valendo.
+    normal: vector,
+}
 
 --- Uma superfície física do projeto, como um atributo Superfície a aponta.
 export type Surface = {
@@ -126,13 +183,13 @@ export type Object = {
     state: any,
     --- Chama `fn(self, ...)` depois de `seconds` segundos de jogo.
     --- No mínimo no passo seguinte, como o nó Esperar sem bloquear: os dois, começados no mesmo passo com o mesmo tempo, disparam no mesmo passo. A engine guarda o nome da função e os dados, então o temporizador atravessa a recarga do script. Devolve o número que `cancel` recebe.
-    after: <X...>(self: Object, seconds: number, fn: (Object, X...) -> (), X...) -> number,
+    after: (self: Object, seconds: number, fn: (Object, ...any) -> (), ...any) -> number,
     --- Chama `fn(self, ...)` a cada `seconds` segundos de jogo, até `cancel`.
     --- A primeira chamada sai depois de `seconds`. As regras de `after` valem aqui.
-    every: <X...>(self: Object, seconds: number, fn: (Object, X...) -> (), X...) -> number,
+    every: (self: Object, seconds: number, fn: (Object, ...any) -> (), ...any) -> number,
     --- Chama `fn(self, item)` com cada item da lista, um a cada `interval` segundos.
     --- O item k sai aos (k-1) × `interval` segundos da chamada, como `self:after` chamaria: o primeiro no passo seguinte, como `self:after(0)`, e os outros na grade das esperas do grafo. O estado que precisa valer já neste passo, grave direto antes; o primeiro item o grava de novo, e um efeito dele (um som) sairia duas vezes.
-    sequence: <T>(self: Object, interval: number, fn: (Object, T) -> (), items: { T }) -> number,
+    sequence: (self: Object, interval: number, fn: (Object, any) -> (), items: { any }) -> number,
     --- Passos com atrasos próprios: `{ {atraso, M.f, dado?}, ... }`.
     --- Cada atraso conta do passo anterior; o primeiro, da chamada, no mínimo o passo seguinte.
     schedule: (self: Object, steps: { Step }) -> number,
