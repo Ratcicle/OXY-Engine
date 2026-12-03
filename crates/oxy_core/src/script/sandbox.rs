@@ -8,6 +8,7 @@ use super::handles;
 use super::host::{Extra, Shared, api, locate, located};
 use super::{PROJECT_ALIAS, ScriptSources, load, registry};
 use crate::names;
+use crate::runtime::LogLevel;
 use mlua::chunk::Compiler;
 use mlua::{
     Function, Lua, LuaOptions, LuaString, MultiValue, StdLib, Table, Value as LuaValue, VmState,
@@ -228,17 +229,19 @@ fn logger(
         }
         let at = locate(lua);
         api(lua, &s, name, |runtime| {
-            let object = s
-                .caller()
-                .and_then(|id| runtime.entity(&id).map(|e| e.name.clone()))
+            let caller = s.caller();
+            let object = caller
+                .as_deref()
+                .and_then(|id| runtime.entity(id).map(|e| e.name.clone()))
                 .unwrap_or_default();
             let text = parts.join(" ");
-            let text = if warning {
-                format!("{object} · aviso: {text}")
+            // The text still says it is a warning, as the Console and the player show it.
+            let (text, level) = if warning {
+                (format!("{object} · aviso: {text}"), LogLevel::Warn)
             } else {
-                format!("{object} · {text}")
+                (format!("{object} · {text}"), LogLevel::Log)
             };
-            runtime.log_at(text, at);
+            runtime.log_from(level, text, caller.as_deref(), at);
             Ok(())
         })
     })

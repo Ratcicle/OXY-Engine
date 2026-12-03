@@ -534,6 +534,7 @@ mod tests {
         let line = |text: &str, script: Option<ScriptLocation>| LogLine {
             text: text.into(),
             script,
+            ..LogLine::default()
         };
         feed.copy_log(&line("Abriu", None), name);
         let script = ScriptLocation {

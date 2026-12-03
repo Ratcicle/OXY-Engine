@@ -91,7 +91,8 @@ fn look_rotation(from: Vec3, point: Vec3) -> Option<Quat> {
 impl Cameras {
     pub(super) fn report(&mut self, runtime: &mut Runtime, id: Id, warning: String) {
         if self.reported.get(&id) != Some(&warning) {
-            runtime.log(format!("Câmera {id}: {warning}"));
+            let line = format!("Câmera {id}: {warning}");
+            runtime.log_from(super::LogLevel::Log, line, Some(&id), None);
             self.reported.insert(id, warning);
         }
     }

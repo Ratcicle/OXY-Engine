@@ -3236,7 +3236,7 @@ mod tests {
     fn line(text: impl Into<String>) -> LogLine {
         LogLine {
             text: text.into(),
-            script: None,
+            ..LogLine::default()
         }
     }
 

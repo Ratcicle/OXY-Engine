@@ -521,7 +521,8 @@ impl Runtime {
         if let Some(scene) = scene
             && let Err(error) = self.change_scene_from_logic(&scene)
         {
-            self.log(format!("A troca de cena pedida por {path} falhou: {error}"));
+            let line = format!("A troca de cena pedida por {path} falhou: {error}");
+            self.log_from(LogLevel::Error, line, Some(owner), None);
         }
         call
     }
@@ -632,8 +633,10 @@ impl Runtime {
         match self.run.script_errors.entry((owner, place)) {
             Entry::Occupied(mut told) => told.get_mut().1 += 1,
             Entry::Vacant(new) => {
+                let owner = new.key().0.clone();
                 new.insert((text.clone(), 1));
-                self.log_at(text, script);
+                let object = Some(owner.as_str()).filter(|id| !id.is_empty());
+                self.log_from(LogLevel::Error, text, object, script);
             }
         }
     }

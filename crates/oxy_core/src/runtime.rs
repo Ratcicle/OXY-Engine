@@ -124,12 +124,38 @@ pub enum RuntimeEvent {
     /// The game pause started (true) or ended.
     Pause(bool),
 }
-/// A line of the runtime's log.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A line of the runtime's log. None of it enters the state hash: only how many lines were
+/// written does.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct LogLine {
     pub text: String,
+    /// How serious it is: a script's `warn` is a warning, the script errors told once are
+    /// errors, the rest (prints, nodes, the engine's own) plain lines.
+    pub level: LogLevel,
+    /// The game time when it was written ([`Runtime::time`], which advances at the start of
+    /// each fixed step).
+    pub time: f64,
+    /// The object that wrote it, when known: a script's owner, a node's object, the object an
+    /// engine warning is about.
+    pub object: Option<LogObject>,
     /// The script line that wrote it; none for the engine's own lines and the nodes'.
     pub script: Option<ScriptLocation>,
+}
+/// How serious a log line is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LogLevel {
+    #[default]
+    Log,
+    Warn,
+    Error,
+}
+/// The object a log line came from, with its name as it was when the line was written: a
+/// spawned copy may be gone by the time the line is read. People are shown the name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LogObject {
+    pub id: Id,
+    pub name: String,
 }
 /// A line of a script file, which errors and the Console name as `scripts/porta.luau:12`.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
@@ -865,14 +891,31 @@ impl Runtime {
     pub fn traces_written(&self) -> u64 {
         self.traces_written
     }
+    /// A plain log line of the engine's own, from no object.
     pub(crate) fn log(&mut self, message: String) {
-        self.log_at(message, None);
+        self.log_from(LogLevel::Log, message, None, None);
     }
-    /// A log line, with the script line that wrote it.
-    pub(crate) fn log_at(&mut self, message: String, script: Option<ScriptLocation>) {
+    /// A log line from the object `object` (an ID; its name is kept with it while it is in the
+    /// scene), with the script line that wrote it.
+    pub(crate) fn log_from(
+        &mut self,
+        level: LogLevel,
+        message: String,
+        object: Option<&str>,
+        script: Option<ScriptLocation>,
+    ) {
+        let object = object.and_then(|id| {
+            self.entity(id).map(|e| LogObject {
+                id: id.to_owned(),
+                name: e.name.clone(),
+            })
+        });
         self.logs_written += 1;
         self.logs.push(LogLine {
             text: message,
+            level,
+            time: self.time,
+            object,
             script,
         });
         if self.logs.len() > 500 {
@@ -1375,7 +1418,8 @@ impl Runtime {
                         format!("{message}: {value}")
                     };
                 }
-                self.log(format!("[{} / {}] {message}", task.owner, node.id));
+                let line = format!("[{} / {}] {message}", task.owner, node.id);
+                self.log_from(LogLevel::Log, line, Some(&task.owner), None);
             }
             "attribute.set" => {
                 let target = self.target(&graph, node, &context, budget, 0)?;
@@ -1504,7 +1548,7 @@ impl Runtime {
         let object = self.entity(owner).map_or(owner, |e| e.name.as_str());
         let label = crate::graph::definition(&node.operation).map_or("", |def| def.label);
         let line = format!("{object} · {label} falhou: {reason}");
-        self.log(line);
+        self.log_from(LogLevel::Log, line, Some(owner), None);
     }
     pub fn remove_object(&mut self, id: &str) {
         self.physics_dirty = true;

@@ -634,7 +634,8 @@ impl Runtime {
             .carry(scene, &std::mem::take(&mut characters.turns));
         for (id, error) in std::mem::take(&mut characters.warnings) {
             if characters.reported.get(&id) != Some(&error) {
-                self.log(format!("Personagem {id}: {error}"));
+                let line = format!("Personagem {id}: {error}");
+                self.log_from(super::LogLevel::Log, line, Some(&id), None);
                 characters.reported.insert(id, error);
             }
         }

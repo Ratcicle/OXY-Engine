@@ -8,7 +8,7 @@
 use super::*;
 use crate::theme;
 use egui::RichText;
-use oxy_core::runtime::LogLine;
+use oxy_core::runtime::{LogLevel, LogLine};
 use std::collections::{HashMap, HashSet};
 
 /// Where a line of the Console came from, or what it tells.
@@ -180,11 +180,11 @@ pub(crate) fn log_row(line: &LogLine, errors: &ScriptErrors) -> Row {
     }
     match at {
         Some(place) => {
-            let warns = line
-                .text
-                .split_once(" · ")
-                .is_some_and(|(_, said)| said.starts_with("aviso: "));
-            let mark = if warns { Mark::Aviso } else { Mark::Script };
+            let mark = if line.level == LogLevel::Warn {
+                Mark::Aviso
+            } else {
+                Mark::Script
+            };
             let mut row = Row::new(mark, line.text.clone());
             row.place = Some(place);
             row.script = true;
@@ -460,6 +460,7 @@ mod tests {
                 path: path.into(),
                 line,
             }),
+            ..LogLine::default()
         }
     }
 
@@ -538,8 +539,18 @@ mod tests {
             link_text(row.place.as_ref().unwrap(), row.mark),
             "checkpoint.luau:12"
         );
-        let warned = log("Porta · aviso: sem chave", Some(("scripts/porta.luau", 3)));
-        assert_eq!(log_row(&warned, &errors).mark, Mark::Aviso);
+        // A warning is told by its level, not by what its text says.
+        let warned = LogLine {
+            level: LogLevel::Warn,
+            ..log("Porta · aviso: sem chave", Some(("scripts/porta.luau", 3)))
+        };
+        let row = log_row(&warned, &errors);
+        assert_eq!(
+            (row.mark, row.text.as_str()),
+            (Mark::Aviso, "Porta · aviso: sem chave")
+        );
+        let says_aviso = log("Porta · aviso: sem chave", Some(("scripts/porta.luau", 3)));
+        assert_eq!(log_row(&says_aviso, &errors).mark, Mark::Script);
         let node = log("[porta / no] Abriu", None);
         let row = log_row(&node, &errors);
         assert_eq!((row.mark, row.script, row.place), (Mark::Jogo, false, None));
