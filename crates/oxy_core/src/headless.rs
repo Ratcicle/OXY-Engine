@@ -3399,6 +3399,7 @@ mod tests {
         };
         let traces = [NodeTrace {
             object: copy.clone(),
+            name: "Bala (cópia)".into(),
             node: node.clone(),
             operation: "debug.message".into(),
             time: 0.5,

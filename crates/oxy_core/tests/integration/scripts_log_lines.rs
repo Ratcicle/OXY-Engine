@@ -205,4 +205,13 @@ fn a_node_that_stops_its_behaviour_names_its_object() {
         kept.object.as_ref().map(|o| o.name.as_str()),
         Some("Painel")
     );
+    // And the nodes it ran keep its name too, for the Console's logic lines.
+    assert!(!rt.traces.is_empty());
+    assert!(
+        rt.traces
+            .iter()
+            .all(|trace| trace.object == id && trace.name == "Painel"),
+        "{:#?}",
+        rt.traces
+    );
 }

@@ -3945,7 +3945,9 @@ pub static API: &[ApiFn] = &[
         returns: "()",
         summary: "Escreve uma linha no Console, com o nome do objeto e a linha do script.",
         doc: "Objetos saem pelo nome e tabelas com o primeiro nível. O `oxy_simulate` e o \
-              `oxy_console` trazem as linhas com o arquivo e a linha.",
+              `oxy_console` trazem as linhas com o arquivo e a linha. Cada arquivo escreve até 50 \
+              linhas por passo, somando `print` e `warn` de todos os objetos; as outras são \
+              cortadas, e o Console diz quantas no fim do passo. Os erros nunca são cortados.",
         help_en: "Logs a line with the object's name and the script line.",
         errors: &[],
         example: "print(\"vida\", self.attr.Vida)",

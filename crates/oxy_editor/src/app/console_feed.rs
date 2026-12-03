@@ -156,10 +156,20 @@ impl ConsoleFeed {
     /// Copies the play test's logs and the logic actions it ran since the last copy, and the
     /// current counts of its errors.
     fn copy_test(&mut self, rt: &Runtime) {
+        // An object gone from the scene is named by the last trace that ran on it; its ID is
+        // never shown.
         let name = |id: &str| {
             rt.scene()
                 .entity(id)
-                .map_or_else(|| id.to_owned(), |e| e.name.clone())
+                .map(|e| e.name.clone())
+                .or_else(|| {
+                    rt.traces
+                        .iter()
+                        .rev()
+                        .find(|t| t.object == id)
+                        .map(|t| t.name.clone())
+                })
+                .unwrap_or_else(|| "objeto removido".to_owned())
         };
         let written = rt.logs_written();
         for line in unseen(&rt.logs, written, self.game_seen) {
@@ -176,7 +186,8 @@ impl ConsoleFeed {
                     .iter()
                     .find(|op| op.id == trace.operation)
                     .map_or("Ação não reconhecida", |op| op.label);
-                let object = name(&trace.object);
+                // The name when the node ran: a copy may be gone already.
+                let object = trace.name.clone();
                 // As the Console writes them.
                 let mut line = Line::new(
                     ConsoleOrigin::Logica,
@@ -653,6 +664,81 @@ mod tests {
             runtime.logs_written() + runtime.traces_written()
         );
         assert!(runtime.logs_written() >= 9, "{}", runtime.logs_written());
+    }
+
+    #[test]
+    fn logic_lines_name_an_object_removed_in_the_same_frame() {
+        // Bala says "Passo" and removes itself on the first step, before the feed copies it.
+        let mut project = editing::blank_project("Console", SceneKind::TwoD).unwrap();
+        let scene = project.start_scene.clone();
+        oxy_core::command::apply(
+            &mut project,
+            &scene,
+            &oxy_core::command::parse(&json!([
+                {"op": "create_entity", "kind": {"type": "group"}, "name": "Bala"},
+                {"op": "add_node", "entity": "$0", "operation": "event.step"},
+                {"op": "add_node", "entity": "$0", "operation": "debug.message",
+                 "params": {"message": {"Text": "Passo"}}},
+                {"op": "add_node", "entity": "$0", "operation": "action.remove"},
+                {"op": "connect", "entity": "$0", "from_node": "$1", "from_port": "exec",
+                 "to_node": "$2", "to_port": "exec"},
+                {"op": "connect", "entity": "$0", "from_node": "$2", "from_port": "exec",
+                 "to_node": "$3", "to_port": "exec"},
+            ]))
+            .unwrap(),
+        )
+        .unwrap();
+        let bullet = project.scenes[0]
+            .entities
+            .iter()
+            .find(|e| e.name == "Bala")
+            .unwrap()
+            .id
+            .clone();
+        let mut runtime = Runtime::new(&project, &scene).unwrap();
+        runtime.advance(FIXED_DT, &InputFrame::default());
+        assert!(runtime.scene().entity(&bullet).is_none(), "removed");
+        let mut feed = ConsoleFeed::default();
+        feed.copy_test(&runtime);
+        let read = feed.answer(&ConsoleQuery::parse(&json!({})).unwrap());
+        let lines = read["lines"].as_array().unwrap();
+        let logic: Vec<&Json> = lines.iter().filter(|l| l["origin"] == "logica").collect();
+        assert_eq!(logic.len(), 3, "{lines:#?}");
+        for line in &logic {
+            assert_eq!(line["object"]["name"], "Bala");
+            assert_eq!(line["object"]["id"], bullet.as_str());
+            assert!(line["text"].as_str().unwrap().contains(" · Bala · "));
+        }
+        let said = lines.iter().find(|l| l["text"] == "Passo").unwrap();
+        assert_eq!(said["object"]["name"], "Bala");
+        // No text a person reads shows the ID.
+        let shown = serde_json::to_string(
+            &lines
+                .iter()
+                .map(|l| (&l["text"], &l["object"]["name"]))
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        assert!(!shown.contains(bullet.as_str()), "{shown}");
+        // The Console's panel names it the same way.
+        let rows = super::super::console_panel::rows(
+            &[],
+            &HashSet::new(),
+            Some(&runtime),
+            &Default::default(),
+        );
+        let logic_rows: Vec<&str> = rows
+            .iter()
+            .filter(|r| r.mark == super::super::console_panel::Mark::Logica)
+            .map(|r| r.text.as_str())
+            .collect();
+        assert_eq!(logic_rows.len(), 3, "{logic_rows:?}");
+        assert!(
+            logic_rows
+                .iter()
+                .all(|text| text.contains(" · Bala · ") && !text.contains(bullet.as_str())),
+            "{logic_rows:?}"
+        );
     }
 
     #[test]

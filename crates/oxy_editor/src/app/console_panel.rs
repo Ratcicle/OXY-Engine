@@ -239,13 +239,9 @@ pub(crate) fn rows(
                 .iter()
                 .find(|op| op.id == trace.operation)
                 .map_or("Ação não reconhecida", |op| op.label);
-            let object = rt
-                .scene()
-                .entity(&trace.object)
-                .map_or(trace.object.as_str(), |e| e.name.as_str());
             rows.push(Row::new(
                 Mark::Logica,
-                format!("{:.3} s · {object} · {operation}", trace.time),
+                format!("{:.3} s · {} · {operation}", trace.time, trace.name),
             ));
         }
     }

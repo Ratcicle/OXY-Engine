@@ -75,6 +75,13 @@ pub const MAX_WAIT: f64 = 86_400.;
 pub(crate) const MAX_TASKS: usize = 16384;
 /// Save requests a host may leave queued before they are folded (see `request_save`).
 const MAX_SAVE_REQUESTS: usize = 64;
+/// Lines one script file may write with `print` and `warn` in one step, all its objects
+/// together; the rest are dropped and one summary line at the end of the step says how many.
+/// The log keeps the last 500 lines: a loop that prints thousands of lines in one call would
+/// otherwise push every earlier line, errors included, out of the Console and of agents' reach
+/// in a single step, and pay for each. Fifty still leaves room for a debug print on each of
+/// dozens of objects sharing a script, and ten flooding files to fill the log only together.
+pub const SCRIPT_LINES_PER_STEP: u32 = 50;
 
 #[derive(Clone, Debug, Default)]
 pub struct InputFrame {
@@ -167,6 +174,9 @@ pub struct ScriptLocation {
 #[derive(Clone, Debug)]
 pub struct NodeTrace {
     pub object: Id,
+    /// The object's name when the node ran: a spawned copy may be gone by the time the trace is
+    /// read. People are shown the name, never the ID.
+    pub name: String,
     pub node: Id,
     pub operation: String,
     pub time: f64,
@@ -254,6 +264,15 @@ struct EventCatalog {
     scripts: Vec<Vec<(Arc<str>, crate::script::Callbacks)>>,
     /// Whether a script hears on_input, which takes the release of every action.
     input: bool,
+}
+/// What one script file wrote in the step in progress (see [`SCRIPT_LINES_PER_STEP`]).
+#[derive(Debug, Default)]
+struct ScriptLines {
+    /// Lines kept.
+    written: u32,
+    /// Lines dropped past the room, and where the first of them was written.
+    dropped: u32,
+    first_dropped: Option<ScriptLocation>,
 }
 #[derive(Clone, Copy, Debug, Default)]
 struct BodyState {
@@ -344,6 +363,9 @@ pub struct Runtime {
     /// reads them across frames finds the new ones with [`Runtime::logs_written`].
     logs_written: u64,
     traces_written: u64,
+    /// What each script file wrote with `print` and `warn` in the step in progress, by path
+    /// (an empty path for lines with no script line): see [`SCRIPT_LINES_PER_STEP`].
+    script_lines: BTreeMap<String, ScriptLines>,
     /// Sounds requested since the host last took them, scene changes included: a sound
     /// played right before a restart is heard.
     pub sounds: Vec<SoundRequest>,
@@ -464,6 +486,7 @@ impl Runtime {
             traces: Vec::new(),
             logs_written: 0,
             traces_written: 0,
+            script_lines: BTreeMap::new(),
             sounds: Vec::new(),
             sounds_before_change: None,
             audio_before_change: None,
@@ -526,6 +549,7 @@ impl Runtime {
         let mut budget = MAX_NODE_WORK;
         runtime.process_tasks(&mut budget);
         runtime.script_costs.end_step();
+        runtime.summarize_script_lines();
         runtime.settle_audio_changes();
         Ok(runtime)
     }
@@ -683,6 +707,7 @@ impl Runtime {
         self.game_paused = false;
         self.cursor_shown = false;
         self.run = RunState::new(&self.source, 0);
+        self.script_lines.clear();
     }
     /// A click on an object or on its interface element. An element hidden, by itself or by a
     /// group above it, takes no click, as a person could not click it: it is logged, as is a
@@ -732,6 +757,9 @@ impl Runtime {
         false
     }
     pub fn advance(&mut self, elapsed: f32, input: &InputFrame) {
+        // Lines scripts wrote outside a step (a scene the host changed) are summed up before
+        // the next step counts its own.
+        self.summarize_script_lines();
         if self.stopped || self.paused {
             self.accumulator = 0.0;
             self.pending_pressed.clear();
@@ -782,6 +810,7 @@ impl Runtime {
             }
             crate::metrics::timed(|| self.fixed_step(&frame), |c, ns| c.fixed_step_ns += ns);
             self.script_costs.end_step();
+            self.summarize_script_lines();
             self.settle_audio_changes();
             self.accumulator = (self.accumulator - FIXED_DT).max(0.0);
             steps += 1;
@@ -898,6 +927,56 @@ impl Runtime {
     /// A plain log line of the engine's own, from no object.
     pub(crate) fn log(&mut self, message: String) {
         self.log_from(LogLevel::Log, message, None, None);
+    }
+    /// A line a script wrote with `print` or `warn`, within the step's room for its file (see
+    /// [`SCRIPT_LINES_PER_STEP`]): past it the line is dropped, neither kept nor counted in
+    /// [`Runtime::logs_written`], and the summary at the end of the step counts it.
+    pub(crate) fn script_line(
+        &mut self,
+        level: LogLevel,
+        message: String,
+        object: Option<&str>,
+        script: Option<ScriptLocation>,
+    ) {
+        let file = script.as_ref().map_or("", |at| at.path.as_str());
+        let lines = match self.script_lines.get_mut(file) {
+            Some(lines) => lines,
+            None => self.script_lines.entry(file.to_owned()).or_default(),
+        };
+        if lines.written >= SCRIPT_LINES_PER_STEP {
+            lines.dropped += 1;
+            if lines.first_dropped.is_none() {
+                lines.first_dropped = script;
+            }
+            return;
+        }
+        lines.written += 1;
+        self.log_from(level, message, object, script);
+    }
+    /// One warning for each script file that wrote more lines than the step allows, "… mais N
+    /// linhas de Pista/porta.luau neste passo", placed at the first line dropped; the step's
+    /// counts start again. Called at the end of each step and of the scene start, before the
+    /// host can read the log.
+    fn summarize_script_lines(&mut self) {
+        if self.script_lines.is_empty() {
+            return;
+        }
+        for (file, lines) in std::mem::take(&mut self.script_lines) {
+            if lines.dropped == 0 {
+                continue;
+            }
+            let count = match lines.dropped {
+                1 => "1 linha".to_owned(),
+                n => format!("{n} linhas"),
+            };
+            let from = if file.is_empty() {
+                "scripts".to_owned()
+            } else {
+                file
+            };
+            let text = format!("… mais {count} de {from} neste passo");
+            self.log_from(LogLevel::Warn, text, None, lines.first_dropped);
+        }
     }
     /// A log line from the object `object` (an ID; its name is kept with it while it is in the
     /// scene), with the script line that wrote it.
@@ -1382,8 +1461,13 @@ impl Runtime {
         let node = graph.node(node).ok_or("Nó não encontrado")?;
         let mut context = task.context;
         self.traces_written += 1;
+        let name = self
+            .entity(&task.owner)
+            .map(|e| e.name.clone())
+            .unwrap_or_default();
         self.traces.push(NodeTrace {
             object: task.owner.clone(),
+            name,
             node: node.id.clone(),
             operation: node.operation.clone(),
             time: self.time,

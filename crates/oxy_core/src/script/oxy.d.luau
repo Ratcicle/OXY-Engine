@@ -841,7 +841,7 @@ declare random: {
 }
 
 --- Escreve uma linha no Console, com o nome do objeto e a linha do script.
---- Objetos saem pelo nome e tabelas com o primeiro nível. O `oxy_simulate` e o `oxy_console` trazem as linhas com o arquivo e a linha.
+--- Objetos saem pelo nome e tabelas com o primeiro nível. O `oxy_simulate` e o `oxy_console` trazem as linhas com o arquivo e a linha. Cada arquivo escreve até 50 linhas por passo, somando `print` e `warn` de todos os objetos; as outras são cortadas, e o Console diz quantas no fim do passo. Os erros nunca são cortados.
 declare function print(...: any): ()
 
 --- Escreve um aviso no Console, com o nome do objeto e a linha do script.

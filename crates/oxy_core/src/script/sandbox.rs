@@ -241,7 +241,7 @@ fn logger(
             } else {
                 (format!("{object} · {text}"), LogLevel::Log)
             };
-            runtime.log_from(level, text, caller.as_deref(), at);
+            runtime.script_line(level, text, caller.as_deref(), at);
             Ok(())
         })
     })

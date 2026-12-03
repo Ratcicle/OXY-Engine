@@ -210,6 +210,9 @@ impl Runtime {
             stopped,
             logs_written,
             traces_written,
+            // Only within a step: the lines it kept are counted in `logs_written`, and its
+            // summary line too.
+            script_lines: _,
             time,
             accumulator,
             pending_pressed,

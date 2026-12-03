@@ -185,6 +185,8 @@ pub(crate) struct PlaySession {
     /// What Salvar progresso recorded in this editor session's tests, which the next test
     /// starts from (see `test_progress`).
     pub(crate) test_save: oxy_core::save::SaveSlot,
+    /// When the Console tells about the test's saves (see `test_progress`).
+    pub(crate) save_lines: test_progress::SaveLines,
     /// The test's sounds and the Library's Ouvir.
     pub(crate) mixer: oxy_audio::Mixer,
     /// The watcher of the tree's scripts while a test runs scripts (see `script_watch`).
@@ -213,6 +215,7 @@ impl Default for PlaySession {
             game_size: None,
             seed: None,
             test_save: Default::default(),
+            save_lines: Default::default(),
             mixer: Default::default(),
             script_watch: None,
             unfocused: false,
@@ -233,6 +236,8 @@ impl PlaySession {
     /// Parar: the test ends, and nothing it played goes on.
     pub(crate) fn end(&mut self) {
         self.runtime = None;
+        // What still waited was told by `Editor::stop`: the next test starts quiet.
+        self.save_lines = Default::default();
         self.script_watch = None;
         self.capture = false;
         self.driver = Driver::Person;
@@ -1498,7 +1503,7 @@ impl Editor {
     }
     fn stop(&mut self) {
         // What the last frame saved, and its logs, reach the Console and agents after the test.
-        self.take_test_saves();
+        self.take_last_test_saves();
         self.sync_console_feed();
         if let Some(runtime) = &self.play.runtime {
             let root = self.project_root();
