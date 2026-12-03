@@ -3,7 +3,7 @@
 //! The time is the one `oxy_simulate` reports for the line.
 use oxy_core::{
     document::*,
-    graph::{Edge, Node},
+    graph::{Edge, Node, definition},
     headless::{self, SimulationRequest},
     runtime::{FIXED_DT, InputFrame, LogLevel, LogLine, Runtime, RuntimeOptions},
     script::{ScriptRef, ScriptSources},
@@ -144,4 +144,65 @@ fn the_time_of_a_line_is_the_one_the_simulation_reports() {
     for (written, reported) in written.iter().zip(&reported) {
         assert!((written - reported).abs() < 1e-4, "{written} ≠ {reported}");
     }
+}
+
+/// A node that fails stops the object's behaviour; its line carries the object with the name it
+/// had then, so a copy removed before the editor reads the line is still named.
+#[test]
+fn a_node_that_stops_its_behaviour_names_its_object() {
+    let mut project = Project::new("Contas");
+    let mut panel = Entity::new("Painel", None);
+    panel
+        .attributes
+        .insert("Resultado".into(), Value::Number(0.));
+    let start = Node::new("event.scene_start", [0.; 2]);
+    let mut divide = Node::new("math.binary", [0.; 2]);
+    for (key, value) in [
+        ("a", Value::Number(7.)),
+        ("b", Value::Number(0.)),
+        ("operator", Value::Text("/".into())),
+    ] {
+        divide.params.insert(key.into(), value);
+    }
+    let mut write = Node::new("attribute.set", [0.; 2]);
+    write
+        .params
+        .insert("attribute".into(), Value::Text("Resultado".into()));
+    let result = definition("math.binary").unwrap().outputs[0].id;
+    for (from, from_port, to, to_port) in [
+        (&start, "exec", &write, "exec"),
+        (&divide, result, &write, "value"),
+    ] {
+        panel.graph.edges.push(Edge {
+            from_node: from.id.clone(),
+            from_port: from_port.into(),
+            to_node: to.id.clone(),
+            to_port: to_port.into(),
+        });
+    }
+    panel.graph.nodes.extend([start, divide, write]);
+    let id = panel.id.clone();
+    project.scenes[0].entities.push(panel);
+    validate_project(&project).unwrap();
+    let mut rt = Runtime::new(&project, &project.start_scene).unwrap();
+    let stopped = find(&rt.logs, "Comportamento interrompido.").clone();
+    assert!(
+        stopped.text.contains("Divisão por zero"),
+        "{}",
+        stopped.text
+    );
+    assert!(stopped.text.starts_with(&format!("Objeto {id} / nó ")));
+    assert_eq!((stopped.level, stopped.time), (LogLevel::Log, 0.));
+    let object = stopped.object.as_ref().expect("the line names its object");
+    assert_eq!(
+        (object.id.as_str(), object.name.as_str()),
+        (id.as_str(), "Painel")
+    );
+    // Removing the object later leaves the line as it was written.
+    rt.remove_object(&id);
+    let kept = find(&rt.logs, "Comportamento interrompido.");
+    assert_eq!(
+        kept.object.as_ref().map(|o| o.name.as_str()),
+        Some("Painel")
+    );
 }

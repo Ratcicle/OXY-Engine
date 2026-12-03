@@ -2012,8 +2012,9 @@ a project (project.oxy.json) or any other file, a file, and a path ending in pro
 const CONSOLE_DESCRIPTION: &str = "Live only: the editor's console, read-only, for when the \
 person says something did not work: {lines: [{seq, origin, text, level?, time?, count?, \
 stopped?, object? {id, name}, node?, operation?, script? {path, line}}], last_seq, session, \
-omitted?, reset?}. level is warn or error, absent on plain lines (warn(), script errors, editor \
-messages also shown as notices); time is game time, as in oxy_simulate. A script error has \
+omitted?, reset?}. level is warn (warn(), editor or agent messages also shown as notices) or \
+error (script errors); plain and node lines have none, so a level filter drops them; time is \
+game time, as in oxy_simulate. A script error has \
 count, the times it happened in its test, and stopped if it stopped the script: count is read \
 now and grows on the same line (same seq); after a reload or the test's end it keeps the last \
 count. script is the \
@@ -2023,7 +2024,7 @@ is editor, agente (your edits \
 and their errors), jogo (logs of the person's play test: debug.message texts, with the value \
 wired to its value input, and node errors, with the object and node they come from, and, once \
 per node in a run, \"<object> · <node label> falhou: <reason>\" for an action whose failure \
-no node reads, as character.teleport with success and error unwired) or logica (logic actions \
+no node reads, as a teleport with no output wired) or logica (logic actions \
 the test ran, as the Console \
 lists them, with the object, node and operation). Lines stay after the test stops (the last 1000; logic keeps its last 300 apart, so \
 per-step logic does not push the rest out). seq grows while the editor stays open: pass the \
@@ -10388,6 +10389,9 @@ mod tests {
             "stopped?",
             "same seq",
             "keeps the last",
+            // Node errors stay plain lines: a level filter would hide them unannounced.
+            "node lines have none",
+            "or error (script errors)",
         ] {
             assert!(CONSOLE_DESCRIPTION.contains(text), "{text}");
         }

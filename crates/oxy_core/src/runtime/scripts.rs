@@ -518,6 +518,8 @@ impl Runtime {
         for copied in std::mem::take(&mut self.copies_to_start) {
             self.start_copied_scripts(&copied);
         }
+        // Defensive: scene.change already raises a script error for a scene the project lacks,
+        // and the run's scenes are the project's, so a script does not normally get here.
         if let Some(scene) = scene
             && let Err(error) = self.change_scene_from_logic(&scene)
         {

@@ -3,7 +3,7 @@ use oxy_core::{
     character::*,
     document::*,
     physics3d::*,
-    runtime::{FIXED_DT, InputFrame, Runtime},
+    runtime::{FIXED_DT, InputFrame, LogLevel, Runtime},
 };
 
 fn fixture() -> Project {
@@ -713,6 +713,14 @@ fn platform_discontinuity_detaches_without_launch_and_diagnostics_are_bounded() 
             "Personagem {BODY}: Apoio em Chão liberado sem herdar velocidade, porque a \
              plataforma girou rápido demais, mudou de escala ou saltou de posição."
         )]
+    );
+    // The line comes from the character, named, as a plain line.
+    let line = &rt.logs[0];
+    assert_eq!(line.level, LogLevel::Log);
+    let object = line.object.as_ref().expect("the line names the character");
+    assert_eq!(
+        (object.id.as_str(), object.name.as_str()),
+        (BODY, "Personagem")
     );
     // Turning faster than a platform carries (20° a step) keeps dropping it, unreported.
     for _ in 0..10 {

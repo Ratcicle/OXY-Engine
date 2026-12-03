@@ -1183,10 +1183,13 @@ impl Runtime {
                     let node = node.clone();
                     let result = self.execute(task, budget);
                     if let Err(error) = result {
-                        self.log(format!(
+                        // The owner is still in the scene (checked above): its name is kept
+                        // with the line, for a copy removed before the editor reads it.
+                        let line = format!(
                             "Objeto {} / nó {}: {error}. Comportamento interrompido.",
                             owner, node
-                        ));
+                        );
+                        self.log_from(LogLevel::Log, line, Some(&owner), None);
                         self.disabled_behaviors.insert(owner.clone());
                         // The graph's tasks: the object's scripts go on.
                         self.ready

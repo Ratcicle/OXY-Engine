@@ -3,7 +3,7 @@ use oxy_core::{
     character::*,
     document::*,
     physics3d::*,
-    runtime::{FIXED_DT, InputFrame, ObjectComponent, Runtime},
+    runtime::{FIXED_DT, InputFrame, LogLevel, ObjectComponent, Runtime},
     scene_view::SceneView,
 };
 use std::{collections::HashMap, sync::Arc};
@@ -304,6 +304,15 @@ fn hidden_groups_include_descendants_and_removed_target_keeps_safe_view_once() {
     tick(&mut r, 100);
     assert_eq!(last.position, pose(&r).position);
     assert_eq!(r.logs.len(), 1, "{:?}", r.logs);
+    // The warning comes from the camera, named, as a plain line.
+    let line = &r.logs[0];
+    assert!(line.text.starts_with("Câmera "), "{}", line.text);
+    assert_eq!(line.level, LogLevel::Log);
+    let object = line.object.as_ref().expect("the line names the camera");
+    assert_eq!(
+        (object.id.as_str(), object.name.as_str()),
+        (CAMERA, "Câmera")
+    );
 }
 #[test]
 fn presentation_bvh_reuses_shapes_and_matches_interpolated_child_without_mutating_physics() {
