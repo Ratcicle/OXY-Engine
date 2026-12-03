@@ -1105,13 +1105,19 @@ impl Project {
     /// named `name`, as [`Self::save_model_mapped`] would save it, keeping the model's ID. The
     /// placements already made keep their pieces: they are copies, which only record the model
     /// they came from. A name another model has is refused.
+    ///
+    /// The new root keeps the old root's name, rotation and scale, so an update made from a
+    /// placement that was renamed, turned or scaled neither renames nor turns the placements
+    /// to come (the animations of the root turn with it, see [`crate::editing::carry_tracks`]);
+    /// a model of several roots, which placements put in a group at rest, gives its root the
+    /// model's name, no rotation and scale 1. Answers too what the root kept, for the answer.
     pub fn replace_model_mapped(
         &mut self,
         model: &str,
         scene_id: &str,
         entity_id: &str,
         name: impl Into<String>,
-    ) -> Result<CopyMap, String> {
+    ) -> Result<(CopyMap, String), String> {
         let name = name.into();
         if let Some(other) = self.model_named(&name).filter(|other| other.id != model) {
             return Err(format!(
@@ -1125,12 +1131,65 @@ impl Project {
         {
             return Err(renaming_files(&asset.name));
         }
-        let (pieces, map) = self.model_pieces(scene_id, entity_id)?;
+        let (mut pieces, map) = self.model_pieces(scene_id, entity_id)?;
         let asset = self
             .assets
             .iter_mut()
             .find(|a| a.id == model && a.kind == AssetKind::Model)
             .ok_or("Modelo não encontrado")?;
+        let roots: Vec<&Entity> = asset
+            .model
+            .iter()
+            .flatten()
+            .filter(|e| e.parent.is_none())
+            .collect();
+        // (name, rotation in radians, scale) the new root takes, and how the answer tells it.
+        let kept = match roots.as_slice() {
+            [root] => Some((
+                root.name.clone(),
+                root.transform.rotation,
+                root.transform.scale,
+                format!(
+                    "A raiz do modelo continua com o nome \"{}\", a rotação {} e a escala {} \
+                     da raiz anterior",
+                    root.name,
+                    shown_vector(root.transform.rotation.map(f32::to_degrees), "°"),
+                    shown_vector(root.transform.scale, "")
+                ),
+            )),
+            [] => None,
+            many => Some((
+                name.clone(),
+                [0.; 3],
+                [1.; 3],
+                format!(
+                    "O modelo tinha {} objetos na raiz, que as colocações punham num grupo: a \
+                     raiz nova se chama \"{name}\", como o modelo, sem rotação e com escala 1",
+                    many.len()
+                ),
+            )),
+        };
+        let told = match kept {
+            Some((root_name, rotation, scale, told)) => {
+                let root_id = &map[entity_id];
+                if let Some(root) = pieces.iter_mut().find(|e| &e.id == root_id) {
+                    let before = root.transform.clone();
+                    root.name = root_name;
+                    root.transform.rotation = rotation;
+                    root.transform.scale = scale;
+                    let after = root.transform.clone();
+                    crate::editing::carry_tracks(&mut pieces, root_id, &before, &after);
+                }
+                told
+            }
+            // A model whose pieces could not be read keeps the object as it is.
+            None => String::new(),
+        };
+        let asset = self
+            .assets
+            .iter_mut()
+            .find(|a| a.id == model && a.kind == AssetKind::Model)
+            .expect("found above");
         let before = (
             std::mem::replace(&mut asset.name, name),
             asset.model.replace(pieces),
@@ -1140,7 +1199,7 @@ impl Project {
             (asset.name, asset.model) = before;
             return Err(error);
         }
-        Ok(map)
+        Ok((map, told))
     }
     /// Where a new model called `name` keeps its pieces: inside the project file in the old
     /// layout, in the file `<folder>/<name>.modelo.json` in the tree layout (at the project's
@@ -1271,6 +1330,18 @@ impl Project {
             .extend(model);
         Ok((root, map))
     }
+}
+/// `[x, y, z]` with up to two decimals, each followed by `unit`, for messages.
+fn shown_vector(values: [f32; 3], unit: &str) -> String {
+    let shown: Vec<String> = values
+        .iter()
+        .map(|v| {
+            let rounded = (v * 100.).round() / 100.;
+            // -0 reads 0.
+            format!("{}{unit}", rounded + 0.)
+        })
+        .collect();
+    format!("[{}]", shown.join(", "))
 }
 /// Why an asset of a project of the tree layout keeps its name here: it is its file's, which
 /// rename_asset renames with the project's folder at hand.

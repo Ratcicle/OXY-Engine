@@ -1102,3 +1102,45 @@ fn the_trash_says_what_it_holds_and_each_step_what_it_did_to_the_files() {
         fs_ops::Emptied::default()
     );
 }
+
+#[test]
+fn a_model_replaced_from_a_turned_copy_keeps_its_root_in_its_file() {
+    // As the editor runs an agent's batch on a project in folders: placed turned and scaled,
+    // edited, replaced from that copy, saved and opened again, the model places as before.
+    let fixture = Fixture::new("raiz");
+    let root = &fixture.root;
+    let mut session = Session::open(root);
+    session
+        .run(json!([
+            {"op": "create_scene", "name": "Pátio", "kind": "3d"},
+            {"op": "place_model", "scene": "Pátio", "model": "Torre", "name": "Torre girada",
+             "rotation": [0.0, 90.0, 0.0], "scale": [2.0, 2.0, 2.0]},
+            {"op": "create_entity", "kind": {"type": "shape", "shape": "Cube"},
+             "name": "Ameia", "parent": "$1", "position": [0.0, 1.0, 0.0]},
+        ]))
+        .unwrap();
+    let replaced = session
+        .run(
+            json!([{"op": "save_model", "scene": "Pátio", "entity": "Torre girada",
+                      "replace": "Torre"}]),
+        )
+        .unwrap();
+    assert_eq!(
+        replaced["notes"]["0"][0],
+        "A raiz do modelo continua com o nome \"Torre\", a rotação [0°, 0°, 0°] e a escala \
+         [1, 1, 1] da raiz anterior"
+    );
+    session.save();
+    let mut session = Session::open(root);
+    let placed = session
+        .run(json!([{"op": "place_model", "scene": "Pátio", "model": "Torre"}]))
+        .unwrap();
+    let id = placed["created"]["0"][0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(placed["created"]["0"][0]["name"], "Torre");
+    assert_eq!(placed["created"]["0"].as_array().unwrap().len(), 3);
+    let again = session.project.find_entity(&id, "id").unwrap().1;
+    assert_eq!(
+        (again.transform.rotation, again.transform.scale),
+        ([0.; 3], [1.; 3])
+    );
+}

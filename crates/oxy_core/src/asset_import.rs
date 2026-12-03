@@ -87,8 +87,9 @@ pub struct ImportRequest {
     /// The asset's name; by default the file's name without the extension.
     #[serde(default)]
     pub name: Option<String>,
-    /// An object of `scene` that shows the image: its material, or its image when it is an
-    /// interface element. A sprite takes the image's proportions, as in the editor.
+    /// An object of `scene` that shows the image, by its ID or name: its material, or its image
+    /// when it is an interface element. A sprite takes the image's proportions, as in the
+    /// editor.
     #[serde(default)]
     pub apply_to: Option<Id>,
     /// The scene of `apply_to`, by its ID or name.
@@ -620,19 +621,21 @@ pub fn import_with(
     before: &mut dyn FnMut(Making) -> Result<(), String>,
 ) -> Result<Imported, String> {
     let found = project.find_scene(request.scene.as_deref().unwrap_or(scene), "scene")?;
-    if let Some(target) = &request.apply_to {
+    let mut target = None;
+    if let Some(given) = &request.apply_to {
         if source.kind != ImportKind::Texture {
             return Err("apply_to só vale para imagens: um som toca pelo nó action.sound.".into());
         }
-        let entity = found
-            .entity(target)
-            .ok_or_else(|| format!("Objeto {target} não existe na cena {}", found.name))?;
+        // By ID or by name, as oxy_apply takes objects: a name several objects of the scene
+        // share is refused with where each one is.
+        let entity = found.find_entity(given, "apply_to")?;
         if entity.ui.is_none() && !entity.has_geometry() {
             return Err(format!(
                 "{} não tem forma nem é elemento da interface: a imagem não apareceria nele.",
                 entity.name
             ));
         }
+        target = Some(entity.id.clone());
     }
     let scene = found.id.clone();
     let tree = project.layout == Layout::Tree;
@@ -690,7 +693,7 @@ pub fn import_with(
             (id, name, path, made, false)
         }
     };
-    if let Some(target) = &request.apply_to
+    if let Some(target) = &target
         && let Some(entity) = copy.scene_mut(&scene).and_then(|s| s.entity_mut(target))
     {
         apply_texture(entity, &id, size);
@@ -718,7 +721,7 @@ pub fn import_with(
         width: size.map(|s| s[0]),
         height: size.map(|s| s[1]),
         seconds: source.seconds,
-        applied_to: request.apply_to.clone(),
+        applied_to: target,
         in_place,
         made,
         warning,

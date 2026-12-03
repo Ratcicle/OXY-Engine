@@ -458,8 +458,10 @@ pub enum Command {
         )]
         folder: Option<String>,
     },
-    /// Places a copy of a model (its ID, name or file's path). Position is relative to the
-    /// parent. The root keeps the name it was saved with unless `name` is given.
+    /// Places a copy of a model (its ID, name or file's path). Position, rotation (degrees) and
+    /// scale are the root's, relative to the parent, as set_transform gives them; left out,
+    /// the root keeps those it was saved with (at the origin), and its name unless `name` is
+    /// given. The animations that move the root follow it ([`editing::carry_tracks`]).
     PlaceModel {
         #[serde(default)]
         scene: Option<Id>,
@@ -468,6 +470,10 @@ pub enum Command {
         parent: Option<Id>,
         #[serde(default)]
         position: Option<[f32; 3]>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rotation: Option<[f32; 3]>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scale: Option<[f32; 3]>,
         #[serde(default)]
         name: Option<String>,
     },
@@ -675,7 +681,8 @@ pub enum Command {
         profile: MovementProfile,
     },
     /// JSON merge patch (RFC 7386) over the object's document form, for fields without a
-    /// dedicated command. The ID cannot change.
+    /// dedicated command. The ID cannot change. What it points to may go by name: textures,
+    /// collision groups, objects, surfaces and input actions (see `entity_refs`).
     UpdateEntity {
         #[serde(default)]
         scene: Option<Id>,
@@ -795,7 +802,7 @@ pub enum Command {
         #[serde(default)]
         conveyor_space: Option<VelocitySpace>,
     },
-    /// Changes the values given; the others stay.
+    /// Changes the values given; the others stay. `surface` is its ID or name (`find_surface`).
     UpdateSurface {
         surface: Id,
         #[serde(default)]
@@ -811,7 +818,8 @@ pub enum Command {
         #[serde(default)]
         conveyor_space: Option<VelocitySpace>,
     },
-    /// Refused while a collider, character, attribute or logic node uses the surface.
+    /// Refused while a collider, character, attribute or logic node uses the surface, by ID or
+    /// name.
     DeleteSurface {
         surface: Id,
     },
@@ -1387,6 +1395,7 @@ fn plan(
                 &command,
                 &mut raised,
                 &mut copies,
+                &mut notes,
                 view.map_or(scripts, |view| &view.scripts),
             ),
         }
@@ -3865,6 +3874,7 @@ fn apply_one(
     command: &Command,
     checks: &mut Vec<Check>,
     copies: &mut Vec<Arc<CopyMap>>,
+    notes: &mut Vec<String>,
     scripts: &ScriptSources,
 ) -> Result<Vec<Id>, String> {
     use Command as C;
@@ -4080,7 +4090,8 @@ fn apply_one(
             refuse_outside(source, &pieces, "do modelo")?;
             let (model, map) = match replaced {
                 Some(model) => {
-                    let map = project.replace_model_mapped(&model, &id, entity, name)?;
+                    let (map, kept) = project.replace_model_mapped(&model, &id, entity, name)?;
+                    notes.extend((!kept.is_empty()).then_some(kept));
                     (model, map)
                 }
                 None => project.save_model_mapped_in(&id, entity, name, folder.as_deref())?,
@@ -4093,6 +4104,8 @@ fn apply_one(
             model,
             parent,
             position,
+            rotation,
+            scale,
             name,
         } => {
             let id = scene_id(project, scene, default)?;
@@ -4101,7 +4114,11 @@ fn apply_one(
                 &id,
                 model,
                 parent.as_ref(),
-                *position,
+                Placement {
+                    position: *position,
+                    rotation: *rotation,
+                    scale: *scale,
+                },
                 name.as_deref(),
             )?;
             copies.extend(std::iter::repeat_n(Arc::new(map), pieces.len()));
@@ -4306,10 +4323,18 @@ fn apply_one(
                 return Err("Informe o nome do atributo".into());
             }
             let id = scene_id(project, scene, default)?;
+            let value = match value {
+                Some(value) => {
+                    let what = format!("O atributo {}", name.trim());
+                    let value = value.value(None, &what)?;
+                    let looked_in = project.scene(&id).unwrap();
+                    Some(value_refs(project, looked_in, value, &what)?)
+                }
+                None => None,
+            };
             let e = entity_mut(scene_mut(project, &id), entity)?;
             match value {
                 Some(value) => {
-                    let value = value.value(None, &format!("O atributo {}", name.trim()))?;
                     e.attributes.insert(name.trim().into(), value);
                 }
                 None => {
@@ -4513,6 +4538,7 @@ fn apply_one(
         } => {
             let id = scene_id(project, scene, default)?;
             let patch = texture_refs(project, &filter_bits(project, patch)?)?;
+            let patch = entity_refs(project, project.scene(&id).unwrap(), &patch)?;
             let scene = scene_mut(project, &id);
             let fitted = box_fit(scene, entity);
             let e = entity_mut(scene, entity)?;
@@ -4799,7 +4825,12 @@ fn apply_one(
             conveyor,
             conveyor_space,
         } => {
-            let target = surface_mut(project, surface)?;
+            let id = find_surface(project, surface, "surface")?;
+            let target = project
+                .surfaces
+                .iter_mut()
+                .find(|s| s.id == id)
+                .expect("found above");
             SurfaceValues {
                 name,
                 friction: *friction,
@@ -4812,8 +4843,8 @@ fn apply_one(
             Ok(vec![])
         }
         C::DeleteSurface { surface } => {
-            surface_mut(project, surface)?;
-            surface::remove(project, surface)?;
+            let id = find_surface(project, surface, "surface")?;
+            surface::remove(project, &id)?;
             Ok(vec![])
         }
         C::CreateVariable {
@@ -4958,12 +4989,155 @@ fn unique_action_name(project: &Project, name: &str, renamed: Option<&str>) -> R
     }
 }
 
-fn surface_mut<'a>(project: &'a mut Project, id: &str) -> Result<&'a mut SurfaceMaterial, String> {
-    project
+/// How many names a refusal of a surface no one has lists, the closest first.
+const SURFACES_LISTED: usize = 5;
+
+/// A physics surface by ID or by name (any case, without the spaces around it), for a
+/// command's field `field`, as textures go ([`find_texture`]): a name several surfaces share is
+/// refused, leaving the ID to oxy_project, and one no surface has lists the closest names.
+pub(crate) fn find_surface(project: &Project, surface: &str, field: &str) -> Result<Id, String> {
+    if let Some(found) = project.surfaces.iter().find(|s| s.id == surface) {
+        return Ok(found.id.clone());
+    }
+    let wanted = surface.trim().to_lowercase();
+    let named: Vec<&SurfaceMaterial> = project
         .surfaces
-        .iter_mut()
-        .find(|s| s.id == id)
-        .ok_or_else(|| format!("Superfície {id} não existe no projeto"))
+        .iter()
+        .filter(|s| s.name.trim().to_lowercase() == wanted)
+        .collect();
+    match named.as_slice() {
+        [one] => Ok(one.id.clone()),
+        [] if project.surfaces.is_empty() => Err(format!(
+            "A superfície \"{}\" não existe: o projeto não tem superfícies; crie uma com \
+             create_surface",
+            surface.trim()
+        )),
+        [] => {
+            let names: BTreeSet<&str> = project.surfaces.iter().map(|s| s.name.as_str()).collect();
+            let closest =
+                crate::script::by_closeness(surface, names.iter().copied(), SURFACES_LISTED);
+            let more = names.len().saturating_sub(closest.len());
+            Err(format!(
+                "A superfície \"{}\" não existe no projeto; {field} aceita o nome ou o ID de uma \
+                 superfície. {}: {}{}",
+                surface.trim(),
+                if more > 0 {
+                    "As de nome mais parecido"
+                } else {
+                    "Superfícies"
+                },
+                closest.join(", "),
+                if more > 0 {
+                    format!(" (e mais {more})")
+                } else {
+                    String::new()
+                }
+            ))
+        }
+        many => Err(format!(
+            "{field}: há {} superfícies chamadas \"{}\"; passe o ID que o oxy_project lista, ou \
+             renomeie uma delas com update_surface",
+            many.len(),
+            surface.trim()
+        )),
+    }
+}
+
+/// The object `text` names in `scene`, for a field `field` that points to one (an
+/// `{"Object": …}` value, `ui.binding_object`, a camera's target): its ID, or the name of
+/// exactly one object of the scene ([`Scene::find_entity`], which refuses a name several share
+/// and one no object of the scene has).
+fn object_in(scene: &Scene, text: &str, field: &str) -> Result<Id, String> {
+    scene.find_entity(text, field).map(|e| e.id.clone())
+}
+
+/// `value` with an object or a surface it names by name replaced with the ID, as attributes
+/// keep them: objects of `scene`, surfaces of the project. `field` names it in refusals.
+fn value_refs(
+    project: &Project,
+    scene: &Scene,
+    value: Value,
+    field: &str,
+) -> Result<Value, String> {
+    Ok(match value {
+        Value::Object(Some(text)) => Value::Object(Some(object_in(scene, &text, field)?)),
+        Value::Surface(Some(text)) => Value::Surface(Some(find_surface(project, &text, field)?)),
+        other => other,
+    })
+}
+
+/// `patch` with what it points to by name stored by ID, as the object's document keeps it:
+/// objects of `scene` (the `{"Object": …}` values of `attributes`, `ui.binding_object`,
+/// `camera_rig.target` and `camera_rig.hidden`), physics surfaces (`physics3d.surface`,
+/// `character3d.body.surface` and `{"Surface": …}` values) and input actions (the actions of
+/// `controller` and `character3d`, `character3d.sprint_action` and `crouch_action`,
+/// `camera_rig.shoulder_action` and `mode_action`; one the project lacks stays as given, as in
+/// node parameters). null clears and stays.
+fn entity_refs(project: &Project, scene: &Scene, patch: &Json) -> Result<Json, String> {
+    fn at<'a>(patch: &'a mut Json, path: &[&str]) -> Option<&'a mut Json> {
+        path.iter().try_fold(patch, |part, key| part.get_mut(*key))
+    }
+    let mut patch = patch.clone();
+    if let Some(Json::Object(attributes)) = patch.get_mut("attributes") {
+        for (name, value) in attributes.iter_mut() {
+            let Json::Object(tagged) = value else {
+                continue;
+            };
+            let field = format!("attributes.{name}");
+            if let Some(Json::String(text)) = tagged.get_mut("Object") {
+                *text = object_in(scene, text, &field)?;
+            } else if let Some(Json::String(text)) = tagged.get_mut("Surface") {
+                *text = find_surface(project, text, &field)?;
+            }
+        }
+    }
+    for path in [&["ui", "binding_object"][..], &["camera_rig", "target"]] {
+        if let Some(Json::String(text)) = at(&mut patch, path) {
+            *text = object_in(scene, text, &path.join("."))?;
+        }
+    }
+    if let Some(Json::Array(hidden)) = at(&mut patch, &["camera_rig", "hidden"]) {
+        for item in hidden {
+            if let Json::String(text) = item {
+                *text = object_in(scene, text, "camera_rig.hidden")?;
+            }
+        }
+    }
+    for path in [
+        &["physics3d", "surface"][..],
+        &["character3d", "body", "surface"],
+    ] {
+        if let Some(Json::String(text)) = at(&mut patch, path) {
+            *text = find_surface(project, text, &path.join("."))?;
+        }
+    }
+    let movement = ["left", "right", "forward", "back", "jump"];
+    let actions = movement
+        .iter()
+        .flat_map(|key| {
+            [
+                ["controller", "actions", key],
+                ["character3d", "actions", key],
+            ]
+        })
+        .map(|path| path.to_vec())
+        .chain(
+            [
+                ["character3d", "sprint_action"],
+                ["character3d", "crouch_action"],
+                ["camera_rig", "shoulder_action"],
+                ["camera_rig", "mode_action"],
+            ]
+            .map(|path| path.to_vec()),
+        );
+    for path in actions {
+        if let Some(Json::String(text)) = at(&mut patch, &path)
+            && let Some(id) = input_actions::find_named(project, text)?
+        {
+            *text = id;
+        }
+    }
+    Ok(patch)
 }
 
 /// The values a surface command sets; absent ones stay as they are.
@@ -5427,12 +5601,21 @@ pub(crate) fn find_model(project: &Project, model: &str) -> Result<Id, String> {
 /// Places a copy of `model` (ID or name) in `scene`, its root under `parent` at `position`.
 /// Answers every piece, the root first, and the IDs the copy took (each piece, node and
 /// animation of the model to its copy).
+/// Where place_model puts a model's root: what is given replaces the root's own.
+#[derive(Clone, Copy)]
+struct Placement {
+    position: Option<[f32; 3]>,
+    /// Degrees.
+    rotation: Option<[f32; 3]>,
+    scale: Option<[f32; 3]>,
+}
+
 fn place_model(
     project: &mut Project,
     scene: &str,
     model: &str,
     parent: Option<&Id>,
-    position: Option<[f32; 3]>,
+    at: Placement,
     name: Option<&str>,
 ) -> Result<(Vec<Id>, CopyMap), String> {
     let asset = find_model(project, model)?;
@@ -5440,8 +5623,17 @@ fn place_model(
     if let Some(parent) = parent {
         check_entities(target, std::slice::from_ref(parent))?;
     }
-    if let Some(p) = position {
+    if let Some(p) = at.position {
         finite(&p, "Posição")?;
+    }
+    if let Some(r) = at.rotation {
+        finite(&r, "Rotação")?;
+    }
+    if let Some(s) = at.scale {
+        finite(&s, "Escala")?;
+        if s.iter().any(|v| v.abs() < 0.0001) {
+            return Err("Escala não pode ser zero".into());
+        }
     }
     if name.is_some_and(|n| n.trim().is_empty()) {
         return Err("Informe um nome para o objeto".into());
@@ -5458,10 +5650,18 @@ fn place_model(
         .iter()
         .position(|e| e.id == root)
         .ok_or("Modelo sem raiz")?;
-    if let Some(p) = position {
-        let rest = placed[index].transform.clone();
-        let mut moved = rest.clone();
+    let rest = placed[index].transform.clone();
+    let mut moved = rest.clone();
+    if let Some(p) = at.position {
         moved.position = p;
+    }
+    if let Some(r) = at.rotation {
+        moved.rotation = r.map(f32::to_radians);
+    }
+    if let Some(s) = at.scale {
+        moved.scale = s;
+    }
+    if moved != rest {
         placed[index].transform = moved.clone();
         editing::carry_tracks(placed, &root, &rest, &moved);
     }
@@ -5555,9 +5755,29 @@ fn set_clip(
         events: Vec::new(),
     };
     for track in spec.tracks {
-        let target = match track.target.as_deref() {
-            None | Some("self") => owner,
-            Some(id) => id,
+        // A piece under the clip's object by its ID or by its name, as edit_keys takes it; a
+        // name several of them share is refused, and a text none has gets the refusal below.
+        let named = match track.target.as_deref() {
+            Some(given) if given != "self" && !pieces.contains(given) => {
+                match crate::studio::keys::piece(scene, owner, given) {
+                    Ok(id) => Some(id),
+                    Err(error)
+                        if scene
+                            .entities_named(given)
+                            .iter()
+                            .any(|e| pieces.contains(&e.id)) =>
+                    {
+                        return Err(error);
+                    }
+                    Err(_) => None,
+                }
+            }
+            _ => None,
+        };
+        let target = match (&named, track.target.as_deref()) {
+            (Some(id), _) => id.as_str(),
+            (None, None | Some("self")) => owner,
+            (None, Some(id)) => id,
         };
         let piece = scene
             .entity(target)

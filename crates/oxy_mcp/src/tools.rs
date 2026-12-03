@@ -971,9 +971,9 @@ pub fn definitions() -> Json {
                        "Projects in folders: the folder the file goes to, by its path from the \
                         project folder (default the root), made when missing."},
                    "apply_to": {"type": "string", "description":
-                       "Images only: an object of `scene` that shows it, in its image when it \
-                        is an interface element, else in its material; a sprite takes the \
-                        image's proportions, keeping its height."}}),
+                       "Images only: an object of `scene` (ID or name) that shows it, in its \
+                        image when it is an interface element, else in its material; a sprite \
+                        takes the image's proportions, keeping its height."}}),
             json!([])
         ),
         tool(
@@ -1419,7 +1419,11 @@ está na cena Pista: passe scene\".
 Objects go by ID or by name (any case) in entity, ids and parent, in the scene the command looks \
 in (copy_entities' parent: to_scene), in every command but the legacy node ones (add_node, \
 remove_node, set_node_params, connect, disconnect, arrange_logic), which take IDs; a name two \
-objects there share is refused with their IDs and where each is.
+objects there share is refused with their IDs and where each is. So do {\"Object\": …} attribute \
+values, update_entity's ui.binding_object and camera_rig target and hidden, and set_clip's track \
+target (a piece under entity). Surfaces go by ID or name (any case) in update_surface, \
+delete_surface, physics3d.surface, character3d.body.surface and {\"Surface\": …}, a name two \
+share refused; the input action fields of a patch take an action's name too. IDs are stored.
 Commands (field `op`):
 - rename_project {name}; set_start_scene {scene}; create_scene {name, kind: \"2d\"|\"3d\"}; \
 rename_scene {scene, name}; duplicate_scene {scene}; delete_scene {scene}
@@ -1466,10 +1470,13 @@ model asset (answers its ID); a name another model has is refused (any case). In
 folders its file is <folder>/<name>.modelo.json (folder: a path, made when missing; default the \
 root), written when the project is saved. With replace (a model's ID or name) they become that \
 model's content instead: it keeps its ID (answered all the same), its file and, without name, \
-its name. Placements already made are editable copies that only record the model \
+its name. The new root keeps the old root's name, rotation and scale (several old roots: the \
+model's name, unturned, scale 1), told in notes. Placements already made are editable copies \
+that only record the model \
 they came from: they keep their pieces, and only later place_model calls get the new content. \
-place_model {model: ID, name or file path, parent?, position?, name?}: places a copy in `scene`, \
-answering \
+place_model {model: ID, name or file path, parent?, position?, rotation? (degrees), scale?, \
+name?}: places a copy in `scene`, the root's transform relative to parent as set_transform \
+sets it (what is left out stays as saved), answering \
 every piece with its name, its root first; the root keeps the name it was saved with \
 (oxy_project root) unless name gives it another, so name placements to tell them apart. \
 Reuse a player rig, HUD or puzzle across levels this way. A model's action.scene and value.scene \
@@ -1530,7 +1537,7 @@ tints the texture, multiplying each pixel; texture create gives a white material
 given here keeps the colour, and one not white is warned unless color comes with it; \
 update_entity's material.texture warns the same unless the patch gives material.color)
 - set_clip {entity, clip?, name, duration (s), looping?, tracks: [{target?: \"self\" (default) or \
-the ID of a piece under entity, keyframes: [{time, position?, rotation? (degrees), scale?, \
+a piece under entity, keyframes: [{time, position?, rotation? (degrees), scale?, \
 interpolation?: linear|hold|smooth}]}], events?: [{time, name}]}: creates an animation of entity \
 (answers its ID) or replaces its animation `clip` (ID or name), keeping the ID logic uses. \
 Keyframes are local transforms; channels left out are the target's current ones. Interpolation \
@@ -1544,7 +1551,7 @@ what a playing clip poses). delete_clip {entity, clip}, refused while a node pla
 - apply_movement_profile {entity, profile: direct|parkour|chained}: writes the profile's values \
 (oxy_catalog movement_profiles) into a 3D character; they stay editable
 - set_attribute {entity, name, value?} (no value removes); attribute values are always tagged, \
-e.g. {\"Number\": 3}, {\"Text\": \"...\"}, {\"Bool\": true}, {\"Object\": \"<id>\"}
+e.g. {\"Number\": 3}, {\"Text\": \"...\"}, {\"Bool\": true}, {\"Object\": \"<id or name>\"}
 - attach_script {entity, path, index?}: runs the Luau file path of the project (its path from \
 the project folder, Pista/porta.luau) on the object, at index of its list (default the end; its \
 scripts run in \
@@ -6232,6 +6239,27 @@ mod tests {
         assert!(warnings[0].as_str().unwrap().contains("\"pausar\""));
         let action = applied["created"]["0"][0]["id"].clone();
         let track = applied["created"]["2"][0]["id"].clone();
+        // A surface goes by its name too, as objects do; one the project lacks is refused with
+        // the closest names.
+        call(
+            "oxy_apply",
+            json!({"commands": [{"op": "update_surface", "surface": " gelo ", "friction": 0.1}]}),
+        )
+        .unwrap();
+        let (saved, _) = persistence::open_project(&dir).unwrap();
+        assert_eq!(saved.surfaces[0].friction, 0.1);
+        let error = call(
+            "oxy_apply",
+            json!({"commands": [{"op": "delete_surface", "surface": "Gelinho"}]}),
+        )
+        .unwrap_err();
+        assert!(
+            error.contains(
+                "A superfície \"Gelinho\" não existe no projeto; surface aceita o nome \
+                            ou o ID de uma superfície. Superfícies: Gelo"
+            ),
+            "{error}"
+        );
 
         let summary = call("oxy_project", json!({})).unwrap();
         assert_eq!(summary["input_actions"][0]["id"], action);
@@ -7035,6 +7063,47 @@ mod tests {
         )
         .unwrap();
         assert_eq!(replaced["created"]["1"][0]["id"], model["id"]);
+        // Its root kept the old root's name, and placements take a rotation and a scale.
+        assert_eq!(
+            replaced["notes"]["1"],
+            json!([
+                "A raiz do modelo continua com o nome \"Ladrilho 1\", a rotação [0°, 0°, 0°] e \
+                 a escala [1, 1, 1] da raiz anterior"
+            ])
+        );
+        let turned = call(
+            "oxy_apply",
+            json!({"commands": [
+                {"op": "place_model", "model": "Ladrilho que cai", "name": "Ladrilho 3",
+                 "rotation": [0, 45, 0], "scale": [2, 2, 2]},
+                {"op": "place_model", "model": "Ladrilho que cai"},
+            ]}),
+        )
+        .unwrap();
+        assert_eq!(turned["created"]["1"][0]["name"], "Ladrilho 1");
+        let (saved, _) = persistence::open_project(&dir).unwrap();
+        let root = |id: &Json| {
+            saved
+                .find_entity(id.as_str().unwrap(), "id")
+                .unwrap()
+                .1
+                .transform
+                .clone()
+        };
+        let third = root(&turned["created"]["0"][0]["id"]);
+        assert!((third.rotation[1].to_degrees() - 45.).abs() < 1e-4);
+        assert_eq!(third.scale, [2.; 3]);
+        let fourth = root(&turned["created"]["1"][0]["id"]);
+        assert_eq!((fourth.rotation, fourth.scale), ([0.; 3], [1.; 3]));
+        let ids = [
+            turned["created"]["0"][0]["id"].clone(),
+            turned["created"]["1"][0]["id"].clone(),
+        ];
+        call(
+            "oxy_apply",
+            json!({"commands": [{"op": "delete_entities", "ids": ids}]}),
+        )
+        .unwrap();
         let renamed = call(
             "oxy_apply",
             json!({"commands": [
@@ -7057,7 +7126,7 @@ mod tests {
                 &renamed["root"]["name"],
                 &renamed["part_count"]
             ),
-            (&json!("Ladrilho frágil"), &json!("Ladrilho"), &json!(1))
+            (&json!("Ladrilho frágil"), &json!("Ladrilho 1"), &json!(1))
         );
         assert_eq!(renamed["id"], model["id"]);
         assert_eq!(renamed["used_by"].as_array().unwrap().len(), 2);

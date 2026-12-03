@@ -4189,7 +4189,8 @@ fn models_are_replaced_keeping_their_id_renamed_deleted_when_unused_and_read_by_
         "{error}"
     );
 
-    // Replaced, the model keeps its ID and name; the batch reaches the new content.
+    // Replaced, the model keeps its ID and name, and its root the old root's name ("Ponto"
+    // becomes "Checkpoint 1"); the batch reaches the new content.
     let replaced = command::apply_and_report(
         &mut project,
         &scene,
@@ -4209,9 +4210,16 @@ fn models_are_replaced_keeping_their_id_renamed_deleted_when_unused_and_read_by_
         replaced["created"]["3"],
         json!([{"id": model, "name": "Checkpoint"}])
     );
+    assert_eq!(
+        replaced["notes"]["3"],
+        json!([
+            "A raiz do modelo continua com o nome \"Checkpoint 1\", a rotação [0°, 0°, 0°] e a \
+             escala [1, 1, 1] da raiz anterior"
+        ])
+    );
     let second = replaced["created"]["4"].as_array().unwrap().clone();
     assert_eq!(second.len(), 3);
-    assert_eq!(second[0]["name"], "Ponto");
+    assert_eq!(second[0]["name"], "Checkpoint 1");
     let level = project.scene(&scene).unwrap();
     let lamp = level
         .entities
@@ -4237,7 +4245,7 @@ fn models_are_replaced_keeping_their_id_renamed_deleted_when_unused_and_read_by_
     let entry = listed(&project);
     assert_eq!(
         (&entry["part_count"], &entry["root"]["name"]),
-        (&json!(3), &json!("Ponto"))
+        (&json!(3), &json!("Checkpoint 1"))
     );
     assert_eq!(entry["used_by"].as_array().unwrap().len(), 2);
     assert_eq!(
@@ -4332,7 +4340,7 @@ fn models_are_replaced_keeping_their_id_renamed_deleted_when_unused_and_read_by_
             json!({"op": "delete_asset", "asset": "Checkpoint", "kind": "Model"}),
             "Não é possível excluir o modelo Checkpoint, que ainda está em uso; tire estes usos \
              antes (as colocações do modelo saem com delete_entities das raízes listadas):\n\
-             Cena 3D → Checkpoint 1: modelo\nCena 3D → Ponto: modelo",
+             Cena 3D → Checkpoint 1: modelo\nCena 3D → Checkpoint 1: modelo",
         ),
     ] {
         let error = command::apply(&mut project, &scene, &batch(command))

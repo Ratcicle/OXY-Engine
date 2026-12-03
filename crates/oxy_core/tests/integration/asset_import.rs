@@ -148,12 +148,49 @@ fn a_png_from_a_path_is_copied_into_assets_and_shown_by_the_object_asked() {
         &missing.read().unwrap(),
     )
     .unwrap_err();
-    assert!(error.contains("fantasma"), "{error}");
+    assert_eq!(
+        error,
+        "apply_to: \"fantasma\" não é o ID nem o nome de um objeto da cena Cena 2D"
+    );
     assert_eq!(project, before);
     assert_eq!(
         std::fs::read_dir(dir.join("assets")).unwrap().count(),
         files
     );
+
+    // By name too, in any case, as oxy_apply takes objects; the answer gives its ID.
+    let by_name =
+        request(json!({"path": path_arg(&source), "apply_to": " logo DO menu ", "name": "Logo 2"}))
+            .unwrap();
+    let third = asset_import::import(
+        &mut project,
+        &dir,
+        &scene,
+        &by_name,
+        &by_name.read().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(third.applied_to.as_ref(), Some(&image));
+    let element = project.scene(&scene).unwrap().entity(&image).unwrap();
+    assert_eq!(
+        element.ui.as_ref().unwrap().texture.as_ref(),
+        Some(&third.asset)
+    );
+    // A name two objects of the scene share is refused with where each one is.
+    let mut twin = Entity::new("Placa", Some(Primitive::Sprite));
+    twin.parent = Some(group.clone());
+    project.scene_mut(&scene).unwrap().entities.push(twin);
+    let before = project.clone();
+    let twins = request(json!({"path": path_arg(&source), "apply_to": "placa"})).unwrap();
+    let error = asset_import::import(&mut project, &dir, &scene, &twins, &twins.read().unwrap())
+        .unwrap_err();
+    assert!(
+        error.starts_with("apply_to: há 2 objetos chamados \"placa\" na cena Cena 2D; use o ID: ")
+            && error.contains("(em Grupo)")
+            && error.contains("(na raiz da cena)"),
+        "{error}"
+    );
+    assert_eq!(project, before);
     oxy_core::persistence::save_project(&dir.join("project.oxy.json"), &project).unwrap();
     std::fs::remove_dir_all(dir).unwrap();
     std::fs::remove_dir_all(source_dir).unwrap();
