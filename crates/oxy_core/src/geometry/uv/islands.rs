@@ -1,6 +1,6 @@
 //! Islands: the faces that hold together on the image.
 use super::{JOIN_TOLERANCE, UvRect};
-use crate::geometry::{ComponentId, Corner, EditableMesh};
+use crate::geometry::{ComponentId, Corner, EditableMesh, Face};
 use glam::Vec2;
 
 /// Faces joined on the image, and the rectangle of the image around them.
@@ -14,6 +14,22 @@ pub struct Island {
 /// Whether two corners of one vertex sit on the same point of the image.
 pub(super) fn same_place(a: &Corner, b: &Corner) -> bool {
     (Vec2::from(a.uv) - Vec2::from(b.uv)).abs().max_element() <= JOIN_TOLERANCE
+}
+
+/// Whether the edge two faces share is one line on the image: the UVs of both of its ends are
+/// the same on the two faces. `uses` are the face and the corner the edge starts from in each,
+/// as [`crate::geometry::PreparedMesh::incident_faces`] gives them.
+fn joined(faces: &[Face], uses: [(usize, usize); 2]) -> bool {
+    let [(first, a), (second, b)] = uses;
+    let (one, other) = (&faces[first].corners, &faces[second].corners);
+    let (a, a_next) = (&one[a], &one[(a + 1) % one.len()]);
+    let (b, b_next) = (&other[b], &other[(b + 1) % other.len()]);
+    // Two faces usually run along their edge in opposite directions.
+    if a.vertex == b.vertex {
+        same_place(a, b) && same_place(a_next, b_next)
+    } else {
+        same_place(a, b_next) && same_place(a_next, b)
+    }
 }
 
 /// The island of each face, numbered from zero in the order [`islands`] lists them, for the
@@ -32,16 +48,7 @@ pub(super) fn island_indices(mesh: &EditableMesh) -> Vec<usize> {
         let &[(first, a), (second, b)] = uses.as_slice() else {
             continue;
         };
-        let (one, other) = (&faces[first].corners, &faces[second].corners);
-        let (a, a_next) = (&one[a], &one[(a + 1) % one.len()]);
-        let (b, b_next) = (&other[b], &other[(b + 1) % other.len()]);
-        // Two faces usually run along their edge in opposite directions.
-        let joined = if a.vertex == b.vertex {
-            same_place(a, b) && same_place(a_next, b_next)
-        } else {
-            same_place(a, b_next) && same_place(a_next, b)
-        };
-        if joined {
+        if joined(faces, [(first, a), (second, b)]) {
             let (first, second) = (root(&mut parent, first), root(&mut parent, second));
             // The first face of an island in the order of the piece stands for it.
             parent[first.max(second)] = first.min(second);
@@ -86,6 +93,32 @@ pub fn islands(mesh: &EditableMesh) -> Vec<Island> {
         }
     }
     found
+}
+
+/// The seams between `faces`: the edges two of them share whose UVs part there, so the edge is
+/// two lines on the image, as [`islands`] tells. In the order of the edges of the piece; an id
+/// that is not a face of the piece is left out.
+pub fn seams(mesh: &EditableMesh, faces: &[ComponentId]) -> Vec<ComponentId> {
+    let prepared = mesh.prepared();
+    let data = mesh.data();
+    let mut chosen = vec![false; data.faces.len()];
+    for face in faces {
+        if let Some(&place) = prepared.faces.get(face) {
+            chosen[place] = true;
+        }
+    }
+    prepared
+        .incident_faces
+        .iter()
+        .zip(&data.edges)
+        .filter_map(|(uses, edge)| {
+            let &[(first, a), (second, b)] = uses.as_slice() else {
+                return None;
+            };
+            (chosen[first] && chosen[second] && !joined(&data.faces, [(first, a), (second, b)]))
+                .then_some(edge.id)
+        })
+        .collect()
 }
 
 /// The island `face` is in; none for a face the piece does not have.

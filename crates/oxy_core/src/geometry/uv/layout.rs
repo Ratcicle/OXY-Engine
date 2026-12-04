@@ -1,5 +1,8 @@
 //! Automatic UVs: faces laid flat on the image at their real size, in the room that is free.
-use super::{MIN_FACE_AREA, face_triangles, image_area, pixel, pixels, project::chosen, replaced};
+use super::{
+    MIN_FACE_AREA, face_triangles, image_area, pixel, pixels, project::chosen, replaced,
+    unfold::unfold,
+};
 use crate::{
     geometry::{ComponentId, EditableMesh, Triangle, atlas},
     painting::mask::face_runs,
@@ -10,7 +13,7 @@ use std::time::{Duration, Instant};
 
 /// How alike the directions two faces look in must be for them to lie on one plane: the cosine
 /// of under a degree, the same that giving thickness uses to tell one plane from two.
-const SAME_PLANE: f64 = 0.9999;
+pub(super) const SAME_PLANE: f64 = 0.9999;
 
 /// How close to straight up or down a plane must look to be laid out as seen from above, with
 /// the X of the piece across the image; any other is laid out upright, as seen from its front.
@@ -102,13 +105,29 @@ pub fn texel_density(
     }
 }
 
-/// Faces laid out together: a face, or neighbours on one plane.
-struct Group {
+/// Faces laid out together, as one island: a face, neighbours on one plane, or neighbours
+/// unfolded about their edges.
+pub(super) struct Group {
     /// The faces, as places in the piece, and each of their corners on the plane of the group,
     /// in units of the piece from the top-left corner of the group.
-    faces: Vec<(usize, Vec<DVec2>)>,
+    pub(super) faces: Vec<(usize, Vec<DVec2>)>,
     /// How far the group goes across and down, in units of the piece.
-    extent: DVec2,
+    pub(super) extent: DVec2,
+}
+
+/// The directions across and up of a plane that looks along `normal`, as a face of it is laid
+/// out upright: as seen from the front of the plane, across is level and up on the piece is up
+/// on the image; a plane lying down is seen from above or from below, with the X of the piece
+/// across.
+pub(super) fn upright(normal: DVec3) -> (DVec3, DVec3) {
+    let level = if normal.y.abs() > LYING {
+        DVec3::X
+    } else {
+        DVec3::Y.cross(normal)
+    };
+    let across = (level - normal * normal.dot(level)).normalize_or(DVec3::X);
+    let up = normal.cross(across);
+    (across, up)
 }
 
 /// The groups `places` fall into, in the order of the first face of each: faces joined by
@@ -167,15 +186,7 @@ fn groups(mesh: &EditableMesh, places: &[usize]) -> Vec<Group> {
                 .map(|face| prepared.face_normals[*face].as_dvec3())
                 .sum::<DVec3>()
                 .normalize_or(DVec3::Y);
-            // Upright as seen from the front of the plane: across is level, and up on the piece
-            // is up on the image. A plane lying down is seen from above or from below.
-            let level = if normal.y.abs() > LYING {
-                DVec3::X
-            } else {
-                DVec3::Y.cross(normal)
-            };
-            let across = (level - normal * normal.dot(level)).normalize_or(DVec3::X);
-            let up = normal.cross(across);
+            let (across, up) = upright(normal);
             let mut laid: Vec<(usize, Vec<DVec2>)> = faces
                 .into_iter()
                 .map(|face| {
@@ -257,6 +268,91 @@ pub fn auto_layout(
     image_size: [u32; 2],
     density: Option<f32>,
 ) -> Result<AutoLayout, String> {
+    lay_out(mesh, faces, image_size, density, |places| {
+        groups(mesh, places)
+    })
+    .map(|(layout, _)| layout)
+}
+
+/// The largest angle an unfolding takes, in degrees: faces folded flat onto one another.
+pub const MAX_UNFOLD_ANGLE: f64 = 180.;
+
+/// The angle an unfolding takes when none is asked for, in degrees: provisional, until the
+/// trial of real pieces settles it.
+pub const UNFOLD_ANGLE: f64 = 40.;
+
+/// A piece unfolded by [`unfold_layout`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Unfolded {
+    pub layout: AutoLayout,
+    /// How many islands the faces came out in.
+    pub islands: usize,
+    /// How many edges two of the faces share that no seam keeps apart: those the unfolding
+    /// could join along, at an angle large enough. None when every one of them is a seam.
+    pub free_edges: usize,
+}
+
+/// Gives `faces` new UVs unfolded: faces stay flat and at their real size, and neighbours that
+/// turn at their shared edge by `angle` degrees or less (from 0 to [`MAX_UNFOLD_ANGLE`]) are
+/// turned about it onto the plane of their island, as paper is unfolded, as long as none lies
+/// on another face of the island. With 0, only neighbours on one plane, within under a degree,
+/// join. The edges in `seams` are never joined: no face joins an island through one, nor where
+/// one would be a single line on the image. A face that does not lie on a plane (folded) is an
+/// island of its own, laid on the plane it is closest to. Each island starts from its first face
+/// in the order of the piece, laid upright as [`auto_layout`] lays a face, and takes first the
+/// neighbour that turns least (then the earlier face, then the earlier edge): the same piece
+/// always gives the same UVs, to the bit, whatever order `faces` names them in, though another
+/// order of the faces in the piece may give other islands. Where every face is alone (no two
+/// turn by `angle` or less), the UVs are those of [`auto_layout`].
+///
+/// The cost is about linear in the faces: under a second for the 200,000 faces a piece may
+/// have, as a tube, besides the layout on the image.
+///
+/// The islands are then laid out as [`auto_layout`] lays its own: at `density`, or without one
+/// at the density of the faces left out or the largest that fits, upright, on whole pixels, in
+/// the free room, with the same refusals. Refused too when the angle is out of its range or a
+/// seam is not an edge of the piece.
+pub fn unfold_layout(
+    mesh: &EditableMesh,
+    faces: &[ComponentId],
+    image_size: [u32; 2],
+    density: Option<f32>,
+    angle: f64,
+    seams: &[ComponentId],
+) -> Result<Unfolded, String> {
+    if !(angle.is_finite() && (0. ..=MAX_UNFOLD_ANGLE).contains(&angle)) {
+        return Err("O ângulo do desdobrar precisa ser um número de 0 a 180 graus.".into());
+    }
+    let prepared = mesh.prepared();
+    let mut kept = HashSet::new();
+    for seam in seams {
+        kept.insert(*prepared.edges.get(seam).ok_or(
+            "Uma das arestas de costura não existe mais nesta peça. Selecione as arestas de novo.",
+        )?);
+    }
+    let mut free_edges = 0;
+    let (layout, islands) = lay_out(mesh, faces, image_size, density, |places| {
+        let unfolded = unfold(mesh, places, angle.to_radians(), &kept);
+        free_edges = unfolded.free_edges;
+        unfolded.groups
+    })?;
+    Ok(Unfolded {
+        layout,
+        islands,
+        free_edges,
+    })
+}
+
+/// Lays out on the image the islands `group` makes of the places of `faces` in the piece, as
+/// [`auto_layout`] tells: at one density, on whole pixels, in the free room. With the number
+/// of islands.
+pub(super) fn lay_out(
+    mesh: &EditableMesh,
+    faces: &[ComponentId],
+    image_size: [u32; 2],
+    density: Option<f32>,
+    group: impl FnOnce(&[usize]) -> Vec<Group>,
+) -> Result<(AutoLayout, usize), String> {
     let size = pixels(image_size)?;
     let places = chosen(mesh, faces)?;
     if density.is_some_and(|density| !(density.is_finite() && density > 0.)) {
@@ -277,7 +373,7 @@ pub fn auto_layout(
             }
         }
     }
-    let groups = groups(mesh, &places);
+    let groups = group(&places);
     let free = taken.iter().filter(|taken| !**taken).count() as u64;
     let place = |density: f64| {
         let cells = cells(&groups, density, image_size)?;
@@ -435,11 +531,14 @@ pub fn auto_layout(
             })
         })
         .collect();
-    Ok(AutoLayout {
-        mesh: replaced(mesh, size, &moved)?,
-        density: density as f32,
-        wanted,
-    })
+    Ok((
+        AutoLayout {
+            mesh: replaced(mesh, size, &moved)?,
+            density: density as f32,
+            wanted,
+        },
+        groups.len(),
+    ))
 }
 
 /// The largest density under `asked` at which the islands fit, as a number a command can give

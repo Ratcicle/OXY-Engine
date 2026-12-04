@@ -17,10 +17,15 @@ mod select;
 mod separate;
 mod snap;
 mod transform;
+mod unfold;
 
-pub use islands::{Island, island_of, islands};
-pub use layout::{AutoLayout, auto_layout, texel_density};
-pub use overlap::{Overlap, face_pixels, overlap_pixels, overlapping_faces};
+pub use islands::{Island, island_of, islands, seams};
+pub use layout::{
+    AutoLayout, MAX_UNFOLD_ANGLE, UNFOLD_ANGLE, Unfolded, auto_layout, texel_density, unfold_layout,
+};
+pub use overlap::{
+    Overlap, face_pixels, overlap_pixels, overlapping_faces, overlaps_within_islands,
+};
 pub use project::{project_from_view, projection_target};
 pub use select::{
     UvCorner, UvPoint, UvSelection, bounds, faces_in_rect, pick_point, point_of, points,

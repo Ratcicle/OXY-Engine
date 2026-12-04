@@ -161,6 +161,24 @@ pub fn overlapping_faces(
     mesh: &EditableMesh,
     image_size: [u32; 2],
 ) -> Result<Vec<Overlap>, String> {
+    pairs(mesh, image_size, false)
+}
+
+/// The pairs of faces of one island that lie on one another on an image of `image_size`, as
+/// [`overlapping_faces`] finds those of different islands: with a pixel whose centre both hold.
+/// [`overlapping_faces`] never tells them, and an island laid out without a face on another
+/// has none: the check of an unfolding ([`super::unfold_layout`]), made on the pixels and
+/// apart from the test it makes as it grows.
+pub fn overlaps_within_islands(
+    mesh: &EditableMesh,
+    image_size: [u32; 2],
+) -> Result<Vec<Overlap>, String> {
+    pairs(mesh, image_size, true)
+}
+
+/// The pairs of faces that share pixels: of one island when `within`, of different islands
+/// when not.
+fn pairs(mesh: &EditableMesh, image_size: [u32; 2], within: bool) -> Result<Vec<Overlap>, String> {
     let islands = island_indices(mesh);
     struct Shown {
         face: usize,
@@ -189,7 +207,7 @@ pub fn overlapping_faces(
     for (index, face) in shown.iter().enumerate() {
         open.retain(|other| shown[*other].bounds[3] >= face.bounds[1]);
         for other in open.iter().map(|other| &shown[*other]) {
-            if other.island == face.island
+            if (other.island == face.island) != within
                 || other.bounds[0] > face.bounds[2]
                 || face.bounds[0] > other.bounds[2]
             {
