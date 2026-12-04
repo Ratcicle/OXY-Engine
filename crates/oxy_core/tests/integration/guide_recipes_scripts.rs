@@ -8,7 +8,7 @@ use oxy_core::{
     command,
     document::{Layout, Project, Value, new_id},
     guide_recipes,
-    headless::{self, SimulationRequest},
+    headless::{self, SimulationReport, SimulationRequest},
     persistence,
     runtime::{FIXED_DT, InputFrame, LogLevel, Runtime, RuntimeOptions},
     save::{SaveRequest, SaveSlot},
@@ -124,8 +124,10 @@ fn script_recipes_are_projects_in_folders_with_the_objects_of_their_node_recipes
 /// What a person does in each recipe, as oxy_simulate takes it: press K twice, holding it the
 /// second time; walk into the door's area with the key and without it; click the card twice;
 /// attack three times; walk into the passage; pause, continue, restart and quit; reach the
-/// finish with no record, a slower one and a faster one.
-fn plays() -> Vec<(&'static str, serde_json::Value)> {
+/// finish with no record, a slower one and a faster one. Each play comes with what its node
+/// run has to reach, so that a play missing its branch in both versions fails rather than
+/// comparing two runs that skipped it.
+fn plays() -> Vec<(&'static str, serde_json::Value, Expect)> {
     let walk = json!([
         { "type": "press", "at": 0, "action": "mover_direita" },
         { "type": "release", "at": 2, "action": "mover_direita" }
@@ -167,6 +169,7 @@ fn plays() -> Vec<(&'static str, serde_json::Value)> {
                 ],
                 "watch": [{ "id": "Objeto responsável", "fields": ["visible"] }]
             }),
+            |r| assert_eq!(r.logs.len(), 2, "{:?}", r.logs),
         ),
         (
             PASSAGE,
@@ -176,6 +179,7 @@ fn plays() -> Vec<(&'static str, serde_json::Value)> {
                 "watch": [{ "id": "Personagem", "fields": ["position"] }],
                 "samples_at": [0.5, 1]
             }),
+            |r| assert_eq!(r.scene_changes.len(), 1, "{:?}", r.scene_changes),
         ),
         (
             PAUSE,
@@ -194,6 +198,20 @@ fn plays() -> Vec<(&'static str, serde_json::Value)> {
                 "watch": menu,
                 "samples_at": [0.5, 1, 1.5, 1.8, 2.2, 2.5]
             }),
+            // Esc pauses and Continuar resumes; Esc pauses and Esc resumes; Esc pauses again
+            // and Reiniciar resumes with a restart. The game plays on to the end.
+            |r| {
+                let paused: Vec<bool> = r.pauses.iter().map(|p| p.paused).collect();
+                assert_eq!(
+                    paused,
+                    [true, false, true, false, true, false],
+                    "{:?}",
+                    r.pauses
+                );
+                assert!((r.pauses[1].time - 0.8).abs() < 0.05, "{:?}", r.pauses);
+                assert!((r.pauses[5].time - 2.3).abs() < 0.05, "{:?}", r.pauses);
+                assert!(r.stopped_at.is_none(), "{:?}", r.stopped_at);
+            },
         ),
         (
             PAUSE,
@@ -205,14 +223,21 @@ fn plays() -> Vec<(&'static str, serde_json::Value)> {
                 ],
                 "watch": menu
             }),
+            // Sair do jogo ends the run at the click.
+            |r| {
+                let stopped = r.stopped_at.as_ref().expect("Sair do jogo para o jogo");
+                assert_eq!(stopped.reason, "quit");
+                assert!((stopped.time - 0.6).abs() < 0.05, "{stopped:?}");
+            },
         ),
         // No record, a slower one that falls and a faster one that stays.
-        (RECORD, record(None)),
-        (RECORD, record(Some(99.))),
-        (RECORD, record(Some(0.5))),
+        (RECORD, record(None), saves_the_record),
+        (RECORD, record(Some(99.)), saves_the_record),
+        (RECORD, record(Some(0.5)), keeps_the_record),
         (
             DOOR,
             json!({ "seconds": 2.5, "inputs": walk, "watch": door, "samples_at": [0.5, 1, 1.5, 2] }),
+            no_check,
         ),
         (
             DOOR,
@@ -228,6 +253,7 @@ fn plays() -> Vec<(&'static str, serde_json::Value)> {
                 "watch": door,
                 "samples_at": [0.5, 1, 1.5, 2]
             }),
+            no_check,
         ),
         (
             CARD,
@@ -243,6 +269,7 @@ fn plays() -> Vec<(&'static str, serde_json::Value)> {
                 ],
                 "samples_at": [0.25, 0.75, 1.25]
             }),
+            no_check,
         ),
         (
             ATTACK,
@@ -261,16 +288,32 @@ fn plays() -> Vec<(&'static str, serde_json::Value)> {
                 ],
                 "sample_every": 0.05
             }),
+            no_check,
         ),
     ]
+}
+
+/// What a play's node run has to reach, checked before the A/B.
+type Expect = fn(&SimulationReport);
+
+fn no_check(_: &SimulationReport) {}
+/// The finish with no saved record, or a slower one: the time is saved and nothing printed.
+fn saves_the_record(r: &SimulationReport) {
+    assert_eq!(r.saves.len(), 1, "{:?}", r.saves);
+    assert!(r.logs.is_empty(), "{:?}", r.logs);
+}
+/// The finish slower than the saved record: it is kept, nothing saved, and the log says so.
+fn keeps_the_record(r: &SimulationReport) {
+    assert!(r.saves.is_empty(), "{:?}", r.saves);
+    assert_eq!(r.logs.len(), 1, "{:?}", r.logs);
 }
 
 #[test]
 fn each_script_recipe_plays_as_its_node_recipe_repeats_itself_and_keeps_nothing_in_its_vm() {
     for (folder, _) in RECIPES {
-        assert!(plays().iter().any(|(key, _)| *key == folder), "{folder}");
+        assert!(plays().iter().any(|(key, ..)| *key == folder), "{folder}");
     }
-    for (key, mut request) in plays() {
+    for (key, mut request, expect) in plays() {
         request["actions"] = json!("none");
         request["check_replay"] = json!(true);
         request["check_vm_reset"] = json!(true);
@@ -285,14 +328,8 @@ fn each_script_recipe_plays_as_its_node_recipe_repeats_itself_and_keeps_nothing_
             .find(|(folder, _)| *folder == key)
             .unwrap();
         let nodes = headless::simulate(&node_recipe(nodes), &plain).unwrap();
-        // Each play reaches what its recipe is about, so comparing it means something.
-        match key {
-            MESSAGE => assert_eq!(nodes.logs.len(), 2),
-            PASSAGE => assert_eq!(nodes.scene_changes.len(), 1),
-            PAUSE => assert!(!nodes.pauses.is_empty()),
-            RECORD => assert!(nodes.saves.len() + nodes.logs.len() == 1, "{nodes:?}"),
-            _ => {}
-        }
+        // Each play reaches what it is meant to, so comparing it means something.
+        expect(&nodes);
         let (p, sources) = guide_recipes::load_script_recipe(key).unwrap();
         let (scripted, _) = headless::run_with_scripts(&p, Arc::new(sources), &request).unwrap();
         assert!(

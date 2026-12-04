@@ -233,7 +233,7 @@ pub fn script_recipes() -> &'static [ScriptRecipe] {
             key: "05-passagem-entre-cenas",
             title: "Passagem entre cenas",
             setup: "Cena Entrada tem personagem com controlador, chão e uma área azul chamada Passagem, que anexa passagem.luau. Cena Destino é a segunda cena do mesmo projeto. A área não toca o chão; A/D movem o personagem.",
-            script: "on_area_enter chama scene.change com o nome da cena, \"Destino\". O nó Mudar de cena guardava a cena pelo ID e seguia certo depois de um novo nome; o script usa o nome, como o projeto o mostra: renomear a cena pede trocar o texto no script, e a conferência avisa de uma cena que o projeto não tem.",
+            script: "on_area_enter chama scene.change com o nome da cena, \"Destino\". O nó Mudar de cena guarda a cena pelo ID e continua certo quando ela é renomeada; o script usa o nome que o projeto mostra. Ao renomear a cena, troque o texto no script: a conferência avisa de uma cena que o projeto não tem, e, no jogo, o script da passagem para com um erro que sugere o nome mais parecido.",
             expected: "Caminhar até a área abre Destino. Os temporizadores e as mensagens da cena anterior são cancelados. Parar volta ao contexto de edição sem guardar o estado do teste.",
             bytes: script_recipe!("05-passagem-entre-cenas"),
             scripts: &[script_recipe!("05-passagem-entre-cenas", "passagem.luau")],
