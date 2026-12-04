@@ -21,6 +21,7 @@ use crate::{
     },
     texture_cache::TextureCache,
 };
+use std::sync::Arc;
 
 /// texture: see [`crate::command::Command::Texture`].
 pub(super) fn texture(
@@ -171,19 +172,14 @@ pub(super) struct Target<'a> {
     pub(super) within: Option<&'a BoxSpec>,
 }
 
-/// The image the texture `id` of `sources` stands for: another texture read before the paint,
-/// or none for the painted one.
+/// The image a texture named `name` in a `source` stands for: another texture read before the
+/// paint, or none for the painted one.
 fn source_image<'t>(
-    sources: &[(String, Option<Id>)],
-    images: &'t TextureCache,
+    sources: &'t [(String, Option<Arc<PaintImage>>)],
     name: &str,
 ) -> Result<Option<&'t PaintImage>, String> {
     match sources.iter().find(|(given, _)| given == name) {
-        Some((_, Some(id))) => images
-            .get(id)
-            .map(Some)
-            .ok_or_else(|| format!("Os pixels da textura {name} não estão disponíveis")),
-        Some((_, None)) => Ok(None),
+        Some((_, image)) => Ok(image.as_deref()),
         None => Err(format!("A textura {name} não foi lida antes da pintura")),
     }
 }
@@ -258,7 +254,14 @@ pub(super) fn paint(
         }
     };
     let name = texture_name(project, &texture);
-    let mut image = studio_texture::read(images, &texture, &name)?.clone();
+    // The painted image and every source are held as the cache's own `Arc`s for the length of
+    // the paint: reading a source may evict a clean texture read before it when the cache is past
+    // its budget, and the paint must still read it and write the painted one back.
+    studio_texture::read(images, &texture, &name)?;
+    let start = images
+        .shared(&texture)
+        .ok_or_else(|| format!("Os pixels da textura {name} não estão disponíveis"))?;
+    let mut image = (*start).clone();
     let size = [image.width, image.height];
     let earlier = earlier(applied);
     let surface = match &piece {
@@ -277,7 +280,7 @@ pub(super) fn paint(
         })
         .transpose()?;
     // The textures a `source` names, read before painting: the painted one stands for itself.
-    let mut sources: Vec<(String, Option<Id>)> = Vec::new();
+    let mut sources: Vec<(String, Option<Arc<PaintImage>>)> = Vec::new();
     for (index, step) in steps.iter().enumerate() {
         let Some((given, field)) = step.texture() else {
             continue;
@@ -291,7 +294,11 @@ pub(super) fn paint(
                     return Ok(None);
                 }
                 let label = texture_name(project, &found);
-                studio_texture::read(images, &found, &label).map(|_| Some(found))
+                studio_texture::read(images, &found, &label)?;
+                images
+                    .shared(&found)
+                    .map(Some)
+                    .ok_or_else(|| format!("Os pixels da textura {label} não estão disponíveis"))
             })
             .map_err(|error| format!("Passo {index} ({}): {error}", step.name()))?;
         sources.push((given.to_owned(), found));
@@ -312,7 +319,7 @@ pub(super) fn paint(
         }
         ctx.painted.set(total);
     }
-    let textures = |given: &str| source_image(&sources, images, given);
+    let textures = |given: &str| source_image(&sources, given);
     let painted = match (&piece, &surface) {
         (Some((owner, Some(mesh), nearest, world)), Some(surface)) => {
             let entity = entity.expect("a piece is named by entity");
@@ -341,6 +348,10 @@ pub(super) fn paint(
     };
     let mut notes = Vec::new();
     if painted {
+        // A clean painted texture that a source evicted comes back as it was read.
+        if !images.contains_key(&texture) {
+            images.set_shared(texture.clone(), start, false);
+        }
         *images
             .get_mut(&texture)
             .ok_or_else(|| format!("Os pixels da textura {name} não estão disponíveis"))? = image;

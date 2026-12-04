@@ -251,6 +251,106 @@ fn a_gradient_without_ends_runs_across_what_it_paints() {
 }
 
 #[test]
+fn a_gradient_by_select_paints_only_the_faces_it_names() {
+    let (mut project, mut images, texture, _) = painted();
+    let (mesh, _) = mesh_and_faces(&project);
+    let nearest = named(&project, "Caixa").material.nearest;
+    let top_ids = {
+        let e = named(&project, "Caixa");
+        let world = project.scenes[0].world_matrix(&e.id).unwrap();
+        Spec::parse(&top())
+            .unwrap()
+            .resolve(&mesh, &Context::new(&e.name, world))
+            .unwrap()
+            .ids
+    };
+    // The top faces' pixels, from the top of their box down (the default direction).
+    let area = faces_mask(&mesh, &top_ids, SIZE, nearest).unwrap();
+    let [left, top_row, _, bottom] = area.bounds().unwrap();
+    let before = pixels(&images, &texture);
+    let mut expected = before.clone();
+    let down = Gradient {
+        from: [left.into(), top_row.into()],
+        to: [left.into(), bottom.into()],
+        colors: [[255, 128, 0, 255], [0, 0, 0, 255]],
+        opacity: 1.,
+        bands: None,
+    };
+    expected.gradient(&down, Some(&area)).unwrap();
+    run(
+        &mut project,
+        &mut images,
+        json!([{"op": "paint", "entity": "Caixa", "steps": [
+            {"type": "gradient", "select": top(), "colors": ["#FF8000", "#000000"]}]}]),
+    )
+    .unwrap();
+    let after = pixels(&images, &texture);
+    assert_eq!(after, expected);
+    // The other faces of the piece kept their colour.
+    let whole = piece_mask(&mesh, SIZE).unwrap();
+    let mut others = 0;
+    for y in 0..SIZE[1] {
+        for x in 0..SIZE[0] {
+            if !area.contains(x, y) {
+                assert_eq!(after.pixel(x, y), before.pixel(x, y), "{x}, {y}");
+                others += usize::from(whole.contains(x, y));
+            }
+        }
+    }
+    assert!(others > 0 && after != before);
+}
+
+#[test]
+fn a_paint_keeps_its_textures_in_a_cache_past_its_budget() {
+    // Clean textures read from files into a cache of one byte: reading each source evicts what
+    // was read before it, and the paint still reads both sources and writes the painted one.
+    let root = std::env::temp_dir().join(format!("oxy-paint-cache-{}", new_id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let mut project = editing::blank_project("Estúdio", SceneKind::ThreeD).unwrap();
+    let mut ids = Vec::new();
+    for (name, size, color) in [
+        ("Alvo", 16, [10, 10, 10, 255]),
+        ("Pedra", 8, [200, 0, 0, 255]),
+        ("Musgo", 8, [0, 200, 0, 255]),
+    ] {
+        let id = new_id();
+        let path = format!("{name}.png");
+        PaintImage::new(size, size, color)
+            .unwrap()
+            .save(&root.join(&path))
+            .unwrap();
+        project.assets.push(Asset {
+            id: id.clone(),
+            name: name.into(),
+            path,
+            kind: AssetKind::Texture,
+            model: None,
+        });
+        ids.push(id);
+    }
+    let mut images = TextureCache::new(1);
+    images.configure(&root, &project);
+    run(
+        &mut project,
+        &mut images,
+        json!([{"op": "paint", "texture": "Alvo", "steps": [
+            {"type": "copy", "source": "Pedra", "from": {"min": [0, 0], "max": [3, 3]},
+             "to": [0, 0]},
+            {"type": "stroke", "points": [[10, 10]], "brush": {"radius": 1},
+             "source": {"at": [2, 2], "texture": "Musgo"}},
+        ]}]),
+    )
+    .unwrap();
+    let alvo = images.get(&ids[0]).unwrap();
+    assert_eq!(alvo.pixel(1, 1), [200, 0, 0, 255]);
+    assert_eq!(alvo.pixel(10, 10), [0, 200, 0, 255]);
+    assert_eq!(alvo.pixel(15, 15), [10, 10, 10, 255]);
+    assert!(images.is_dirty(&ids[0]));
+    assert!(!images.is_dirty(&ids[1]) && !images.is_dirty(&ids[2]));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn within_holds_every_step_alone_and_crossed_with_only_faces() {
     let (mut project, mut images, texture, _) = painted();
     let (mesh, faces) = mesh_and_faces(&project);
@@ -422,6 +522,39 @@ fn copies_and_clones_read_another_texture_as_it_is() {
         ),
         "{refused}"
     );
+    // So is the pixel a clone of the source copies first, though it is on the painted texture.
+    let refused = run(
+        &mut project,
+        &mut images,
+        json!([{"op": "paint", "entity": "Caixa", "steps": [
+            {"type": "stroke", "points": [[1, 1]], "brush": {"radius": 1},
+             "source": {"at": [8, 0], "texture": "Molde"}}]}]),
+    )
+    .unwrap_err();
+    assert!(
+        refused.contains(
+            "Passo 0 (stroke): source.at [8, 0] fica fora da textura de origem (8×8): os pixels \
+             vão de [0, 0] a [7, 7]"
+        ),
+        "{refused}"
+    );
+    // A piece of a source larger than the painted texture is refused for its size before it is
+    // taken.
+    let refused = run(
+        &mut project,
+        &mut images,
+        json!([{"op": "paint", "texture": "Molde", "steps": [
+            {"type": "copy", "source": "Pele", "from": {"min": [0, 0], "max": [95, 3]},
+             "to": [0, 0], "flip": "h", "turns": 3}]}]),
+    )
+    .unwrap_err();
+    assert!(
+        refused.contains(
+            "Passo 0 (copy): o pedaço de 4×96 pixels com o canto de cima à esquerda em to [0, 0] \
+             passa da borda da textura (8×8); ele não cabe nela"
+        ),
+        "{refused}"
+    );
     let refused = run(
         &mut project,
         &mut images,
@@ -500,6 +633,17 @@ fn the_new_steps_are_refused_by_step_and_field() {
             json!({"type": "gradient", "face": 1, "piece": true,
                    "colors": ["#000000", "#FFFFFF"]}),
             "Passo 1 (gradient): diga onde o gradiente pinta com um só de face, select e piece",
+        ),
+        (
+            json!({"type": "gradient", "from": [0, 0], "to": [96, 0],
+                   "colors": ["#000000", "#FFFFFF"]}),
+            "Passo 1 (gradient): to [96, 0] fica fora da textura (96×64): os pixels vão de \
+             [0, 0] a [95, 63]",
+        ),
+        (
+            json!({"type": "gradient", "from": [0, 64], "to": [0, 0],
+                   "colors": ["#000000", "#FFFFFF"]}),
+            "Passo 1 (gradient): from [0, 64] fica fora da textura (96×64)",
         ),
         (
             json!({"type": "gradient", "bands": 1, "colors": ["#000000", "#FFFFFF"]}),
@@ -690,6 +834,12 @@ fn live_shapes_gradients_and_copies_count_their_area() {
         "to": [20, 20], "cut": true}),
     );
     assert_eq!(work(&[cut], size, None), 150);
+    // A box of a source texture, past the painted image: at most the image, twice.
+    let large = step(
+        json!({"type": "copy", "source": "Grande", "from": {"min": [0, 0], "max": [8191, 8191]},
+        "to": [0, 0], "flip": "h", "turns": 3}),
+    );
+    assert_eq!(work(&[large], size, None), 2 * 64 * 64);
     // A clone walks as a stroke does.
     let plain = step(json!({"type": "stroke", "points": [[0, 0], [10, 0]],
         "brush": {"radius": 2}, "color": "#FFFFFF"}));

@@ -18,9 +18,12 @@ pub enum ShapeKind {
 pub struct Shape {
     pub kind: ShapeKind,
     pub area: PixelBox,
-    /// Only the outline, this many pixels thick inward: the shape less the same shape in the box
-    /// that many pixels smaller on every side. One thicker than half the box is the whole shape.
-    /// None fills it.
+    /// Only the outline, this many pixels thick inward. 1 is the shape's edge: its pixels with a
+    /// side (left, right, up or down) outside it, a line one pixel thick that always joins at
+    /// the corners (a flat or tall ellipse's steps too), as the pixel ellipse of Aseprite. Thicker
+    /// is that edge and the shape less the same shape in the box that many pixels smaller on
+    /// every side; one thicker than half the box is the whole shape. For a rectangle both are the
+    /// box less the smaller box. None fills it.
     pub outline: Option<u32>,
 }
 
@@ -43,31 +46,43 @@ impl Shape {
         if thickness == 0 {
             return Err("O contorno tem ao menos 1 pixel de espessura.".into());
         }
-        let Some(inner_box) = self.area.shrink(thickness) else {
-            return Ok(outer);
-        };
-        // One row of the inner shape for each row of its box, from the top.
-        let inner = spans(self.kind, inner_box);
-        let inner_top = inner_box.min()[1];
-        let mut runs = Vec::with_capacity(outer.len() * 2);
-        for run in outer {
-            let hole = run
-                .y
-                .checked_sub(inner_top)
-                .and_then(|row| inner.get(row as usize));
-            let Some(hole) = hole else {
-                runs.push(run);
-                continue;
+        // Each row of the outline is a left part from the row's first pixel and a right part
+        // to its last: the edge's, widened to the hole's when the outline is thicker.
+        let mut sides = edge(&outer);
+        if thickness > 1 {
+            let Some(inner_box) = self.area.shrink(thickness) else {
+                return Ok(outer);
             };
-            if hole.first > run.first {
-                runs.push(Run {
-                    last: run.last.min(hole.first - 1),
-                    ..run
-                });
+            // One row of the inner shape for each row of its box, from the top.
+            let inner = spans(self.kind, inner_box);
+            let inner_top = inner_box.min()[1];
+            for (run, side) in outer.iter().zip(&mut sides) {
+                let hole = run
+                    .y
+                    .checked_sub(inner_top)
+                    .and_then(|row| inner.get(row as usize));
+                match hole {
+                    Some(hole) => {
+                        if hole.first > run.first {
+                            side.0 = side.0.max((hole.first - 1).min(run.last));
+                        }
+                        if hole.last < run.last {
+                            side.1 = side.1.min((hole.last + 1).max(run.first));
+                        }
+                    }
+                    // No hole on this row: all of it.
+                    None => *side = (run.last, run.first),
+                }
             }
-            if hole.last < run.last {
+        }
+        let mut runs = Vec::with_capacity(outer.len() * 2);
+        for (run, (left, right)) in outer.into_iter().zip(sides) {
+            if left.saturating_add(1) >= right {
+                runs.push(run);
+            } else {
+                runs.push(Run { last: left, ..run });
                 runs.push(Run {
-                    first: run.first.max(hole.last + 1),
+                    first: right,
                     ..run
                 });
             }
@@ -84,6 +99,31 @@ impl Shape {
         }
         Ok(mask)
     }
+}
+
+/// The edge of a shape given as one run a row, rows in a row from the top: for each row, the
+/// last pixel of its left part and the first of its right part (they meet or cross when the row
+/// is all edge). A pixel is on the edge when a side of it is outside the shape: the row's ends,
+/// and the pixels past the ends of the row above or below. The top and bottom rows are all edge.
+fn edge(rows: &[Run]) -> Vec<(u32, u32)> {
+    rows.iter()
+        .enumerate()
+        .map(|(index, run)| {
+            let (Some(above), Some(below)) = (
+                index.checked_sub(1).and_then(|above| rows.get(above)),
+                rows.get(index + 1),
+            ) else {
+                return (run.last, run.first);
+            };
+            // The columns both neighbours cover; past them, a side is outside.
+            let (inside_first, inside_last) =
+                (above.first.max(below.first), above.last.min(below.last));
+            (
+                run.first.max(inside_first.saturating_sub(1)).min(run.last),
+                run.last.min(inside_last.saturating_add(1)).max(run.first),
+            )
+        })
+        .collect()
 }
 
 /// The rows of the whole shape of `kind` in `area`, one run each, from the top.
@@ -320,6 +360,106 @@ mod tests {
             image.shape(&zero, INK, 1., None).unwrap_err(),
             "O contorno tem ao menos 1 pixel de espessura."
         );
+    }
+
+    /// Whether the `#` of `rows` are one piece, pixels touching by a side or a corner.
+    fn joined(rows: &[String]) -> bool {
+        let lit: Vec<(i64, i64)> = rows
+            .iter()
+            .enumerate()
+            .flat_map(|(y, row)| {
+                row.chars()
+                    .enumerate()
+                    .filter(|(_, c)| *c == '#')
+                    .map(move |(x, _)| (x as i64, y as i64))
+            })
+            .collect();
+        let Some(&first) = lit.first() else {
+            return true;
+        };
+        let mut seen = vec![first];
+        let mut next = vec![first];
+        while let Some((x, y)) = next.pop() {
+            for near in &lit {
+                if (near.0 - x).abs() <= 1 && (near.1 - y).abs() <= 1 && !seen.contains(near) {
+                    seen.push(*near);
+                    next.push(*near);
+                }
+            }
+        }
+        seen.len() == lit.len()
+    }
+
+    #[test]
+    fn an_ellipse_outline_joins_at_its_steps_however_flat_or_tall() {
+        let ring = |w: u32, h: u32, outline| {
+            drawn(
+                ShapeKind::Ellipse,
+                [w, h],
+                [0, 0],
+                [w - 1, h - 1],
+                Some(outline),
+            )
+        };
+        // The steps of a flat ellipse reach the row above or below them, as Aseprite draws it.
+        assert_eq!(
+            ring(20, 6, 1),
+            [
+                ".....##########.....",
+                "..###..........###..",
+                "##................##",
+                "##................##",
+                "..###..........###..",
+                ".....##########.....",
+            ]
+        );
+        assert_eq!(
+            ring(20, 4, 1),
+            [
+                "....############....",
+                "####............####",
+                "####............####",
+                "....############....",
+            ]
+        );
+        assert_eq!(ring(5, 5, 1), [".###.", "#...#", "#...#", "#...#", ".###."]);
+        assert_eq!(
+            ring(6, 20, 1)[..6],
+            ["..##..", "..##..", ".#..#.", ".#..#.", ".#..#.", "#....#"]
+        );
+        // Thicker: the edge and the shape less the smaller one, never thinner than the edge.
+        assert_eq!(
+            ring(20, 6, 2),
+            [
+                ".....##########.....",
+                "..################..",
+                "##................##",
+                "##................##",
+                "..################..",
+                ".....##########.....",
+            ]
+        );
+        for w in 1..=32u32 {
+            for h in 1..=32u32 {
+                let whole = drawn(ShapeKind::Ellipse, [w, h], [0, 0], [w - 1, h - 1], None);
+                for outline in 1..=4 {
+                    let rows = ring(w, h, outline);
+                    assert!(joined(&rows), "{w}×{h} outline {outline}: {rows:#?}");
+                    // Each outline holds the one thinner than it and stays in the shape.
+                    let thinner = (outline > 1).then(|| ring(w, h, outline - 1));
+                    for (y, row) in rows.iter().enumerate() {
+                        for (x, c) in row.chars().enumerate() {
+                            let inside = whole[y].as_bytes()[x] == b'#';
+                            assert!(c == '.' || inside, "{w}×{h} outline {outline}");
+                            if let Some(thinner) = &thinner {
+                                let before = thinner[y].as_bytes()[x] == b'#';
+                                assert!(!before || c == '#', "{w}×{h} outline {outline}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

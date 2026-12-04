@@ -5,12 +5,15 @@
 //! The image of the beginning is the texture cache's own (an `Arc` it shares, so holding it costs
 //! no copy; the cache's first write in the gesture copies the image once anyway, and keeps the
 //! old one as the gesture's seed). The preview holds it itself instead of reading the seed every
-//! frame: a save or an undo that closes the history under the drag drops the seed, and the next
-//! frame would take the preview for the beginning and draw it twice.
+//! frame: a save that closes the history under the drag drops the seed, and the next frame would
+//! take the preview for the beginning and draw it twice. Before such a save the editor calls
+//! [`GesturePreview::hide`], so the step the save closes holds no preview (none, when nothing
+//! else changed) and the release makes one step from the beginning.
 //!
 //! The contract, tested below: however many previews come in a row, the image is bit for bit
 //! what the last one alone leaves; giving up leaves the image as it began, so closing the
-//! history then makes no step. Each frame says the box it may draw in (the shape's box, the
+//! history then makes no step, a save in the middle of the drag included. Each frame says the box
+//! it may draw in (the shape's box, the
 //! gradient's clip, a paste's destination and hole), and draws nothing outside it: only that box
 //! is put back next time, so the cost follows the gesture and not the size of the texture.
 //! Anything else that changes the texture under the gesture (an undo, an agent's batch) ends the
@@ -84,12 +87,20 @@ impl GesturePreview {
             }
         }
     }
-    /// Gives the gesture up: the image is again as it began.
-    pub fn give_up(mut self, images: &mut TextureCache) -> Result<(), String> {
-        if let Some(last) = self.shown.take() {
+    /// Takes the last frame away, leaving the image as the gesture began, and keeps the gesture:
+    /// the next [`show`](Self::show) draws again. The editor calls it before anything that
+    /// closes the history in the middle of a gesture (a save), so the step it closes holds no
+    /// preview, and the release makes one step from the beginning to the last frame.
+    pub fn hide(&mut self, images: &mut TextureCache) -> Result<(), String> {
+        if let Some(last) = self.shown {
             self.image(images)?.put_back(&self.start, last);
+            self.shown = None;
         }
         Ok(())
+    }
+    /// Gives the gesture up: the image is again as it began.
+    pub fn give_up(mut self, images: &mut TextureCache) -> Result<(), String> {
+        self.hide(images)
     }
     /// The image to draw on, if it is still the one of the gesture.
     fn image<'a>(&self, images: &'a mut TextureCache) -> Result<&'a mut PaintImage, String> {
@@ -247,10 +258,11 @@ mod tests {
     }
 
     #[test]
-    fn a_history_closed_under_the_drag_does_not_draw_the_preview_twice() {
-        // A save or an undo closes the history in the middle of the drag: the seed is dropped,
-        // and the next one would hold the preview.
-        let (project, mut images, texture) = setup();
+    fn a_save_under_the_drag_hides_the_preview_and_the_release_is_one_step() {
+        // A save closes the history in the middle of the drag: the seed is dropped, and the
+        // next one would hold the preview. The editor hides the preview first, so that step is
+        // empty and the next frame still draws from the beginning.
+        let (mut project, mut images, texture) = setup();
         let start = images.get(&texture).unwrap().clone();
         let mut history = CommandHistory::new();
         history.begin("Forma", &project, &images);
@@ -258,21 +270,45 @@ mod tests {
         let [first, .., last] = drag()[..] else {
             unreachable!()
         };
-        preview
-            .show(&mut images, Some(first.area), |image| {
-                image.shape(&first, INK, 1., None)
-            })
-            .unwrap();
-        assert_eq!(history.commit(&project, &mut images), Ok(true));
+        let show = |preview: &mut GesturePreview, images: &mut TextureCache, shape: Shape| {
+            preview
+                .show(images, Some(shape.area), |image| {
+                    image.shape(&shape, INK, 1., None)
+                })
+                .unwrap();
+        };
+        show(&mut preview, &mut images, first);
+        preview.hide(&mut images).unwrap();
+        assert_eq!(preview.shown(), None);
+        assert_eq!(images.get(&texture).unwrap(), &start);
+        assert_eq!(history.commit(&project, &mut images), Ok(false));
+        assert_eq!(history.undo_len(), 0);
         history.begin("Forma", &project, &images);
-        preview
-            .show(&mut images, Some(last.area), |image| {
-                image.shape(&last, INK, 1., None)
-            })
-            .unwrap();
+        show(&mut preview, &mut images, first);
+        show(&mut preview, &mut images, last);
         let mut expected = start.clone();
         expected.shape(&last, INK, 1., None).unwrap();
         assert_eq!(images.get(&texture).unwrap(), &expected);
+        // The release: one step, which undoes to the image before the gesture.
+        assert_eq!(history.commit(&project, &mut images), Ok(true));
+        assert_eq!(history.undo_len(), 1);
+        history.undo(&mut project, &mut images).unwrap();
+        assert_eq!(images.get(&texture).unwrap(), &start);
+
+        // Giving up after a save in the middle of the drag makes no step either.
+        let (project, mut images, texture) = setup();
+        let mut history = CommandHistory::new();
+        history.begin("Forma", &project, &images);
+        let mut preview = GesturePreview::begin(&images, &texture).unwrap();
+        show(&mut preview, &mut images, first);
+        preview.hide(&mut images).unwrap();
+        assert_eq!(history.commit(&project, &mut images), Ok(false));
+        history.begin("Forma", &project, &images);
+        show(&mut preview, &mut images, last);
+        preview.give_up(&mut images).unwrap();
+        assert_eq!(history.commit(&project, &mut images), Ok(false));
+        assert_eq!(history.undo_len(), 0);
+        assert!(!images.has_dirty());
     }
 
     #[test]

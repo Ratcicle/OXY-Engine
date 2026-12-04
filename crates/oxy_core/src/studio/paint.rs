@@ -681,8 +681,10 @@ fn stroke_parts(at: &[[f32; 2]]) -> Vec<([f32; 2], [f32; 2])> {
 
 /// About how many pixels `steps` walk on an image of `size`: each stamp of a brush walks the
 /// box around it ([`painting::stamp_pixels`]), and a stroke (a cloning one too) stamps along
-/// every part ([`painting::stroke_stamps`]); a shape walks its box, a gradient the image, and a
-/// copy its box twice (taken, then pasted), three times with `cut`, all cut to the image. The
+/// every part ([`painting::stroke_stamps`]); a shape walks its box cut to the image, a gradient
+/// the image, and a copy its box twice (taken, then pasted), three times with `cut`, at most the
+/// image each time (the box may be on a source texture, and a piece that does not fit is refused
+/// before it is taken). The
 /// fills walk the image once or so and are not counted, nor is a step that is refused for what
 /// it gives.
 pub fn work(steps: &[PaintStep], size: [u32; 2], surface: Option<&Surface>) -> u64 {
@@ -736,8 +738,10 @@ pub fn work(steps: &[PaintStep], size: [u32; 2], surface: Option<&Surface>) -> u
             PaintStep::Copy {
                 from, cut: hole, ..
             } => {
+                // The box may be on another texture (a source): what is taken and pasted is at
+                // most the painted image, since a piece that does not fit is refused first.
                 let area = match (from.min, from.max, from.face) {
-                    (Some(min), Some(max), _) => cut(PixelBox::new(min, max)),
+                    (Some(min), Some(max), _) => PixelBox::new(min, max).area().min(image),
                     (_, _, Some(face)) => face_box(face),
                     _ => 0,
                 };
@@ -1063,15 +1067,17 @@ fn paint_step(
                 read.size(),
                 surface,
             )?;
-            let mut piece = PixelPiece::take(read, area, None)?;
-            match flip {
-                Some(FlipName::Horizontal) => piece.flip(Flip::Horizontal),
-                Some(FlipName::Vertical) => piece.flip(Flip::Vertical),
-                None => {}
-            }
-            piece.turn(*turns);
+            // The piece's size after its turns, checked against to before anything is taken: a
+            // box of a large source that does not fit is refused without copying it.
+            let area = area
+                .cut(read.size())
+                .ok_or_else(|| "A caixa a copiar fica fora da imagem.".to_string())?;
+            let [width, height] = if turns % 2 == 1 {
+                [area.height(), area.width()]
+            } else {
+                [area.width(), area.height()]
+            };
             inside("to", *to, size, "textura")?;
-            let [width, height] = piece.size();
             let room = [size[0] - to[0], size[1] - to[1]];
             if width > room[0] || height > room[1] {
                 return Err(format!(
@@ -1088,6 +1094,14 @@ fn paint_step(
                     }
                 ));
             }
+            let mut piece = PixelPiece::take(read, area, None)?;
+            match flip {
+                Some(FlipName::Horizontal) => piece.flip(Flip::Horizontal),
+                Some(FlipName::Vertical) => piece.flip(Flip::Vertical),
+                None => {}
+            }
+            piece.turn(*turns);
+            debug_assert_eq!(piece.size(), [width, height]);
             let mut changed = false;
             if *cut {
                 changed |= piece.clear_origin(image, clip)?;
