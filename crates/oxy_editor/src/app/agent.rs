@@ -15,7 +15,7 @@ use serde_json::{Value as Json, json};
 /// Console prefix of messages about agent edits; the console shows it as the line's origin.
 pub(crate) const AGENT_PREFIX: &str = "Agente · ";
 
-const NO_TEST: &str = "Não há teste do jogo em andamento no editor.";
+pub(super) const NO_TEST: &str = "Não há teste do jogo em andamento no editor.";
 
 /// What an agent's save says when it organized a project of the old layout in folders and the
 /// editor's undo history started over (the person's Ctrl+Z, as the Console tells them).

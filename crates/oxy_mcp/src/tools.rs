@@ -1336,7 +1336,11 @@ pub fn definitions() -> Json {
             json!({"project": project,
                    "action": {"type": "string", "enum": PLAY_ACTIONS, "description":
                        "start: a new test; stop: ends a test you play; pause: any test; resume: \
-                        a paused test you play; input: sends inputs to the test you play."},
+                        a paused test you play; input: sends inputs to the test you play; \
+                        inspect: one object of any test."},
+                   "entity": {"type": "string", "description":
+                       "inspect: the object in the test's scene (copies included), by ID or \
+                        name."},
                    "scene": {"type": "string", "description":
                        "start: the scene the test starts in, by its ID or name. Default: the \
                         scene open in the editor, as Jogar (not the start scene oxy_simulate \
@@ -2230,11 +2234,12 @@ person to watch, without taking their mouse or keyboard: start shows the game as
 it goes on while the editor window is in the background; the bar shows Agente jogando and an \
 Assumir button, which hands the test to the person (driven_by becomes person), as Retomar does \
 on a paused test. stop, resume and input work only on a test you play (driven_by agent), never \
-on the person's; pause works on any. While a test runs, edits are refused. The answer is the new play state, as in oxy_status (driven_by, \
+on the person's; pause and inspect work on any. While a test runs, edits are refused. The answer is the new play state, as in oxy_status (driven_by, \
 advancing, queued_until, time, script_errors…; after stop, the errors the test had when it \
 stopped); start may add warnings, what the test goes on without. Game time goes on only while advancing is true (the person \
 opening Lógica, for one, pauses the test). Play in real time differs from run to run; check \
-results that must repeat with oxy_simulate.";
+results that must repeat with oxy_simulate. inspect answers {entity, time, state?, truncated?, \
+script_time?} as oxy_simulate's, the cost since start or reload.";
 
 const PLAY_INPUTS: &str = "action input: inputs in oxy_simulate's form (press, release, \
 movement, look, click, escape, wheel; actions and clicked objects by ID or name; clicks by point are \
@@ -2256,7 +2261,7 @@ it stayed in the old layout. With conversion_pending in oxy_status, tell the per
 the edits so far will stop being undoable. Save only when the person asks or agrees.";
 
 /// Values of oxy_play's action.
-const PLAY_ACTIONS: [&str; 5] = ["start", "stop", "pause", "resume", "input"];
+const PLAY_ACTIONS: [&str; 6] = ["start", "stop", "pause", "resume", "input", "inspect"];
 
 /// Project-level commands: they take no `scene`, so the tool's default scene is not added
 /// (commands refuse unknown fields).
@@ -2989,6 +2994,11 @@ impl Tools {
                             .map(|key| ((*key).to_owned(), args[*key].clone()))
                             .collect(),
                     ),
+                    // A read, with its own method: it neither waits for the person's drag
+                    // nor goes into the status other tools read to find editors.
+                    "oxy_play" if args["action"] == "inspect" => {
+                        ("test_object", json!({"entity": args["entity"]}))
+                    }
                     "oxy_play" => (
                         "play",
                         json!({"action": args["action"], "scene": args["scene"],
@@ -3012,6 +3022,18 @@ impl Tools {
                 "action inválido: `{action}`; use {}",
                 PLAY_ACTIONS.join(", ")
             ));
+        }
+        match (&args["entity"], action) {
+            (Json::Null, "inspect") => {
+                return Err(
+                    "Informe entity para action inspect: o objeto do teste, pelo ID ou \
+                            pelo nome"
+                        .into(),
+                );
+            }
+            (Json::String(_), "inspect") | (Json::Null, _) => {}
+            (_, "inspect") => return Err("entity precisa ser um texto (ID ou nome)".into()),
+            _ => return Err("entity só vale com action inspect".into()),
         }
         match &args["inputs"] {
             Json::Null if action == "input" => Err("Informe inputs para action input".into()),
@@ -10579,7 +10601,7 @@ mod tests {
         let play = schema("oxy_play");
         assert_eq!(
             play["action"]["enum"],
-            json!(["start", "stop", "pause", "resume", "input"])
+            json!(["start", "stop", "pause", "resume", "input", "inspect"])
         );
         let tool = |name: &str| {
             definitions()
@@ -10679,6 +10701,18 @@ mod tests {
             (
                 json!({"action": "input", "inputs": [{"type": "click", "at": 0, "point": [5, 5]}]}),
                 "no teste ao vivo, clique pelo objeto (entity)",
+            ),
+            (
+                json!({"action": "inspect"}),
+                "Informe entity para action inspect",
+            ),
+            (
+                json!({"action": "inspect", "entity": 3}),
+                "entity precisa ser um texto",
+            ),
+            (
+                json!({"action": "pause", "entity": "Porta"}),
+                "entity só vale com action inspect",
             ),
         ] {
             let mut args = args;
@@ -12085,7 +12119,8 @@ mod tests {
     /// An editor stand-in on the live channel, with a project open: `hello` is the version its
     /// channel says when a connection opens and `announced` the one its file in `dir` says. It
     /// answers its status, sends `document` as its project, refuses every edit, echoes the
-    /// method and parameters of an import or a console read and the method of anything else,
+    /// method and parameters of an import, a console read or a test object's read and the method
+    /// of anything else,
     /// for as long as the tests run.
     fn fake_editor(dir: &Path, hello: Option<&str>, announced: Option<&str>, document: Json) {
         let status = json!({"project": {"name": "Ao vivo"}});
@@ -12141,7 +12176,7 @@ mod tests {
                         }
                         "document" => json!({"result": document}),
                         "apply" => json!({"error": "Comando 1 (novo) não reconhecido"}),
-                        "import" | "console" => json!({"result": {
+                        "import" | "console" | "test_object" => json!({"result": {
                             "method": request["method"], "params": request["params"],
                         }}),
                         "screenshot" => json!({"result": {
@@ -12207,6 +12242,51 @@ mod tests {
             statuses.iter().all(|params| params == &json!({})),
             "{statuses:?}"
         );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn oxy_play_inspect_reads_one_test_object_through_its_own_method() {
+        let dir = std::env::temp_dir().join(format!("oxy-mcp-inspecionar-{}", new_id()));
+        let project = serde_json::to_value(Project::new("Ao vivo")).unwrap();
+        let asked = fake_editor_with(
+            &dir,
+            None,
+            None,
+            project,
+            json!({"project": {"name": "Ao vivo"}}),
+        );
+        let mut tools = Tools {
+            agents_dir: Some(dir.clone()),
+            ..Tools::default()
+        };
+        let output = tools
+            .call("oxy_play", &json!({"action": "inspect", "entity": "Porta"}))
+            .unwrap();
+        let answer: Json = serde_json::from_str(&output.text).unwrap();
+        // Only the object goes, to a method of its own (not play, which waits for the person's
+        // drag); finding the editor asked the bare status, with nothing worked out.
+        assert_eq!(answer["method"], "test_object");
+        assert_eq!(answer["params"], json!({"entity": "Porta"}));
+        let statuses = asked.lock().unwrap().clone();
+        assert!(
+            statuses.iter().all(|params| params == &json!({})),
+            "{statuses:?}"
+        );
+        let play = schema("oxy_play");
+        assert!(
+            play["entity"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("copies included")
+        );
+        for text in [
+            "pause and inspect work on any",
+            "inspect answers {entity, time, state?, truncated?, script_time?}",
+            "the cost since start or reload",
+        ] {
+            assert!(PLAY_DESCRIPTION.contains(text), "{text}");
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 

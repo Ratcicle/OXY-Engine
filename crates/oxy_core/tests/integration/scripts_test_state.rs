@@ -1,7 +1,9 @@
 //! What scripts keep while the game runs, as the tools read it: the memory and the timers of an
 //! object's scripts as values (objects by `{id, name}`), in the final sample of a simulation
-//! and, when asked, in every one, within a byte cap; the wall time of the steps by phase, which
-//! no check compares; and the mouse wheel of a simulation, read as the window reads it.
+//! and, when asked, in every one, within a byte cap; one object of a running test as the
+//! editor's live read gives it, copies included; the scripts' cost, counted again when a reload
+//! renews a file; the wall time of the steps by phase, which no check compares; and the mouse
+//! wheel of a simulation, read as the window reads it.
 use oxy_core::{
     document::*,
     headless::{self, MAX_STATE_BYTES, SimulationReport},
@@ -27,6 +29,17 @@ function M.on_start(self)
 end
 function M.marcar(self, rotulo)
     self.state.n += 1
+end
+return M
+"#;
+
+/// Twelve texts of 4000 bytes: 48 KB of memory, past the 32 KB cap of the scripts' states.
+const BIG_SOURCE: &str = r#"local M = {}
+M.state = { a = "", b = "", c = "", d = "", e = "", f = "", g = "", h = "", i = "", j = "", k = "", l = "" }
+function M.on_start(self)
+    for _, name in { "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l" } do
+        self.state[name] = string.rep("x", 4000)
+    end
 end
 return M
 "#;
@@ -165,23 +178,13 @@ fn a_simulation_reports_the_state_at_the_end_and_in_every_sample_when_asked() {
 
 #[test]
 fn big_memory_is_cut_to_the_cap_newest_first_and_says_so() {
-    // Twelve texts of 4000 bytes: 48 KB of memory, past the 32 KB of a report's states.
-    let source = r#"local M = {}
-M.state = { a = "", b = "", c = "", d = "", e = "", f = "", g = "", h = "", i = "", j = "", k = "", l = "" }
-function M.on_start(self)
-    for _, name in { "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l" } do
-        self.state[name] = string.rep("x", 4000)
-    end
-end
-return M
-"#;
     let mut project = Project::new("Grande");
     let mut box_ = Entity::new("Caixa", None);
     box_.scripts = vec![ScriptRef::new("scripts/caixa.luau")];
     project.scenes[0].entities.push(box_);
     let report = simulate(
         &project,
-        &[("scripts/caixa.luau", source)],
+        &[("scripts/caixa.luau", BIG_SOURCE)],
         json!({"seconds": 0.5, "samples": 4,
                "watch": [{"id": "Caixa", "fields": ["state"]}]}),
     );
@@ -288,4 +291,172 @@ return M
         panic!("a wheel of 1e39 runs");
     };
     assert!(refused.contains("wheel"), "{refused}");
+}
+
+#[test]
+fn a_files_cost_starts_again_when_a_reload_renews_it_or_a_module_it_requires() {
+    const LAMP: &str = "Pista/lampada.luau";
+    const HELPER: &str = "Pista/ajuda.luau";
+    let door = "local M = {}\nfunction M.on_step(self)\nend\nreturn M\n";
+    let lamp = "local H = require(\"./ajuda\")\nlocal M = {}\n\
+                function M.on_step(self)\n    local _ = H.passo\nend\nreturn M\n";
+    let helper = "local H = {}\nH.passo = 1\nreturn H\n";
+    let mut project = Project::new("Custo");
+    for (name, path) in [("Porta", DOOR), ("Lâmpada", LAMP)] {
+        let mut entity = Entity::new(name, None);
+        entity.scripts = vec![ScriptRef::new(path)];
+        project.scenes[0].entities.push(entity);
+    }
+    let files = |door: &str, helper: &str| sources(&[(DOOR, door), (LAMP, lamp), (HELPER, helper)]);
+    let options = RuntimeOptions {
+        scripts: files(door, helper),
+        ..Default::default()
+    };
+    let mut rt = Runtime::with_options(&project, &project.start_scene, options).unwrap();
+    let steps = |rt: &Runtime| -> Vec<(String, u64)> {
+        rt.script_costs()
+            .into_iter()
+            .map(|cost| (cost.path, cost.steps))
+            .collect()
+    };
+    step(&mut rt, 10);
+    assert_eq!(steps(&rt), [(LAMP.into(), 10), (DOOR.into(), 10)]);
+    // The same texts again renew nothing: the counts go on.
+    let report = rt.reload_scripts(files(door, helper));
+    assert!(report.reloaded.is_empty(), "{report:?}");
+    // A new text of the door: its cost starts again, the lamp's goes on.
+    let fixed = "local M = {}\nfunction M.on_step(self)\n    local _ = 1\nend\nreturn M\n";
+    let report = rt.reload_scripts(files(fixed, helper));
+    assert_eq!(report.reloaded, [DOOR]);
+    assert_eq!(steps(&rt), [(LAMP.into(), 10)]);
+    step(&mut rt, 3);
+    assert_eq!(steps(&rt), [(LAMP.into(), 13), (DOOR.into(), 3)]);
+    // A new text of the module the lamp requires renews the lamp.
+    let report = rt.reload_scripts(files(fixed, "local H = {}\nH.passo = 2\nreturn H\n"));
+    assert_eq!(report.reloaded, [HELPER]);
+    assert_eq!(steps(&rt), [(DOOR.into(), 3)]);
+    step(&mut rt, 2);
+    assert_eq!(steps(&rt), [(LAMP.into(), 2), (DOOR.into(), 5)]);
+    // As oxy_simulate and the editor's live read report it.
+    let times = headless::script_times(&rt);
+    assert_eq!(times.len(), 2);
+    assert_eq!((times[0].path.as_str(), times[0].steps), (LAMP, 2));
+}
+
+#[test]
+fn the_live_read_finds_an_object_or_a_copy_of_the_running_scene_and_refuses_shared_names() {
+    const MAKER: &str = "Pista/fonte.luau";
+    const BOX: &str = "scripts/caixa.luau";
+    // The source makes two copies and keeps the first; the copies keep their order and tick,
+    // and the first one removes itself after 0.2 s.
+    let maker = r#"local M = {}
+M.state = { ordem = 0, alvo = param.object() }
+function M.on_start(self)
+    if self.attr.Copia then
+        self.state.ordem = self.attr.Ordem
+        self:every(0.5, M.tique)
+        if self.attr.Ordem == 1 then
+            self:after(0.2, M.sumir)
+        end
+        return
+    end
+    self.state.alvo = self:clone({ attributes = { Copia = true, Ordem = 1 } })
+    self:clone({ attributes = { Copia = true, Ordem = 2 } })
+end
+function M.tique(self)
+end
+function M.sumir(self)
+    self:destroy()
+end
+return M
+"#;
+    let mut project = Project::new("Ao vivo");
+    let mut source = Entity::new("Fonte", None);
+    source.attributes.insert("Copia".into(), Value::Bool(false));
+    source.attributes.insert("Ordem".into(), Value::Number(0.));
+    source.scripts = vec![ScriptRef::new(MAKER)];
+    let mut big = Entity::new("Caixa", None);
+    big.scripts = vec![ScriptRef::new(BOX)];
+    let source_id = source.id.clone();
+    project.scenes[0].entities.extend([source, big]);
+    let options = RuntimeOptions {
+        scripts: sources(&[(MAKER, maker), (BOX, BIG_SOURCE)]),
+        ..Default::default()
+    };
+    let mut rt = Runtime::with_options(&project, &project.start_scene, options).unwrap();
+    step(&mut rt, 3);
+    // The source by its name: the copy it keeps, named by the running scene.
+    let read = headless::object_state(&rt, "Fonte").unwrap();
+    assert_eq!(read.entity.id, source_id);
+    assert_eq!(read.entity.name, "Fonte");
+    assert!((read.time - rt.time).abs() < 1e-12);
+    assert!(!read.truncated);
+    let answer = serde_json::to_value(&read).unwrap();
+    let first = answer["state"][MAKER]["memory"]["alvo"].clone();
+    assert_eq!(first["name"], "Fonte (cópia)", "{answer}");
+    let first = first["id"].as_str().unwrap().to_owned();
+    assert!(answer.get("truncated").is_none());
+    // Its script's cost, since the test began.
+    assert_eq!(read.script_time.len(), 1, "{answer}");
+    assert_eq!(read.script_time[0].path, MAKER);
+    assert!(read.script_time[0].steps >= 1, "{answer}");
+    // The copies share a name: refused, with their IDs, as everywhere a name is ambiguous.
+    let copies: Vec<Id> = rt
+        .scene()
+        .entities
+        .iter()
+        .filter(|e| e.name == "Fonte (cópia)")
+        .map(|e| e.id.clone())
+        .collect();
+    assert_eq!(copies.len(), 2);
+    let refused = headless::object_state(&rt, "Fonte (cópia)").unwrap_err();
+    assert!(
+        refused.starts_with("entity: há 2 objetos chamados \"Fonte (cópia)\""),
+        "{refused}"
+    );
+    assert!(
+        copies.iter().all(|id| refused.contains(id.as_str())),
+        "{refused}"
+    );
+    // A copy by its ID: its memory and its timers.
+    let second = copies.iter().find(|id| **id != first).unwrap();
+    let copy = serde_json::to_value(headless::object_state(&rt, second).unwrap()).unwrap();
+    assert_eq!(copy["entity"]["name"], "Fonte (cópia)");
+    assert_eq!(copy["state"][MAKER]["memory"]["ordem"], 2.0, "{copy}");
+    let timers = copy["state"][MAKER]["timers"].as_array().unwrap();
+    assert_eq!(timers.len(), 1, "{copy}");
+    assert_eq!(
+        (&timers[0]["function"], &timers[0]["every"]),
+        (&json!("tique"), &json!(0.5))
+    );
+    // Unknown names are refused by the scene they were looked for in.
+    let refused = headless::object_state(&rt, "Nada").unwrap_err();
+    assert_eq!(
+        refused,
+        format!(
+            "entity: \"Nada\" não é o ID nem o nome de um objeto da cena {}",
+            rt.scene().name
+        )
+    );
+    // Big memory: what fits in the cap, and it says it was cut.
+    let cut = headless::object_state(&rt, "Caixa").unwrap();
+    assert!(cut.truncated);
+    let kept = cut.state[BOX].memory.len();
+    assert!((1..12).contains(&kept), "{kept}");
+    let written = serde_json::to_string(&cut).unwrap();
+    assert!(written.len() < MAX_STATE_BYTES + 1024, "{}", written.len());
+    assert_eq!(serde_json::to_value(&cut).unwrap()["truncated"], true);
+    // The first copy removed itself: the source's value no longer names it by its ID, and the
+    // copy itself is not found any more.
+    step(&mut rt, 15);
+    assert!(rt.scene().entity(&first).is_none());
+    let answer = serde_json::to_value(headless::object_state(&rt, "Fonte").unwrap()).unwrap();
+    assert_eq!(
+        answer["state"][MAKER]["memory"]["alvo"],
+        json!({"id": first, "name": "objeto removido"})
+    );
+    assert!(headless::object_state(&rt, &first).is_err());
+    // The one copy left is found by its name now.
+    let left = headless::object_state(&rt, "Fonte (cópia)").unwrap();
+    assert_eq!(&left.entity.id, second);
 }

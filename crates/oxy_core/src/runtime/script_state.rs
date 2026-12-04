@@ -95,6 +95,12 @@ impl ScriptCosts {
         file.ran = true;
     }
 
+    /// The files `renewed` start counting again: a reload runs their new text, and an agent
+    /// trying a fix reads what it costs, not the old text's worst step.
+    fn forget(&mut self, renewed: &BTreeSet<String>) {
+        self.0.retain(|path, _| !renewed.contains(&**path));
+    }
+
     /// A step ended: the files that ran in it count it.
     pub(super) fn end_step(&mut self) {
         for file in self.0.values_mut().filter(|file| file.ran) {
@@ -478,6 +484,8 @@ impl Runtime {
             .collect();
         self.disabled_scripts
             .retain(|(_, path)| !renewed.contains(path));
+        // What they cost is counted from the new text on.
+        self.script_costs.forget(&renewed);
         self.run
             .script_errors
             .retain(|(_, place), _| !renewed.iter().any(|path| place.is_in(path)));
@@ -611,8 +619,9 @@ impl Runtime {
     }
 
     /// What each script file cost in the run so far, by path: the steps it ran in, how long
-    /// they took and the table entries it converted. Wall time is measured, never part of the
-    /// state.
+    /// they took and the table entries it converted, counted again from zero when a reload
+    /// renews the file (its text, or that of a module it requires, changed). Wall time is
+    /// measured, never part of the state.
     pub fn script_costs(&self) -> Vec<ScriptCost> {
         self.script_costs.summary()
     }

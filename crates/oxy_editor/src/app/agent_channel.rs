@@ -8,7 +8,8 @@
 //! in the next frame, and edits wait while a person is dragging or typing. Besides edits and
 //! reads, an agent can import PNGs and WAVs (`import`), read, check and write the project's
 //! scripts (`scripts`, on the disk at once, a test running or not), read the console
-//! (`console`), play a test of the game (`play`), save when the person allowed it (`save`) and
+//! (`console`), play a test of the game (`play`), read what one object's scripts keep and cost
+//! in the running test (`test_object`), save when the person allowed it (`save`) and
 //! export the game (`export`, answered when the export, on its own thread, is over), and
 //! `status` says whether the game is being tested, and by whom.
 use super::*;
@@ -69,6 +70,19 @@ pub(crate) fn add_script_errors(play: &mut Json, runtime: &Runtime) {
     if let Some(play) = play.as_object_mut() {
         play.extend(test_script_errors(runtime));
     }
+}
+
+/// The `test_object` read (oxy_play inspect): one object of the running test `runtime`, by its
+/// ID or name in the test's scene (copies the game made included), with what its scripts keep
+/// and cost now (see [`oxy_core::headless::object_state`]). Worked out only when asked, never
+/// in the status the other tools read to find editors. Any test, the person's too.
+pub(crate) fn test_object(runtime: Option<&Runtime>, params: &Json) -> Result<Json, String> {
+    let runtime = runtime.ok_or(super::agent::NO_TEST)?;
+    let entity = params["entity"]
+        .as_str()
+        .ok_or("Informe entity: o objeto do teste, pelo ID ou pelo nome")?;
+    let answer = oxy_core::headless::object_state(runtime, entity)?;
+    serde_json::to_value(answer).map_err(|e| e.to_string())
 }
 
 /// How long a connection waits for the editor to answer one request.
@@ -444,6 +458,12 @@ impl Editor {
                 Ok(status)
             }
             "play" => self.agent_play(params),
+            "test_object" => {
+                if self.home.visible {
+                    return Err("Nenhum projeto aberto no editor.".into());
+                }
+                test_object(self.play.runtime.as_ref(), params)
+            }
             "save" => self.agent_save(),
             "scripts" => self.agent_script_files(params),
             "console" => self.console_answer(params),
@@ -786,5 +806,39 @@ mod tests {
         add_script_errors(&mut answer, &quiet);
         assert_eq!(answer, json!({"running": false, "seed": 9}));
         assert!(play.end().is_none());
+    }
+
+    #[test]
+    fn the_live_read_of_a_test_object_needs_a_test_and_names_its_object() {
+        let door = "local M = {}\nM.state = { passos = 0 }\nfunction M.on_step(self)\n    \
+                    self.state.passos += 1\nend\nreturn M\n";
+        // No test: the same refusal as the other actions that need one.
+        let asked = json!({"entity": "Porta 1"});
+        assert_eq!(
+            test_object(None, &asked).unwrap_err(),
+            super::super::agent::NO_TEST
+        );
+        let mut runtime = scripted(door, 2);
+        for _ in 0..3 {
+            runtime.advance(FIXED_DT, &InputFrame::default());
+        }
+        assert!(
+            test_object(Some(&runtime), &json!({}))
+                .unwrap_err()
+                .starts_with("Informe entity")
+        );
+        // By name: memory, the game time and the script's cost.
+        let answer = test_object(Some(&runtime), &asked).unwrap();
+        assert_eq!(answer["entity"]["name"], "Porta 1");
+        assert_eq!(answer["state"][DOOR]["memory"]["passos"], 3.0, "{answer}");
+        assert!(answer["time"].as_f64().unwrap() > 0.);
+        assert_eq!(answer["script_time"][0]["path"], DOOR);
+        assert!(answer.get("truncated").is_none());
+        // By ID, and an unknown one refused by the test's scene.
+        let id = runtime.scene().entities_named("Porta 2")[0].id.clone();
+        let answer = test_object(Some(&runtime), &json!({"entity": id})).unwrap();
+        assert_eq!(answer["entity"]["name"], "Porta 2");
+        let refused = test_object(Some(&runtime), &json!({"entity": "Janela"})).unwrap_err();
+        assert!(refused.contains("não é o ID nem o nome"), "{refused}");
     }
 }

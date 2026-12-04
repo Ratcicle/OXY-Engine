@@ -947,6 +947,25 @@ pub struct ScriptTime {
     pub warning: Option<String>,
 }
 
+/// What each script file of `runtime` cost, as a report gives it: since the run began, or since
+/// the file, or a module it requires, last reloaded (see [`Runtime::reload_scripts`]). The
+/// editor's live read of a test reports it too.
+pub fn script_times(runtime: &Runtime) -> Vec<ScriptTime> {
+    runtime
+        .script_costs()
+        .into_iter()
+        .map(|cost| ScriptTime {
+            warning: cost.warning(),
+            path: cost.path,
+            calls: cost.calls,
+            steps: cost.steps,
+            p50_us: (cost.p50_us * 10.).round() / 10.,
+            max_us: (cost.max_us * 10.).round() / 10.,
+            most_entries: cost.most_entries,
+        })
+        .collect()
+}
+
 /// A script error of the run (see [`crate::runtime::ScriptErrorCount`]): the object whose
 /// script it was (none for a script that did not load), the file and line (no file for what the
 /// engine tells of the scripts as a whole, as the step's work spent), the log line of the first
@@ -1927,30 +1946,7 @@ fn fit_states(lists: &mut [Vec<Sample>]) -> usize {
             let Some(states) = &mut sample.state else {
                 continue;
             };
-            let mut lost = false;
-            for (path, state) in states.iter_mut() {
-                // The path, its keys and braces, once anything of it is kept.
-                let overhead = path.len() + 32;
-                let mut used = overhead;
-                state.memory.retain(|field, value| {
-                    let size = field.len() + 4 + json_len(value);
-                    let keep = used + size <= room;
-                    used += if keep { size } else { 0 };
-                    lost |= !keep;
-                    keep
-                });
-                state.timers.retain(|timer| {
-                    let size = 1 + json_len(timer);
-                    let keep = used + size <= room;
-                    used += if keep { size } else { 0 };
-                    lost |= !keep;
-                    keep
-                });
-                if used > overhead {
-                    room = room.saturating_sub(used);
-                }
-            }
-            states.retain(|_, state| !state.memory.is_empty() || !state.timers.is_empty());
+            let lost = fit_script_state(states, &mut room);
             if states.is_empty() {
                 sample.state = None;
             }
@@ -1961,6 +1957,87 @@ fn fit_states(lists: &mut [Vec<Sample>]) -> usize {
         }
     }
     cut
+}
+/// Keeps of `states` (one object's, by path) what fits in `room` bytes of JSON, field by field
+/// and timer by timer, and takes what was kept from `room`; scripts left with nothing go.
+/// Answers whether anything was left out. A report's samples and the live read of a test object
+/// ([`object_state`]) fit their states with it.
+fn fit_script_state(states: &mut BTreeMap<String, ScriptState>, room: &mut usize) -> bool {
+    let mut lost = false;
+    for (path, state) in states.iter_mut() {
+        // The path, its keys and braces, once anything of it is kept.
+        let overhead = path.len() + 32;
+        let mut used = overhead;
+        state.memory.retain(|field, value| {
+            let size = field.len() + 4 + json_len(value);
+            let keep = used + size <= *room;
+            used += if keep { size } else { 0 };
+            lost |= !keep;
+            keep
+        });
+        state.timers.retain(|timer| {
+            let size = 1 + json_len(timer);
+            let keep = used + size <= *room;
+            used += if keep { size } else { 0 };
+            lost |= !keep;
+            keep
+        });
+        if used > overhead {
+            *room = room.saturating_sub(used);
+        }
+    }
+    states.retain(|_, state| !state.memory.is_empty() || !state.timers.is_empty());
+    lost
+}
+/// One object of a running test, as the editor's live read gives it (oxy_play inspect): what its
+/// scripts keep now, as a report's `state`, and what each of them cost so far.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct ObjectState {
+    pub entity: Named,
+    /// The test's game time when it was read, the clock the timers' `in` counts from.
+    pub time: f64,
+    /// By script path (see [`Runtime::script_state`]); absent when its scripts keep nothing.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub state: BTreeMap<String, ScriptState>,
+    /// Some of the state was left out to keep it within [`MAX_STATE_BYTES`].
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
+    /// The cost of the scripts attached to it, as a report's `script_time`: since the test
+    /// began, or since a reload renewed the file.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub script_time: Vec<ScriptTime>,
+}
+
+/// The object `entity` (its ID, or the name of exactly one object) of the scene `runtime` is
+/// running, copies the game made included, with what its scripts keep and cost (see
+/// [`ObjectState`]). A name several objects share is refused with their IDs, as everywhere.
+/// Objects a value holds are named by the running scene, then by the project's other scenes;
+/// a copy already removed reads `objeto removido`, never its ID.
+pub fn object_state(runtime: &Runtime, entity: &str) -> Result<ObjectState, String> {
+    let scene = runtime.scene();
+    let found = scene.find_entity(entity, "entity")?;
+    let name = |id: &str| {
+        scene
+            .entity(id)
+            .or_else(|| runtime.project().scenes.iter().find_map(|s| s.entity(id)))
+            .map_or_else(|| REMOVED.to_owned(), |e| e.name.clone())
+    };
+    let mut state = runtime.script_state(&found.id, &name);
+    let truncated = fit_script_state(&mut state, &mut { MAX_STATE_BYTES });
+    let script_time = script_times(runtime)
+        .into_iter()
+        .filter(|time| found.scripts.iter().any(|script| script.path == time.path))
+        .collect();
+    Ok(ObjectState {
+        entity: Named {
+            id: found.id.clone(),
+            name: found.name.clone(),
+        },
+        time: runtime.time,
+        state,
+        truncated,
+        script_time,
+    })
 }
 fn json_len(value: &impl Serialize) -> usize {
     serde_json::to_vec(value).map_or(0, |bytes| bytes.len())
@@ -3382,19 +3459,7 @@ pub fn run_with_images(
     report.state_hash = format!("{:016x}", runtime.state_hash());
     report.replay = request.check_replay.then_some(twin.check);
     report.vm_reset = request.check_vm_reset.then_some(vm_twin.check);
-    report.script_time = runtime
-        .script_costs()
-        .into_iter()
-        .map(|cost| ScriptTime {
-            warning: cost.warning(),
-            path: cost.path,
-            calls: cost.calls,
-            steps: cost.steps,
-            p50_us: (cost.p50_us * 10.).round() / 10.,
-            max_us: (cost.max_us * 10.).round() / 10.,
-            most_entries: cost.most_entries,
-        })
-        .collect();
+    report.script_time = script_times(&runtime);
     report.step_ms = StepTimeReport::new(runtime.step_times());
     Ok((report, runtime))
 }
