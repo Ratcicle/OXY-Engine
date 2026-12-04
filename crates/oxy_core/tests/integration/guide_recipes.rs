@@ -43,6 +43,17 @@ fn all_embedded_recipes_are_valid_editable_documents() {
         );
         let json = serde_json::to_vec(&p).unwrap();
         assert_eq!(oxy_core::migration::read(&json).unwrap(), p);
+        // Its key, which the Guide's topics carry, is its folder.
+        let recipe = &guide_recipes::recipes()[i];
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/guia")
+            .join(recipe.key);
+        assert_eq!(
+            std::fs::read(folder.join("project.oxy.json")).unwrap(),
+            recipe.bytes,
+            "{}",
+            recipe.key
+        );
     }
     // The recipes of the game nodes come with every node parameter (in the format of the frozen
     // node registry or later), without warnings.

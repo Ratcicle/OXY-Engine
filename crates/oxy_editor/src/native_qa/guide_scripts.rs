@@ -106,7 +106,7 @@ impl NativeQa {
                 }
             }
             "gs7_recipe" => {
-                if topic != Some("script-recipe:0") {
+                if topic != Some("script-recipe:02-porta-com-chave") {
                     return Err(format!("A receita em script abriu {topic:?}"));
                 }
                 for text in [

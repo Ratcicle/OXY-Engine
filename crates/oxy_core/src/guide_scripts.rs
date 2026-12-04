@@ -24,6 +24,8 @@ pub enum Block {
 }
 
 pub struct Page {
+    /// What names the page for good, whatever its place in the list.
+    pub key: &'static str,
     /// The page as the Guide's list names it.
     pub title: &'static str,
     /// The title on the page.
@@ -42,6 +44,7 @@ macro_rules! code {
 
 static PAGES: [Page; 4] = [
     Page {
+        key: "primeiro-script",
         title: "Primeiro script",
         heading: "Seu primeiro script",
         blocks: &[
@@ -84,6 +87,7 @@ static PAGES: [Page; 4] = [
         ],
     },
     Page {
+        key: "onde-guardar-valores",
         title: "Onde guardar valores",
         heading: "Onde guardar valores",
         blocks: &[
@@ -124,6 +128,7 @@ static PAGES: [Page; 4] = [
         ],
     },
     Page {
+        key: "esperar-repetir-e-mensagens",
         title: "Esperar, repetir e mensagens",
         heading: "Esperar, repetir e mensagens",
         blocks: &[
@@ -155,6 +160,7 @@ static PAGES: [Page; 4] = [
         ],
     },
     Page {
+        key: "erros-e-recarga",
         title: "Erros e recarga",
         heading: "Erros e recarga",
         blocks: &[
@@ -203,9 +209,15 @@ static PAGES: [Page; 4] = [
     },
 ];
 
-/// The pages of Scripts, in the Guide's order: the first is the one the Guide opens at.
+/// The pages of Scripts, in the Guide's order: the first is the one the Guide opens at, and
+/// also what it shows for a subject it does not have.
 pub fn pages() -> &'static [Page] {
     &PAGES
+}
+
+/// The page of Scripts whose key is `key`.
+pub fn page(key: &str) -> Option<&'static Page> {
+    PAGES.iter().find(|page| page.key == key)
 }
 
 /// The reference of the API as the Guide shows it: one page per area with rows, in the areas'
@@ -268,14 +280,14 @@ pub fn node_labels(entry: &GuideEntry) -> Vec<&'static str> {
 /// What the search finds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Found {
-    /// A page of Scripts, by its index in [`pages`].
-    Page(usize),
-    /// A recipe in script, by its index in `guide_recipes::script_recipes`.
-    ScriptRecipe(usize),
+    /// A page of Scripts, by its key.
+    Page(&'static str),
+    /// A recipe in script, by its key.
+    ScriptRecipe(&'static str),
     /// A row of the reference, by its area and name.
     Function { area: Area, name: &'static str },
-    /// A recipe in nodes, by its index in `guide_recipes::recipes`.
-    Recipe(usize),
+    /// A recipe in nodes, by its key.
+    Recipe(&'static str),
     /// A node, by its operation.
     Node(&'static str),
 }
@@ -313,7 +325,7 @@ static SUBJECTS: LazyLock<Vec<Subject>> = LazyLock::new(|| {
             text: fold(&text.join(" ")),
         });
     };
-    for (index, page) in PAGES.iter().enumerate() {
+    for page in &PAGES {
         let texts: Vec<&str> = page
             .blocks
             .iter()
@@ -323,11 +335,11 @@ static SUBJECTS: LazyLock<Vec<Subject>> = LazyLock::new(|| {
             })
             .chain([page.heading])
             .collect();
-        add(Found::Page(index), page.title, &texts);
+        add(Found::Page(page.key), page.title, &texts);
     }
-    for (index, recipe) in guide_recipes::script_recipes().iter().enumerate() {
+    for recipe in guide_recipes::script_recipes() {
         add(
-            Found::ScriptRecipe(index),
+            Found::ScriptRecipe(recipe.key),
             recipe.title,
             &[recipe.setup, recipe.script],
         );
@@ -356,8 +368,8 @@ static SUBJECTS: LazyLock<Vec<Subject>> = LazyLock::new(|| {
             );
         }
     }
-    for (index, recipe) in guide_recipes::recipes().iter().enumerate() {
-        add(Found::Recipe(index), recipe.title, &[recipe.setup]);
+    for recipe in guide_recipes::recipes() {
+        add(Found::Recipe(recipe.key), recipe.title, &[recipe.setup]);
     }
     for topic in guide::topics() {
         let op = topic.operation;
@@ -439,6 +451,56 @@ mod tests {
                 crate::script::check(file, code).unwrap();
             }
         }
+    }
+
+    /// The keys of the Guide's subjects (the pages of Scripts, the recipes in script and in
+    /// nodes) are unique in their lists and are names, never places: a subject keeps its key
+    /// when another comes before it (the recipes' keys are their folders, see the integration
+    /// tests), and each key finds its subject.
+    #[test]
+    fn the_keys_of_the_pages_and_recipes_are_unique_and_do_not_depend_on_places() {
+        let lists: [Vec<&str>; 3] = [
+            pages().iter().map(|page| page.key).collect(),
+            guide_recipes::script_recipes()
+                .iter()
+                .map(|recipe| recipe.key)
+                .collect(),
+            guide_recipes::recipes()
+                .iter()
+                .map(|recipe| recipe.key)
+                .collect(),
+        ];
+        for keys in &lists {
+            let unique: BTreeSet<&&str> = keys.iter().collect();
+            assert_eq!(unique.len(), keys.len(), "{keys:?}");
+            for (index, key) in keys.iter().enumerate() {
+                // A slug: what a topic carries after its prefix, never a number of its place.
+                assert!(
+                    !key.is_empty()
+                        && key
+                            .chars()
+                            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'),
+                    "{key}"
+                );
+                assert!(key.parse::<usize>().is_err(), "{key}");
+                assert_ne!(*key, index.to_string());
+            }
+        }
+        for shown in pages() {
+            assert_eq!(page(shown.key).map(|p| p.title), Some(shown.title));
+        }
+        for recipe in guide_recipes::script_recipes() {
+            let found = guide_recipes::script_recipe(recipe.key).map(|r| r.title);
+            assert_eq!(found, Some(recipe.title));
+        }
+        for (index, recipe) in guide_recipes::recipes().iter().enumerate() {
+            let found = guide_recipes::recipe(recipe.key).map(|(i, r)| (i, r.title));
+            assert_eq!(found, Some((index, recipe.title)));
+        }
+        // A key of the old kind, the place in the list, finds nothing.
+        assert!(page("0").is_none());
+        assert!(guide_recipes::script_recipe("0").is_none());
+        assert!(guide_recipes::recipe("1").is_none());
     }
 
     /// The pages name no version for the network, as the table of the API: the roadmap alone
@@ -618,19 +680,22 @@ mod tests {
         assert!(functions("ATRAVESSA A RECARGA").contains(&"Object:after"));
         assert!(functions("memoria deste script").contains(&"Object.state"));
         // Pages and recipes, both kinds.
-        assert_eq!(search("guardar valores")[0], Found::Page(1));
-        assert!(search("girar.luau").contains(&Found::Page(0)));
+        assert_eq!(
+            search("guardar valores")[0],
+            Found::Page("onde-guardar-valores")
+        );
+        assert!(search("girar.luau").contains(&Found::Page("primeiro-script")));
         let door = search("porta com chave");
-        assert_eq!(door[0], Found::ScriptRecipe(0));
-        assert!(door.contains(&Found::Recipe(1)));
+        assert_eq!(door[0], Found::ScriptRecipe("02-porta-com-chave"));
+        assert!(door.contains(&Found::Recipe("02-porta-com-chave")));
         assert!(search("Esperar sem bloquear").contains(&Found::Node("control.wait")));
         assert!(search("zzzz nada").is_empty());
     }
 
     #[test]
     fn every_recipe_in_script_shows_each_script_its_project_runs() {
-        for (index, recipe) in guide_recipes::script_recipes().iter().enumerate() {
-            let (project, sources) = guide_recipes::load_script_recipe(index).unwrap();
+        for recipe in guide_recipes::script_recipes() {
+            let (project, sources) = guide_recipes::load_script_recipe(recipe.key).unwrap();
             let shown: BTreeSet<&str> = recipe.scripts.iter().map(|(path, _)| *path).collect();
             let attached: BTreeSet<String> = crate::script::attached_paths(&project);
             assert!(!shown.is_empty(), "{}", recipe.title);

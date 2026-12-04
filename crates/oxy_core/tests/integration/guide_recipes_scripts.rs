@@ -14,13 +14,22 @@ use oxy_core::{
 use serde_json::json;
 use std::{path::Path, sync::Arc};
 
-/// Each script recipe's folder and the node recipe it redoes, by its index in
-/// `guide_recipes::recipes`.
-const RECIPES: [(&str, usize); 3] = [
-    ("02-porta-com-chave", 1),
-    ("03-carta-e-energia", 2),
-    ("04-ataque-por-marcador", 3),
+/// Each script recipe's folder, which is its key, and the key of the node recipe it redoes,
+/// in the order of `guide_recipes::script_recipes`.
+const RECIPES: [(&str, &str); 3] = [
+    ("02-porta-com-chave", "02-porta-com-chave"),
+    ("03-carta-e-energia", "03-carta-e-energia"),
+    ("04-ataque-por-marcador", "04-ataque-por-marcador"),
 ];
+const DOOR: &str = "02-porta-com-chave";
+const CARD: &str = "03-carta-e-energia";
+const ATTACK: &str = "04-ataque-por-marcador";
+
+/// The node recipe `key`'s project.
+fn node_recipe(key: &str) -> Project {
+    let (index, _) = guide_recipes::recipe(key).unwrap();
+    guide_recipes::load(index).unwrap()
+}
 
 fn id(n: u32) -> String {
     format!("02000000-0000-4000-8000-{n:012x}")
@@ -50,8 +59,10 @@ fn script_recipes_are_projects_in_folders_with_the_objects_of_their_node_recipes
     let recipes = guide_recipes::script_recipes();
     assert_eq!(recipes.len(), RECIPES.len());
     for (index, (folder, nodes)) in RECIPES.into_iter().enumerate() {
-        assert_eq!(recipes[index].title, guide_recipes::recipes()[nodes].title);
-        let (p, sources) = guide_recipes::load_script_recipe(index).unwrap();
+        assert_eq!(recipes[index].key, folder);
+        let node = guide_recipes::recipe(nodes).unwrap().1;
+        assert_eq!(recipes[index].title, node.title);
+        let (p, sources) = guide_recipes::load_script_recipe(folder).unwrap();
         assert_eq!(p.layout, Layout::Tree, "{folder}");
         // The same objects by ID, name and parent: what reads the node recipe's objects, as
         // the native guide checks do, reads these.
@@ -62,7 +73,7 @@ fn script_recipes_are_projects_in_folders_with_the_objects_of_their_node_recipes
                 .map(|e| (e.id.clone(), e.name.clone(), e.parent.clone()))
                 .collect()
         };
-        assert_eq!(objects(&p), objects(&guide_recipes::load(nodes).unwrap()));
+        assert_eq!(objects(&p), objects(&node_recipe(nodes)));
         assert!(
             p.scenes
                 .iter()
@@ -101,7 +112,7 @@ fn script_recipes_are_projects_in_folders_with_the_objects_of_their_node_recipes
 
 /// What a person does in each recipe, as oxy_simulate takes it: walk into the door's area with
 /// the key and without it, click the card twice, attack three times.
-fn plays() -> [(usize, serde_json::Value); 4] {
+fn plays() -> [(&'static str, serde_json::Value); 4] {
     let walk = json!([
         { "type": "press", "at": 0, "action": "mover_direita" },
         { "type": "release", "at": 2, "action": "mover_direita" }
@@ -112,11 +123,11 @@ fn plays() -> [(usize, serde_json::Value); 4] {
     ]);
     [
         (
-            0,
+            DOOR,
             json!({ "seconds": 2.5, "inputs": walk, "watch": door, "samples_at": [0.5, 1, 1.5, 2] }),
         ),
         (
-            0,
+            DOOR,
             json!({
                 "seconds": 2.5,
                 "setup": [{
@@ -131,7 +142,7 @@ fn plays() -> [(usize, serde_json::Value); 4] {
             }),
         ),
         (
-            1,
+            CARD,
             json!({
                 "seconds": 1.5,
                 "inputs": [
@@ -146,7 +157,7 @@ fn plays() -> [(usize, serde_json::Value); 4] {
             }),
         ),
         (
-            2,
+            ATTACK,
             json!({
                 "seconds": 3.5,
                 "inputs": [
@@ -168,7 +179,7 @@ fn plays() -> [(usize, serde_json::Value); 4] {
 
 #[test]
 fn each_script_recipe_plays_as_its_node_recipe_repeats_itself_and_keeps_nothing_in_its_vm() {
-    for (index, mut request) in plays() {
+    for (key, mut request) in plays() {
         request["actions"] = json!("none");
         request["check_replay"] = json!(true);
         request["check_vm_reset"] = json!(true);
@@ -178,9 +189,12 @@ fn each_script_recipe_plays_as_its_node_recipe_repeats_itself_and_keeps_nothing_
             check_vm_reset: false,
             ..request.clone()
         };
-        let nodes = guide_recipes::load(RECIPES[index].1).unwrap();
-        let nodes = headless::simulate(&nodes, &plain).unwrap();
-        let (p, sources) = guide_recipes::load_script_recipe(index).unwrap();
+        let (_, nodes) = RECIPES
+            .into_iter()
+            .find(|(folder, _)| *folder == key)
+            .unwrap();
+        let nodes = headless::simulate(&node_recipe(nodes), &plain).unwrap();
+        let (p, sources) = guide_recipes::load_script_recipe(key).unwrap();
         let (scripted, _) = headless::run_with_scripts(&p, Arc::new(sources), &request).unwrap();
         assert!(
             scripted.script_errors.is_empty(),
@@ -211,7 +225,7 @@ fn each_script_recipe_plays_as_its_node_recipe_repeats_itself_and_keeps_nothing_
 #[test]
 fn doorway_in_luau_reads_the_entrant_key_and_keeps_invalid_visitors_out() {
     for valid in [false, true] {
-        let (mut p, sources) = guide_recipes::load_script_recipe(0).unwrap();
+        let (mut p, sources) = guide_recipes::load_script_recipe(DOOR).unwrap();
         let e = p.scenes[0].entity_mut(&id(210)).unwrap();
         e.attributes.insert("Chave".into(), Value::Bool(valid));
         e.transform.position = [1.3, 0., 0.];
@@ -228,7 +242,7 @@ fn doorway_in_luau_reads_the_entrant_key_and_keeps_invalid_visitors_out() {
 
 #[test]
 fn card_in_luau_spends_only_when_the_energy_is_enough() {
-    let (p, sources) = guide_recipes::load_script_recipe(1).unwrap();
+    let (p, sources) = guide_recipes::load_script_recipe(CARD).unwrap();
     let mut r = run(&p, sources);
     r.click(&id(312));
     ticks(&mut r, 1);
@@ -247,7 +261,7 @@ fn card_in_luau_spends_only_when_the_energy_is_enough() {
 
 #[test]
 fn attack_in_luau_opens_and_closes_one_activation_per_marker() {
-    let (p, sources) = guide_recipes::load_script_recipe(2).unwrap();
+    let (p, sources) = guide_recipes::load_script_recipe(ATTACK).unwrap();
     let mut r = run(&p, sources);
     let input = InputFrame {
         pressed: [id(402)].into(),
@@ -273,11 +287,11 @@ fn attack_in_luau_opens_and_closes_one_activation_per_marker() {
 
 #[test]
 fn a_copy_of_a_script_recipe_opens_with_its_scripts_as_the_guide_writes_it() {
-    for index in 0..RECIPES.len() {
+    for (key, _) in RECIPES {
         let folder = std::env::temp_dir().join(format!("oxy-guide-scripts-{}", new_id()));
-        let file = guide_recipes::write_script_recipe(index, &folder).unwrap();
+        let file = guide_recipes::write_script_recipe(key, &folder).unwrap();
         assert_eq!(file, folder.join(persistence::PROJECT_FILE));
-        let (p, sources) = guide_recipes::load_script_recipe(index).unwrap();
+        let (p, sources) = guide_recipes::load_script_recipe(key).unwrap();
         let (opened, report) = persistence::open_project(&file).unwrap();
         assert_eq!(opened, p);
         assert!(report.warnings.is_empty(), "{:?}", report.warnings);

@@ -13,9 +13,10 @@ pub(super) struct LogicUi {
     pub inputs: bool,
     variables: variables::VariablesUi,
     pub guide: bool,
-    /// Guide page: empty or "script:N" for a page of Scripts, "script-recipe:N", "api:Área" (or
-    /// "api:Área#nome", at that row), the first behavior, "recipes", "recipe:N", "categories",
-    /// "category:Name" or a node.
+    /// Guide page: empty or "script:key" for a page of Scripts, "script-recipe:key" (the
+    /// recipe's folder), "api:Área" (or "api:Área#nome", at that row), the first behavior,
+    /// "recipes", "recipe:key", "categories", "category:Name" or a node. Keys are names, never
+    /// places in a list; a topic the Guide does not have shows Primeiro script.
     pub topic: String,
     /// The page asks for its row (`api:Área#nome`) to scroll into view, once.
     jump: bool,

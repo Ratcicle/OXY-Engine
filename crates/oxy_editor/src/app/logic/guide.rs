@@ -8,13 +8,21 @@ use crate::icons::{self, Icon};
 use crate::theme;
 use egui::FontId;
 use egui::text::{LayoutJob, TextFormat};
-use oxy_core::guide_recipes::{self, ScriptRecipe};
+use oxy_core::graph::OperationDef;
+use oxy_core::guide_recipes::{self, Recipe, ScriptRecipe};
 use oxy_core::guide_scripts::{self, Block, Found, Page};
 use oxy_core::script::generate::{GuideEntry, GuidePage};
 
 /// The topics of the two lists of the nodes: their recipes and their categories.
 const RECIPES: &str = "recipes";
 const CATEGORIES: &str = "categories";
+/// The prefixes of the topics of a page of Scripts, a recipe in script and a recipe in nodes,
+/// each followed by the key of its page or recipe, never by its place in the list.
+const SCRIPT: &str = "script:";
+const SCRIPT_RECIPE: &str = "script-recipe:";
+const RECIPE: &str = "recipe:";
+/// The node recipe the node page "Seu primeiro comportamento" opens as a copy.
+const FIRST_BEHAVIOR_RECIPE: &str = "01-primeiro-comportamento";
 /// Width of the list at the left.
 const NAV_WIDTH: f32 = 236.;
 /// Colour of the paragraphs.
@@ -24,15 +32,82 @@ const DETAIL: Color32 = Color32::from_rgb(180, 180, 182);
 /// Selected colour of the counts and marks of the list.
 const SELECTED_NOTE: Color32 = Color32::from_rgb(185, 211, 243);
 
-/// What a page asks to open as a copy.
+/// What a page asks to open as a copy: a recipe in nodes by its index, a recipe in script by
+/// its key.
 enum Open {
     Recipe(usize),
-    ScriptRecipe(usize),
+    ScriptRecipe(&'static str),
 }
 
-/// The topic of the page of Scripts at `index`; the first is also the Guide's empty topic.
-fn script_topic(index: usize) -> String {
-    format!("script:{index}")
+/// The topic of a page of Scripts; the first is also the Guide's empty topic.
+fn script_topic(page: &Page) -> String {
+    format!("{SCRIPT}{}", page.key)
+}
+
+/// The topic of a recipe in script.
+fn script_recipe_topic(recipe: &ScriptRecipe) -> String {
+    format!("{SCRIPT_RECIPE}{}", recipe.key)
+}
+
+/// The topic of a recipe in nodes.
+fn recipe_topic(recipe: &Recipe) -> String {
+    format!("{RECIPE}{}", recipe.key)
+}
+
+/// What a topic of the Guide shows.
+enum Subject<'a> {
+    Page(&'static Page),
+    ScriptRecipe(&'static ScriptRecipe),
+    /// A page of the reference, at its row when named.
+    Api(&'static GuidePage, Option<&'a str>),
+    Recipe(usize, &'static Recipe),
+    Recipes,
+    Categories,
+    Category(&'static str, &'static [&'static OperationDef]),
+    Node(&'static oxy_core::guide::Topic),
+    FirstBehavior,
+}
+
+/// What `topic` shows. The empty topic, and one the Guide does not have (an old topic by a
+/// place in a list, a recipe that left), show the reserve page: Primeiro script, the first of
+/// Scripts, where the Guide opens.
+fn subject(topic: &str) -> Subject<'_> {
+    let reserve = Subject::Page(&guide_scripts::pages()[0]);
+    if let Some(key) = topic.strip_prefix(SCRIPT) {
+        return guide_scripts::page(key).map_or(reserve, Subject::Page);
+    }
+    if let Some(key) = topic.strip_prefix(SCRIPT_RECIPE) {
+        return guide_recipes::script_recipe(key).map_or(reserve, Subject::ScriptRecipe);
+    }
+    if let Some(key) = topic.strip_prefix(RECIPE) {
+        return guide_recipes::recipe(key)
+            .map_or(reserve, |(index, recipe)| Subject::Recipe(index, recipe));
+    }
+    if let Some(api) = topic.strip_prefix("api:") {
+        let (title, name) = match api.split_once('#') {
+            Some((title, name)) => (title, Some(name)),
+            None => (api, None),
+        };
+        return guide_scripts::reference()
+            .iter()
+            .find(|page| page.title == title)
+            .map_or(reserve, |page| Subject::Api(page, name));
+    }
+    if let Some(name) = topic.strip_prefix("category:") {
+        return categories()
+            .iter()
+            .find(|(category, _)| *category == name)
+            .map_or(reserve, |(category, ops)| Subject::Category(category, ops));
+    }
+    match topic {
+        RECIPES => Subject::Recipes,
+        CATEGORIES => Subject::Categories,
+        GUIDE_FIRST_BEHAVIOR => Subject::FirstBehavior,
+        _ => oxy_core::guide::topics()
+            .iter()
+            .find(|t| t.operation.id == topic)
+            .map_or(reserve, Subject::Node),
+    }
 }
 
 /// The topic of the reference's page of `page`, at its row `name` when given.
@@ -142,10 +217,10 @@ impl Editor {
                     Err(e) => self.warn(e),
                 }
             }
-            Some(Open::ScriptRecipe(index)) => {
+            Some(Open::ScriptRecipe(key)) => {
                 // The project and its scripts, each in its folder, in a folder of their own.
                 let folder = std::env::temp_dir().join(format!("oxy-guide-{}", new_id()));
-                match guide_recipes::write_script_recipe(index, &folder) {
+                match guide_recipes::write_script_recipe(key, &folder) {
                     Ok(path) => {
                         self.logic_ui.guide = false;
                         self.transition(Transition::ScriptRecipe(path));
@@ -182,19 +257,20 @@ impl Editor {
                 }
             }
         } else {
+            // The row of what the page at the right shows: the reserve page's too.
+            let shown = subject(&topic);
             nav_section(ui, "Scripts", None, theme::TEXT_MUTED, true);
-            for (index, page) in guide_scripts::pages().iter().enumerate() {
-                let key = script_topic(index);
-                let selected = topic == key || (index == 0 && topic.is_empty());
+            for page in guide_scripts::pages() {
+                let selected = matches!(shown, Subject::Page(p) if p.key == page.key);
                 if nav_item(ui, None, page.title, None, selected).clicked() {
-                    go = Some(key);
+                    go = Some(script_topic(page));
                 }
             }
             nav_section(ui, "Receitas em script", None, theme::TEXT_MUTED, false);
-            for (index, recipe) in guide_recipes::script_recipes().iter().enumerate() {
-                let key = format!("script-recipe:{index}");
-                if nav_item(ui, Some("{ }"), recipe.title, None, topic == key).clicked() {
-                    go = Some(key);
+            for recipe in guide_recipes::script_recipes() {
+                let selected = matches!(shown, Subject::ScriptRecipe(r) if r.key == recipe.key);
+                if nav_item(ui, Some("{ }"), recipe.title, None, selected).clicked() {
+                    go = Some(script_recipe_topic(recipe));
                 }
             }
             let total = guide_scripts::functions().to_string();
@@ -206,21 +282,20 @@ impl Editor {
                 false,
             );
             for page in guide_scripts::reference() {
-                let key = api_topic(page, None);
-                let selected = topic == key || topic.starts_with(&format!("{key}#"));
+                let selected = matches!(shown, Subject::Api(p, _) if p.title == page.title);
                 let count = page.entries.len().to_string();
                 if nav_item(ui, None, page.title, Some(count.as_str()), selected).clicked() {
-                    go = Some(key);
+                    go = Some(api_topic(page, None));
                 }
             }
             // The yellow of the seal "Nós (legado)" of the Lógica.
             nav_section(ui, "Nós (legado)", None, theme::WARNING, false);
-            let first = topic == GUIDE_FIRST_BEHAVIOR;
+            let first = matches!(shown, Subject::FirstBehavior);
             if nav_item(ui, None, "Primeiro comportamento", None, first).clicked() {
                 go = Some(GUIDE_FIRST_BEHAVIOR.to_owned());
             }
             let recipes = guide_recipes::recipes().len().to_string();
-            let selected = topic == RECIPES || topic.starts_with("recipe:");
+            let selected = matches!(shown, Subject::Recipes | Subject::Recipe(..));
             if nav_item(
                 ui,
                 None,
@@ -233,11 +308,10 @@ impl Editor {
                 go = Some(RECIPES.to_owned());
             }
             let count = categories().len().to_string();
-            let selected = topic == CATEGORIES
-                || topic.starts_with("category:")
-                || oxy_core::guide::topics()
-                    .iter()
-                    .any(|t| t.operation.id == topic);
+            let selected = matches!(
+                shown,
+                Subject::Categories | Subject::Category(..) | Subject::Node(_)
+            );
             if nav_item(
                 ui,
                 None,
@@ -259,166 +333,135 @@ impl Editor {
     fn guide_article(&mut self, ui: &mut egui::Ui) -> Option<Open> {
         let topic = self.logic_ui.topic.clone();
         ui.spacing_mut().item_spacing.y = 6.;
-        let index = |prefix: &str| {
-            topic
-                .strip_prefix(prefix)
-                .and_then(|index| index.parse::<usize>().ok())
-        };
-        if topic.is_empty() {
-            script_page(ui, &guide_scripts::pages()[0]);
-            return None;
-        }
-        if let Some(page) = index("script:").and_then(|i| guide_scripts::pages().get(i)) {
-            script_page(ui, page);
-            return None;
-        }
-        if let Some(index) = index("script-recipe:")
-            && let Some(recipe) = guide_recipes::script_recipes().get(index)
-        {
-            return script_recipe_page(ui, index, recipe).then_some(Open::ScriptRecipe(index));
-        }
-        if let Some(api) = topic.strip_prefix("api:") {
-            let (title, name) = match api.split_once('#') {
-                Some((title, name)) => (title, Some(name)),
-                None => (api, None),
-            };
-            if let Some(page) = guide_scripts::reference()
-                .iter()
-                .find(|page| page.title == title)
-            {
+        match subject(&topic) {
+            Subject::Page(page) => script_page(ui, page),
+            Subject::ScriptRecipe(recipe) => {
+                return script_recipe_page(ui, recipe).then_some(Open::ScriptRecipe(recipe.key));
+            }
+            Subject::Api(page, name) => {
                 let mut jump = self.logic_ui.jump.then_some(name).flatten();
                 api_page(ui, page, &mut jump);
                 if self.logic_ui.jump && jump.is_none() {
                     self.logic_ui.jump = false;
                 }
-                return None;
             }
-        }
-        if let Some(index) = index("recipe:")
-            && let Some(recipe) = guide_recipes::recipes().get(index)
-        {
-            kicker(ui, "Receita");
-            heading(ui, recipe.title);
-            // The recipe opens from the top of its page, before the details.
-            let open = ui
-                .button(format!(
-                    "Abrir cópia da receita: {}",
-                    recipe.title.to_lowercase()
-                ))
-                .clicked();
-            ui.add_space(2.);
-            section(ui, "Preparação", recipe.setup);
-            section(ui, "Conexões e valores", recipe.flow);
-            section(ui, "Resultado esperado", recipe.expected);
-            return open.then_some(Open::Recipe(index));
-        }
-        if topic == RECIPES {
-            kicker(ui, "Nós (legado)");
-            heading(ui, "Receitas em nós");
-            paragraph(
-                ui,
-                "Receitas montadas com nós, o jeito das versões anteriores: continuam funcionando e abrem como cópia editável. A lógica nova se escreve em scripts, como nas Receitas em script.",
-            );
-            ui.spacing_mut().item_spacing.y = 1.;
-            for (index, recipe) in guide_recipes::recipes().iter().enumerate() {
-                if nav_item(ui, None, recipe.title, None, false).clicked() {
-                    self.guide_go(format!("recipe:{index}"));
+            Subject::Recipe(index, recipe) => {
+                kicker(ui, "Receita");
+                heading(ui, recipe.title);
+                // The recipe opens from the top of its page, before the details.
+                let open = ui
+                    .button(format!(
+                        "Abrir cópia da receita: {}",
+                        recipe.title.to_lowercase()
+                    ))
+                    .clicked();
+                ui.add_space(2.);
+                section(ui, "Preparação", recipe.setup);
+                section(ui, "Conexões e valores", recipe.flow);
+                section(ui, "Resultado esperado", recipe.expected);
+                return open.then_some(Open::Recipe(index));
+            }
+            Subject::Recipes => {
+                kicker(ui, "Nós (legado)");
+                heading(ui, "Receitas em nós");
+                paragraph(
+                    ui,
+                    "Receitas montadas com nós, o jeito das versões anteriores: continuam funcionando e abrem como cópia editável. A lógica nova se escreve em scripts, como nas Receitas em script.",
+                );
+                ui.spacing_mut().item_spacing.y = 1.;
+                for recipe in guide_recipes::recipes() {
+                    if nav_item(ui, None, recipe.title, None, false).clicked() {
+                        self.guide_go(recipe_topic(recipe));
+                    }
                 }
             }
-            return None;
-        }
-        if topic == CATEGORIES {
-            kicker(ui, "Nós (legado)");
-            heading(ui, "Nós por categoria");
-            paragraph(
-                ui,
-                "Escolha uma categoria para ver os nós dela. A busca, acima, também acha um nó pelo nome.",
-            );
-            ui.spacing_mut().item_spacing.y = 1.;
-            for (category, ops) in categories() {
-                let count = ops.len().to_string();
-                if nav_item(ui, None, category, Some(count.as_str()), false).clicked() {
-                    self.guide_go(format!("category:{category}"));
+            Subject::Categories => {
+                kicker(ui, "Nós (legado)");
+                heading(ui, "Nós por categoria");
+                paragraph(
+                    ui,
+                    "Escolha uma categoria para ver os nós dela. A busca, acima, também acha um nó pelo nome.",
+                );
+                ui.spacing_mut().item_spacing.y = 1.;
+                for (category, ops) in categories() {
+                    let count = ops.len().to_string();
+                    if nav_item(ui, None, category, Some(count.as_str()), false).clicked() {
+                        self.guide_go(format!("category:{category}"));
+                    }
                 }
             }
-            return None;
-        }
-        if let Some((category, ops)) = topic
-            .strip_prefix("category:")
-            .and_then(|name| categories().iter().find(|(category, _)| *category == name))
-        {
-            kicker(ui, "Nós");
-            heading(ui, category);
-            paragraph(
-                ui,
-                "Escolha um nó para ver propósito, entradas e saídas, parâmetros, exemplo e cuidados. O mesmo texto abre por Ajuda deste nó.",
-            );
-            ui.spacing_mut().item_spacing.y = 1.;
-            for op in ops {
-                if nav_item(ui, None, op.label, None, false)
-                    .on_hover_text(operation_description(op.id))
-                    .clicked()
-                {
-                    self.guide_go(op.id.into());
+            Subject::Category(category, ops) => {
+                kicker(ui, "Nós");
+                heading(ui, category);
+                paragraph(
+                    ui,
+                    "Escolha um nó para ver propósito, entradas e saídas, parâmetros, exemplo e cuidados. O mesmo texto abre por Ajuda deste nó.",
+                );
+                ui.spacing_mut().item_spacing.y = 1.;
+                for op in ops {
+                    if nav_item(ui, None, op.label, None, false)
+                        .on_hover_text(operation_description(op.id))
+                        .clicked()
+                    {
+                        self.guide_go(op.id.into());
+                    }
                 }
             }
-            return None;
-        }
-        if let Some(topic) = oxy_core::guide::topics()
-            .iter()
-            .find(|t| t.operation.id == topic)
-        {
-            let op = topic.operation;
-            kicker(ui, op.category);
-            heading(ui, op.label);
-            paragraph(ui, topic.purpose);
-            section(ui, "Preparação e contexto", topic.requirements());
-            let ports: Vec<String> = op
-                .inputs
-                .iter()
-                .map(|port| format!("Entrada · {} ({})", port.label, port.kind.label()))
-                .chain(
-                    op.outputs
-                        .iter()
-                        .map(|port| format!("Saída · {} ({})", port.label, port.kind.label())),
-                )
-                .collect();
-            if !ports.is_empty() {
-                section(ui, "Entradas e saídas", &ports.join("\n"));
+            Subject::Node(topic) => {
+                let op = topic.operation;
+                kicker(ui, op.category);
+                heading(ui, op.label);
+                paragraph(ui, topic.purpose);
+                section(ui, "Preparação e contexto", topic.requirements());
+                let ports: Vec<String> = op
+                    .inputs
+                    .iter()
+                    .map(|port| format!("Entrada · {} ({})", port.label, port.kind.label()))
+                    .chain(
+                        op.outputs
+                            .iter()
+                            .map(|port| format!("Saída · {} ({})", port.label, port.kind.label())),
+                    )
+                    .collect();
+                if !ports.is_empty() {
+                    section(ui, "Entradas e saídas", &ports.join("\n"));
+                }
+                if !op.params.is_empty() {
+                    let params: Vec<_> = op.params.iter().map(|param| param.label).collect();
+                    section(ui, "Parâmetros", &params.join("\n"));
+                }
+                section(ui, "Exemplo", topic.example);
+                section(ui, "Cuidados", topic.caution);
             }
-            if !op.params.is_empty() {
-                let params: Vec<_> = op.params.iter().map(|param| param.label).collect();
-                section(ui, "Parâmetros", &params.join("\n"));
+            Subject::FirstBehavior => {
+                heading(ui, "Seu primeiro comportamento");
+                for line in oxy_core::guide::FIRST_BEHAVIOR.lines() {
+                    match line
+                        .split_once(". ")
+                        .filter(|(number, _)| number.chars().all(|c| c.is_ascii_digit()))
+                    {
+                        Some((number, text)) => step(ui, number, text, PARAGRAPH),
+                        None => paragraph(ui, line),
+                    }
+                }
+                let open = ui
+                    .button("Abrir cópia da receita: primeira mensagem")
+                    .clicked();
+                ui.add_space(4.);
+                ui.separator();
+                ui.label(
+                    egui::RichText::new("Execução e dados")
+                        .font(theme::medium(14.))
+                        .color(theme::TEXT),
+                );
+                for line in oxy_core::guide::FOUNDATIONS.lines() {
+                    paragraph(ui, line);
+                }
+                let (index, _) = guide_recipes::recipe(FIRST_BEHAVIOR_RECIPE)?;
+                return open.then_some(Open::Recipe(index));
             }
-            section(ui, "Exemplo", topic.example);
-            section(ui, "Cuidados", topic.caution);
-            return None;
         }
-        // The first behavior, also what a topic the Guide no longer has falls back to.
-        heading(ui, "Seu primeiro comportamento");
-        for line in oxy_core::guide::FIRST_BEHAVIOR.lines() {
-            match line
-                .split_once(". ")
-                .filter(|(number, _)| number.chars().all(|c| c.is_ascii_digit()))
-            {
-                Some((number, text)) => step(ui, number, text, PARAGRAPH),
-                None => paragraph(ui, line),
-            }
-        }
-        let open = ui
-            .button("Abrir cópia da receita: primeira mensagem")
-            .clicked();
-        ui.add_space(4.);
-        ui.separator();
-        ui.label(
-            egui::RichText::new("Execução e dados")
-                .font(theme::medium(14.))
-                .color(theme::TEXT),
-        );
-        for line in oxy_core::guide::FOUNDATIONS.lines() {
-            paragraph(ui, line);
-        }
-        open.then_some(Open::Recipe(0))
+        None
     }
 }
 
@@ -434,18 +477,19 @@ impl Editor {
 /// its topic.
 fn found_item(found: Found) -> (Option<&'static str>, String, &'static str, String) {
     match found {
-        Found::Page(index) => (
-            None,
-            guide_scripts::pages()[index].title.into(),
-            "Scripts",
-            script_topic(index),
-        ),
-        Found::ScriptRecipe(index) => (
-            Some("{ }"),
-            guide_recipes::script_recipes()[index].title.into(),
-            "Receita",
-            format!("script-recipe:{index}"),
-        ),
+        Found::Page(key) => {
+            let page = guide_scripts::page(key).expect("A busca acha páginas de Scripts");
+            (None, page.title.into(), "Scripts", script_topic(page))
+        }
+        Found::ScriptRecipe(key) => {
+            let recipe = guide_recipes::script_recipe(key).expect("A busca acha receitas");
+            (
+                Some("{ }"),
+                recipe.title.into(),
+                "Receita",
+                script_recipe_topic(recipe),
+            )
+        }
         Found::Function { name, .. } => {
             let (page, entry) = guide_scripts::entry(name).expect("A busca acha linhas da API");
             (
@@ -455,12 +499,15 @@ fn found_item(found: Found) -> (Option<&'static str>, String, &'static str, Stri
                 api_topic(page, Some(name)),
             )
         }
-        Found::Recipe(index) => (
-            None,
-            guide_recipes::recipes()[index].title.into(),
-            "Receita em nós",
-            format!("recipe:{index}"),
-        ),
+        Found::Recipe(key) => {
+            let (_, recipe) = guide_recipes::recipe(key).expect("A busca acha receitas em nós");
+            (
+                None,
+                recipe.title.into(),
+                "Receita em nós",
+                recipe_topic(recipe),
+            )
+        }
         Found::Node(id) => {
             let op = oxy_core::graph::registry()
                 .iter()
@@ -511,7 +558,7 @@ fn script_page(ui: &mut egui::Ui, page: &Page) {
 
 /// A recipe in script: Abrir cópia, the preparation, each script whole and the expected
 /// result. Answers whether Abrir cópia was clicked.
-fn script_recipe_page(ui: &mut egui::Ui, index: usize, recipe: &ScriptRecipe) -> bool {
+fn script_recipe_page(ui: &mut egui::Ui, recipe: &ScriptRecipe) -> bool {
     kicker(ui, "Receita em script");
     heading(ui, recipe.title);
     let open = ui
@@ -524,7 +571,7 @@ fn script_recipe_page(ui: &mut egui::Ui, index: usize, recipe: &ScriptRecipe) ->
     section(ui, "Preparação", recipe.setup);
     for (path, text) in recipe.scripts {
         script_title(ui, path, text);
-        crate::app::code_view::snippet(ui, ("guide_recipe", index, *path), text, true);
+        crate::app::code_view::snippet(ui, ("guide_recipe", recipe.key, *path), text, true);
     }
     section(ui, "Resultado esperado", recipe.expected);
     open
@@ -976,9 +1023,9 @@ mod tests {
 
     #[test]
     fn a_recipe_in_script_shows_each_script_whole_and_not_the_nodes() {
-        for (index, recipe) in guide_recipes::script_recipes().iter().enumerate() {
+        for recipe in guide_recipes::script_recipes() {
             let drawn = texts(|ui| {
-                script_recipe_page(ui, index, recipe);
+                script_recipe_page(ui, recipe);
             });
             let has = |text: &str| drawn.iter().any(|t| t == text);
             let open = format!("Abrir cópia da receita: {}", recipe.title.to_lowercase());
@@ -1008,13 +1055,138 @@ mod tests {
                 "api:Temporizadores#Object:after"
             )
         );
-        let (mark, label, _, topic) = found_item(Found::ScriptRecipe(0));
+        let (mark, label, _, topic) = found_item(Found::ScriptRecipe("02-porta-com-chave"));
         assert_eq!(
             (mark, label.as_str(), topic.as_str()),
-            (Some("{ }"), "Porta com chave", "script-recipe:0")
+            (
+                Some("{ }"),
+                "Porta com chave",
+                "script-recipe:02-porta-com-chave"
+            )
         );
-        assert_eq!(found_item(Found::Recipe(1)).3, "recipe:1");
-        assert_eq!(found_item(Found::Page(2)).3, "script:2");
+        let (_, label, note, topic) = found_item(Found::Recipe("02-porta-com-chave"));
+        assert_eq!(
+            (label.as_str(), note, topic.as_str()),
+            (
+                "Porta com chave",
+                "Receita em nós",
+                "recipe:02-porta-com-chave"
+            )
+        );
+        let (_, label, _, topic) = found_item(Found::Page("esperar-repetir-e-mensagens"));
+        assert_eq!(
+            (label.as_str(), topic.as_str()),
+            (
+                "Esperar, repetir e mensagens",
+                "script:esperar-repetir-e-mensagens"
+            )
+        );
         assert_eq!(found_item(Found::Node("control.wait")).3, "control.wait");
+        // Each result opens the subject it names.
+        for found in guide_scripts::search("porta") {
+            let (_, label, _, topic) = found_item(found);
+            let title = match subject(&topic) {
+                Subject::Page(page) => page.title,
+                Subject::ScriptRecipe(recipe) => recipe.title,
+                Subject::Recipe(_, recipe) => recipe.title,
+                Subject::Api(_, Some(name)) => {
+                    guide_scripts::call_name(guide_scripts::entry(name).unwrap().1)
+                }
+                Subject::Node(topic) => topic.operation.label,
+                _ => panic!("{topic} não abre o que a busca achou"),
+            };
+            assert_eq!(title, label, "{topic}");
+        }
+    }
+
+    /// Every page and recipe of the list opens by its topic, which carries its key and not its
+    /// place: the topics are the same whatever comes before them in the list.
+    #[test]
+    fn each_page_and_recipe_opens_by_a_topic_with_its_key() {
+        for page in guide_scripts::pages() {
+            let topic = script_topic(page);
+            assert_eq!(topic, format!("script:{}", page.key));
+            assert!(matches!(subject(&topic), Subject::Page(p) if p.key == page.key));
+        }
+        for recipe in guide_recipes::script_recipes() {
+            let topic = script_recipe_topic(recipe);
+            assert_eq!(topic, format!("script-recipe:{}", recipe.key));
+            assert!(matches!(subject(&topic), Subject::ScriptRecipe(r) if r.key == recipe.key));
+        }
+        for (index, recipe) in guide_recipes::recipes().iter().enumerate() {
+            let topic = recipe_topic(recipe);
+            assert!(
+                matches!(subject(&topic), Subject::Recipe(i, r) if i == index && r.key == recipe.key)
+            );
+        }
+        // Topics written down by name, as the search, the native checks and an agent keep them.
+        let title = |topic: &str| match subject(topic) {
+            Subject::Page(page) => page.title,
+            Subject::ScriptRecipe(recipe) => recipe.title,
+            Subject::Recipe(_, recipe) => recipe.title,
+            _ => panic!("{topic}"),
+        };
+        assert_eq!(title("script:onde-guardar-valores"), "Onde guardar valores");
+        assert_eq!(title("script-recipe:02-porta-com-chave"), "Porta com chave");
+        assert_eq!(
+            title("script-recipe:04-ataque-por-marcador"),
+            "Ataque por marcador"
+        );
+        assert_eq!(
+            title("recipe:05-passagem-entre-cenas"),
+            "Passagem entre cenas"
+        );
+        assert_eq!(title("recipe:14-recorde-salvo"), "Recorde salvo");
+        assert!(
+            matches!(subject("api:Temporizadores#Object:after"), Subject::Api(p, Some("Object:after")) if p.title == "Temporizadores")
+        );
+        assert!(matches!(subject(RECIPES), Subject::Recipes));
+        assert!(matches!(subject(CATEGORIES), Subject::Categories));
+        assert!(
+            matches!(subject("control.wait"), Subject::Node(t) if t.operation.id == "control.wait")
+        );
+        // The node page Seu primeiro comportamento opens by its own topic only, and its copy is
+        // the recipe Primeira mensagem in nodes.
+        assert!(matches!(
+            subject(GUIDE_FIRST_BEHAVIOR),
+            Subject::FirstBehavior
+        ));
+        let (_, first) = guide_recipes::recipe(FIRST_BEHAVIOR_RECIPE).unwrap();
+        assert_eq!(first.title, "Primeira mensagem");
+    }
+
+    /// The empty topic and a topic the Guide does not have, such as the old ones by a place in
+    /// a list, show the reserve page: Primeiro script, not the nodes' first behavior.
+    #[test]
+    fn an_unknown_topic_falls_back_to_primeiro_script() {
+        for topic in [
+            "",
+            "script:0",
+            "script:2",
+            "script-recipe:0",
+            "recipe:1",
+            "script:nenhuma",
+            "script-recipe:99-nenhuma",
+            "recipe:99-nenhuma",
+            "api:Nenhuma",
+            "api:Nenhuma#Object:after",
+            "category:Nenhuma",
+            "nenhum.no",
+            "first-behaviour",
+        ] {
+            let Subject::Page(page) = subject(topic) else {
+                panic!("{topic:?} não caiu na página de reserva");
+            };
+            assert_eq!(page.title, "Primeiro script", "{topic:?}");
+            assert_eq!(page.key, guide_scripts::pages()[0].key);
+        }
+        // What the reserve page draws.
+        let drawn = texts(|ui| {
+            if let Subject::Page(page) = subject("script-recipe:0") {
+                script_page(ui, page);
+            }
+        });
+        assert!(drawn.iter().any(|t| t == "Seu primeiro script"));
+        assert!(!drawn.iter().any(|t| t == "Seu primeiro comportamento"));
     }
 }
