@@ -52,7 +52,9 @@ pub const MAX_SAMPLES: usize = 120;
 /// room for a counter or a short list watched in every one of [`MAX_SAMPLES`] samples, or a
 /// big table at the end, while an answer stays far from the megabytes that the memory of a few
 /// objects (up to 64 KB for each object and script) in every sample could make. The final
-/// states are fitted first, then the other samples from the most recent back.
+/// states are fitted first, then the other samples from the most recent back. Each earlier
+/// sample is also cut as it is taken, to its share of the cap (see `Sampler::state_room`), so
+/// a big table does not pile up while the run goes.
 pub const MAX_STATE_BYTES: usize = 32 * 1024;
 /// Steps a run keeps to spread `samples` over the time it ran when `until` or Sair do jogo stops
 /// it early: past it, every other one goes and only every second step after is kept, and so on.
@@ -1745,6 +1747,9 @@ struct Sampler {
     /// With `samples`, every `stride`-th step (at most [`SPREAD_KEPT`]), to spread the samples
     /// over the time run when the run stops early.
     spread: Option<(usize, Vec<Taken>)>,
+    /// Bytes of JSON the scripts' states of one sample (every watched object) keep as it is
+    /// taken: its share of [`MAX_STATE_BYTES`] among the samples planned before the final state.
+    state_room: usize,
 }
 impl Sampler {
     fn new(request: &SimulationRequest, steps: usize) -> Self {
@@ -1772,6 +1777,14 @@ impl Sampler {
         // Any run may stop early: Sair do jogo ends it whatever `until` asks.
         let spread =
             matches!(plan, SamplePlan::Even { count, .. } if count > 1).then(|| (1, Vec::new()));
+        let planned = match &plan {
+            SamplePlan::Even { count, .. } => count.saturating_sub(1),
+            SamplePlan::At { steps, .. } => steps.len(),
+            SamplePlan::Every { every, .. } => {
+                let reached = (steps as f64 * f64::from(FIXED_DT) / every).ceil() as usize;
+                reached.min(MAX_SAMPLES - 1)
+            }
+        };
         Self {
             plan,
             steps,
@@ -1779,6 +1792,7 @@ impl Sampler {
             taken: VecDeque::new(),
             dropped: 0,
             spread,
+            state_room: MAX_STATE_BYTES.div_ceil(planned.max(1)),
         }
     }
 
@@ -1821,7 +1835,16 @@ impl Sampler {
         if !planned && !spread {
             return;
         }
-        let samples = sample();
+        let mut samples = sample();
+        let mut room = self.state_room;
+        for sample in &mut samples {
+            if let Some(states) = &mut sample.state {
+                sample.truncated |= fit_script_state(states, &mut room);
+                if states.is_empty() {
+                    sample.state = None;
+                }
+            }
+        }
         if spread && let Some((stride, kept)) = &mut self.spread {
             kept.push((step, samples.clone()));
             if kept.len() >= SPREAD_KEPT {
@@ -1930,11 +1953,10 @@ fn sample(lookup: Lookup, watch: &WatchPlan, last: bool) -> Sample {
 
 /// Keeps the scripts' states of `lists` (each watched object's samples, the final state last)
 /// within about [`MAX_STATE_BYTES`] of JSON: the final states first, then the other samples from
-/// the most recent back, field by field and timer by timer; a sample that lost any of its state
-/// says so (`truncated`). Answers how many did.
+/// the most recent back, field by field and timer by timer; a sample that lost any of its state,
+/// here or when it was taken, says so (`truncated`). Answers how many did.
 fn fit_states(lists: &mut [Vec<Sample>]) -> usize {
     let mut room = MAX_STATE_BYTES;
-    let mut cut = 0;
     let longest = lists.iter().map(Vec::len).max().unwrap_or(0);
     // Back from the end: index 0 is each object's final state.
     for back in 0..longest {
@@ -1946,17 +1968,17 @@ fn fit_states(lists: &mut [Vec<Sample>]) -> usize {
             let Some(states) = &mut sample.state else {
                 continue;
             };
-            let lost = fit_script_state(states, &mut room);
+            sample.truncated |= fit_script_state(states, &mut room);
             if states.is_empty() {
                 sample.state = None;
             }
-            if lost {
-                sample.truncated = true;
-                cut += 1;
-            }
         }
     }
-    cut
+    lists
+        .iter()
+        .flatten()
+        .filter(|sample| sample.truncated)
+        .count()
 }
 /// Keeps of `states` (one object's, by path) what fits in `room` bytes of JSON, field by field
 /// and timer by timer, and takes what was kept from `room`; scripts left with nothing go.
@@ -2033,11 +2055,28 @@ pub fn object_state(runtime: &Runtime, entity: &str) -> Result<ObjectState, Stri
             id: found.id.clone(),
             name: found.name.clone(),
         },
-        time: runtime.time,
+        time: runtime.game_time(),
         state,
         truncated,
         script_time,
     })
+}
+/// The cost of every script file of a running test, as the editor's live read gives it with no
+/// object asked (oxy_play inspect without entity).
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct TestCost {
+    /// The test's game time when it was read.
+    pub time: f64,
+    /// As a report's `script_time`: since the test began, or since a reload renewed the file.
+    pub script_time: Vec<ScriptTime>,
+}
+
+/// What every script file of the test `runtime` cost so far (see [`TestCost`]).
+pub fn test_cost(runtime: &Runtime) -> TestCost {
+    TestCost {
+        time: runtime.game_time(),
+        script_time: script_times(runtime),
+    }
 }
 fn json_len(value: &impl Serialize) -> usize {
     serde_json::to_vec(value).map_or(0, |bytes| bytes.len())

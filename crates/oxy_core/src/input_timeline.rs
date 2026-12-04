@@ -143,4 +143,40 @@ mod tests {
             .unwrap();
         assert_eq!(timeline.last_at(), Some(2.));
     }
+
+    #[test]
+    fn a_tap_on_a_held_action_leaves_it_held() {
+        let input = |at: f64, change: InputChange| TimedInput { at, change };
+        let mut timeline = InputTimeline::default();
+        timeline
+            .push_all(
+                vec![
+                    input(0., InputChange::Press("aproximar".into())),
+                    input(0.1, InputChange::Tap("aproximar".into())),
+                ],
+                0.,
+            )
+            .unwrap();
+        let mut start = InputFrame::default();
+        timeline.sample(0., &mut start);
+        assert!(start.pressed.contains("aproximar") && start.held.contains("aproximar"));
+        // The notch presses and releases in its step, and the press before still holds it, as
+        // the window does; a press and a release would have let it go.
+        let mut tap = InputFrame::default();
+        timeline.sample(0.1, &mut tap);
+        assert!(tap.pressed.contains("aproximar") && tap.released.contains("aproximar"));
+        assert!(tap.held.contains("aproximar"));
+        let mut after = InputFrame::default();
+        timeline.sample(0.2, &mut after);
+        assert!(after.held.contains("aproximar"));
+        assert!(after.pressed.is_empty() && after.released.is_empty());
+        // On an action not held, it is pressed and released and stays free.
+        let mut free = InputTimeline::default();
+        free.push(input(0.1, InputChange::Tap("girar".into())), 0.)
+            .unwrap();
+        let mut frame = InputFrame::default();
+        free.sample(0.1, &mut frame);
+        assert!(frame.pressed.contains("girar") && frame.released.contains("girar"));
+        assert!(frame.held.is_empty());
+    }
 }

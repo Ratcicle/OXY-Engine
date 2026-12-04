@@ -442,14 +442,14 @@ impl Runtime {
                     args.clone(),
                     Repeat::Every(interval),
                 )),
-                Repeat::Steps(mut rest) => rest.pop_front().map(|step| {
+                Repeat::Steps { mut rest, every } => rest.pop_front().map(|step| {
                     // The next call holds the rest; this one's data leaves with it.
                     share.give_back(1, timers::text_of(&args));
                     (
                         step.delay,
                         Cow::Owned(step.function.to_string()),
                         step.args,
-                        Repeat::Steps(rest),
+                        Repeat::Steps { rest, every },
                     )
                 }),
             };
@@ -575,7 +575,7 @@ impl Runtime {
         then: Repeat,
     ) -> Option<u64> {
         let rest = match &then {
-            Repeat::Steps(steps) => Some(steps),
+            Repeat::Steps { rest, .. } => Some(rest),
             Repeat::Once | Repeat::Every(_) => None,
         };
         let (calls, text) = rest.into_iter().flatten().fold(

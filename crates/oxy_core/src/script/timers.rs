@@ -133,8 +133,12 @@ pub(crate) enum Repeat {
     Once,
     /// `self:every`: the same call again after these seconds.
     Every(f64),
-    /// `self:sequence` and `self:schedule`: the calls still to come.
-    Steps(VecDeque<TimerStep>),
+    /// `self:sequence` and `self:schedule`: the calls still to come, and a sequence's interval
+    /// (its second call waits one step less, so the delays alone do not tell it).
+    Steps {
+        rest: VecDeque<TimerStep>,
+        every: Option<f64>,
+    },
 }
 
 /// One call of a timer: `function` after `delay` seconds of game time, counted from the call
@@ -232,7 +236,10 @@ pub(crate) fn sequence(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<Function>
                     });
                 }
                 let first = steps.pop_front();
-                let then = Repeat::Steps(steps);
+                let then = Repeat::Steps {
+                    rest: steps,
+                    every: Some(interval),
+                };
                 queue(lua, &s, runtime, &owner, &script, first, then)
             })
         },
@@ -267,7 +274,10 @@ pub(crate) fn schedule(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<Function>
                 });
             }
             let first = steps.pop_front();
-            let then = Repeat::Steps(steps);
+            let then = Repeat::Steps {
+                rest: steps,
+                every: None,
+            };
             queue(lua, &s, runtime, &owner, &script, first, then)
         })
     })

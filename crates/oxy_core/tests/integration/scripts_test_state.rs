@@ -11,7 +11,7 @@ use oxy_core::{
     script::{ScriptRef, ScriptSources},
 };
 use serde_json::{Value as Json, json};
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 const DOOR: &str = "Pista/porta.luau";
 
@@ -84,6 +84,15 @@ fn the_reader_gives_memory_and_timers_as_values() {
     let mut rt = Runtime::with_options(&project, &project.start_scene, options).unwrap();
     // 0.05 s in: the sequence's first call ran on the first step.
     step(&mut rt, 3);
+    // That call is timed as the scripts' phase, part of the logic's.
+    let phase = |name| PHASE_NAMES.iter().position(|n| *n == name).unwrap();
+    let times = rt.step_times();
+    let (logic, scripts) = (times.phases[phase("logic")], times.phases[phase("scripts")]);
+    assert!(scripts.max > Duration::ZERO, "{times:?}");
+    assert!(
+        logic.max > Duration::ZERO && logic.total >= scripts.total,
+        "{times:?}"
+    );
     let named = |id: &str| {
         if id == key {
             "Chave".to_owned()
@@ -177,6 +186,83 @@ fn a_simulation_reports_the_state_at_the_end_and_in_every_sample_when_asked() {
 }
 
 #[test]
+fn timers_count_on_the_game_clock_and_stand_still_in_the_pause() {
+    let source = r#"local M = {}
+function M.on_start(self)
+    self:after(5, M.abrir)
+end
+function M.abrir(self)
+end
+return M
+"#;
+    let mut project = Project::new("Pausa");
+    let mut door = Entity::new("Porta", None);
+    door.scripts = vec![ScriptRef::new(DOOR)];
+    let id = door.id.clone();
+    project.scenes[0].entities.push(door);
+    let options = RuntimeOptions {
+        scripts: sources(&[(DOOR, source)]),
+        ..Default::default()
+    };
+    let mut rt = Runtime::with_options(&project, &project.start_scene, options).unwrap();
+    let left = |rt: &Runtime| {
+        let state = serde_json::to_value(&rt.script_state(&id, &|_| String::new())[DOOR]).unwrap();
+        state["timers"][0]["in"].as_f64().unwrap()
+    };
+    let near = |a: f64, b: f64| (a - b).abs() < 0.02;
+    step(&mut rt, 60);
+    assert!(near(left(&rt), 4.), "{}", left(&rt));
+    // Two seconds of pause: the timer does not move.
+    assert!(rt.set_game_paused(true));
+    for _ in 0..4 {
+        step(&mut rt, 30);
+        assert!(near(left(&rt), 4.), "{}", left(&rt));
+    }
+    assert!(rt.set_game_paused(false));
+    step(&mut rt, 60);
+    // 4 s run, 2 of them paused: 3 s are left, not 1.
+    assert!(near(left(&rt), 3.), "{}", left(&rt));
+    // The live read gives the clock the `in` counts from: the game's.
+    let read = headless::object_state(&rt, "Porta").unwrap();
+    assert!(
+        near(read.time, 2.) && near(rt.time, 4.),
+        "{} {}",
+        read.time,
+        rt.time
+    );
+    assert!(near(read.time, rt.game_time()));
+}
+
+#[test]
+fn a_sequence_of_two_reads_its_interval_before_its_first_call() {
+    let source = r#"local M = {}
+function M.on_start(self)
+    self:sequence(1, M.contar, { 3, 2 })
+end
+function M.contar(self, n)
+end
+return M
+"#;
+    let mut project = Project::new("Sequencia");
+    let mut door = Entity::new("Porta", None);
+    door.scripts = vec![ScriptRef::new(DOOR)];
+    let id = door.id.clone();
+    project.scenes[0].entities.push(door);
+    let options = RuntimeOptions {
+        scripts: sources(&[(DOOR, source)]),
+        ..Default::default()
+    };
+    let rt = Runtime::with_options(&project, &project.start_scene, options).unwrap();
+    // Its second call waits one step less than the interval after the first, which has not run:
+    // the interval read is still the one the script gave.
+    let state = serde_json::to_value(&rt.script_state(&id, &|_| String::new())[DOOR]).unwrap();
+    let timer = &state["timers"][0];
+    assert_eq!(timer["every"], 1.0, "{state}");
+    assert_eq!(timer["calls_left"], 1, "{state}");
+    assert_eq!(timer["args"], json!([3.0]), "{state}");
+}
+
+#[test]
 fn big_memory_is_cut_to_the_cap_newest_first_and_says_so() {
     let mut project = Project::new("Grande");
     let mut box_ = Entity::new("Caixa", None);
@@ -213,6 +299,109 @@ fn big_memory_is_cut_to_the_cap_newest_first_and_says_so() {
 }
 
 #[test]
+fn every_objects_final_state_is_fitted_before_any_earlier_sample() {
+    const SMALL: &str = "scripts/pequeno.luau";
+    const BIG: &str = "scripts/caixa.luau";
+    let small = r#"local M = {}
+M.state = { t = "" }
+function M.on_start(self)
+    self.state.t = string.rep("y", 300)
+end
+return M
+"#;
+    let mut project = Project::new("Dois");
+    let mut little = Entity::new("Pequeno", None);
+    little.scripts = vec![ScriptRef::new(SMALL)];
+    let mut box_ = Entity::new("Caixa", None);
+    box_.scripts = vec![ScriptRef::new(BIG)];
+    project.scenes[0].entities.extend([little, box_]);
+    // The small one first, with 40 samples: listed object by object, its earlier samples would
+    // take the room the box's final state has.
+    let report = simulate(
+        &project,
+        &[(SMALL, small), (BIG, BIG_SOURCE)],
+        json!({"seconds": 1, "samples": 40,
+               "watch": [{"id": "Pequeno", "fields": ["state"]},
+                         {"id": "Caixa", "fields": ["state"]}]}),
+    );
+    let (little, big) = (&report.watched[0].samples, &report.watched[1].samples);
+    assert_eq!((little.len(), big.len()), (40, 40));
+    let end = little.last().unwrap();
+    assert!(end.state.is_some() && !end.truncated);
+    // The box's final state keeps all that fits after the other final state: 8 of its 12
+    // texts of 4000 bytes.
+    let end = big.last().unwrap();
+    let kept = end.state.as_ref().unwrap()[BIG].memory.len();
+    assert!((7..12).contains(&kept), "{kept}");
+    assert!(end.truncated);
+    assert!(big[..39].iter().all(|s| s.state.is_none() && s.truncated));
+    assert!(
+        little[..39]
+            .iter()
+            .any(|s| s.state.is_none() && s.truncated)
+    );
+    let cut = little.iter().chain(big).filter(|s| s.truncated).count();
+    assert_eq!(report.truncated.get("state"), Some(&cut));
+    // The states together stay within the cap (the 80 samples' other fields are apart).
+    let states: usize = little
+        .iter()
+        .chain(big)
+        .filter_map(|s| s.state.as_ref())
+        .map(|state| serde_json::to_string(state).unwrap().len())
+        .sum();
+    assert!(states <= MAX_STATE_BYTES, "{states}");
+}
+
+#[test]
+fn each_earlier_sample_is_cut_to_its_share_as_it_is_taken() {
+    const BIG: &str = "scripts/caixa.luau";
+    // Twelve texts of 2000 bytes, emptied before the end: the final state is small, and only
+    // the share of each earlier sample bounds them.
+    let source = r#"local M = {}
+local NAMES = { "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l" }
+M.state = { a = "", b = "", c = "", d = "", e = "", f = "", g = "", h = "", i = "", j = "", k = "", l = "" }
+function M.on_start(self)
+    for _, name in NAMES do
+        self.state[name] = string.rep("x", 2000)
+    end
+    self:after(0.45, M.limpar)
+end
+function M.limpar(self)
+    for _, name in NAMES do
+        self.state[name] = ""
+    end
+end
+return M
+"#;
+    let mut project = Project::new("Fatias");
+    let mut box_ = Entity::new("Caixa", None);
+    box_.scripts = vec![ScriptRef::new(BIG)];
+    project.scenes[0].entities.push(box_);
+    let report = simulate(
+        &project,
+        &[(BIG, source)],
+        json!({"seconds": 0.5, "samples": 4,
+               "watch": [{"id": "Caixa", "fields": ["state"]}]}),
+    );
+    let samples = &report.watched[0].samples;
+    assert_eq!(samples.len(), 4);
+    // Three samples before the final state: each keeps at most a third of the cap, though the
+    // report had room for more.
+    let share = MAX_STATE_BYTES.div_ceil(3);
+    for sample in &samples[..3] {
+        let state = sample.state.as_ref().expect("part of the memory fits");
+        let kept = state[BIG].memory.len();
+        assert!((1..12).contains(&kept), "{kept}");
+        assert!(serde_json::to_string(state).unwrap().len() <= share);
+        assert!(sample.truncated);
+    }
+    let end = &samples[3];
+    assert_eq!(end.state.as_ref().unwrap()[BIG].memory.len(), 12);
+    assert!(!end.truncated);
+    assert_eq!(report.truncated.get("state"), Some(&3));
+}
+
+#[test]
 fn the_steps_wall_time_is_reported_by_phase_and_no_check_compares_it() {
     let (project, _, _) = project();
     let files = [(DOOR, DOOR_SOURCE)];
@@ -235,6 +424,13 @@ fn the_steps_wall_time_is_reported_by_phase_and_no_check_compares_it() {
         assert!(times["total"]["max"].as_f64().unwrap() > 0., "{times}");
         let total = times["total"]["avg"].as_f64().unwrap();
         assert!(times["logic"]["avg"].as_f64().unwrap() <= total + 0.001);
+        // The door's timers run Luau: the scripts' phase has time, within the logic's.
+        assert!(times["scripts"]["max"].as_f64().unwrap() > 0., "{times}");
+        assert!(
+            times["scripts"]["avg"].as_f64().unwrap()
+                <= times["logic"]["avg"].as_f64().unwrap() + 0.001,
+            "{times}"
+        );
     }
     assert_eq!(first.state_hash, second.state_hash);
 }

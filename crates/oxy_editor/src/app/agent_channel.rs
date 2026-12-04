@@ -74,15 +74,19 @@ pub(crate) fn add_script_errors(play: &mut Json, runtime: &Runtime) {
 
 /// The `test_object` read (oxy_play inspect): one object of the running test `runtime`, by its
 /// ID or name in the test's scene (copies the game made included), with what its scripts keep
-/// and cost now (see [`oxy_core::headless::object_state`]). Worked out only when asked, never
-/// in the status the other tools read to find editors. Any test, the person's too.
+/// and cost now (see [`oxy_core::headless::object_state`]); with no object, what every script
+/// file of the test cost (see [`oxy_core::headless::test_cost`]). Worked out only when asked,
+/// never in the status the other tools read to find editors. Any test, the person's too.
 pub(crate) fn test_object(runtime: Option<&Runtime>, params: &Json) -> Result<Json, String> {
     let runtime = runtime.ok_or(super::agent::NO_TEST)?;
-    let entity = params["entity"]
-        .as_str()
-        .ok_or("Informe entity: o objeto do teste, pelo ID ou pelo nome")?;
-    let answer = oxy_core::headless::object_state(runtime, entity)?;
-    serde_json::to_value(answer).map_err(|e| e.to_string())
+    let answer = match &params["entity"] {
+        Json::Null => serde_json::to_value(oxy_core::headless::test_cost(runtime)),
+        Json::String(entity) => {
+            serde_json::to_value(oxy_core::headless::object_state(runtime, entity)?)
+        }
+        _ => return Err("entity precisa ser um texto (ID ou nome)".into()),
+    };
+    answer.map_err(|e| e.to_string())
 }
 
 /// How long a connection waits for the editor to answer one request.
@@ -822,11 +826,18 @@ mod tests {
         for _ in 0..3 {
             runtime.advance(FIXED_DT, &InputFrame::default());
         }
+        // With no object: every file's cost, and the game time.
+        let all = test_object(Some(&runtime), &json!({})).unwrap();
+        assert_eq!(all["script_time"][0]["path"], DOOR, "{all}");
+        assert!(all["time"].as_f64().unwrap() > 0.);
+        assert!(all.get("entity").is_none() && all.get("state").is_none());
         assert!(
-            test_object(Some(&runtime), &json!({}))
+            test_object(Some(&runtime), &json!({"entity": 3}))
                 .unwrap_err()
-                .starts_with("Informe entity")
+                .starts_with("entity precisa ser um texto")
         );
+        // The live read never waits for a person's drag; play, an edit, does.
+        assert!(!edits("test_object") && edits("play"));
         // By name: memory, the game time and the script's cost.
         let answer = test_object(Some(&runtime), &asked).unwrap();
         assert_eq!(answer["entity"]["name"], "Porta 1");

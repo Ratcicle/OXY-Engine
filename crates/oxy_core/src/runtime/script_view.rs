@@ -204,16 +204,23 @@ impl View<'_> {
         let (every, calls_left) = match &timer.then {
             Repeat::Once => (None, None),
             Repeat::Every(interval) => (Some(seconds(*interval)), None),
-            Repeat::Steps(rest) => {
+            // A sequence's interval while calls are still to come; a schedule's when they all
+            // wait the same.
+            Repeat::Steps { rest, every } => {
                 let first = rest.front().map(|step| step.delay);
                 let even = first.filter(|first| rest.iter().all(|step| step.delay == *first));
-                (even.map(seconds), Some(rest.len()))
+                let every = if rest.is_empty() {
+                    None
+                } else {
+                    every.or(even)
+                };
+                (every.map(seconds), Some(rest.len()))
             }
         };
         ScriptTimer {
             id: timer.id,
             function: function.to_owned(),
-            next_in: seconds((due - self.runtime.time).max(0.)),
+            next_in: seconds((due - self.runtime.game_time()).max(0.)),
             every,
             calls_left,
             args: args.iter().map(|arg| self.arg(arg)).collect(),

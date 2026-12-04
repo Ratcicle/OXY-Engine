@@ -1340,7 +1340,7 @@ pub fn definitions() -> Json {
                         inspect: one object of any test."},
                    "entity": {"type": "string", "description":
                        "inspect: the object in the test's scene (copies included), by ID or \
-                        name."},
+                        name. Without it: {time, script_time} of every file."},
                    "scene": {"type": "string", "description":
                        "start: the scene the test starts in, by its ID or name. Default: the \
                         scene open in the editor, as Jogar (not the start scene oxy_simulate \
@@ -3023,14 +3023,8 @@ impl Tools {
                 PLAY_ACTIONS.join(", ")
             ));
         }
+        // inspect without entity reads every file's cost.
         match (&args["entity"], action) {
-            (Json::Null, "inspect") => {
-                return Err(
-                    "Informe entity para action inspect: o objeto do teste, pelo ID ou \
-                            pelo nome"
-                        .into(),
-                );
-            }
             (Json::String(_), "inspect") | (Json::Null, _) => {}
             (_, "inspect") => return Err("entity precisa ser um texto (ID ou nome)".into()),
             _ => return Err("entity só vale com action inspect".into()),
@@ -10703,10 +10697,6 @@ mod tests {
                 "no teste ao vivo, clique pelo objeto (entity)",
             ),
             (
-                json!({"action": "inspect"}),
-                "Informe entity para action inspect",
-            ),
-            (
                 json!({"action": "inspect", "entity": 3}),
                 "entity precisa ser um texto",
             ),
@@ -12274,12 +12264,16 @@ mod tests {
             "{statuses:?}"
         );
         let play = schema("oxy_play");
-        assert!(
-            play["entity"]["description"]
-                .as_str()
-                .unwrap()
-                .contains("copies included")
-        );
+        let entity = play["entity"]["description"].as_str().unwrap();
+        assert!(entity.contains("copies included"));
+        assert!(entity.contains("Without it: {time, script_time} of every file"));
+        // Without entity, the cost of every file, by the same method.
+        let output = tools
+            .call("oxy_play", &json!({"action": "inspect"}))
+            .unwrap();
+        let answer: Json = serde_json::from_str(&output.text).unwrap();
+        assert_eq!(answer["method"], "test_object");
+        assert_eq!(answer["params"], json!({"entity": null}));
         for text in [
             "pause and inspect work on any",
             "inspect answers {entity, time, state?, truncated?, script_time?}",
