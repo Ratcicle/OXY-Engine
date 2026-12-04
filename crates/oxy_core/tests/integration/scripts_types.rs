@@ -161,3 +161,23 @@ fn script_types_with_luau_lsp_tell_a_required_modules_error_and_a_missing_one() 
     );
     std::fs::remove_dir_all(root.parent().unwrap()).unwrap();
 }
+
+#[test]
+fn script_types_with_luau_lsp_find_nothing_in_the_guide_recipes_in_script() {
+    let Some(checker) = checker() else {
+        return;
+    };
+    // Each recipe as the Guide opens a copy of it: no error and no lint in its scripts.
+    for recipe in oxy_core::guide_recipes::script_recipes() {
+        let folder = std::env::temp_dir()
+            .join(format!("oxy-tipos-receita-{}", new_id()))
+            .join(recipe.title);
+        oxy_core::guide_recipes::write_script_recipe(recipe.key, &folder).unwrap();
+        let fields = check(&checker, &folder, Scope::Project, None);
+        assert!(fields.get("types_unavailable").is_none(), "{fields:?}");
+        let found = findings(&fields, "findings");
+        assert_eq!(found, Vec::<String>::new(), "{}", recipe.key);
+        assert!(fields["types"].get("lint").is_none(), "{fields:?}");
+        std::fs::remove_dir_all(folder.parent().unwrap()).unwrap();
+    }
+}

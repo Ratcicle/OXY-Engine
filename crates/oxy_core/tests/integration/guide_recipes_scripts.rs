@@ -1,14 +1,17 @@
-//! The guide's recipes in Luau (examples/guia-scripts, design §10 of 0.7): Porta com chave,
-//! Carta e energia and Ataque por marcador, with the objects and IDs of the node recipes and
-//! their logic in scripts, built through the MCP. Each plays as its node recipe does, repeats
-//! itself and keeps nothing in its VM.
+//! The guide's recipes in Luau (examples/guia-scripts, design §10 of 0.7): Primeira mensagem,
+//! Porta com chave, Carta e energia, Ataque por marcador, Passagem entre cenas, Menu de pausa
+//! and Recorde salvo, with the objects and IDs of the node recipes and their logic in scripts.
+//! 02, 03 and 04 were built through the MCP, the others from the node projects by a one-off
+//! program (the graphs cleared, the scripts attached). Each plays as its node recipe does,
+//! repeats itself and keeps nothing in its VM.
 use oxy_core::{
     command,
     document::{Layout, Project, Value, new_id},
     guide_recipes,
     headless::{self, SimulationRequest},
     persistence,
-    runtime::{FIXED_DT, InputFrame, Runtime, RuntimeOptions},
+    runtime::{FIXED_DT, InputFrame, LogLevel, Runtime, RuntimeOptions},
+    save::{SaveRequest, SaveSlot},
     script::{self, ScriptSources},
 };
 use serde_json::json;
@@ -16,14 +19,22 @@ use std::{path::Path, sync::Arc};
 
 /// Each script recipe's folder, which is its key, and the key of the node recipe it redoes,
 /// in the order of `guide_recipes::script_recipes`.
-const RECIPES: [(&str, &str); 3] = [
+const RECIPES: [(&str, &str); 7] = [
+    ("01-primeira-mensagem", "01-primeiro-comportamento"),
     ("02-porta-com-chave", "02-porta-com-chave"),
     ("03-carta-e-energia", "03-carta-e-energia"),
     ("04-ataque-por-marcador", "04-ataque-por-marcador"),
+    ("05-passagem-entre-cenas", "05-passagem-entre-cenas"),
+    ("13-menu-de-pausa", "13-menu-de-pausa"),
+    ("14-recorde-salvo", "14-recorde-salvo"),
 ];
+const MESSAGE: &str = "01-primeira-mensagem";
 const DOOR: &str = "02-porta-com-chave";
 const CARD: &str = "03-carta-e-energia";
 const ATTACK: &str = "04-ataque-por-marcador";
+const PASSAGE: &str = "05-passagem-entre-cenas";
+const PAUSE: &str = "13-menu-de-pausa";
+const RECORD: &str = "14-recorde-salvo";
 
 /// The node recipe `key`'s project.
 fn node_recipe(key: &str) -> Project {
@@ -110,9 +121,11 @@ fn script_recipes_are_projects_in_folders_with_the_objects_of_their_node_recipes
     }
 }
 
-/// What a person does in each recipe, as oxy_simulate takes it: walk into the door's area with
-/// the key and without it, click the card twice, attack three times.
-fn plays() -> [(&'static str, serde_json::Value); 4] {
+/// What a person does in each recipe, as oxy_simulate takes it: press K twice, holding it the
+/// second time; walk into the door's area with the key and without it; click the card twice;
+/// attack three times; walk into the passage; pause, continue, restart and quit; reach the
+/// finish with no record, a slower one and a faster one.
+fn plays() -> Vec<(&'static str, serde_json::Value)> {
     let walk = json!([
         { "type": "press", "at": 0, "action": "mover_direita" },
         { "type": "release", "at": 2, "action": "mover_direita" }
@@ -121,7 +134,82 @@ fn plays() -> [(&'static str, serde_json::Value); 4] {
         { "id": "Porta", "fields": ["visible"] },
         { "id": "Personagem", "fields": ["position", "attributes"] }
     ]);
-    [
+    let menu = json!([
+        { "id": "Menu de pausa", "fields": ["visible"] },
+        { "id": "Personagem", "fields": ["position"] }
+    ]);
+    // The Placar's texts: the node recipe also keeps the start in its Início, which the script
+    // keeps in its memory.
+    let record = |save: Option<f64>| {
+        let mut play = json!({
+            "seconds": 2.5,
+            "inputs": [
+                { "type": "press", "at": 0, "action": "mover_direita" },
+                { "type": "release", "at": 2.2, "action": "mover_direita" }
+            ],
+            "watch": [{ "id": "Placar", "fields": ["attributes"], "attributes": ["Tempo", "Recorde"] }],
+            "samples_at": [0.1, 1, 2]
+        });
+        if let Some(best) = save {
+            play["save"] = json!({ "Melhor tempo · Fase 1": best });
+        }
+        play
+    };
+    vec![
+        (
+            MESSAGE,
+            json!({
+                "seconds": 1.5,
+                "inputs": [
+                    { "type": "press", "at": 0.2, "action": "Mostrar mensagem" },
+                    { "type": "release", "at": 0.4, "action": "Mostrar mensagem" },
+                    { "type": "press", "at": 0.8, "action": "Mostrar mensagem" }
+                ],
+                "watch": [{ "id": "Objeto responsável", "fields": ["visible"] }]
+            }),
+        ),
+        (
+            PASSAGE,
+            json!({
+                "seconds": 2.5,
+                "inputs": walk,
+                "watch": [{ "id": "Personagem", "fields": ["position"] }],
+                "samples_at": [0.5, 1]
+            }),
+        ),
+        (
+            PAUSE,
+            json!({
+                "seconds": 3,
+                "inputs": [
+                    { "type": "press", "at": 0, "action": "mover_direita" },
+                    { "type": "escape", "at": 0.3 },
+                    { "type": "click", "at": 0.8, "entity": "Botão de continuar" },
+                    { "type": "release", "at": 1, "action": "mover_direita" },
+                    { "type": "escape", "at": 1.3 },
+                    { "type": "escape", "at": 1.6 },
+                    { "type": "escape", "at": 2 },
+                    { "type": "click", "at": 2.3, "entity": "Botão de reiniciar" }
+                ],
+                "watch": menu,
+                "samples_at": [0.5, 1, 1.5, 1.8, 2.2, 2.5]
+            }),
+        ),
+        (
+            PAUSE,
+            json!({
+                "seconds": 1.5,
+                "inputs": [
+                    { "type": "escape", "at": 0.3 },
+                    { "type": "click", "at": 0.6, "entity": "Botão de sair" }
+                ],
+                "watch": menu
+            }),
+        ),
+        // No record, a slower one that falls and a faster one that stays.
+        (RECORD, record(None)),
+        (RECORD, record(Some(99.))),
+        (RECORD, record(Some(0.5))),
         (
             DOOR,
             json!({ "seconds": 2.5, "inputs": walk, "watch": door, "samples_at": [0.5, 1, 1.5, 2] }),
@@ -179,6 +267,9 @@ fn plays() -> [(&'static str, serde_json::Value); 4] {
 
 #[test]
 fn each_script_recipe_plays_as_its_node_recipe_repeats_itself_and_keeps_nothing_in_its_vm() {
+    for (folder, _) in RECIPES {
+        assert!(plays().iter().any(|(key, _)| *key == folder), "{folder}");
+    }
     for (key, mut request) in plays() {
         request["actions"] = json!("none");
         request["check_replay"] = json!(true);
@@ -194,6 +285,14 @@ fn each_script_recipe_plays_as_its_node_recipe_repeats_itself_and_keeps_nothing_
             .find(|(folder, _)| *folder == key)
             .unwrap();
         let nodes = headless::simulate(&node_recipe(nodes), &plain).unwrap();
+        // Each play reaches what its recipe is about, so comparing it means something.
+        match key {
+            MESSAGE => assert_eq!(nodes.logs.len(), 2),
+            PASSAGE => assert_eq!(nodes.scene_changes.len(), 1),
+            PAUSE => assert!(!nodes.pauses.is_empty()),
+            RECORD => assert!(nodes.saves.len() + nodes.logs.len() == 1, "{nodes:?}"),
+            _ => {}
+        }
         let (p, sources) = guide_recipes::load_script_recipe(key).unwrap();
         let (scripted, _) = headless::run_with_scripts(&p, Arc::new(sources), &request).unwrap();
         assert!(
@@ -205,13 +304,29 @@ fn each_script_recipe_plays_as_its_node_recipe_repeats_itself_and_keeps_nothing_
         assert!(replay.identical, "{replay:?}");
         let reset = scripted.vm_reset.as_ref().unwrap();
         assert!(reset.identical, "{reset:?}");
-        assert_eq!(replay.steps, (request.seconds * 60.).round() as usize);
+        // Sair do jogo ends the run where it asked.
+        let seconds = scripted
+            .stopped_at
+            .as_ref()
+            .map_or(request.seconds, |s| s.time);
+        assert_eq!(replay.steps, (seconds * 60.).round() as usize, "{key}");
         assert_eq!(reset.steps, replay.steps);
-        assert_eq!(nodes.watched, scripted.watched);
-        assert_eq!(nodes.events, scripted.events);
-        assert_eq!(nodes.ui, scripted.ui);
-        assert_eq!(nodes.sounds, scripted.sounds);
-        assert_eq!(nodes.final_scene, scripted.final_scene);
+        assert_eq!(nodes.watched, scripted.watched, "{key}");
+        assert_eq!(nodes.events, scripted.events, "{key}");
+        assert_eq!(nodes.ui, scripted.ui, "{key}");
+        assert_eq!(nodes.sounds, scripted.sounds, "{key}");
+        assert_eq!(nodes.final_scene, scripted.final_scene, "{key}");
+        assert_eq!(nodes.scene_changes, scripted.scene_changes, "{key}");
+        assert_eq!(nodes.paused, scripted.paused, "{key}");
+        assert_eq!(nodes.pauses, scripted.pauses, "{key}");
+        assert_eq!(nodes.variables, scripted.variables, "{key}");
+        assert_eq!(nodes.saves, scripted.saves, "{key}");
+        assert_eq!(nodes.save, scripted.save, "{key}");
+        assert_eq!(
+            nodes.stopped_at.as_ref().map(|s| (s.time, s.reason)),
+            scripted.stopped_at.as_ref().map(|s| (s.time, s.reason)),
+            "{key}"
+        );
         // A script's print says, after its object's name, what the node's message said.
         assert_eq!(nodes.logs.len(), scripted.logs.len(), "{:?}", scripted.logs);
         for (node, script) in nodes.logs.iter().zip(&scripted.logs) {
@@ -283,6 +398,206 @@ fn attack_in_luau_opens_and_closes_one_activation_per_marker() {
         assert_eq!(r.retained_counts()[0], 0);
     }
     assert!(r.logs.is_empty(), "{:?}", r.logs);
+}
+
+fn walk_right(runtime: &mut Runtime, n: usize) {
+    let input = InputFrame {
+        held: ["mover_direita".into()].into(),
+        ..Default::default()
+    };
+    for _ in 0..n {
+        runtime.advance(FIXED_DT, &input);
+    }
+}
+/// Neither an error of a script nor a node interrupted.
+fn clean(runtime: &Runtime) -> bool {
+    !runtime
+        .logs
+        .iter()
+        .any(|l| l.level == LogLevel::Error || l.text.contains("interrompido"))
+}
+
+#[test]
+fn first_message_in_luau_writes_once_per_press_of_its_action() {
+    // The action of the node recipe, with its ID from format 2.
+    const SHOW: &str = "aa93589e-96fd-4472-a624-f0489d382c8a";
+    let (p, sources) = guide_recipes::load_script_recipe(MESSAGE).unwrap();
+    assert_eq!(p.input_labels[SHOW], "Mostrar mensagem");
+    assert_eq!(p.input_bindings[SHOW], "K");
+    let mut r = run(&p, sources);
+    let held = InputFrame {
+        held: [SHOW.into()].into(),
+        ..Default::default()
+    };
+    let pressed = InputFrame {
+        pressed: [SHOW.into()].into(),
+        ..held.clone()
+    };
+    let released = InputFrame {
+        released: [SHOW.into()].into(),
+        ..Default::default()
+    };
+    for presses in 1..=2 {
+        r.advance(FIXED_DT, &pressed);
+        // Holding K does not write it again, nor does letting it go.
+        for _ in 0..30 {
+            r.advance(FIXED_DT, &held);
+        }
+        r.advance(FIXED_DT, &released);
+        ticks(&mut r, 5);
+        assert_eq!(r.logs.len(), presses, "{:?}", r.logs);
+    }
+    for line in &r.logs {
+        assert!(
+            line.text.ends_with("Minha primeira ação funciona!"),
+            "{line:?}"
+        );
+        let at = line.script.as_ref().unwrap();
+        assert_eq!(at.path, "mensagem.luau");
+    }
+}
+
+#[test]
+fn passage_in_luau_opens_destino_by_its_name_and_cancels_old_work() {
+    let (mut p, sources) = guide_recipes::load_script_recipe(PASSAGE).unwrap();
+    p.scenes[0].entity_mut(&id(510)).unwrap().transform.position = [3., 0., 0.];
+    let mut r = run(&p, sources.clone());
+    ticks(&mut r, 2);
+    assert_eq!(r.scene_id(), id(502));
+    assert_eq!(r.pending_tasks(), 0);
+    assert_eq!(r.retained_counts()[0], 0);
+    assert!(clean(&r), "{:?}", r.logs);
+    // The script names the scene, where the node kept its ID: the check finds Destino, and
+    // warns of it once the scene has another name.
+    let paths = ["passagem.luau"];
+    assert!(script::lint(&sources, paths, Some(&p)).is_empty());
+    p.scenes[1].name = "Segunda cena".into();
+    let lint = script::lint(&sources, paths, Some(&p));
+    assert!(format!("{lint:?}").contains("Destino"), "{lint:?}");
+}
+
+#[test]
+fn pause_menu_in_luau_opens_with_the_game_pause_and_resumes_restarts_and_quits() {
+    let (p, sources) = guide_recipes::load_script_recipe(PAUSE).unwrap();
+    let mut r = run(&p, sources);
+    let shown = |r: &Runtime| r.scene().entity(&id(610)).unwrap().visible;
+    let x = |r: &Runtime| r.scene().entity(&id(616)).unwrap().transform.position[0];
+    // on_pause in a script of the scene is its pause menu, as the node event was.
+    assert!(r.has_pause_menu() && !shown(&r));
+    walk_right(&mut r, 20);
+    let walked = x(&r);
+    assert!(walked > -2.5, "{walked}");
+    r.toggle_game_pause();
+    ticks(&mut r, 1);
+    assert!(r.game_paused() && shown(&r));
+    walk_right(&mut r, 20);
+    assert_eq!(x(&r), walked);
+    r.click(&id(613));
+    ticks(&mut r, 1);
+    assert!(!r.game_paused() && !shown(&r));
+    walk_right(&mut r, 5);
+    assert!(x(&r) > walked);
+    // Esc again closes it as Continuar does.
+    r.toggle_game_pause();
+    ticks(&mut r, 1);
+    assert!(shown(&r));
+    r.toggle_game_pause();
+    ticks(&mut r, 1);
+    assert!(!r.game_paused() && !shown(&r));
+    // Reiniciar opens the scene it is in again, as it began and out of the pause.
+    r.toggle_game_pause();
+    ticks(&mut r, 1);
+    r.click(&id(614));
+    ticks(&mut r, 1);
+    assert_eq!(r.scene_id(), p.start_scene);
+    assert!(!r.game_paused() && !shown(&r));
+    assert!(x(&r) < -2.99, "{}", x(&r));
+    r.toggle_game_pause();
+    ticks(&mut r, 1);
+    assert!(!r.quit_requested);
+    r.click(&id(615));
+    ticks(&mut r, 1);
+    assert!(r.quit_requested);
+    assert!(clean(&r), "{:?}", r.logs);
+}
+
+#[test]
+fn record_in_luau_is_kept_by_scene_name_and_saved_only_when_it_improves() {
+    let best = id(702);
+    let placar = |r: &Runtime, attribute: &str| value(r, 711, attribute);
+    let empty = Value::Text("--:--.--".into());
+    let run_to_the_finish = |near: bool, save: Option<SaveSlot>| {
+        let (mut p, sources) = guide_recipes::load_script_recipe(RECORD).unwrap();
+        if near {
+            p.scenes[0].entity_mut(&id(712)).unwrap().transform.position = [2.5, 0., 0.];
+        }
+        let options = RuntimeOptions {
+            scripts: Arc::new(sources),
+            save,
+            ..Default::default()
+        };
+        let mut r = Runtime::with_options(&p, &p.start_scene, options).unwrap();
+        let before = placar(&r, "Recorde");
+        for _ in 0..300 {
+            if placar(&r, "Tempo") != empty {
+                break;
+            }
+            walk_right(&mut r, 1);
+        }
+        assert_ne!(placar(&r, "Tempo"), empty, "{:?}", r.logs);
+        assert!(clean(&r), "{:?}", r.logs);
+        (r, before)
+    };
+    // The start of the run is in the script's memory, not in an attribute of the Placar.
+    let (p, _) = guide_recipes::load_script_recipe(RECORD).unwrap();
+    let attributes = &p.scenes[0].entity(&id(711)).unwrap().attributes;
+    assert!(!attributes.contains_key("Início"), "{attributes:?}");
+    // The first time, the time becomes the record, kept under the scene's name and saved.
+    let (r, before) = run_to_the_finish(true, None);
+    assert_eq!(before, empty);
+    let first = r.variable(&best, "Fase 1").and_then(Value::number).unwrap();
+    assert!(first > 0. && first < 1., "{first}");
+    assert_eq!(r.variable(&best, ""), Some(&Value::Number(0.)));
+    let expected = [
+        ((best.clone(), String::new()), Value::Number(0.)),
+        ((best.clone(), "Fase 1".to_owned()), Value::Number(first)),
+    ]
+    .into();
+    assert_eq!(r.save_requests, [SaveRequest::Write(expected)]);
+    assert_eq!(placar(&r, "Recorde"), placar(&r, "Tempo"));
+    assert!(r.logs.is_empty(), "{:?}", r.logs);
+    // Back with that save, from the start: the record shows at once, and the slower run
+    // keeps it, saves nothing and prints its time after the node's words.
+    let (slower, before) = run_to_the_finish(false, Some(r.save_slot().clone()));
+    assert_eq!(before, placar(&r, "Recorde"));
+    assert!(slower.save_requests.is_empty());
+    assert_eq!(
+        slower.variable(&best, "Fase 1"),
+        Some(&Value::Number(first))
+    );
+    assert_eq!(placar(&slower, "Recorde"), placar(&r, "Recorde"));
+    let Value::Text(time) = placar(&slower, "Tempo") else {
+        panic!("Tempo não é texto")
+    };
+    let line = format!("Recorde mantido, nada foi salvo. Seu tempo: {time}");
+    assert_eq!(slower.logs.len(), 1, "{:?}", slower.logs);
+    assert!(slower.logs[0].text.ends_with(&line), "{:?}", slower.logs);
+    // A slower record falls and is saved again.
+    let mut slow = SaveSlot {
+        exists: true,
+        ..SaveSlot::default()
+    };
+    slow.values
+        .insert((best.clone(), "Fase 1".into()), Value::Number(99.));
+    let (faster, before) = run_to_the_finish(true, Some(slow));
+    assert_eq!(before, Value::Text("01:39.00".into()));
+    let better = faster
+        .variable(&best, "Fase 1")
+        .and_then(Value::number)
+        .unwrap();
+    assert!(better < 1., "{better}");
+    assert_eq!(faster.save_requests.len(), 1);
+    assert_eq!(placar(&faster, "Recorde"), placar(&faster, "Tempo"));
 }
 
 #[test]

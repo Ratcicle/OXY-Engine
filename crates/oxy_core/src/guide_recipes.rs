@@ -189,7 +189,16 @@ macro_rules! script_recipe {
     };
 }
 pub fn script_recipes() -> &'static [ScriptRecipe] {
-    static RECIPES: [ScriptRecipe; 3] = [
+    static RECIPES: [ScriptRecipe; 7] = [
+        ScriptRecipe {
+            key: "01-primeira-mensagem",
+            title: "Primeira mensagem",
+            setup: "Um retângulo, o Objeto responsável, anexa o script mensagem.luau. Em Lógica › Ações de entrada, a ação Mostrar mensagem está ligada a K; o script a recebe pelo nome que a tabela mostra.",
+            script: "on_input recebe o nome da ação e a fase: \"pressed\" ao apertar, \"released\" ao soltar. Quando Mostrar mensagem é apertada, print escreve a frase no Console, com o nome do objeto e a linha do script. Soltar a tecla não faz nada.",
+            expected: "Clique Jogar, capture a entrada e pressione K: cada pressionamento registra Minha primeira ação funciona! no Console, com o nome do objeto e a linha do script que a escreveu. Manter K apertado não repete a mensagem.",
+            bytes: script_recipe!("01-primeira-mensagem"),
+            scripts: &[script_recipe!("01-primeira-mensagem", "mensagem.luau")],
+        },
         ScriptRecipe {
             key: "02-porta-com-chave",
             title: "Porta com chave",
@@ -219,6 +228,38 @@ pub fn script_recipes() -> &'static [ScriptRecipe] {
                 script_recipe!("04-ataque-por-marcador", "area_de_acerto.luau"),
                 script_recipe!("04-ataque-por-marcador", "ataque.luau"),
             ],
+        },
+        ScriptRecipe {
+            key: "05-passagem-entre-cenas",
+            title: "Passagem entre cenas",
+            setup: "Cena Entrada tem personagem com controlador, chão e uma área azul chamada Passagem, que anexa passagem.luau. Cena Destino é a segunda cena do mesmo projeto. A área não toca o chão; A/D movem o personagem.",
+            script: "on_area_enter chama scene.change com o nome da cena, \"Destino\". O nó Mudar de cena guardava a cena pelo ID e seguia certo depois de um novo nome; o script usa o nome, como o projeto o mostra: renomear a cena pede trocar o texto no script, e a conferência avisa de uma cena que o projeto não tem.",
+            expected: "Caminhar até a área abre Destino. Os temporizadores e as mensagens da cena anterior são cancelados. Parar volta ao contexto de edição sem guardar o estado do teste.",
+            bytes: script_recipe!("05-passagem-entre-cenas"),
+            scripts: &[script_recipe!("05-passagem-entre-cenas", "passagem.luau")],
+        },
+        ScriptRecipe {
+            key: "13-menu-de-pausa",
+            title: "Menu de pausa",
+            setup: "O grupo Menu de pausa começa oculto e anexa menu_de_pausa.luau. Seus filhos: o Fundo da pausa, uma Imagem de interface sem imagem, que desenha um retângulo na Cor (com transparência); o título Pausa; e os botões Continuar, Reiniciar e Sair do jogo, que anexam botao_continuar.luau, botao_reiniciar.luau e botao_sair.luau. A/D movem; Espaço pula.",
+            script: "No grupo, on_pause recebe paused e faz self.visible = paused: o grupo aparece ao pausar e some ao retomar, e os filhos o acompanham. Cada botão tem um on_click de uma linha: game.resume(), scene.restart() e game.quit().",
+            expected: "Uma cena com on_pause ganha o Esc como menu de pausa: Esc pausa o jogo e abre o menu, o personagem para e o mouse fica livre. Continuar, ou Esc de novo, fecha o menu e o jogo segue de onde parou. Reiniciar recarrega a cena como no começo, já sem pausa. Sair do jogo para o teste no editor e fecha o jogo exportado.",
+            bytes: script_recipe!("13-menu-de-pausa"),
+            scripts: &[
+                script_recipe!("13-menu-de-pausa", "menu_de_pausa.luau"),
+                script_recipe!("13-menu-de-pausa", "botao_continuar.luau"),
+                script_recipe!("13-menu-de-pausa", "botao_reiniciar.luau"),
+                script_recipe!("13-menu-de-pausa", "botao_sair.luau"),
+            ],
+        },
+        ScriptRecipe {
+            key: "14-recorde-salvo",
+            title: "Recorde salvo",
+            setup: "A variável do jogo Melhor tempo (número, 0 = sem recorde) é Salva entre partidas. A cena se chama Fase 1. A área verde Chegada anexa chegada.luau, com o atributo Placar apontando para o Placar, que guarda Tempo e Recorde, os textos que a interface exibe. A/D movem; Espaço pula; a Parede segura o personagem.",
+            script: "on_start guarda o momento da largada na memória do script (self.state.inicio = time.now()), porque só este script o lê, e mostra o recorde da cena, se houver. on_area_enter tira esse momento de time.now(), escreve o tempo com time.format no Tempo do Placar e lê Melhor tempo com a chave scene.current(), o nome da cena. Sem recorde, ou mais rápido, vars.set grava o tempo nessa chave, save.write() salva o progresso e o Recorde muda; senão, print diz que o recorde ficou.",
+            expected: "Chegue à área: o tempo vira o recorde e o progresso é salvo, como Melhor tempo · Fase 1. Pare e jogue de novo: o recorde aparece desde o começo, porque o teste do editor guarda o progresso até você abrir outro projeto; no jogo exportado, ele volta na próxima partida. Mais devagar, o recorde fica, nada é salvo e o Console mostra o seu tempo; mais rápido, ele é trocado e salvo de novo.",
+            bytes: script_recipe!("14-recorde-salvo"),
+            scripts: &[script_recipe!("14-recorde-salvo", "chegada.luau")],
         },
     ];
     &RECIPES

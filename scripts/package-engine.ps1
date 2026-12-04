@@ -89,7 +89,7 @@ arquivos no disco, e Ctrl+Z desfaz.
 Lógica: os nós continuam funcionando, com o selo Nós (legado); selecione um objeto,
 adicione nós pelo catálogo e ligue saídas a entradas.
 Guia (ou Ajuda > Guia, F1): aprenda a escrever scripts, consulte a API e os nós e abra
-cópias das receitas editáveis, três em script e catorze em nós, disponíveis offline
+cópias das receitas editáveis, sete em script e catorze em nós, disponíveis offline
 dentro do executável.
 Estúdio: em Modelagem, crie formas e edite faces/arestas/vértices; em Pintura e
 Animação, pinte e anime peças rígidas. Soltar a alça aplica a edição; Esc

@@ -1,6 +1,7 @@
 //! Deterministic preparation only. Recipes are normal saved projects, embedded by the offline guide.
-//! The recipes in Luau (examples/guia-scripts) are copies of 02, 03 and 04 with the same objects,
-//! changed only through the MCP: this does not write them.
+//! The recipes in Luau (examples/guia-scripts) are copies of 01 to 05, 13 and 14 with the same
+//! objects, their graphs cleared and their scripts attached (02, 03 and 04 through the MCP, the
+//! others by a one-off program): this does not write them.
 use oxy_core::{
     animation::*,
     document::*,
