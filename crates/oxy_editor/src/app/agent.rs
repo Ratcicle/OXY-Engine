@@ -265,8 +265,9 @@ impl Editor {
         self.after_external_edit();
     }
     /// An agent's oxy_scripts on the project open in the editor, whose folder holds its scripts.
-    /// The disk is the truth: a write is no undo step, waits for nothing and reaches a test
-    /// running through its watcher; writes and setting VS Code up are told in the Console.
+    /// The disk is the truth: a write or an edit is no undo step, waits for nothing and reaches
+    /// a test running through its watcher; they (refusals too) and setting VS Code up are told
+    /// in the Console.
     /// Renaming and deleting a script are an agent's batch of the project's commands.
     pub(crate) fn agent_script_files(&mut self, params: &Json) -> Result<Json, String> {
         if self.home.visible {
@@ -302,7 +303,7 @@ impl Editor {
         let project = Some(&self.state.project);
         match script_files::answer(&root, project, &request, &mut self.agent_scripts_kept) {
             Ok(answer) => {
-                if let script_files::Request::Write { path, .. } = &request {
+                if let Some(path) = request.written() {
                     // The Properties, the Hierarchy and the code tab see what it wrote.
                     self.script_status.look_again();
                     // Written through OXY: undoing a move of the file takes its new stamp.
@@ -316,7 +317,7 @@ impl Editor {
                 Ok(answer.json)
             }
             Err(error) => {
-                if matches!(request, script_files::Request::Write { .. }) {
+                if request.written().is_some() {
                     self.log(format!("{AGENT_PREFIX}{error}"));
                 }
                 Err(error)

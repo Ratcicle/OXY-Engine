@@ -358,6 +358,20 @@ mod tests {
                 &json!({"action": "write", "path": "scripts/porta.luau", "text": "return {}\n"})
             )
         );
+        // An edit too, checked first and sent as it came.
+        let edits = json!([{"old": "return {}", "new": "return { a = 1 }"}]);
+        let edited = echo(
+            "oxy_scripts",
+            json!({"project": "C:/ao-vivo/project.oxy.json", "action": "edit",
+                   "path": "scripts/porta.luau", "edits": edits}),
+        );
+        assert_eq!(
+            (&edited["method"], &edited["params"]),
+            (
+                &json!("scripts"),
+                &json!({"action": "edit", "path": "scripts/porta.luau", "edits": edits})
+            )
+        );
         // Renaming reaches it too, which runs it as its commands on its project's folder.
         let renamed = echo(
             "oxy_scripts",
@@ -413,6 +427,7 @@ mod tests {
         for args in [
             json!({"action": "apagar"}),
             json!({"action": "write", "path": "../fora.luau", "text": ""}),
+            json!({"action": "edit", "path": "a.luau", "edits": [{"old": "x", "new": "x"}]}),
         ] {
             assert!(tools.call("oxy_scripts", &args).is_err(), "{args}");
         }
@@ -450,8 +465,8 @@ mod tests {
         );
         assert_eq!(
             methods.iter().filter(|m| *m == "scripts").count(),
-            2,
-            "{methods:?}"
+            3,
+            "write, edit and rename; the refused ones never reach the editor: {methods:?}"
         );
         assert_eq!(
             methods.iter().filter(|m| *m == "studio").count(),

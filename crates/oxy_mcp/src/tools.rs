@@ -1005,6 +1005,13 @@ pub fn definitions() -> Json {
                    "text": {"type": "string", "description":
                        "write: the whole text of the file (UTF-8, up to 1 MB). check: a text \
                         checked as path would be, without saving it."},
+                   "lines": {"type": "array", "items": {"type": "integer", "minimum": 1},
+                       "description": "read: only lines [first, last], from 1."},
+                   "edits": {"type": "array", "items": {"type": "object", "properties": {
+                       "old": {"type": "string"}, "new": {"type": "string"},
+                       "replace_all": {"type": "boolean"}}, "required": ["old", "new"]},
+                       "description": "edit: old, the exact text (no line numbers), becomes \
+                        new."},
                    "to": {"type": "string", "description":
                        "rename: the script's new path from the project folder (another name, \
                         folder or both, as Menu/porta.luau)."},
@@ -1933,15 +1940,19 @@ delete {path, detach?}: to .oxy/lixeira, refused while objects attach it unless 
 off them. Both are oxy_apply's rename_asset, move and delete_asset (kind Script): objects follow, \
 require written whole are rewritten (rewritten in the answer, as oxy_apply's), live it is one \
 undo step, and the answer is oxy_apply's with path (the new one) or deleted. \
-read {path}: {path, lines, text}, each line of text after its number and a tab (not \
-part of the file). write {path, text}: the whole file, all-or-nothing: checked as the game loads \
+read {path, lines?: [first, last]}: {path, lines (the file's count), range?, text}, each line \
+of text after its number and a tab (not part of the file). write {path, text}: the whole file, all-or-nothing: checked as the game loads \
 it (syntax, a top-level local some function changes, the module's top run, the project's other \
 scripts serving require) and refused as \"<path>.luau:LINE: reason\" with nothing written; a \
 path in another case is the file the disk has, and answers name it so; \
 answers {path, saved, created, lines, added?, removed?, previous_version? \
 (.oxy/agente/<path>.bak, outside the project's scripts, the file as it was before this \
 session first changed it; live, the editor's session), warnings?, \
-vscode? (the first write or attach_script sets VS Code up)}. check {path?, text?}: a script, text as that script \
+vscode? (the first write or attach_script sets VS Code up)}. edit {path, edits: [{old, new, \
+replace_all?}]}: the file changed in place, edits in order, all-or-nothing; old must be there \
+once (or replace_all), line breaks match either way and the file's stay; checked and answered \
+as write, plus replaced (per edit) and changed [first, last line]; refused when the file \
+changed since it was read (read again), is not UTF-8 or is missing (use write). check {path?, text?}: a script, text as that script \
 without saving it, or every script: {ok, checked, errors?, warnings?, unused?}, each \
 \"<path>.luau:LINE: message\" (every script: also a .luau that cannot be one, over 1 MB or not \
 UTF-8, as an error, a .LUAU or a subfolder's .luaurc changing @project as warnings, and unused, \
@@ -3507,11 +3518,11 @@ impl Tools {
                 }
                 // Writing waits for nobody else to write the project; refused while the editor
                 // has it.
-                let _lock = match request {
-                    script_files::Request::Write { .. } | script_files::Request::Vscode => {
-                        Some(AgentLock::hold(root, "oxy_scripts")?)
-                    }
-                    _ => None,
+                let writes =
+                    request.written().is_some() || request == script_files::Request::Vscode;
+                let _lock = match writes {
+                    true => Some(AgentLock::hold(root, "oxy_scripts")?),
+                    false => None,
                 };
                 // Which scripts objects attach; the files are answered all the same without it.
                 let opened = open_file(&file).ok();
@@ -6465,7 +6476,7 @@ mod tests {
         assert_eq!(
             schema["action"]["enum"],
             json!([
-                "list", "read", "write", "check", "rename", "delete", "vscode"
+                "list", "read", "write", "edit", "check", "rename", "delete", "vscode"
             ])
         );
         assert!(SCRIPTS_DESCRIPTION.contains("Ctrl+Z in the editor does not undo it"));
@@ -6537,6 +6548,80 @@ mod tests {
         assert!(SIMULATE_DESCRIPTION.contains("script_time [{path, calls"));
         assert!(SIMULATE_DESCRIPTION.contains("most_entries (the most table entries"));
         assert!(ENTITY_DESCRIPTION.contains("scripts [{path, enabled?, missing?}]"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn files_edit_a_script_in_place_and_read_a_range_of_its_lines() {
+        let dir = std::env::temp_dir().join(format!("oxy-mcp-scripts-edit-{}", new_id()));
+        let file = dir.join(persistence::PROJECT_FILE);
+        let project = editing::blank_project("Trechos", SceneKind::ThreeD).unwrap();
+        persistence::save_project(&file, &project).unwrap();
+        let crlf = "local M = {}\r\nfunction M.on_start(self)\r\n    print('um')\r\nend\r\n\
+                    return M\r\n";
+        std::fs::create_dir_all(dir.join("Pista")).unwrap();
+        std::fs::write(dir.join("Pista/porta.luau"), crlf).unwrap();
+        let project_arg = dir.display().to_string();
+        let mut tools = Tools::default();
+        let mut call = |extra: Json| -> Result<Json, String> {
+            let mut args = json!({"project": project_arg, "path": "Pista/porta.luau"});
+            args.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            tools
+                .call("oxy_scripts", &args)
+                .map(|output| serde_json::from_str(&output.text).unwrap())
+        };
+        let read = call(json!({"action": "read", "lines": [3, 3]})).unwrap();
+        assert_eq!(read["text"], "3\t    print('um')");
+        assert_eq!(
+            (read["lines"].as_u64(), &read["range"]),
+            (Some(5), &json!([3, 3]))
+        );
+        // The piece as read gives it, written with \n: the file keeps its \r\n and the agent's
+        // copy, and the answer says what changed.
+        let edited = call(json!({"action": "edit", "edits": [
+            {"old": "    print('um')\n", "new": "    print('um')\n    print('dois')\n"}]}))
+        .unwrap();
+        assert_eq!(edited["replaced"], json!([1]));
+        assert_eq!(edited["changed"], json!([4, 4]));
+        assert_eq!(edited["lines"], 6);
+        assert!(edited["previous_version"].is_string(), "{edited}");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("Pista/porta.luau")).unwrap(),
+            crlf.replace("'um')\r\n", "'um')\r\n    print('dois')\r\n")
+        );
+        // Refusals name the edit; nothing is written.
+        let error = call(json!({"action": "edit", "edits": [
+            {"old": "4\t    print('dois')", "new": "x"}]}))
+        .unwrap_err();
+        assert!(error.contains("número da linha do read"), "{error}");
+        let error = call(json!({"action": "edit", "edits": [{"old": "print", "new": "warn"}]}))
+            .unwrap_err();
+        assert!(
+            error.starts_with("edits[0]: old foi achado 2 vezes"),
+            "{error}"
+        );
+        let error = call(json!({"action": "read", "lines": [9, 9]})).unwrap_err();
+        assert!(error.ends_with("que tem 6 linhas"), "{error}");
+        // Bad arguments fail before the project is read.
+        let error = Tools::default()
+            .call(
+                "oxy_scripts",
+                &json!({"action": "edit", "path": "a.luau", "edits": [{"old": "a"}]}),
+            )
+            .unwrap_err();
+        assert_eq!(error, "edits[0]: new precisa ser um texto");
+        let schema = schema("oxy_scripts");
+        assert_eq!(schema["edits"]["items"]["required"], json!(["old", "new"]));
+        assert_eq!(schema["lines"]["type"], "array");
+        for text in [
+            "edit {path, edits: [{old, new, replace_all?}]}",
+            "refused when the file changed since it was read (read again)",
+            "read {path, lines?: [first, last]}",
+        ] {
+            assert!(SCRIPTS_DESCRIPTION.contains(text), "{text}");
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -12078,6 +12163,17 @@ mod tests {
             let error = call("oxy_scripts", script).unwrap_err();
             assert_eq!(error, oxy_core::project_lock::EDITOR_OPEN);
             assert!(!dir.join("Pista/porta.luau").exists());
+            // An edit is a write: refused while the editor has the project, the file as it was.
+            std::fs::create_dir_all(dir.join("Pista")).unwrap();
+            std::fs::write(dir.join("Pista/marco.luau"), "return {}\n").unwrap();
+            let edit = json!({"action": "edit", "path": "Pista/marco.luau",
+                              "edits": [{"old": "{}", "new": "{ a = 1 }"}]});
+            let error = call("oxy_scripts", edit).unwrap_err();
+            assert_eq!(error, oxy_core::project_lock::EDITOR_OPEN);
+            assert_eq!(
+                std::fs::read_to_string(dir.join("Pista/marco.luau")).unwrap(),
+                "return {}\n"
+            );
             let error = call("oxy_scripts", json!({"action": "vscode"})).unwrap_err();
             assert_eq!(error, oxy_core::project_lock::EDITOR_OPEN);
             // Reading is still allowed.

@@ -71,6 +71,7 @@ mod scenes;
 mod scripts_api;
 mod scripts_bench;
 mod scripts_commands;
+mod scripts_edit;
 mod scripts_error_stack;
 mod scripts_events;
 mod scripts_files;

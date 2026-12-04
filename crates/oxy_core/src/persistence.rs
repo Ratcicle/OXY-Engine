@@ -130,6 +130,10 @@ pub enum PersistenceError {
     ScriptTooLarge(String),
     #[error("O script {0} não é texto UTF-8")]
     ScriptNotText(String),
+    /// A script to change no longer holds the text a change was made from (see
+    /// [`replace_script`]).
+    #[error("O script {0} mudou desde a leitura; nada foi gravado: leia de novo")]
+    ScriptChanged(String),
     #[error("Falha ao ler o script {path}: {source}")]
     ScriptRead { path: String, source: io::Error },
     /// A copy would replace a different script where it goes.
@@ -1033,6 +1037,39 @@ pub fn write_script(
     text: &str,
     backup: bool,
 ) -> Result<Option<String>, PersistenceError> {
+    write_script_over(root, path, text, backup, None)
+}
+
+/// [`write_script`] for a text made from `expected`, the bytes of the script `path` as they were
+/// read: refused with [`PersistenceError::ScriptChanged`] when the file no longer holds them, or
+/// went, so a change saved meanwhile (from VS Code, say) is never overwritten with a text made
+/// from the file before it. Answers the text the file had, which is `expected`.
+pub fn replace_script(
+    root: &Path,
+    path: &str,
+    text: &str,
+    backup: bool,
+    expected: &[u8],
+) -> Result<String, PersistenceError> {
+    let changed = || PersistenceError::ScriptChanged(path.to_owned());
+    match write_script_over(root, path, text, backup, Some(expected)) {
+        Ok(Some(previous)) => Ok(previous),
+        Ok(None) => Err(changed()),
+        // Changed or gone between this read and putting the new file in place.
+        Err(PersistenceError::TargetChanged(_) | PersistenceError::TargetExists(_)) => {
+            Err(changed())
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn write_script_over(
+    root: &Path,
+    path: &str,
+    text: &str,
+    backup: bool,
+    expected: Option<&[u8]>,
+) -> Result<Option<String>, PersistenceError> {
     if script::normalize_path(path).as_deref() != Ok(path) {
         return Err(PersistenceError::InvalidAssetPath(path.to_owned()));
     }
@@ -1056,6 +1093,11 @@ pub fn write_script(
             });
         }
     };
+    if let Some(expected) = expected
+        && previous.as_deref() != Some(expected)
+    {
+        return Err(PersistenceError::ScriptChanged(path.to_owned()));
+    }
     let mut writes = Vec::new();
     if let (true, Some(bytes)) = (backup, &previous) {
         writes.push(FileWrite::replace(
