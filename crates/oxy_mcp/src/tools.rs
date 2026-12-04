@@ -1107,7 +1107,7 @@ pub fn definitions() -> Json {
              missing, unreadable or unusable, a saved path Windows reads otherwise or another \
              asset's, a model unavailable and why) and names two files of a kind share. With \
              scripts, also types or types_unavailable, as oxy_scripts check answers them for \
-             every script; valid ignores them.",
+             every script (unsaved live: types_unavailable); valid ignores them.",
             json!({"project": project}),
             json!([])
         ),
@@ -2021,7 +2021,7 @@ attaching it lack (oxy_apply create_missing_attributes fills them) or hold with 
 check, write and edit also answer types {checker {name: luau-lsp, version, path}, findings, lint?, \
 truncated?}: luau-lsp's type errors and lint, each \"<path>:LINE: Kind: message\" in English, \
 which never block (a write is saved all the same), or types_unavailable: why (luau-lsp is \
-OXY_LUAU_LSP or luau-lsp.exe next to oxy-mcp; unsaved project; output it cannot read). vscode: writes what VS Code with the luau-lsp extension (1.70.1) needs: \
+OXY_LUAU_LSP or luau-lsp.exe next to oxy-mcp; output it cannot read; a crash). vscode: writes what VS Code with the luau-lsp extension (1.70.1) needs: \
 .oxy/tipos/oxy.d.luau (the API's types), .luaurc with the alias \"project\": \"./\" (added to \
 the person's) and the luau-lsp keys .vscode/settings.json lacks, never changing a key it has: \
 {written, notes?}. The API (callbacks such as on_start(self), on_step(self, dt), \
@@ -12375,6 +12375,16 @@ mod tests {
         // No script: nothing to say about types.
         let valid = typed_call(&mut files, on_files, "oxy_validate", json!({}));
         assert_eq!(valid, json!({"valid": true}));
+        // Nor in a check of no script, both ways: the engine's `types_unavailable: true` goes.
+        for (tools, target) in [(&mut files, on_files), (&mut live, None)] {
+            let checked = typed_call(tools, target, "oxy_scripts", json!({"action": "check"}));
+            assert_eq!(checked["ok"], true, "{checked}");
+            assert_eq!(checked["checked"], json!([]), "{checked}");
+            assert!(
+                checked.get("types").is_none() && checked.get("types_unavailable").is_none(),
+                "{checked}"
+            );
+        }
         // On files: written all the same, with why types were not checked, for each action
         // that checks; the engine's own check stays as it was.
         let script = "local M = {}\nfunction M.on_start(self)\n    print(self.name)\nend\n\

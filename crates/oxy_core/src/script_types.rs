@@ -182,7 +182,7 @@ fn run(mut command: Command, timeout: Duration) -> Result<Ran, String> {
                 let _ = child.wait();
                 return Err(format!(
                     "luau-lsp did not finish in {} s and was stopped",
-                    timeout.as_secs()
+                    timeout.as_secs_f32()
                 ));
             }
             Err(e) => {
@@ -222,7 +222,8 @@ pub struct Findings {
 
 /// The fields the type check adds to an answer: `types: {checker, findings, lint?, truncated?}`
 /// when luau-lsp ran and its output could be read, else `types_unavailable` with why (and
-/// `types: {checker}` when the executable was found); none when there is no script to check.
+/// `types: {checker}` when the executable was found); none when there is no script to check (a
+/// project without a folder, or whose scripts cannot be read, tells why all the same).
 /// `root` is the project's folder (or why there is none); `text` is a text checked as the script
 /// of that path instead of its file.
 pub fn answer(
@@ -235,19 +236,22 @@ pub fn answer(
     let unavailable = |fields: &mut Map<String, Json>, why: &str| {
         fields.insert("types_unavailable".into(), json!(why));
     };
+    // Why there is no check before the scripts are known, with the checker when it was found.
+    let before = |why: &str| {
+        let mut fields = Map::new();
+        unavailable(&mut fields, why);
+        if let Ok(checker) = checker {
+            fields.insert("types".into(), json!({"checker": checker.json()}));
+        }
+        fields
+    };
     let root = match root {
         Ok(root) => root,
-        Err(why) => {
-            unavailable(&mut fields, why);
-            return fields;
-        }
+        Err(why) => return before(why),
     };
     let files = match project_files(root, text) {
         Ok(files) => files,
-        Err(why) => {
-            unavailable(&mut fields, &why);
-            return fields;
-        }
+        Err(why) => return before(&why),
     };
     let checked: Vec<&str> = match scope {
         Scope::Project => files.iter().map(|(path, _)| path.as_str()).collect(),
@@ -429,7 +433,8 @@ fn settings_text() -> String {
 /// finding is a false `Unknown global`) and settings that are not JSON (the run went on without
 /// them) make the check unavailable with that line; so does an exit code other than 0 without a
 /// single finding, with the first line that is no note (`Cannot get …: path does not exist`,
-/// `error: no files provided`).
+/// `error: no files provided`), and any end but luau-lsp's own 0 and 1 (a crash, a stop), even
+/// after findings: the scripts after them were never checked.
 pub fn read_output(stderr: &str, code: Option<i32>, mirror: &str) -> Result<Findings, String> {
     let mut found: Vec<(bool, String)> = Vec::new();
     let mut other: Vec<String> = Vec::new();
@@ -454,6 +459,19 @@ pub fn read_output(stderr: &str, code: Option<i32>, mirror: &str) -> Result<Find
         } else {
             other.push(strip_mirror(line.trim(), mirror));
         }
+    }
+    if !found.is_empty() && !matches!(code, Some(0 | 1)) {
+        return Err(match code {
+            Some(code) => format!(
+                "luau-lsp stopped abnormally (code {code}) after {} findings; the check is \
+                 incomplete",
+                found.len()
+            ),
+            None => format!(
+                "luau-lsp was stopped after {} findings; the check is incomplete",
+                found.len()
+            ),
+        });
     }
     if found.is_empty() && code != Some(0) {
         return Err(other.into_iter().next().map_or_else(

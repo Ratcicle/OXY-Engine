@@ -46,6 +46,11 @@ fn read(stderr: &str, code: i32) -> Result<Findings, String> {
     read_output(stderr, Some(code), MIRROR)
 }
 
+/// Whether `read` is an error starting with `start`.
+fn why_starts(read: &Result<Findings, String>, start: &str) -> bool {
+    read.as_ref().is_err_and(|why| why.starts_with(start))
+}
+
 #[test]
 fn script_types_read_a_clean_run_findings_and_lint_apart() {
     // Clean: notes only, exit 0.
@@ -193,7 +198,7 @@ fn script_types_find_paths_after_the_mirror_with_spaces_and_accents() {
              'Object'",
         ]
     );
-    // A path from the scripts' folder, with spaces and accents, as it is (p-acc-cwd-rel).
+    // A path from the scripts' folder, with spaces and accents, as it is (p-dir-ignore).
     let found = read(
         &after_notes(&[
             "Fases/Fase ação/fase nova.luau:4.5-4.20: TypeError: Key 'set_yawn' not found in \
@@ -271,6 +276,17 @@ fn script_types_are_unavailable_when_the_output_cannot_be_trusted() {
         why,
         r"Cannot get Pista\nao_existe.luau: path does not exist"
     );
+    // The same with folders above the mirror whose accents luau-lsp printed in another code
+    // page, read as U+FFFD (p-acc-cwd-rel): still cut through the mirror's folder.
+    let why = read(
+        &stderr(&[
+            "Cannot get c:\\Users\\Jo\u{FFFD}o Concei\u{FFFD}\u{FFFD}o\\AppData\\Local\\Temp\\\
+             oxy-tipos-7f3a\\projeto\\Pista\\errado.luau: path does not exist",
+        ]),
+        1,
+    )
+    .unwrap_err();
+    assert_eq!(why, r"Cannot get Pista\errado.luau: path does not exist");
     // No file (p-no-files), settings missing (p-missing-settings).
     assert_eq!(
         read(&stderr(&["error: no files provided"]), 1),
@@ -305,6 +321,25 @@ fn script_types_are_unavailable_when_the_output_cannot_be_trusted() {
         read("", 3221225477_u32 as i32),
         Err("luau-lsp ended with code -1073741819 and said nothing".into())
     );
+    // A crash after some findings (0xC0000005, 0xC0000409): the scripts after them were never
+    // checked, so the findings read are no check; luau-lsp's own 1 keeps them.
+    let some = after_notes(&["Pista/errado.luau:4.5-4.14: TypeError: Key 'paly' not found"]);
+    for code in [3221225477_u32 as i32, 3221226505_u32 as i32] {
+        let why = read(&some, code).unwrap_err();
+        assert_eq!(
+            why,
+            format!(
+                "luau-lsp stopped abnormally (code {code}) after 1 findings; the check is \
+                 incomplete"
+            )
+        );
+    }
+    assert!(why_starts(
+        &read_output(&some, None, MIRROR),
+        "luau-lsp was stopped after 1 findings"
+    ));
+    assert_eq!(read(&some, 1).unwrap().errors.len(), 1);
+    assert_eq!(read(&some, 0).unwrap().errors.len(), 1);
     // An unknown option, with the usage after it: the first line.
     let why = read(
         &stderr(&[
@@ -524,5 +559,69 @@ fn script_types_answer_why_they_were_not_checked() {
     assert!(why.starts_with("luau-lsp could not be started"), "{why}");
     assert_eq!(fields["types"]["checker"]["name"], "luau-lsp");
     assert!(fields["types"].get("findings").is_none());
+    // Unsaved, with the executable found: why, and the checker all the same.
+    let fields = answer(Ok(&broken), Err(UNSAVED), &Scope::Project, None);
+    assert_eq!(
+        Json::Object(fields),
+        json!({"types_unavailable": UNSAVED, "types": {"checker": broken.json()}})
+    );
     std::fs::remove_dir_all(root).unwrap();
+}
+
+/// `cmd /d /c <line>`, the line passed as written.
+#[cfg(windows)]
+fn cmd(line: &str) -> Command {
+    use std::os::windows::process::CommandExt;
+    let mut command = Command::new("cmd");
+    command.args(["/d", "/c"]).raw_arg(line);
+    command
+}
+
+#[cfg(windows)]
+#[test]
+fn script_types_stop_a_run_past_its_time_limit() {
+    // ping itself, so the kill stops the process that holds the pipes.
+    let mut command = Command::new("ping");
+    command.args(["-n", "30", "127.0.0.1"]);
+    let start = Instant::now();
+    let why = run(command, Duration::from_millis(300))
+        .err()
+        .expect("a run past its time limit is stopped");
+    assert_eq!(why, "luau-lsp did not finish in 0.3 s and was stopped");
+    assert!(
+        start.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        start.elapsed()
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn script_types_do_not_wait_for_a_pipe_another_process_keeps() {
+    // cmd ends at once, but the ping it started keeps its output pipes open for seconds: the
+    // answer comes after the time limit and a moment more, not when ping ends.
+    let start = Instant::now();
+    let ran = run(
+        cmd("start /b ping -n 6 127.0.0.1"),
+        Duration::from_millis(500),
+    );
+    let took = start.elapsed();
+    assert!(took < Duration::from_secs(3), "{took:?}");
+    if let Err(why) = ran {
+        assert!(why.contains("could not be read in time"), "{why}");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn script_types_drain_a_large_output_as_it_comes() {
+    // Far more than a pipe holds, on stderr: read while the process runs, it never blocks.
+    let ran = run(
+        cmd("for /l %i in (1,1,6000) do @echo line %i of a long output that fills the pipe 1>&2"),
+        Duration::from_secs(60),
+    )
+    .unwrap();
+    assert_eq!(ran.code, Some(0));
+    assert_eq!(ran.stderr.lines().count(), 6000);
+    assert!(ran.stdout.is_empty());
 }
