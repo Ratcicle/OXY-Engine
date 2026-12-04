@@ -23,8 +23,8 @@ use crate::{
     input_timeline::{InputChange, InputTimeline, TimedInput},
     random,
     runtime::{
-        FIXED_DT, InputFrame, LogLevel, LogLine, NodeTrace, Recording, Runtime, RuntimeOptions,
-        ScriptErrorCount, ScriptLocation,
+        FIXED_DT, InputFrame, LogLevel, LogLine, NodeTrace, PHASE_NAMES, Recording, Runtime,
+        RuntimeOptions, ScriptErrorCount, ScriptLocation, ScriptState,
     },
     save::{self, SaveRequest, SaveSlot},
     script::{ScriptHost, ScriptSources, StackFrame},
@@ -48,6 +48,12 @@ pub const MIN_VIEW: u32 = 16;
 pub const MAX_VIEW: u32 = 4096;
 /// Most samples a watched object reports, the final state included.
 pub const MAX_SAMPLES: usize = 120;
+/// About the most bytes of JSON the scripts' states (see [`Sample::state`]) take in one report:
+/// room for a counter or a short list watched in every one of [`MAX_SAMPLES`] samples, or a
+/// big table at the end, while an answer stays far from the megabytes that the memory of a few
+/// objects (up to 64 KB for each object and script) in every sample could make. The final
+/// states are fitted first, then the other samples from the most recent back.
+pub const MAX_STATE_BYTES: usize = 32 * 1024;
 /// Steps a run keeps to spread `samples` over the time it ran when `until` or Sair do jogo stops
 /// it early: past it, every other one goes and only every second step after is kept, and so on.
 pub const SPREAD_KEPT: usize = 1024;
@@ -92,6 +98,13 @@ pub enum InputEvent {
     Escape {
         at: f64,
     },
+    /// Turns the mouse wheel by `value` notches, up when positive, as the window reads it: the
+    /// actions bound to WheelUp (or WheelDown) are pressed and released in that step, and when
+    /// none is, the turn zooms the camera ([`InputFrame::wheel`]).
+    Wheel {
+        at: f64,
+        value: f32,
+    },
 }
 impl InputEvent {
     fn at(&self) -> f64 {
@@ -101,7 +114,8 @@ impl InputEvent {
             | Self::Movement { at, .. }
             | Self::Look { at, .. }
             | Self::Click { at, .. }
-            | Self::Escape { at } => *at,
+            | Self::Escape { at }
+            | Self::Wheel { at, .. } => *at,
         }
     }
 }
@@ -146,6 +160,9 @@ pub enum Field {
     Visible,
     Attributes,
     Character,
+    /// What the object's scripts keep: their memory and timers ([`Runtime::script_state`]), in
+    /// every sample; the final state has it unasked.
+    State,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -498,6 +515,15 @@ pub struct Sample {
     /// Only for 3D characters.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub character: Option<CharacterSample>,
+    /// What the object's scripts keep, by path: in the final state, and in every sample with
+    /// [`Field::State`]; absent when they keep nothing. The states of a report hold about
+    /// [`MAX_STATE_BYTES`] at most (see [`fit_states`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<BTreeMap<String, ScriptState>>,
+    /// Part of `state`, or all of it, was left out to keep the report's states within
+    /// [`MAX_STATE_BYTES`].
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
 }
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct CharacterSample {
@@ -860,6 +886,10 @@ pub struct SimulationReport {
     /// which varies from run to run and machine to machine.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub script_time: Vec<ScriptTime>,
+    /// The wall time of the run's steps by phase ([`Runtime::step_times`]), which varies from
+    /// run to run and machine to machine; absent when no step ran.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step_ms: Option<StepTimeReport>,
     /// The script errors the run told, once per object and place, with how many times each
     /// happened; absent when none did.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -868,6 +898,36 @@ pub struct SimulationReport {
     /// `sample_every` each watched object dropped past [`MAX_SAMPLES`].
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub truncated: BTreeMap<&'static str, usize>,
+}
+
+/// The wall time of a run's steps (see [`crate::runtime::StepTimes`]): how many ran and, for
+/// the whole step and each top-level phase, the average and the slowest in milliseconds,
+/// rounded to 1 µs. The phases are those of [`PHASE_NAMES`]; scripts is the part of logic that
+/// script calls took.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct StepTimeReport {
+    pub steps: u64,
+    #[serde(flatten)]
+    pub phases: serde_json::Map<String, Json>,
+}
+impl StepTimeReport {
+    fn new(times: &crate::runtime::StepTimes) -> Option<Self> {
+        // Seconds to milliseconds rounded to 1 µs.
+        let ms = |seconds: f64| (seconds * 1e6).round() / 1e3;
+        (times.steps > 0).then(|| Self {
+            steps: times.steps,
+            phases: PHASE_NAMES
+                .iter()
+                .zip(&times.phases)
+                .map(|(name, phase)| {
+                    let avg = ms(phase.total.as_secs_f64() / times.steps as f64);
+                    let max = ms(phase.max.as_secs_f64());
+                    let value = serde_json::json!({"avg": avg, "max": max});
+                    ((*name).to_owned(), value)
+                })
+                .collect(),
+        })
+    }
 }
 
 /// What a script file cost (see [`crate::runtime::ScriptCost`]), times rounded to 0.1 µs.
@@ -1004,7 +1064,14 @@ impl<'a> Lookup<'a> {
             name: self.name(id).unwrap_or(id).into(),
         }
     }
+    /// The name of an object a script's value holds: never its ID, which a person must not
+    /// see.
+    fn object_name(self, id: &str) -> String {
+        self.name(id).unwrap_or(REMOVED).into()
+    }
 }
+/// The name of an object a value holds that no scene of the run has had.
+const REMOVED: &str = "objeto removido";
 fn surface(project: &Project, id: &str) -> Named {
     Named {
         id: id.into(),
@@ -1790,7 +1857,8 @@ impl Sampler {
     }
 }
 
-fn sample(lookup: Lookup, watch: &WatchPlan) -> Sample {
+/// A sample of `watch`; the final state (`last`) has what its scripts keep, asked or not.
+fn sample(lookup: Lookup, watch: &WatchPlan, last: bool) -> Sample {
     let runtime = lookup.runtime;
     let time = rounded(runtime.time);
     let scene = runtime.scene();
@@ -1834,7 +1902,68 @@ fn sample(lookup: Lookup, watch: &WatchPlan) -> Sample {
             .then(|| runtime.character_state(&watch.id))
             .flatten()
             .map(|state| character(lookup, state)),
+        state: (last || has(Field::State))
+            .then(|| runtime.script_state(&watch.id, &|id| lookup.object_name(id)))
+            .filter(|state| !state.is_empty()),
+        truncated: false,
     }
+}
+
+/// Keeps the scripts' states of `lists` (each watched object's samples, the final state last)
+/// within about [`MAX_STATE_BYTES`] of JSON: the final states first, then the other samples from
+/// the most recent back, field by field and timer by timer; a sample that lost any of its state
+/// says so (`truncated`). Answers how many did.
+fn fit_states(lists: &mut [Vec<Sample>]) -> usize {
+    let mut room = MAX_STATE_BYTES;
+    let mut cut = 0;
+    let longest = lists.iter().map(Vec::len).max().unwrap_or(0);
+    // Back from the end: index 0 is each object's final state.
+    for back in 0..longest {
+        for list in lists.iter_mut() {
+            let Some(i) = list.len().checked_sub(back + 1) else {
+                continue;
+            };
+            let sample = &mut list[i];
+            let Some(states) = &mut sample.state else {
+                continue;
+            };
+            let mut lost = false;
+            for (path, state) in states.iter_mut() {
+                // The path, its keys and braces, once anything of it is kept.
+                let overhead = path.len() + 32;
+                let mut used = overhead;
+                state.memory.retain(|field, value| {
+                    let size = field.len() + 4 + json_len(value);
+                    let keep = used + size <= room;
+                    used += if keep { size } else { 0 };
+                    lost |= !keep;
+                    keep
+                });
+                state.timers.retain(|timer| {
+                    let size = 1 + json_len(timer);
+                    let keep = used + size <= room;
+                    used += if keep { size } else { 0 };
+                    lost |= !keep;
+                    keep
+                });
+                if used > overhead {
+                    room = room.saturating_sub(used);
+                }
+            }
+            states.retain(|_, state| !state.memory.is_empty() || !state.timers.is_empty());
+            if states.is_empty() {
+                sample.state = None;
+            }
+            if lost {
+                sample.truncated = true;
+                cut += 1;
+            }
+        }
+    }
+    cut
+}
+fn json_len(value: &impl Serialize) -> usize {
+    serde_json::to_vec(value).map_or(0, |bytes| bytes.len())
 }
 fn character(lookup: Lookup, state: &CharacterState) -> CharacterSample {
     let velocity = state.total_velocity();
@@ -2524,9 +2653,10 @@ pub fn plan_inputs(
         InputEvent::Movement { value, .. } | InputEvent::Look { value, .. } => {
             value.iter().any(|v| !v.is_finite())
         }
+        InputEvent::Wheel { value, .. } => !value.is_finite(),
         _ => false,
     }) {
-        return Err("Os valores de movement e look precisam ser números finitos".into());
+        return Err("Os valores de movement, look e wheel precisam ser números finitos".into());
     }
     let mut timed = Vec::new();
     let mut directs = Vec::new();
@@ -2549,6 +2679,26 @@ pub fn plan_inputs(
             InputEvent::Escape { at } => {
                 directs.push((start + at, Direct::Escape));
                 continue;
+            }
+            InputEvent::Wheel { at, value } => {
+                // As the window reads it: an action bound to the wheel's way wins over the
+                // camera's zoom.
+                let way = if value > 0. { "WheelUp" } else { "WheelDown" };
+                let bound: Vec<&String> = project
+                    .input_bindings
+                    .iter()
+                    .filter(|(_, key)| value != 0. && key.as_str() == way)
+                    .map(|(action, _)| action)
+                    .collect();
+                if bound.is_empty() {
+                    (at, InputChange::Wheel(value))
+                } else {
+                    timed.extend(bound.into_iter().map(|action| TimedInput {
+                        at: start + at,
+                        change: InputChange::Tap(action.clone()),
+                    }));
+                    continue;
+                }
             }
         };
         timed.push(TimedInput {
@@ -3045,6 +3195,7 @@ pub fn run_with_images(
         save: None,
         audio: None,
         script_time: Vec::new(),
+        step_ms: None,
         script_errors: Vec::new(),
         truncated: BTreeMap::new(),
     };
@@ -3056,7 +3207,7 @@ pub fn run_with_images(
                 let lookup = recorder.lookup(runtime);
                 watches
                     .iter()
-                    .map(|(watch, _)| sample(lookup, watch))
+                    .map(|(watch, _)| sample(lookup, watch, false))
                     .collect()
             });
         }
@@ -3175,15 +3326,19 @@ pub fn run_with_images(
         let lookup = recorder.lookup(&runtime);
         watches
             .iter()
-            .map(|(watch, _)| sample(lookup, watch))
+            .map(|(watch, _)| sample(lookup, watch, true))
             .collect()
     };
-    let (lists, dropped) = sampler.finish(last, end);
+    let (mut lists, dropped) = sampler.finish(last, end);
+    let cut = fit_states(&mut lists);
     for (watched, samples) in report.watched.iter_mut().zip(lists) {
         watched.samples = samples;
     }
     if dropped > 0 {
         report.truncated.insert("samples", dropped);
+    }
+    if cut > 0 {
+        report.truncated.insert("state", cut);
     }
     report.camera = camera(&runtime);
     if request.ui {
@@ -3240,6 +3395,7 @@ pub fn run_with_images(
             most_entries: cost.most_entries,
         })
         .collect();
+    report.step_ms = StepTimeReport::new(runtime.step_times());
     Ok((report, runtime))
 }
 

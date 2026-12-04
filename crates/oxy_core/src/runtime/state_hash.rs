@@ -249,6 +249,7 @@ impl Runtime {
             messages_by_script: _,
             // Measured, never state.
             script_costs: _,
+            step_timing: _,
             // Only within a script's call.
             in_script_call: _,
             copies_to_start: _,

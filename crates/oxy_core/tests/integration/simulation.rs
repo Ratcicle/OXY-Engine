@@ -2408,8 +2408,15 @@ fn the_same_bot_run_repeats_itself() {
             {"at": [0, 0, -3], "jump": true, "sprint": true}, {"at": [3, 0, -6], "wait": 0.5},
             {"at": [0, 0, -9], "crouch": true}]},
         "watch": [{"id": BODY, "fields": ["position", "character"]}], "samples": 10});
-    let first = serde_json::to_value(run(&project, value.clone())).unwrap();
-    let second = serde_json::to_value(run(&project, value.clone())).unwrap();
+    // All of the report but the steps' wall time, which varies from run to run.
+    let report = |value: serde_json::Value| {
+        let mut report = serde_json::to_value(run(&project, value)).unwrap();
+        assert!(report["step_ms"]["steps"].is_number(), "{report}");
+        report.as_object_mut().unwrap().remove("step_ms");
+        report
+    };
+    let first = report(value.clone());
+    let second = report(value.clone());
     assert_eq!(first, second);
     assert!(
         first["bot"]["reached"].as_array().unwrap().len() >= 2,

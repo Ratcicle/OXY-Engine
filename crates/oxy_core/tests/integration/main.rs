@@ -85,6 +85,7 @@ mod scripts_project;
 mod scripts_registry;
 mod scripts_state;
 mod scripts_switch;
+mod scripts_test_state;
 mod scripts_timers;
 mod scripts_tree;
 mod scripts_world;

@@ -52,15 +52,20 @@ mod math_nodes;
 mod movement_nodes;
 mod operations;
 mod script_state;
+mod script_view;
 mod scripts;
 mod state_hash;
+mod step_timing;
 mod transforms;
 pub use characters::SensorCrossing;
 pub use movement_nodes::{SceneQuery, SceneQueryShape};
 pub use operations::ObjectComponent;
 pub use script_state::{SCRIPT_ENTRIES_WARNING, ScriptCost};
+pub use script_view::{ScriptState, ScriptTimer};
 pub use scripts::ScriptErrorCount;
 pub use state_hash::{StateDifference, StateDigest, StatePart};
+use step_timing::Phase;
+pub use step_timing::{PHASE_NAMES, PhaseTime, StepTimes};
 pub use transforms::{TransformPart, TransformSpace, look_of, yaw_of};
 
 pub const FIXED_DT: f32 = 1.0 / 60.0;
@@ -440,6 +445,8 @@ pub struct Runtime {
     messages_by_script: HashMap<(Id, Arc<str>), usize>,
     /// What each script file cost; measured for the tools.
     script_costs: script_state::ScriptCosts,
+    /// The wall time of the steps by phase; measured for the tools.
+    step_timing: step_timing::StepTiming,
     /// A script's call holds the VM: copies made meanwhile start their scripts after it.
     in_script_call: bool,
     /// The copies made during the call in progress, whose scripts start when it ends.
@@ -535,6 +542,7 @@ impl Runtime {
             messages_sent: 0,
             messages_by_script: HashMap::new(),
             script_costs: Default::default(),
+            step_timing: Default::default(),
             in_script_call: false,
             copies_to_start: Vec::new(),
             script_hits: None,
@@ -808,7 +816,9 @@ impl Runtime {
             if self.cursor_shown {
                 frame.look = [0.; 2];
             }
+            let started = self.step_timing.begin();
             crate::metrics::timed(|| self.fixed_step(&frame), |c, ns| c.fixed_step_ns += ns);
+            self.step_timing.end(started);
             self.script_costs.end_step();
             self.summarize_script_lines();
             self.settle_audio_changes();
@@ -860,21 +870,29 @@ impl Runtime {
                 self.emit(RuntimeEvent::InputReleased(action.clone()));
             }
         }
-        crate::metrics::timed(|| self.process_tasks(&mut budget), |c, ns| c.tasks_ns += ns);
+        self.timed_phase(Phase::Logic, |r| {
+            crate::metrics::timed(|| r.process_tasks(&mut budget), |c, ns| c.tasks_ns += ns);
+        });
         if paused || self.game_paused {
             self.collect_activations();
             return;
         }
         let movement_input = self.step_input.clone();
-        crate::metrics::timed(
-            || self.move_controllers(&movement_input),
-            |c, ns| c.movement_ns += ns,
-        );
-        crate::metrics::timed(|| self.advance_animations(), |c, ns| c.animation_ns += ns);
-        crate::metrics::timed(
-            || self.move_characters(&movement_input),
-            |c, ns| c.movement_ns += ns,
-        );
+        self.timed_phase(Phase::Movement, |r| {
+            crate::metrics::timed(
+                || r.move_controllers(&movement_input),
+                |c, ns| c.movement_ns += ns,
+            );
+        });
+        self.timed_phase(Phase::Animation, |r| {
+            crate::metrics::timed(|| r.advance_animations(), |c, ns| c.animation_ns += ns);
+        });
+        self.timed_phase(Phase::Movement, |r| {
+            crate::metrics::timed(
+                || r.move_characters(&movement_input),
+                |c, ns| c.movement_ns += ns,
+            );
+        });
         if let Some(mut recording) = self.recording.take() {
             recording
                 .movements
@@ -886,16 +904,32 @@ impl Runtime {
                 self.emit(RuntimeEvent::Movement(record));
             }
         }
-        crate::metrics::timed(|| self.detect_areas(), |c, ns| c.areas_ns += ns);
-        crate::metrics::timed(
-            || self.detect_character_sensors(),
-            |c, ns| {
-                c.areas_ns += ns;
-                c.character_sensors_ns += ns;
-            },
-        );
-        crate::metrics::timed(|| self.process_tasks(&mut budget), |c, ns| c.tasks_ns += ns);
+        self.timed_phase(Phase::Areas, |r| {
+            crate::metrics::timed(|| r.detect_areas(), |c, ns| c.areas_ns += ns);
+            crate::metrics::timed(
+                || r.detect_character_sensors(),
+                |c, ns| {
+                    c.areas_ns += ns;
+                    c.character_sensors_ns += ns;
+                },
+            );
+        });
+        self.timed_phase(Phase::Logic, |r| {
+            crate::metrics::timed(|| r.process_tasks(&mut budget), |c, ns| c.tasks_ns += ns);
+        });
         self.collect_activations();
+    }
+    /// Runs one top-level phase of a step, adding its wall time to the run's (see
+    /// [`step_times`](Self::step_times)).
+    fn timed_phase(&mut self, phase: Phase, run: impl FnOnce(&mut Self)) {
+        let started = std::time::Instant::now();
+        run(self);
+        self.step_timing.add(phase, started.elapsed());
+    }
+    /// The wall time of the steps run so far, by top-level phase: measured for the tools, it
+    /// varies from run to run and machine to machine and is never part of the state.
+    pub fn step_times(&self) -> &StepTimes {
+        self.step_timing.times()
     }
     pub fn queue_timed_input(
         &mut self,

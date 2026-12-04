@@ -9,6 +9,9 @@ pub enum InputChange {
     Movement([f32; 2]),
     Look([f32; 2]),
     Wheel(f32),
+    /// Pressed and released within one step, as a wheel notch on an action bound to WheelUp or
+    /// WheelDown: whether the action is held stays as it was.
+    Tap(String),
 }
 #[derive(Clone, Debug)]
 pub struct TimedInput {
@@ -68,6 +71,10 @@ impl InputTimeline {
                     frame.look[1] += v[1];
                 }
                 InputChange::Wheel(v) => frame.wheel += v,
+                InputChange::Tap(action) => {
+                    frame.pressed.insert(action.clone());
+                    frame.released.insert(action);
+                }
             }
         }
         frame.held.extend(self.held.iter().cloned());

@@ -607,6 +607,7 @@ impl Runtime {
     /// Counts a call of `path` in the step's cost.
     pub(super) fn count_script_cost(&mut self, path: &Arc<str>, time: Duration, entries: u64) {
         self.script_costs.add(path, time, entries);
+        self.step_timing.add(super::Phase::Scripts, time);
     }
 
     /// What each script file cost in the run so far, by path: the steps it ran in, how long

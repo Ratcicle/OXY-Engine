@@ -456,7 +456,8 @@ button under a panel still does; ui covered_by tells what a person sees over a b
 point on no button is logged (Clique ignorado: nenhum botão visível da interface em (x, y)); \
 world objects only by entity; {type: escape, at}: what Esc does in the game, \
 pausing or resuming it when the scene has a pause menu (on_pause or event.pause), else a log line \
-says it has none. They survive scene changes and reloads; a key held across one stays held.";
+says it has none; {type: wheel, at, value}: notches, + up (taps a WheelUp/WheelDown \
+action, else zooms). They survive scene changes and reloads; a key held across one stays held.";
 const COLLIDERS: &str = "Draws colliders (green) and sensor areas (yellow) over the image, \
 invisible objects' too, as the editor's collider view does.";
 const SEED: &str = "Seed of the random.number draws, an integer from 0 to 9007199254740991 \
@@ -1063,7 +1064,8 @@ pub fn definitions() -> Json {
                        {"type": "object", "properties": {
                            "id": {"type": "string"},
                            "fields": {"type": "array", "items": {"type": "string", "enum":
-                               ["position", "rotation", "scale", "visible", "attributes", "character"]}},
+                               ["position", "rotation", "scale", "visible", "attributes", "character",
+                                "state"]}},
                            "attributes": {"anyOf": [{"type": "boolean"},
                                {"type": "array", "items": {"type": "string"}}]}},
                         "required": ["id"]}]},
@@ -2096,6 +2098,10 @@ object), traceback? [{path, line, function?}] (the project's script levels the f
 through, innermost first), original? (its text before translation, Luau's English, when text \
 lacks it)}] each script error once per object and line (a copy removed during the run takes its \
 own with it); check_vm_reset checks that no script keeps state in its VM. \
+Watched objects' final sample adds state {<script path>: {memory?, timers? [{id, function, in \
+(s), every?, calls_left?, args?}]}} (watch field state: every sample; objects as {id, name}); \
+~32 KB of states per answer, final first, cut samples truncated: true. step_ms: the steps' wall \
+time by phase, ms {avg, max}, machine-dependent. \
 Lists keep the most recent 300 entries and `truncated` counts what was dropped. Times are \
 seconds rounded to 0.1 ms. Set screenshot=true to also get the game camera view at the end, \
 with the game interface drawn. Options the tool does not know are ignored and named in \
@@ -2231,7 +2237,7 @@ opening Lógica, for one, pauses the test). Play in real time differs from run t
 results that must repeat with oxy_simulate.";
 
 const PLAY_INPUTS: &str = "action input: inputs in oxy_simulate's form (press, release, \
-movement, look, click, escape; actions and clicked objects by ID or name; clicks by point are \
+movement, look, click, escape, wheel; actions and clicked objects by ID or name; clicks by point are \
 refused, the editor's game view having its panel's size), `at` being seconds of \
 game time from now, or from the last input still waiting (queued_until), so batches queue up in \
 order; a batch with one bad input queues none. Refused while the test is paused. A pause, a scene change or a restart drops the inputs still waiting, and keys \
@@ -5980,6 +5986,86 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// What scripts keep and the steps' wall time come back from oxy_simulate on files (0.7.3
+    /// step 5): the memory and timers in the final sample, and in every one with the state field,
+    /// objects by name; step_ms by phase; and the wheel among the inputs, here and in oxy_play.
+    #[test]
+    fn files_simulate_reports_the_scripts_state_the_step_time_and_takes_the_wheel() {
+        let dir = std::env::temp_dir().join(format!("oxy-mcp-scripts-state-{}", new_id()));
+        let file = dir.join(persistence::PROJECT_FILE);
+        let mut project = editing::blank_project("Estado", SceneKind::ThreeD).unwrap();
+        project.scenes[0].entities.push(Entity::new("Porta", None));
+        project.scenes[0].entities.push(Entity::new("Chave", None));
+        persistence::save_project(&file, &project).unwrap();
+        let project_arg = dir.display().to_string();
+        let mut tools = Tools::default();
+        let mut call = |tool: &str, extra: Json| -> Result<Json, String> {
+            let mut args = json!({"project": project_arg});
+            args.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            tools
+                .call(tool, &args)
+                .map(|output| serde_json::from_str(&output.text).unwrap())
+        };
+        call(
+            "oxy_scripts",
+            json!({"action": "write", "path": "Pista/porta.luau", "text":
+                "local M = {}\nM.state = { n = 0, alvo = param.object() }\n\
+                 function M.on_start(self)\n    self.state.alvo = scene.find(\"Chave\")\n    \
+                 self:every(0.5, M.contar)\nend\nfunction M.contar(self)\n    \
+                 self.state.n += 1\nend\nreturn M\n"}),
+        )
+        .unwrap();
+        call(
+            "oxy_apply",
+            json!({"commands": [{"op": "attach_script", "entity": "Porta",
+                                 "path": "Pista/porta.luau"}]}),
+        )
+        .unwrap();
+        let report = call(
+            "oxy_simulate",
+            json!({"seconds": 1.2, "ui": false, "samples": 2, "watch": ["Porta"],
+                   "inputs": [{"type": "wheel", "at": 0.1, "value": -1}]}),
+        )
+        .unwrap();
+        let samples = report["watched"][0]["samples"].as_array().unwrap();
+        assert!(samples[0].get("state").is_none(), "{report}");
+        let state = &samples[1]["state"]["Pista/porta.luau"];
+        assert_eq!(state["memory"]["n"], 2.0, "{report}");
+        assert_eq!(state["memory"]["alvo"]["name"], "Chave");
+        assert_eq!(state["timers"][0]["function"], "contar");
+        assert_eq!(state["timers"][0]["every"], 0.5);
+        assert_eq!(report["step_ms"]["steps"], 72);
+        assert!(report["step_ms"]["scripts"]["max"].is_number(), "{report}");
+        let every = call(
+            "oxy_simulate",
+            json!({"seconds": 1.2, "ui": false, "samples": 2,
+                   "watch": [{"id": "Porta", "fields": ["state"]}]}),
+        )
+        .unwrap();
+        let first = &every["watched"][0]["samples"][0];
+        assert_eq!(
+            first["state"]["Pista/porta.luau"]["memory"]["n"], 1.0,
+            "{every}"
+        );
+        assert!(first.get("position").is_none());
+        assert_eq!(every["state_hash"], report["state_hash"]);
+        // oxy_play takes the wheel too, checked before any editor is looked for.
+        assert!(
+            Tools::check_play(&json!({"action": "input",
+                                      "inputs": [{"type": "wheel", "at": 0, "value": 1}]}))
+            .is_ok()
+        );
+        let simulate = schema("oxy_simulate");
+        let fields = &simulate["watch"]["items"]["anyOf"][1]["properties"]["fields"]["items"];
+        assert!(fields["enum"].as_array().unwrap().contains(&json!("state")));
+        let inputs = simulate["inputs"]["description"].as_str().unwrap();
+        assert!(inputs.contains("{type: wheel, at, value}") && inputs.contains("WheelUp"));
+        assert!(PLAY_INPUTS.contains("escape, wheel;"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// What the tools tell of scripts on files (stage 5h): the names a script gives as uses
     /// and as warnings when a batch deletes them, the attributes attach_script created and the
     /// callbacks that never run, the scripts in the scene tree and in objects, clear_logic, the
@@ -6103,6 +6189,16 @@ mod tests {
             (SIMULATE_DESCRIPTION, "level? (warn: a script's warn()"),
             (SIMULATE_DESCRIPTION, "past 50 lines in"),
             (SIMULATE_DESCRIPTION, "unknown_options"),
+            (
+                SIMULATE_DESCRIPTION,
+                "final sample adds state {<script path>",
+            ),
+            (SIMULATE_DESCRIPTION, "every?, calls_left?, args?"),
+            (SIMULATE_DESCRIPTION, "truncated: true"),
+            (
+                SIMULATE_DESCRIPTION,
+                "step_ms: the steps' wall time by phase",
+            ),
             (CHECK_VM_RESET, "vm_reset {identical"),
             (CONSOLE_DESCRIPTION, "script? {path, line}"),
             (CONSOLE_DESCRIPTION, "stopped?, traceback?, original?"),
@@ -8481,7 +8577,11 @@ mod tests {
                 .extend(extra.as_object().unwrap().clone());
             let request = Tools::simulation_request(&args, 0.1)?;
             let report = headless::simulate(&project, &request)?;
-            Ok(serde_json::to_value(report).unwrap())
+            // All but the steps' wall time, which varies from run to run.
+            let mut report = serde_json::to_value(report).unwrap();
+            assert!(report["step_ms"]["total"]["max"].is_number(), "{report}");
+            report.as_object_mut().unwrap().remove("step_ms");
+            Ok(report)
         };
         let drawn = |report: &Json| report["watched"][0]["samples"][0]["attributes"].clone();
         let default = simulate(json!({})).unwrap();

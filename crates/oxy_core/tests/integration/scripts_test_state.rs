@@ -1,0 +1,291 @@
+//! What scripts keep while the game runs, as the tools read it: the memory and the timers of an
+//! object's scripts as values (objects by `{id, name}`), in the final sample of a simulation
+//! and, when asked, in every one, within a byte cap; the wall time of the steps by phase, which
+//! no check compares; and the mouse wheel of a simulation, read as the window reads it.
+use oxy_core::{
+    document::*,
+    headless::{self, MAX_STATE_BYTES, SimulationReport},
+    runtime::{FIXED_DT, InputFrame, PHASE_NAMES, Runtime, RuntimeOptions},
+    script::{ScriptRef, ScriptSources},
+};
+use serde_json::{Value as Json, json};
+use std::sync::Arc;
+
+const DOOR: &str = "Pista/porta.luau";
+
+/// Memory with an object, a vector, a list holding a record and a table with mixed keys, and
+/// a timer of each kind.
+const DOOR_SOURCE: &str = r#"local M = {}
+M.state = { n = 0, alvo = param.object(), canto = vector.create(1, 2, 3), lista = {}, mapa = {} }
+function M.on_start(self)
+    self.state.alvo = self.attr.Alvo
+    self.state.lista = { 1, "dois", { x = 3 } }
+    self.state.mapa = { a = 1, [5] = true }
+    self:after(0.5, M.marcar, "depois", self.attr.Alvo)
+    self:every(0.25, M.marcar)
+    self:sequence(0.1, M.marcar, { "s1", "s2", "s3" })
+end
+function M.marcar(self, rotulo)
+    self.state.n += 1
+end
+return M
+"#;
+
+fn sources(files: &[(&str, &str)]) -> Arc<ScriptSources> {
+    Arc::new(ScriptSources::from_texts(files.iter().copied()))
+}
+
+/// The door, whose script keeps the key in its memory, and the key.
+fn project() -> (Project, Id, Id) {
+    let mut project = Project::new("Estado");
+    let key = Entity::new("Chave", None);
+    let mut door = Entity::new("Porta", None);
+    door.attributes
+        .insert("Alvo".into(), Value::Object(Some(key.id.clone())));
+    door.scripts = vec![ScriptRef::new(DOOR)];
+    let (door_id, key_id) = (door.id.clone(), key.id.clone());
+    project.scenes[0].entities.extend([door, key]);
+    (project, door_id, key_id)
+}
+
+fn step(rt: &mut Runtime, steps: usize) {
+    for _ in 0..steps {
+        rt.advance(FIXED_DT, &InputFrame::default());
+    }
+}
+
+fn simulate(project: &Project, files: &[(&str, &str)], request: Json) -> SimulationReport {
+    let request = serde_json::from_value(request).unwrap();
+    headless::run_with_scripts(project, sources(files), &request)
+        .unwrap()
+        .0
+}
+
+#[test]
+fn the_reader_gives_memory_and_timers_as_values() {
+    let (project, door, key) = project();
+    let options = RuntimeOptions {
+        scripts: sources(&[(DOOR, DOOR_SOURCE)]),
+        ..Default::default()
+    };
+    let mut rt = Runtime::with_options(&project, &project.start_scene, options).unwrap();
+    // 0.05 s in: the sequence's first call ran on the first step.
+    step(&mut rt, 3);
+    let named = |id: &str| {
+        if id == key {
+            "Chave".to_owned()
+        } else {
+            "?".to_owned()
+        }
+    };
+    let state = rt.script_state(&door, &named);
+    assert_eq!(state.keys().collect::<Vec<_>>(), [DOOR]);
+    let state = serde_json::to_value(&state[DOOR]).unwrap();
+    assert_eq!(
+        state["memory"],
+        json!({
+            "alvo": {"id": key, "name": "Chave"},
+            "canto": {"Vector3": [1.0, 2.0, 3.0]},
+            "lista": [1.0, "dois", {"x": 3.0}],
+            "mapa": {"[5]": true, "a": 1.0},
+            "n": 1.0,
+        })
+    );
+    // The next to run first: the sequence's second item, 0.1 s after it was asked (its first
+    // ran on the first step), with one more to come; then every, then after with its values.
+    let left = |at: f64| ((at - 3. / 60.) * 10_000.).round() / 10_000.;
+    assert_eq!(
+        state["timers"],
+        json!([
+            {"id": 3, "function": "marcar", "in": left(0.1), "every": 0.1,
+             "calls_left": 1, "args": ["s2"]},
+            {"id": 2, "function": "marcar", "in": left(0.25), "every": 0.25},
+            {"id": 1, "function": "marcar", "in": left(0.5),
+             "args": ["depois", {"id": key, "name": "Chave"}]},
+        ])
+    );
+    // An object without scripts keeps nothing.
+    assert!(rt.script_state(&key, &named).is_empty());
+    // Once the sequence and the after ran, only every is left; its next call is due within
+    // its interval.
+    step(&mut rt, 30);
+    let state = serde_json::to_value(&rt.script_state(&door, &named)[DOOR]).unwrap();
+    let timers = state["timers"].as_array().unwrap();
+    assert_eq!(timers.len(), 1, "{state}");
+    assert_eq!(timers[0]["id"], 2);
+    let next = timers[0]["in"].as_f64().unwrap();
+    assert!((0.0..=0.25).contains(&next), "{next}");
+}
+
+#[test]
+fn a_simulation_reports_the_state_at_the_end_and_in_every_sample_when_asked() {
+    let (project, door, key) = project();
+    let files = [(DOOR, DOOR_SOURCE)];
+    let plain = simulate(
+        &project,
+        &files,
+        json!({"seconds": 1, "watch": ["Porta", "Chave"], "samples": 3}),
+    );
+    let samples = &plain.watched[0].samples;
+    assert_eq!(samples.len(), 3);
+    assert!(samples[..2].iter().all(|s| s.state.is_none()));
+    let end = serde_json::to_value(samples[2].state.as_ref().unwrap()).unwrap();
+    // At 1 s: after (1) and the sequence (3) ran, and every four times.
+    assert_eq!(end[DOOR]["memory"]["n"], 8.0);
+    assert_eq!(
+        end[DOOR]["memory"]["alvo"],
+        json!({"id": key, "name": "Chave"})
+    );
+    assert_eq!(end[DOOR]["timers"].as_array().unwrap().len(), 1);
+    // The key keeps nothing: no state at all.
+    assert!(plain.watched[1].samples.iter().all(|s| s.state.is_none()));
+    assert!(!plain.truncated.contains_key("state"));
+    // Asked as a field: every sample has it, and the counter goes up.
+    let every = simulate(
+        &project,
+        &files,
+        json!({"seconds": 1, "samples": 3,
+               "watch": [{"id": door, "fields": ["state"]}]}),
+    );
+    let counts: Vec<f64> = every.watched[0]
+        .samples
+        .iter()
+        .map(|s| {
+            let state = serde_json::to_value(s.state.as_ref().unwrap()).unwrap();
+            state[DOOR]["memory"]["n"].as_f64().unwrap()
+        })
+        .collect();
+    assert_eq!(counts.len(), 3);
+    assert!(counts.windows(2).all(|w| w[0] <= w[1]), "{counts:?}");
+    assert_eq!(counts[2], 8.0);
+    assert!(every.watched[0].samples[0].position.is_none());
+    // The state is the game's, so the hash is the same with or without it.
+    assert_eq!(every.state_hash, plain.state_hash);
+}
+
+#[test]
+fn big_memory_is_cut_to_the_cap_newest_first_and_says_so() {
+    // Twelve texts of 4000 bytes: 48 KB of memory, past the 32 KB of a report's states.
+    let source = r#"local M = {}
+M.state = { a = "", b = "", c = "", d = "", e = "", f = "", g = "", h = "", i = "", j = "", k = "", l = "" }
+function M.on_start(self)
+    for _, name in { "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l" } do
+        self.state[name] = string.rep("x", 4000)
+    end
+end
+return M
+"#;
+    let mut project = Project::new("Grande");
+    let mut box_ = Entity::new("Caixa", None);
+    box_.scripts = vec![ScriptRef::new("scripts/caixa.luau")];
+    project.scenes[0].entities.push(box_);
+    let report = simulate(
+        &project,
+        &[("scripts/caixa.luau", source)],
+        json!({"seconds": 0.5, "samples": 4,
+               "watch": [{"id": "Caixa", "fields": ["state"]}]}),
+    );
+    let samples = &report.watched[0].samples;
+    assert_eq!(samples.len(), 4);
+    // The final state comes first: part of its memory fits, and it says it lost the rest.
+    let end = samples[3]
+        .state
+        .as_ref()
+        .expect("the final state keeps what fits");
+    let kept = end["scripts/caixa.luau"].memory.len();
+    assert!((1..12).contains(&kept), "{kept}");
+    assert!(samples[3].truncated);
+    // Nothing is left for the others.
+    assert!(
+        samples[..3]
+            .iter()
+            .all(|s| s.state.is_none() && s.truncated)
+    );
+    assert_eq!(report.truncated.get("state"), Some(&4));
+    let written = serde_json::to_string(&report.watched).unwrap();
+    assert!(written.len() < MAX_STATE_BYTES + 2048, "{}", written.len());
+    let first = serde_json::to_value(&samples[0]).unwrap();
+    assert_eq!(first["truncated"], true);
+    assert!(first.get("state").is_none());
+}
+
+#[test]
+fn the_steps_wall_time_is_reported_by_phase_and_no_check_compares_it() {
+    let (project, _, _) = project();
+    let files = [(DOOR, DOOR_SOURCE)];
+    let request = json!({"seconds": 1, "check_replay": true, "check_vm_reset": true});
+    let first = simulate(&project, &files, request.clone());
+    let second = simulate(&project, &files, request);
+    for report in [&first, &second] {
+        assert!(report.replay.as_ref().unwrap().identical);
+        assert!(report.vm_reset.as_ref().unwrap().identical);
+        let times = serde_json::to_value(report.step_ms.as_ref().unwrap()).unwrap();
+        // Only this run's steps: the copies of the checks keep their own.
+        assert_eq!(times["steps"], 60);
+        for phase in PHASE_NAMES {
+            let (avg, max) = (
+                times[phase]["avg"].as_f64().unwrap(),
+                times[phase]["max"].as_f64().unwrap(),
+            );
+            assert!(avg >= 0. && max >= avg, "{phase}: {times}");
+        }
+        assert!(times["total"]["max"].as_f64().unwrap() > 0., "{times}");
+        let total = times["total"]["avg"].as_f64().unwrap();
+        assert!(times["logic"]["avg"].as_f64().unwrap() <= total + 0.001);
+    }
+    assert_eq!(first.state_hash, second.state_hash);
+}
+
+#[test]
+fn the_wheel_taps_an_action_bound_to_it_and_otherwise_turns_the_wheel() {
+    let source = r#"local M = {}
+function M.on_step(self)
+    if input.wheel() ~= 0 then
+        self.attr.Roda += input.wheel()
+    end
+end
+function M.on_input(self, action, phase)
+    self.attr.Registro ..= action .. ":" .. phase .. " "
+end
+return M
+"#;
+    let mut project = Project::new("Roda");
+    project
+        .input_bindings
+        .insert("aproximar".into(), "WheelUp".into());
+    project
+        .input_labels
+        .insert("aproximar".into(), "Aproximar".into());
+    let mut reader = Entity::new("Leitor", None);
+    reader.attributes.insert("Roda".into(), Value::Number(0.));
+    reader
+        .attributes
+        .insert("Registro".into(), Value::Text(String::new()));
+    reader.scripts = vec![ScriptRef::new("scripts/leitor.luau")];
+    project.scenes[0].entities.push(reader);
+    let files = [("scripts/leitor.luau", source)];
+    let report = simulate(
+        &project,
+        &files,
+        json!({"seconds": 0.5, "watch": ["Leitor"], "check_replay": true,
+               "inputs": [{"type": "wheel", "at": 0.1, "value": 2},
+                          {"type": "wheel", "at": 0.2, "value": -1.5}]}),
+    );
+    let attributes = report.watched[0].samples[0].attributes.as_ref().unwrap();
+    // Up is bound: the action is pressed and released in one step, and the wheel stays
+    // still. Down is not: it turns the wheel the script reads (and a camera's zoom).
+    assert_eq!(
+        attributes["Registro"],
+        Value::Text("Aproximar:pressed Aproximar:released ".into())
+    );
+    assert_eq!(attributes["Roda"], Value::Number(-1.5));
+    assert!(report.replay.unwrap().identical);
+    // A wheel that is not a finite number is refused before the run.
+    let request = serde_json::from_value(json!({"seconds": 0.5,
+        "inputs": [{"type": "wheel", "at": 0.1, "value": 1e39}]}))
+    .unwrap();
+    let Err(refused) = headless::run_with_scripts(&project, sources(&files), &request) else {
+        panic!("a wheel of 1e39 runs");
+    };
+    assert!(refused.contains("wheel"), "{refused}");
+}
