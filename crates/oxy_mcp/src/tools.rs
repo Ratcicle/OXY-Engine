@@ -21,6 +21,7 @@ use oxy_core::{
     runtime::Runtime,
     script::{self, ScriptSources},
     script_files,
+    script_types::{self, Scope},
     texture_cache::TextureCache,
 };
 use oxy_render::{
@@ -395,6 +396,55 @@ pub struct Tools {
     /// The folder where open editors announce their channel; none for the system's (see
     /// `editors::discovery_dir`), which a test replaces with its own.
     agents_dir: Option<PathBuf>,
+    /// Where the type check finds luau-lsp (see `script_types::find`).
+    luau_lsp: LuauLsp,
+}
+
+/// The luau-lsp executable of the type check, which only this process runs, on files and live.
+#[derive(Clone, Debug)]
+enum LuauLsp {
+    /// Looked for (OXY_LUAU_LSP, else next to this server) each time until found.
+    Look,
+    /// Found, with its version: kept for the session.
+    Found(script_types::Checker),
+    /// Never looked for, with why: unit tests, so no answer depends on the machine they run on.
+    #[cfg_attr(not(test), allow(dead_code))]
+    Not(String),
+}
+
+impl Default for LuauLsp {
+    fn default() -> Self {
+        if cfg!(test) {
+            Self::Not("luau-lsp is not looked for in this server's unit tests".into())
+        } else {
+            Self::Look
+        }
+    }
+}
+
+/// What the type check covers for the oxy_scripts `request` its editor or the files answered
+/// `answer`: the scripts check and write name (in the disk's case, as the answer has them), with
+/// the text check takes instead of the file; none for the other actions.
+fn types_scope(
+    request: &script_files::Request,
+    answer: &Json,
+) -> Option<(Scope, Option<(String, String)>)> {
+    let named = |key: &str| answer[key].as_str().map(str::to_owned);
+    match request {
+        script_files::Request::Check { path: None, .. } => Some((Scope::Project, None)),
+        script_files::Request::Check {
+            path: Some(_),
+            text,
+        } => {
+            let path = answer["checked"][0].as_str()?.to_owned();
+            let text = text.clone().map(|text| (path.clone(), text));
+            Some((Scope::Files(vec![path]), text))
+        }
+        script_files::Request::Write { .. } | script_files::Request::Edit { .. } => {
+            Some((Scope::Files(vec![named("path")?]), None))
+        }
+        _ => None,
+    }
 }
 
 /// What every answer that came from an editor of the version `editor`, which is not this
@@ -1055,7 +1105,9 @@ pub fn definitions() -> Json {
              its folder holds that is no script by mistake (.LUAU, links, a subfolder's \
              .luaurc giving @project another folder), how its assets stand on the disk (a file \
              missing, unreadable or unusable, a saved path Windows reads otherwise or another \
-             asset's, a model unavailable and why) and names two files of a kind share.",
+             asset's, a model unavailable and why) and names two files of a kind share. With \
+             scripts, also types or types_unavailable, as oxy_scripts check answers them for \
+             every script; valid ignores them.",
             json!({"project": project}),
             json!([])
         ),
@@ -1965,9 +2017,11 @@ model, input action, clip, marker, object or surface: audio.play(\"Checkpointt\"
 obj.attr.Vidaa, action == \"pular\" in on_input, compared exactly), a text outside a \
 parameter's choices and an API name scripts lack (audio.paly), each once at its first line with \
 the nearest name (write warns the same and saves), and attributes the script declares that objects \
-attaching it lack (oxy_apply create_missing_attributes fills them) or hold with another type; \
-types are not checked (types_unavailable: VS \
-Code checks them). vscode: writes what VS Code with the luau-lsp extension (1.70.1) needs: \
+attaching it lack (oxy_apply create_missing_attributes fills them) or hold with another type. \
+check, write and edit also answer types {checker {name: luau-lsp, version, path}, findings, lint?, \
+truncated?}: luau-lsp's type errors and lint, each \"<path>:LINE: Kind: message\" in English, \
+which never block (a write is saved all the same), or types_unavailable: why (luau-lsp is \
+OXY_LUAU_LSP or luau-lsp.exe next to oxy-mcp; unsaved project; output it cannot read). vscode: writes what VS Code with the luau-lsp extension (1.70.1) needs: \
 .oxy/tipos/oxy.d.luau (the API's types), .luaurc with the alias \"project\": \"./\" (added to \
 the person's) and the luau-lsp keys .vscode/settings.json lacks, never changing a key it has: \
 {written, notes?}. The API (callbacks such as on_start(self), on_step(self, dt), \
@@ -3322,11 +3376,17 @@ impl Tools {
                 if let Some(map) = params.as_object_mut() {
                     map.remove("project");
                 }
-                self.live(port, "validate", params).map(Output::json)
+                let mut answer = self.live(port, "validate", params)?;
+                let root = self.live_root(port);
+                let root = root.as_deref().map_err(String::as_str);
+                self.add_types(&mut answer, root, &Scope::Project, None);
+                Ok(Output::json(answer))
             }
             Target::File(file) => {
                 let (project, report) = open_file(&file)?;
                 let mut answer = query::validation_in(&project, file.parent());
+                let root = file.parent().ok_or(script_types::UNSAVED);
+                self.add_types(&mut answer, root, &Scope::Project, None);
                 // The scripts' lines are among the validation's own.
                 let told: Vec<&String> = report
                     .lines()
@@ -3492,7 +3552,8 @@ impl Tools {
     }
 
     /// oxy_scripts: the arguments checked first; then the editor answers live, telling its
-    /// Console what an agent wrote, or the project's folder on files.
+    /// Console what an agent wrote, or the project's folder on files. Check, write and edit get
+    /// the type check from this process both ways (see `add_types`).
     fn scripts(&mut self, args: &Json) -> Result<Output, String> {
         let request = script_files::Request::parse(args)?;
         match self.target(args)? {
@@ -3502,7 +3563,16 @@ impl Tools {
                 if let Some(map) = params.as_object_mut() {
                     map.remove("project");
                 }
-                self.live(port, "scripts", params).map(Output::json)
+                let mut answer = self.live(port, "scripts", params)?;
+                if let Some((scope, text)) = types_scope(&request, &answer) {
+                    let root = self.live_root(port);
+                    let root = root.as_deref().map_err(String::as_str);
+                    let text = text
+                        .as_ref()
+                        .map(|(path, text)| (path.as_str(), text.as_str()));
+                    self.add_types(&mut answer, root, &scope, text);
+                }
+                Ok(Output::json(answer))
             }
             Target::File(file) => {
                 let root = file.parent().unwrap_or(Path::new("."));
@@ -3520,7 +3590,7 @@ impl Tools {
                 // has it.
                 let writes =
                     request.written().is_some() || request == script_files::Request::Vscode;
-                let _lock = match writes {
+                let lock = match writes {
                     true => Some(AgentLock::hold(root, "oxy_scripts")?),
                     false => None,
                 };
@@ -3529,12 +3599,68 @@ impl Tools {
                 let project = opened.as_ref().map(|(project, _)| project);
                 let mut answer =
                     script_files::answer(root, project, &request, &mut self.kept)?.json;
+                // The type check reads a mirror of its own, after the write.
+                drop(lock);
+                if let Some((scope, text)) = types_scope(&request, &answer) {
+                    let text = text
+                        .as_ref()
+                        .map(|(path, text)| (path.as_str(), text.as_str()));
+                    self.add_types(&mut answer, Ok(root), &scope, text);
+                }
                 if let Some((_, report)) = &opened {
                     add_open_lines(&mut answer, report.lines());
                 }
                 Ok(Output::json(answer))
             }
         }
+    }
+
+    /// The type check of `scope` (see `script_types::answer`) in `answer`, the project's folder
+    /// being `root` (or why there is none), in place of the `types_unavailable` the editor and
+    /// the files answer: one place for both targets, run by this process only. Its findings
+    /// never block what the answer did.
+    fn add_types(
+        &mut self,
+        answer: &mut Json,
+        root: Result<&Path, &str>,
+        scope: &Scope,
+        text: Option<(&str, &str)>,
+    ) {
+        if !answer.is_object() {
+            return;
+        }
+        let checker = self.luau_lsp();
+        let fields =
+            script_types::answer(checker.as_ref().map_err(String::as_str), root, scope, text);
+        if let Some(map) = answer.as_object_mut() {
+            map.remove("types_unavailable");
+            map.extend(fields);
+        }
+    }
+
+    /// The luau-lsp executable of the type check, found once (see `LuauLsp`), or why not.
+    fn luau_lsp(&mut self) -> Result<script_types::Checker, String> {
+        match &self.luau_lsp {
+            LuauLsp::Found(checker) => Ok(checker.clone()),
+            LuauLsp::Not(why) => Err(why.clone()),
+            LuauLsp::Look => {
+                let checker = script_types::find()?;
+                self.luau_lsp = LuauLsp::Found(checker.clone());
+                Ok(checker)
+            }
+        }
+    }
+
+    /// The folder of the project open in the editor at `port`, as its status says, or why there
+    /// is none (an unsaved project has no path).
+    fn live_root(&mut self, port: u16) -> Result<PathBuf, String> {
+        let status = self
+            .live(port, "status", json!({}))
+            .map_err(|error| format!("the editor's status could not be read: {error}"))?;
+        status["project"]["path"]
+            .as_str()
+            .and_then(|path| Path::new(path).parent().map(Path::to_owned))
+            .ok_or_else(|| script_types::UNSAVED.to_owned())
     }
 
     /// Keeps the project file `file`, and each model's file the save of `project` changes, as
@@ -12202,6 +12328,258 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// A project saved in `dir`, without objects, with the oxy_scripts and oxy_validate calls of
+    /// a server whose type check finds `luau_lsp`: on files, and live through an editor stand-in
+    /// (see [`fake_editor_with`]) whose status names that folder.
+    fn typed_project(dir: &Path, luau_lsp: LuauLsp) -> (Tools, Tools, String) {
+        std::fs::create_dir_all(dir).unwrap();
+        let file = dir.join(persistence::PROJECT_FILE);
+        let project = editing::blank_project("Tipos", SceneKind::ThreeD).unwrap();
+        persistence::save_project(&file, &project).unwrap();
+        let agents = dir.join(".agentes");
+        let status = json!({"project": {"name": "Tipos", "path": file.display().to_string()}});
+        fake_editor_with(
+            &agents,
+            None,
+            None,
+            serde_json::to_value(&project).unwrap(),
+            status,
+        );
+        let files = Tools {
+            luau_lsp: luau_lsp.clone(),
+            ..Tools::default()
+        };
+        let live = Tools {
+            agents_dir: Some(agents),
+            luau_lsp,
+            ..Tools::default()
+        };
+        (files, live, dir.display().to_string())
+    }
+
+    /// `tool` called with `args`, on the project `project` when there is one.
+    fn typed_call(tools: &mut Tools, project: Option<&str>, tool: &str, args: Json) -> Json {
+        let mut args = args;
+        if let Some(project) = project {
+            args["project"] = json!(project);
+        }
+        serde_json::from_str(&tools.call(tool, &args).unwrap().text).unwrap()
+    }
+
+    #[test]
+    fn the_type_check_comes_from_this_server_on_files_and_live_and_never_blocks() {
+        let dir = std::env::temp_dir().join(format!("oxy-mcp-tipos-{}", new_id()));
+        let why = "luau-lsp was not found: in this test";
+        let (mut files, mut live, project) = typed_project(&dir, LuauLsp::Not(why.into()));
+        let on_files = Some(project.as_str());
+        // No script: nothing to say about types.
+        let valid = typed_call(&mut files, on_files, "oxy_validate", json!({}));
+        assert_eq!(valid, json!({"valid": true}));
+        // On files: written all the same, with why types were not checked, for each action
+        // that checks; the engine's own check stays as it was.
+        let script = "local M = {}\nfunction M.on_start(self)\n    print(self.name)\nend\n\
+                      return M\n";
+        let written = typed_call(
+            &mut files,
+            on_files,
+            "oxy_scripts",
+            json!({"action": "write", "path": "Pista/porta.luau", "text": script}),
+        );
+        assert_eq!(written["created"], true);
+        assert_eq!(written["types_unavailable"], why, "{written}");
+        assert!(written.get("types").is_none());
+        let edited = typed_call(
+            &mut files,
+            on_files,
+            "oxy_scripts",
+            json!({"action": "edit", "path": "pista/porta.luau",
+                   "edits": [{"old": "self.name", "new": "self.name, 1"}]}),
+        );
+        assert_eq!(edited["types_unavailable"], why, "{edited}");
+        for args in [
+            json!({"action": "check"}),
+            json!({"action": "check", "path": "Pista/porta.luau"}),
+            json!({"action": "check", "path": "Pista/porta.luau", "text": "return {}\n"}),
+        ] {
+            let checked = typed_call(&mut files, on_files, "oxy_scripts", args);
+            assert_eq!(checked["ok"], true);
+            assert_eq!(checked["checker"]["name"], "oxy");
+            assert_eq!(checked["types_unavailable"], why, "{checked}");
+        }
+        let read = typed_call(
+            &mut files,
+            on_files,
+            "oxy_scripts",
+            json!({"action": "read", "path": "Pista/porta.luau"}),
+        );
+        assert!(read.get("types_unavailable").is_none() && read.get("types").is_none());
+        let validation = typed_call(&mut files, on_files, "oxy_validate", json!({}));
+        assert_eq!(validation["valid"], true);
+        assert_eq!(validation["types_unavailable"], why, "{validation}");
+        // Live: the editor answers its check (types_unavailable: true, never running luau-lsp),
+        // and this server puts its own type check in place, on the folder the status names.
+        let checked = typed_call(&mut live, None, "oxy_scripts", json!({"action": "check"}));
+        assert_eq!(checked["checked"], json!(["Pista/porta.luau"]));
+        assert_eq!(checked["types_unavailable"], why, "{checked}");
+        let written = typed_call(
+            &mut live,
+            None,
+            "oxy_scripts",
+            json!({"action": "write", "path": "Pista/outro.luau", "text": "return {}\n"}),
+        );
+        assert_eq!(written["created"], true);
+        assert_eq!(written["types_unavailable"], why, "{written}");
+        let validation = typed_call(&mut live, None, "oxy_validate", json!({}));
+        assert_eq!(validation["types_unavailable"], why, "{validation}");
+        // A project the editor has not saved: why, from the status without a path.
+        let unsaved = dir.join(".sem-pasta");
+        fake_editor_with(
+            &unsaved,
+            None,
+            None,
+            serde_json::to_value(Project::new("Sem pasta")).unwrap(),
+            json!({"project": {"name": "Sem pasta"}}),
+        );
+        let mut unsaved_live = Tools {
+            agents_dir: Some(unsaved),
+            luau_lsp: LuauLsp::Not(why.into()),
+            ..Tools::default()
+        };
+        let validation = typed_call(&mut unsaved_live, None, "oxy_validate", json!({}));
+        assert_eq!(validation["valid"], true);
+        assert_eq!(
+            validation["types_unavailable"],
+            script_types::UNSAVED,
+            "{validation}"
+        );
+        assert!(
+            unsaved_live
+                .call("oxy_scripts", &json!({"action": "check"}))
+                .is_err()
+        );
+        // A luau-lsp found that does not start: why, with the checker found.
+        let broken = script_types::Checker {
+            path: dir.join("nao-existe.exe"),
+            version: Some(script_types::MEASURED_VERSION.into()),
+        };
+        let mut found = Tools {
+            luau_lsp: LuauLsp::Found(broken),
+            ..Tools::default()
+        };
+        let checked = typed_call(
+            &mut found,
+            on_files,
+            "oxy_scripts",
+            json!({"action": "check"}),
+        );
+        let reason = checked["types_unavailable"].as_str().unwrap();
+        assert!(
+            reason.starts_with("luau-lsp could not be started"),
+            "{reason}"
+        );
+        assert_eq!(checked["types"]["checker"]["version"], "1.70.1");
+        assert_eq!(checked["ok"], true);
+        // The descriptions say it.
+        for text in [
+            "types {checker {name: luau-lsp, version, path}, findings",
+            "lint?",
+            "types_unavailable: why",
+            "never block",
+            "OXY_LUAU_LSP",
+        ] {
+            assert!(SCRIPTS_DESCRIPTION.contains(text), "{text}");
+        }
+        let tools = definitions();
+        let validate = tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "oxy_validate")
+            .unwrap()["description"]
+            .as_str()
+            .unwrap();
+        assert!(
+            validate.contains("types or types_unavailable"),
+            "{validate}"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_type_check_runs_luau_lsp_on_files_and_live_when_one_is_named() {
+        // Optional: only where OXY_LUAU_LSP names luau-lsp (the engine's package has it next
+        // to this server).
+        if std::env::var_os(script_types::ENV_VAR).is_none() {
+            return;
+        }
+        let dir = std::env::temp_dir()
+            .join(format!("oxy-mcp-tipos-reais-{}", new_id()))
+            .join("Projeto Ação é 1");
+        let (mut files, mut live, project) = typed_project(&dir, LuauLsp::Look);
+        let on_files = Some(project.as_str());
+        let good = "--!strict\nlocal M = {}\n\nfunction M.on_start(self: Object)\n    \
+                    audio.play(\"Bipe\")\nend\n\nreturn M\n";
+        let bad = good.replace("audio.play(", "audio.paly(");
+        let path = "Fases/Fase ação/fase nova.luau";
+        // A good script: no finding, the checker found by the variable, with its version.
+        let written = typed_call(
+            &mut files,
+            on_files,
+            "oxy_scripts",
+            json!({"action": "write", "path": path, "text": good}),
+        );
+        assert!(written.get("types_unavailable").is_none(), "{written}");
+        assert_eq!(written["types"]["findings"], json!([]), "{written}");
+        assert_eq!(written["types"]["checker"]["name"], "luau-lsp");
+        assert!(written["types"]["checker"]["version"].is_string());
+        // A planted error: written all the same (the engine loads it), with the finding.
+        let written = typed_call(
+            &mut files,
+            on_files,
+            "oxy_scripts",
+            json!({"action": "write", "path": path, "text": bad}),
+        );
+        assert_eq!(written["created"], false);
+        let finding = written["types"]["findings"][0].as_str().unwrap();
+        assert!(
+            finding.starts_with("Fases/Fase ação/fase nova.luau:5: TypeError: Key 'paly'"),
+            "{written}"
+        );
+        // An edit that fixes it: clean again.
+        let edited = typed_call(
+            &mut files,
+            on_files,
+            "oxy_scripts",
+            json!({"action": "edit", "path": path,
+                   "edits": [{"old": "audio.paly(", "new": "audio.play("}]}),
+        );
+        assert_eq!(edited["types"]["findings"], json!([]), "{edited}");
+        // A text checked as the script, its file as it was.
+        let checked = typed_call(
+            &mut files,
+            on_files,
+            "oxy_scripts",
+            json!({"action": "check", "path": path, "text": bad}),
+        );
+        assert_eq!(checked["types"]["findings"].as_array().unwrap().len(), 1);
+        // The whole project, through oxy_validate: valid all the same.
+        std::fs::write(dir.join("Pista.luau"), &bad).unwrap();
+        let validation = typed_call(&mut files, on_files, "oxy_validate", json!({}));
+        assert_eq!(validation["valid"], true);
+        let findings = validation["types"]["findings"].as_array().unwrap();
+        assert!(
+            findings.len() == 1 && findings[0].as_str().unwrap().starts_with("Pista.luau:5:"),
+            "{validation}"
+        );
+        // Live: the editor's answer completed by this server.
+        let checked = typed_call(&mut live, None, "oxy_scripts", json!({"action": "check"}));
+        assert!(checked.get("types_unavailable").is_none(), "{checked}");
+        assert_eq!(checked["types"]["findings"].as_array().unwrap().len(), 1);
+        let validation = typed_call(&mut live, None, "oxy_validate", json!({}));
+        assert_eq!(validation["types"]["findings"].as_array().unwrap().len(), 1);
+        std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+    }
+
     /// An editor stand-in on the live channel, with a project open: `hello` is the version its
     /// channel says when a connection opens and `announced` the one its file in `dir` says. It
     /// answers its status, sends `document` as its project, refuses every edit, echoes the
@@ -12261,6 +12639,34 @@ mod tests {
                             json!({"result": status})
                         }
                         "document" => json!({"result": document}),
+                        // As the editor, on the folder its status names: oxy_scripts refused
+                        // for a project not saved yet, its checks with types_unavailable.
+                        "scripts" | "validate" => {
+                            let root = status["project"]["path"]
+                                .as_str()
+                                .and_then(|path| Path::new(path).parent().map(Path::to_owned));
+                            let answered = match (request["method"].as_str(), &root) {
+                                (Some("validate"), root) => Ok(query::validation_in(
+                                    &serde_json::from_value(document.clone()).unwrap(),
+                                    root.as_deref(),
+                                )),
+                                (_, None) => Err("O projeto ainda não foi salvo numa pasta".into()),
+                                (_, Some(root)) => script_files::Request::parse(&request["params"])
+                                    .and_then(|asked| {
+                                        script_files::answer(
+                                            root,
+                                            None,
+                                            &asked,
+                                            &mut HashSet::new(),
+                                        )
+                                        .map(|answer| answer.json)
+                                    }),
+                            };
+                            match answered {
+                                Ok(answer) => json!({"result": answer}),
+                                Err(error) => json!({"error": error}),
+                            }
+                        }
                         "apply" => json!({"error": "Comando 1 (novo) não reconhecido"}),
                         "import" | "console" | "test_object" => json!({"result": {
                             "method": request["method"], "params": request["params"],

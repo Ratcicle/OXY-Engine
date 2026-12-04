@@ -89,6 +89,7 @@ mod scripts_switch;
 mod scripts_test_state;
 mod scripts_timers;
 mod scripts_tree;
+mod scripts_types;
 mod scripts_world;
 mod simulation;
 mod step_budget;

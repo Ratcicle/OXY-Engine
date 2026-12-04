@@ -28,7 +28,7 @@ pub const ACTIONS: [&str; 8] = [
 /// Where the API's types go, from the project's folder.
 pub const TYPES_PATH: &str = ".oxy/tipos/oxy.d.luau";
 const LUAURC: &str = ".luaurc";
-const LUAURC_TEXT: &str = "{\n    \"languageMode\": \"nonstrict\",\n    \"aliases\": {\n        \
+pub(crate) const LUAURC_TEXT: &str = "{\n    \"languageMode\": \"nonstrict\",\n    \"aliases\": {\n        \
                            \"project\": \"./\"\n    }\n}\n";
 /// The `.luaurc` OXY wrote before scripts had the project's alias: OXY's, so written anew.
 const LUAURC_BEFORE: &str = "{\n    \"languageMode\": \"nonstrict\"\n}\n";
@@ -746,6 +746,8 @@ fn check(
     errors.extend(told.0);
     let mut warnings = warnings(&sources, &reports, project);
     warnings.extend(told.1);
+    // Types are luau-lsp's, which only the MCP's process runs: it puts its check in place of
+    // types_unavailable, on files and live (see `script_types`); the editor never runs it.
     let mut answer = json!({
         "ok": errors.is_empty(),
         "checked": paths,

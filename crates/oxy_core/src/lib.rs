@@ -48,6 +48,7 @@ pub mod save;
 pub mod scene_view;
 pub mod script;
 pub mod script_files;
+pub mod script_types;
 pub mod spatial;
 pub mod studio;
 pub mod surface;
