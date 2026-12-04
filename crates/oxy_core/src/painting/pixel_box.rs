@@ -2,29 +2,35 @@
 //!
 //! # The corner convention
 //!
-//! The agents' `paint` steps (`line`, `fill`, `pixels`, and the shapes, the gradient and the copy
-//! with the command's `within` box), and the editor tools drawn after them, name pixels the same
-//! way:
+//! The agents' `paint` steps (`line`, `fill`, `pixels`, `rect`, `ellipse`, `gradient`, `copy`,
+//! the `source` of a `stroke`, and the command's `within` box), and the editor tools drawn after
+//! them, name pixels the same way:
 //!
 //! - **A pixel is two whole numbers** `[x, y]`: its column and its row, from 0 at the top-left
 //!   corner of the image, y down. A fraction is refused with a message that names the field
 //!   (`4`, never `4.0` nor `4.5`); the fields are listed in `studio::paint::WHOLE_PIXELS`. Only a
 //!   stroke's points (and the UV editor's pixels) take fractions, which fall between pixels.
-//! - **A box is two corner pixels, both included**: `{min: [x, y], max: [x, y]}`, in any order,
-//!   put in order before use ([`PixelBox::new`]). On a 16 × 16 image:
+//! - **A box is two corner pixels, both included**, in any order, put in order before use
+//!   ([`PixelBox::new`]): `{min: [x, y], max: [x, y]}` for `within` and the `from` of a `copy`,
+//!   and `from` and `to` for a `rect` and an `ellipse` (the two corners of the drag). On a
+//!   16 × 16 image:
 //!   - `{min: [3, 3], max: [3, 3]}` is the one pixel 3, 3 (a box is never empty);
 //!   - `{min: [0, 0], max: [15, 15]}` is the whole image, 16 pixels on a side;
 //!   - `{min: [5, 2], max: [1, 7]}` is the box from column 1 to 5 and row 2 to 7, 5 × 6 pixels;
 //!   - `{min: [0, 4], max: [15, 4]}` is the whole row 4.
-//! - **Instead of corners, the pixel box of a face**: `{face: N}`, with `entity`, is the smallest
-//!   box holding every pixel face N shows on the image ([`PixelBox::of_face`], the rule at the top
-//!   of `mask.rs`, whatever the filter of the material). A `rect` over it covers the face, and an
-//!   `ellipse` is inscribed in it.
+//! - **Instead of corners, the pixel box of a face**: `{face: N}` (`face: N` in a `rect` or an
+//!   `ellipse`), with `entity`, is the smallest box holding every pixel face N shows on the image
+//!   ([`PixelBox::of_face`], the rule at the top of `mask.rs`, whatever the filter of the
+//!   material). A `rect` over it covers the face, and an `ellipse` is inscribed in it.
+//! - **A pixel a piece goes to is its top-left corner**: the `to` of a `copy` is where the
+//!   top-left pixel of the piece lands, after its flip and turns; the `at` of a `stroke`'s
+//!   `source` is the pixel the stroke's first point copies.
 //! - **A gradient runs from the centre of one pixel to the centre of another**, both given as
-//!   pixels `[x, y]`, or along the box of a face; so a gradient from `[0, 0]` to `[15, 0]` lays
-//!   the first colour whole on column 0 and the second whole on column 15.
-//! - **A corner outside the image is refused** by the steps, with the field; inside the core, a
-//!   box is cut to the image ([`PixelBox::cut`]).
+//!   pixels `[x, y]`, or, without them, across the box of the pixels it paints in a `direction`;
+//!   so a gradient from `[0, 0]` to `[15, 0]` lays the first colour whole on column 0 and the
+//!   second whole on column 15.
+//! - **A corner outside the image is refused** by the steps, with the field (a piece pasted past
+//!   the edge too); inside the core, a box is cut to the image ([`PixelBox::cut`]).
 use super::{PaintImage, PixelMask, mask::face_mask};
 use crate::geometry::{ComponentId, EditableMesh};
 
@@ -68,11 +74,11 @@ impl PixelBox {
     }
     /// How many pixels across.
     pub fn width(&self) -> u32 {
-        self.max[0] - self.min[0] + 1
+        (self.max[0] - self.min[0]).saturating_add(1)
     }
     /// How many pixels down.
     pub fn height(&self) -> u32 {
-        self.max[1] - self.min[1] + 1
+        (self.max[1] - self.min[1]).saturating_add(1)
     }
     /// How many pixels it holds.
     pub fn area(&self) -> u64 {

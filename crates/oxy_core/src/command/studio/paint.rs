@@ -8,10 +8,13 @@ use crate::{
     },
     document::{Id, Layout, Project},
     geometry::{ComponentId, EditableMesh, selection::Mode},
-    painting::palette,
+    painting::{PaintImage, palette},
     studio::{
         mesh as studio_mesh,
-        paint::{self as studio_paint, LIVE_MAX_WORK, MAX_STEPS, PaintStep, Surface, faces_mask},
+        paint::{
+            self as studio_paint, BoxSpec, LIVE_MAX_WORK, MAX_STEPS, PaintStep, Reach, Surface,
+            faces_mask,
+        },
         select::{Context, Spec},
         shape,
         texture::{self as studio_texture, BLANK, NewTexture, TextureEdit, texture_of},
@@ -159,6 +162,32 @@ fn faces_of(
     Ok(selection.ids)
 }
 
+/// What a paint paints: the texture of `entity` or the texture `texture`, only the pixels the
+/// faces `only_faces` show and those of the box `within`, when they are given.
+pub(super) struct Target<'a> {
+    pub(super) entity: Option<&'a Id>,
+    pub(super) texture: Option<&'a str>,
+    pub(super) only_faces: Option<&'a Spec>,
+    pub(super) within: Option<&'a BoxSpec>,
+}
+
+/// The image the texture `id` of `sources` stands for: another texture read before the paint,
+/// or none for the painted one.
+fn source_image<'t>(
+    sources: &[(String, Option<Id>)],
+    images: &'t TextureCache,
+    name: &str,
+) -> Result<Option<&'t PaintImage>, String> {
+    match sources.iter().find(|(given, _)| given == name) {
+        Some((_, Some(id))) => images
+            .get(id)
+            .map(Some)
+            .ok_or_else(|| format!("Os pixels da textura {name} não estão disponíveis")),
+        Some((_, None)) => Ok(None),
+        None => Err(format!("A textura {name} não foi lida antes da pintura")),
+    }
+}
+
 /// paint: see [`crate::command::Command::Paint`].
 #[allow(clippy::too_many_arguments)]
 pub(super) fn paint(
@@ -167,12 +196,16 @@ pub(super) fn paint(
     ctx: &StudioCtx,
     default: &str,
     scene: &Option<Id>,
-    entity: Option<&Id>,
-    texture: Option<&str>,
-    only_faces: Option<&Spec>,
+    target: Target,
     steps: &[PaintStep],
     applied: &[Applied],
 ) -> Result<Done, String> {
+    let Target {
+        entity,
+        texture,
+        only_faces,
+        within,
+    } = target;
     if steps.len() > MAX_STEPS {
         return Err(format!(
             "paint pinta até {MAX_STEPS} passos de uma vez; recebeu {}. Divida em mais comandos",
@@ -206,7 +239,9 @@ pub(super) fn paint(
             let texture = texture_of(e)
                 .cloned()
                 .ok_or_else(|| format!("{owner} não tem textura para pintar; {CREATE_ONE}"))?;
-            let needs_mesh = only_faces.is_some() || steps.iter().any(PaintStep::needs_mesh);
+            let needs_mesh = only_faces.is_some()
+                || within.is_some_and(BoxSpec::needs_mesh)
+                || steps.iter().any(PaintStep::needs_mesh);
             let mesh = if needs_mesh {
                 if !e.has_geometry() {
                     return Err(format!(
@@ -234,38 +269,75 @@ pub(super) fn paint(
         }),
         _ => None,
     };
+    // The box a `within` names, as a clip of the image.
+    let mut clip = within
+        .map(|area| {
+            area.resolve("within", size, surface.as_ref())
+                .and_then(|area| area.mask(size))
+        })
+        .transpose()?;
+    // The textures a `source` names, read before painting: the painted one stands for itself.
+    let mut sources: Vec<(String, Option<Id>)> = Vec::new();
+    for (index, step) in steps.iter().enumerate() {
+        let Some((given, field)) = step.texture() else {
+            continue;
+        };
+        if sources.iter().any(|(known, _)| known == given) {
+            continue;
+        }
+        let found = find_texture(project, given, field)
+            .and_then(|found| {
+                if found == texture {
+                    return Ok(None);
+                }
+                let label = texture_name(project, &found);
+                studio_texture::read(images, &found, &label).map(|_| Some(found))
+            })
+            .map_err(|error| format!("Passo {index} ({}): {error}", step.name()))?;
+        sources.push((given.to_owned(), found));
+    }
     if ctx.live {
         let work = studio_paint::work(steps, size, surface.as_ref());
         let total = ctx.painted.get().saturating_add(work);
         if total > LIVE_MAX_WORK {
             return Err(format!(
-                "No editor aberto, os comandos paint de um lote passam o pincel por até {} \
-                 milhões de pixels, porque rodam onde o editor desenha: com este, seriam uns {} \
-                 milhões. Use menos pontos ou um pincel menor, ou feche o projeto no editor para \
-                 pintar pelos arquivos",
+                "No editor aberto, os comandos paint de um lote passam por até {} milhões de \
+                 pixels (o pincel a cada carimbo, as formas, os gradientes e as cópias pela \
+                 área), porque rodam onde o editor desenha: com este, seriam uns {} milhões. Use \
+                 menos pontos ou passos, um pincel menor ou áreas menores, ou feche o projeto no \
+                 editor para pintar pelos arquivos",
                 LIVE_MAX_WORK / 1_000_000,
                 total.div_ceil(1_000_000)
             ));
         }
         ctx.painted.set(total);
     }
+    let textures = |given: &str| source_image(&sources, images, given);
     let painted = match (&piece, &surface) {
         (Some((owner, Some(mesh), nearest, world)), Some(surface)) => {
             let entity = entity.expect("a piece is named by entity");
             let context = Context::in_batch(owner, entity, *world, &earlier);
-            let clip = only_faces
-                .map(|spec| {
-                    faces_of(mesh, spec, &context, "only_faces")
-                        .and_then(|faces| faces_mask(mesh, &faces, size, *nearest))
-                })
-                .transpose()?;
-            studio_paint::paint(&mut image, steps, Some(surface), clip.as_ref(), &|spec| {
-                faces_of(mesh, spec, &context, "select")
-            })?
+            if let Some(spec) = only_faces {
+                let faces = faces_of(mesh, spec, &context, "only_faces")
+                    .and_then(|faces| faces_mask(mesh, &faces, size, *nearest))?;
+                match &mut clip {
+                    Some(clip) => clip.intersect(&faces)?,
+                    None => clip = Some(faces),
+                }
+            }
+            let reach = Reach {
+                faces: &|spec| faces_of(mesh, spec, &context, "select"),
+                textures: &textures,
+            };
+            studio_paint::paint(&mut image, steps, Some(surface), clip.as_ref(), &reach)?
         }
-        _ => studio_paint::paint(&mut image, steps, None, None, &|_| {
-            Err("select escolhe faces de uma peça: use entity".into())
-        })?,
+        _ => {
+            let reach = Reach {
+                faces: &|_| Err("select escolhe faces de uma peça: use entity".into()),
+                textures: &textures,
+            };
+            studio_paint::paint(&mut image, steps, None, clip.as_ref(), &reach)?
+        }
     };
     let mut notes = Vec::new();
     if painted {

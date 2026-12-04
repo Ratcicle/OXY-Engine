@@ -669,7 +669,7 @@ text_size among them), presets [{id, description, creates, params}] (creates lis
 the order create_entity answers them; params are the preset's options), movement_profiles [{id, \
 label, values}] (what apply_movement_profile writes), studio (the names and ranges the Estúdio \
 commands take: mesh_edit types, bevel segments, loop cuts, falloffs, curve views and limits, UV \
-edits, texture sizes and anchors, paint steps, brush radius, stroke and step limits, key edits \
+edits, texture sizes and anchors, paint steps (boxes, gradient, copy and clone options), brush radius, stroke and step limits, key edits \
 and speeds, the selection forms, the oxy_studio limits and the document screenshots' views, \
 displays and limits; studio: true gives only it), surface presets, the keys input actions \
 can use (input_keys), the value format and legacy_nodes. Read the API you will use before \
@@ -1903,7 +1903,8 @@ bottom_right, allow_loss?: false} (stretch keeps every UV; canvas keeps the pixe
 and gives every piece that shows the texture the UVs that keep its look, refusing a change that \
 cuts what a face shows unless allow_loss).
 - paint {entity | texture (name, file path or ID), only_faces? (a select of the entity's faces: only the \
-pixels they show change), steps}: the Estúdio's Pintura tab, up to 64 steps in one undo step, \
+pixels they show change), within? (a box: only its pixels change; with only_faces, those of both), \
+steps}: the Estúdio's Pintura tab, up to 64 steps in one undo step, \
 tagged by type: stroke {points (up to 4096), space?: pixels|uv|face, face? (for space face), \
 brush: {radius (0.5..2048 px), shape?: round|square, opacity?: 0..1 (1), softness?: 0..1 (0)}, \
 color? | erase: true} (one coat along the points; pixels: [x, y] is the pixel x, y, its centre; \
@@ -1913,10 +1914,19 @@ to pixel, whole pixels like fill at and pixels at: oxy_catalog studio paint.whol
 them as JSON integers, 4 and not 4.0, which is read as a fraction and refused); fill {mode?: connected|color, \
 at: [x, y], tolerance?: 0..255, color} (the joined pixels of that pixel's colour, or every pixel \
 of it); fill_faces {select | piece: true, color} (what those faces or the whole piece show); \
-pixels {at: [[x, y]…] (up to 4096), color} (set as given, alpha too). Colours are #RRGGBB or \
+pixels {at: [[x, y]…] (up to 4096), color} (set as given, alpha too); rect and ellipse {from, \
+to | face, outline?: px inward, color? | erase, opacity?}; gradient {from?, to? | direction?: \
+down|up|right|left, face? | select? | piece?: true, colors: [at from, at to], opacity?, bands?} \
+(paints that area, else the whole image; without from and to it crosses the box of what it \
+paints; a transparent end leaves what is there, never erases); copy {from: box, to: [x, y] \
+(top-left), source? (texture), cut?, flip?: h|v, turns?: 0..3 clockwise, mode?: replace|over}; \
+stroke source? {at, texture?} clones (at: the pixel the first point copies). A box is {min, \
+max} (rect: from, to), whole-pixel corners both included in any order, or {face: N}, that \
+face's pixel box; corners off the image are refused. Colours are #RRGGBB or \
 #RRGGBBAA. Live in the editor, the brushes of a batch's paints may walk up to 500 million \
-pixels (each stamp walks the box around the brush, one stamp every 0.3 radius along a stroke); \
-more is refused (fewer points, a smaller brush, or paint on files). Notes tell when no pixel \
+pixels (each stamp walks the box around the brush, one stamp every 0.3 radius along a stroke; \
+shapes, gradients and copies their area); more is refused (fewer points, a smaller brush or \
+area, or paint on files). Notes tell when no pixel \
 changed and when other pieces show the same texture (texture copy gives one its own). The PNG is written when the project is saved (on files, at once, keeping \
 the old one as previous_textures). setup in oxy_simulate and oxy_screenshot does not paint: \
 texture, paint and uv_edit with carry_paint are refused there; mesh_edit and uv_edit without \
@@ -5673,6 +5683,21 @@ mod tests {
             json!({"op": "paint", "texture": "Pele", "steps": [
                        {"type": "stroke", "space": "uv", "points": [[0.5, 0.5]],
                         "brush": {"radius": 3}, "color": "#FFFFFF"}]}),
+            json!({"op": "paint", "entity": "e", "within": {"min": [0, 0], "max": [31, 31]},
+                   "only_faces": {"mode": "face", "ids": [1]}, "steps": [
+                       {"type": "rect", "from": [0, 0], "to": [3, 3], "outline": 1,
+                        "color": "#FFFFFF", "opacity": 0.5},
+                       {"type": "ellipse", "face": 2, "erase": true},
+                       {"type": "gradient", "direction": "right", "piece": true,
+                        "colors": ["#FF0000", "#FF000000"], "opacity": 0.5, "bands": 4},
+                       {"type": "gradient", "from": [0, 0], "to": [9, 0], "face": 1,
+                        "colors": ["#000000", "#FFFFFF"]},
+                       {"type": "copy", "from": {"face": 1}, "to": [4, 4], "source": "Molde",
+                        "flip": "h", "turns": 3, "mode": "over"},
+                       {"type": "copy", "from": {"min": [0, 0], "max": [1, 1]}, "to": [8, 8],
+                        "cut": true},
+                       {"type": "stroke", "points": [[1, 1]], "brush": {"radius": 2},
+                        "source": {"at": [5, 5], "texture": "Molde"}}]}),
             json!({"op": "edit_keys", "entity": "e", "clip": "Andar",
                    "keys": [{"target": "self", "time": 0.5}],
                    "edit": {"type": "move", "by": 0.1}, "snap": true, "scene": "s"}),
@@ -5722,6 +5747,12 @@ mod tests {
             "uv_edit {entity, select? (faces; every face without it), islands?: false, edit",
             "texture {entity, edit}",
             "paint {entity | texture (name, file path or ID), only_faces?",
+            "within? (a box: only its pixels change; with only_faces, those of both)",
+            "rect and ellipse {from, to | face, outline?: px inward",
+            "a transparent end leaves what is there, never erases",
+            "copy {from: box, to: [x, y] (top-left), source? (texture), cut?, flip?: h|v",
+            "stroke source? {at, texture?}",
+            "whole-pixel corners both included in any order, or {face: N}",
             "setup in oxy_simulate and oxy_screenshot does not paint",
             "edit_keys {entity (the model that owns the animation), clip (ID or name), keys?",
             "split_long_turns",
@@ -9172,6 +9203,102 @@ mod tests {
         assert_eq!(
             PaintImage::load(&dir.join("Imagens/Pele.png")).unwrap(),
             filled
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn files_shapes_gradients_and_copies_write_the_png_and_only_read_their_source() {
+        use oxy_core::painting::PaintImage;
+        let dir = std::env::temp_dir().join(format!("oxy-mcp-formas-{}", new_id()));
+        std::fs::create_dir_all(dir.join("Imagens")).unwrap();
+        let base = [30, 90, 160, 255];
+        let skin_png = PaintImage::new(8, 8, base).unwrap().to_png().unwrap();
+        std::fs::write(dir.join("Imagens/Pele.png"), &skin_png).unwrap();
+        let mold_png = PaintImage::new(4, 4, [10, 20, 30, 255])
+            .unwrap()
+            .to_png()
+            .unwrap();
+        std::fs::write(dir.join("Imagens/Molde.png"), &mold_png).unwrap();
+        let mut project = editing::blank_project("Formas", SceneKind::ThreeD).unwrap();
+        project.layout = Layout::Tree;
+        let skin = new_id();
+        for (id, name) in [(skin.clone(), "Pele"), (new_id(), "Molde")] {
+            project.assets.push(Asset {
+                id,
+                name: name.into(),
+                path: format!("Imagens/{name}.png"),
+                kind: AssetKind::Texture,
+                model: None,
+            });
+        }
+        let mut mug = Entity::new("Caneca", Some(Primitive::Cube));
+        mug.material.texture = Some(skin);
+        project.scenes[0].entities.push(mug);
+        let file = dir.join(persistence::PROJECT_FILE);
+        persistence::save_project(&file, &project).unwrap();
+        let project_arg = dir.display().to_string();
+        let mut tools = Tools::default();
+        let report = on_files(
+            &mut tools,
+            &project_arg,
+            "oxy_apply",
+            json!({"commands": [
+                {"op": "paint", "entity": "Caneca", "steps": [
+                    {"type": "rect", "from": [1, 1], "to": [0, 0], "color": "#FF0000"},
+                    {"type": "copy", "from": {"min": [0, 0], "max": [1, 1]}, "to": [6, 5]},
+                    {"type": "copy", "source": "Molde", "from": {"min": [0, 0], "max": [0, 0]},
+                     "to": [4, 0]}]},
+                {"op": "paint", "texture": "Pele", "within": {"min": [0, 7], "max": [7, 7]},
+                 "steps": [{"type": "gradient", "direction": "right",
+                            "colors": ["#000000", "#FFFFFF"]}]},
+            ]}),
+        )
+        .unwrap();
+        // Only the painted texture is written, and only its old PNG kept.
+        assert_eq!(
+            report["previous_textures"],
+            json!([".oxy/agente/Imagens/Pele.png.bak"]),
+            "{report}"
+        );
+        assert_eq!(
+            std::fs::read(dir.join("Imagens/Molde.png")).unwrap(),
+            mold_png
+        );
+        let painted = PaintImage::load(&dir.join("Imagens/Pele.png")).unwrap();
+        for (at, color) in [
+            ([0, 0], [255, 0, 0, 255]),
+            ([1, 1], [255, 0, 0, 255]),
+            ([6, 5], [255, 0, 0, 255]),
+            ([7, 6], [255, 0, 0, 255]),
+            ([4, 0], [10, 20, 30, 255]),
+            ([0, 7], [0, 0, 0, 255]),
+            ([7, 7], [255, 255, 255, 255]),
+            ([3, 3], base),
+            ([2, 0], base),
+            ([3, 6], base),
+        ] {
+            assert_eq!(painted.pixel(at[0], at[1]), color, "{at:?}");
+        }
+        // A refusal names the step and the field, and writes nothing.
+        let error = on_files(
+            &mut tools,
+            &project_arg,
+            "oxy_apply",
+            json!({"commands": [{"op": "paint", "texture": "Pele", "steps": [
+                {"type": "rect", "from": [0, 0], "to": [8, 2], "color": "#123456"}]}]}),
+        )
+        .unwrap_err();
+        assert!(
+            error.contains(
+                "Passo 0 (rect): to [8, 2] fica fora da textura (8×8): os pixels vão de [0, 0] \
+                 a [7, 7]"
+            ),
+            "{error}"
+        );
+        assert_eq!(
+            PaintImage::load(&dir.join("Imagens/Pele.png")).unwrap(),
+            painted
         );
         std::fs::remove_dir_all(dir).unwrap();
     }

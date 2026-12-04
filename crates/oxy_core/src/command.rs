@@ -38,7 +38,7 @@ pub use crate::studio::{
     curve::{CurvePlane, CurvePoint, CurveShape, LineName as CurveLine},
     keys::{KeyEdit, Keys},
     mesh::{MeshEdit, PiecePlace},
-    paint::PaintStep,
+    paint::{BoxSpec, PaintStep},
     select::Spec as SelectSpec,
     shape::ShapeParameters,
     texture::TextureEdit,
@@ -960,7 +960,8 @@ pub enum Command {
     },
     /// Paints the texture of `entity` (or the texture `texture`, by ID or name) as the
     /// Estúdio's Pintura tab does, `steps` in order (see [`crate::studio::paint::paint`]); with
-    /// `only_faces`, only the pixels those faces of the entity show change.
+    /// `only_faces`, only the pixels those faces of the entity show change, and with `within`,
+    /// only those of that box (with both, those of both).
     Paint {
         #[serde(default)]
         scene: Option<Id>,
@@ -970,6 +971,8 @@ pub enum Command {
         texture: Option<Id>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         only_faces: Option<SelectSpec>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        within: Option<BoxSpec>,
         steps: Vec<PaintStep>,
     },
     /// Edits the keys of `entity`'s animation `clip` (ID or name) as the Estúdio's timeline
