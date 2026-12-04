@@ -546,7 +546,7 @@ fn edit(
 /// `text` with `edits` applied in order, each to what the ones before it left, and how many
 /// places each changed; refused, naming the edit, when an `old` is not there or is there more
 /// than once without `replace_all`. Line breaks match either way, and the text's own (the most
-/// common one) goes into every `new`.
+/// common one, `\n` on a tie) goes into every `new`.
 pub fn apply_edits(
     path: &str,
     text: &str,
@@ -628,10 +628,26 @@ fn not_found(index: usize, path: &str, old: &str) -> String {
 }
 
 /// The first and last line of `new` that differ from `old`, from 1 (the last is the first
-/// minus one when lines were only taken away).
+/// minus one when lines were only taken away). When only line breaks changed (a final `\n`
+/// added or taken away, or a line's `\r\n` in a mixed file), the lines whose break changed.
 fn changed_range(old: &str, new: &str) -> [usize; 2] {
-    let (old, new): (Vec<&str>, Vec<&str>) = (old.lines().collect(), new.lines().collect());
-    let same_start = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    let (lines_old, lines_new): (Vec<&str>, Vec<&str>) =
+        (old.lines().collect(), new.lines().collect());
+    if lines_old != lines_new {
+        return differing(&lines_old, &lines_new);
+    }
+    // Same lines, other breaks: compare them with their breaks, the same number of pieces.
+    let (old, new): (Vec<&str>, Vec<&str>) = (
+        old.split_inclusive('\n').collect(),
+        new.split_inclusive('\n').collect(),
+    );
+    differing(&old, &new)
+}
+
+/// The first and last item of `new` that differ from `old`, from 1, past what both start and
+/// end with.
+fn differing(old: &[&str], new: &[&str]) -> [usize; 2] {
+    let same_start = old.iter().zip(new).take_while(|(a, b)| a == b).count();
     let room = old.len().min(new.len()) - same_start;
     let same_end = old
         .iter()
@@ -1672,6 +1688,23 @@ mod tests {
         assert_eq!(changed_range("a\nb\nc\n", &text), [2, 4]);
         assert_eq!(changed_range("a\nb\nc\nd\n", "a\nd\n"), [2, 1]);
         assert_eq!(changed_range("a\nb\n", "a\nc\n"), [2, 2]);
+        assert_eq!(changed_range("a\nb", "a"), [2, 1]);
+        // Only a break changed: the lines whose break it was.
+        assert_eq!(changed_range("a\nb", "a\nb\n"), [2, 2]);
+        assert_eq!(changed_range("a\nb\n", "a\nb"), [2, 2]);
+        assert_eq!(changed_range("a\r\nb\nc\n", "a\nb\nc\n"), [1, 1]);
+        let before = "local M = {}\nreturn M";
+        let (text, _) = apply_edits("a.luau", before, &[one("return M", "return M\n")]).unwrap();
+        assert_eq!(text, "local M = {}\nreturn M\n");
+        assert_eq!(changed_range(before, &text), [2, 2]);
+        // Mixed files: new text takes the most common break, a tie goes to \n, and untouched
+        // lines keep theirs.
+        let (text, _) = apply_edits("a.luau", "a\r\nb\nc\nd\n", &[one("c", "x\ny")]).unwrap();
+        assert_eq!(text, "a\r\nb\nx\ny\nd\n");
+        let (text, _) = apply_edits("a.luau", "a\r\nb\r\nc\n", &[one("c", "x\ny")]).unwrap();
+        assert_eq!(text, "a\r\nb\r\nx\r\ny\n");
+        let (text, _) = apply_edits("a.luau", "a\r\nb\n", &[one("b", "x\ny")]).unwrap();
+        assert_eq!(text, "a\r\nx\ny\n");
     }
 
     #[test]
