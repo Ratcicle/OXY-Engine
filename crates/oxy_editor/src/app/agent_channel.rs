@@ -63,6 +63,14 @@ pub(crate) fn test_script_errors(runtime: &Runtime) -> serde_json::Map<String, J
     fields
 }
 
+/// Adds to the play state `play` the script errors of `runtime` (see [`test_script_errors`]):
+/// the running test's, or those of the test an agent's stop just ended.
+pub(crate) fn add_script_errors(play: &mut Json, runtime: &Runtime) {
+    if let Some(play) = play.as_object_mut() {
+        play.extend(test_script_errors(runtime));
+    }
+}
+
 /// How long a connection waits for the editor to answer one request.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(60);
 /// An export copies the game and runs it before it answers.
@@ -348,11 +356,7 @@ impl Editor {
     /// oxy_status and oxy_play ask for: the other tools read the status to find editors.
     pub(crate) fn play_status(&self, errors: bool) -> Json {
         let Some(runtime) = &self.play.runtime else {
-            // The last test's seed stays for the person's report after it stops.
-            return match self.play.seed {
-                Some(seed) => json!({"running": false, "seed": seed}),
-                None => json!({"running": false}),
-            };
+            return self.play.stopped_status();
         };
         let mut play = json!({
             "running": true,
@@ -386,8 +390,8 @@ impl Editor {
         if left_out > 0 {
             play["variables_truncated"] = json!(left_out);
         }
-        if errors && let Some(play) = play.as_object_mut() {
-            play.extend(test_script_errors(runtime));
+        if errors {
+            add_script_errors(&mut play, runtime);
         }
         play
     }
@@ -745,5 +749,42 @@ mod tests {
         assert_eq!(fields["script_errors_truncated"], 2);
         // An API refusal is in Portuguese already: no original.
         assert!(fields["script_errors"][0].get("original").is_none());
+    }
+
+    #[test]
+    fn an_agents_stop_answers_with_the_script_errors_of_the_test_it_ended() {
+        let door = "local M = {}\nfunction M.on_step(self)\n    local x = nil\n    \
+                    return x.campo\nend\nreturn M\n";
+        let mut runtime = scripted(door, 1);
+        for _ in 0..2 {
+            runtime.advance(FIXED_DT, &InputFrame::default());
+        }
+        let mut play = super::super::PlaySession {
+            runtime: Some(runtime),
+            seed: Some(9),
+            mixer: oxy_audio::Mixer::silent(),
+            ..Default::default()
+        };
+        // The stop hands the runtime back as the test goes.
+        let ended = play.end().expect("the test's runtime");
+        assert!(play.runtime.is_none());
+        let mut answer = play.stopped_status();
+        add_script_errors(&mut answer, &ended);
+        assert_eq!(answer["running"], false);
+        assert_eq!(answer["seed"], 9);
+        let errors = answer["script_errors"].as_array().unwrap();
+        assert_eq!(errors.len(), 1, "{answer}");
+        assert_eq!(errors[0]["count"], 2);
+        assert_eq!(
+            errors[0]["traceback"],
+            json!([{"path": DOOR, "line": 4, "function": "on_step"}])
+        );
+        // Stopped with no errors: the status alone; nothing left to end.
+        let mut quiet = scripted("local M = {}\nreturn M\n", 1);
+        quiet.advance(FIXED_DT, &InputFrame::default());
+        let mut answer = play.stopped_status();
+        add_script_errors(&mut answer, &quiet);
+        assert_eq!(answer, json!({"running": false, "seed": 9}));
+        assert!(play.end().is_none());
     }
 }

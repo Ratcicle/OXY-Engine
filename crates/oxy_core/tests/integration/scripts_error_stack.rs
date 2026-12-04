@@ -44,6 +44,9 @@ fn door_source(blank: usize) -> String {
          function M.marcar(self)\n\
          \x20   self.attr.Nada = 1\n\
          end\n\
+         function M.cutucar(self)\n\
+         \x20   util.quebrar(nil)\n\
+         end\n\
          return M\n",
         "\n".repeat(blank)
     )
@@ -162,6 +165,33 @@ fn an_api_refusal_and_a_raised_value_keep_their_stack_and_text() {
     // The run keeps the first of each, as reports read it.
     let told = counted(&rt, DOOR);
     assert_eq!(told.stack, [level(DOOR, 11, Some("tocar"))]);
+}
+
+#[test]
+fn the_stack_a_script_error_keeps_is_its_first_occurrences() {
+    // The module's error reached from two callers of the same object lands on one place: the
+    // stack is the one of the path that got there first, whichever comes after.
+    let cutucar = vec![
+        level(UTIL, 3, Some("quebrar")),
+        level(DOOR, 20, Some("cutucar")),
+    ];
+    let (project, id) = project();
+    let mut rt = run(&project, &door_source(0));
+    let error = failed(rt.call_script(&id, DOOR, "cutucar", &[]));
+    assert_eq!(error.stack, cutucar);
+    step(&mut rt, 2);
+    let told = counted(&rt, UTIL);
+    assert_eq!(told.count, 3);
+    assert_eq!(told.stack, cutucar);
+    assert_ne!(told.stack, module_stack(0));
+    // The other order: the step's path first.
+    let mut rt = run(&project, &door_source(0));
+    step(&mut rt, 2);
+    let error = failed(rt.call_script(&id, DOOR, "cutucar", &[]));
+    assert_eq!(error.stack, cutucar);
+    let told = counted(&rt, UTIL);
+    assert_eq!(told.count, 3);
+    assert_eq!(told.stack, module_stack(0));
 }
 
 #[test]

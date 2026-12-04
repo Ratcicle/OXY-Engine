@@ -559,11 +559,8 @@ impl Editor {
             return Err(refusal.into());
         }
         let mut warnings = Vec::new();
-        // The test is gone once stopped: its errors are read first.
-        let stopped_errors = match (action, &self.play.runtime) {
-            ("stop", Some(runtime)) => super::agent_channel::test_script_errors(runtime),
-            _ => Default::default(),
-        };
+        // The runtime a stop hands back: the test is gone, its script errors are read from it.
+        let mut ended = None;
         match (action, paused) {
             ("start", Some(_)) => {
                 return Err("Já há um teste do jogo em andamento no editor.".into());
@@ -580,7 +577,7 @@ impl Editor {
             }
             ("stop" | "pause" | "resume" | "input", None) => return Err(NO_TEST.into()),
             ("stop", Some(_)) => {
-                self.stop();
+                ended = self.stop();
                 self.log(format!("{AGENT_PREFIX}Teste parado"));
             }
             ("pause", Some(paused)) => {
@@ -606,8 +603,8 @@ impl Editor {
             }
         }
         let mut status = self.play_status(true);
-        if let Some(play) = status.as_object_mut() {
-            play.extend(stopped_errors);
+        if let Some(ended) = &ended {
+            super::agent_channel::add_script_errors(&mut status, ended);
         }
         if !warnings.is_empty() {
             status["warnings"] = serde_json::json!(warnings);

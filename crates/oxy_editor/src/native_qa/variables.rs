@@ -132,9 +132,12 @@ impl NativeQa {
                     .iter()
                     .filter(|m| m.starts_with("Teste: progresso salvo"))
                     .count();
-                if lines != 2 {
+                // Both tests write the initial value again: a write that changes nothing has
+                // no line (L13; `test_progress`'s tests cover the lines a change gets).
+                if lines != 0 {
                     return Err(format!(
-                        "O Console tem {lines} linhas de progresso salvo, não uma por teste"
+                        "O Console tem {lines} linhas de progresso salvo; gravar o valor que já \
+                         estava não tem linha"
                     ));
                 }
                 if visible(
@@ -251,7 +254,8 @@ fn native_game_variables_workflow() {
                 Action::Click("Fechar variáveis do jogo"),
                 Action::Wait(4),
                 Action::Check("var_kept"),
-                // Each test saves Melhor tempo; Parar and Jogar keep the test progress.
+                // Each test saves Melhor tempo at its initial value; Parar and Jogar keep the
+                // test progress.
                 Action::Click("Jogar"),
                 Action::Wait(10),
                 Action::Click("Parar"),

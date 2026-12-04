@@ -233,9 +233,10 @@ impl PlaySession {
         self.seed = None;
         self.test_save = Default::default();
     }
-    /// Parar: the test ends, and nothing it played goes on.
-    pub(crate) fn end(&mut self) {
-        self.runtime = None;
+    /// Parar: the test ends, and nothing it played goes on. The test's runtime, for what an
+    /// agent's stop answers with (its script errors); dropped by every other caller.
+    pub(crate) fn end(&mut self) -> Option<Runtime> {
+        let ended = self.runtime.take();
         // What still waited was told by `Editor::stop`: the next test starts quiet.
         self.save_lines = Default::default();
         self.script_watch = None;
@@ -248,6 +249,15 @@ impl PlaySession {
         self.refocus_click = false;
         self.held.clear();
         self.mixer.stop_all();
+        ended
+    }
+    /// The test as agents read it once it stopped: the last test's seed stays for the
+    /// person's report.
+    pub(crate) fn stopped_status(&self) -> serde_json::Value {
+        match self.seed {
+            Some(seed) => serde_json::json!({"running": false, "seed": seed}),
+            None => serde_json::json!({"running": false}),
+        }
     }
     /// Follows the window's focus in a frame of the test, before its step (design §6.2): true
     /// when the test must pause. Losing it pauses the person's test, unless `play_on`
@@ -1501,7 +1511,8 @@ impl Editor {
         }
         Ok(warnings)
     }
-    fn stop(&mut self) {
+    /// Parar. The test's runtime, as [`PlaySession::end`] hands it back.
+    fn stop(&mut self) -> Option<Runtime> {
         // What the last frame saved, and its logs, reach the Console and agents after the test.
         self.take_last_test_saves();
         self.sync_console_feed();
@@ -1510,10 +1521,11 @@ impl Editor {
             self.script_status
                 .end_test(runtime, &self.state.project, root.as_deref());
         }
-        self.play.end();
+        let ended = self.play.end();
         // Files changed outside OXY during the test reach the project now.
         self.scan_requested = true;
         self.set_tab(self.play.previous_tab);
+        ended
     }
     /// Pauses the test. What an agent sent and the game has not reached yet is dropped, as the
     /// runtime drops its timed inputs.

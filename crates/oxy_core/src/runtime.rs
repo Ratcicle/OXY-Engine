@@ -757,8 +757,8 @@ impl Runtime {
         false
     }
     pub fn advance(&mut self, elapsed: f32, input: &InputFrame) {
-        // Lines scripts wrote outside a step (a scene the host changed) are summed up before
-        // the next step counts its own.
+        // Lines scripts wrote outside a step (a scene the host changed, a call the host made,
+        // in a paused test too) are summed up before the next step counts its own.
         self.summarize_script_lines();
         if self.stopped || self.paused {
             self.accumulator = 0.0;

@@ -7,7 +7,7 @@
 //! which a send fails without stopping anyone: a script that floods stops, the others do not. The
 //! graph sends and hears none (it is frozen).
 use super::handles::{self, MARK_OBJECT};
-use super::host::{Limit, Shared, api, locate};
+use super::host::{Limit, Shared, api, locate, stack};
 use super::memory::{self, ScriptValue};
 use crate::document::Id;
 use mlua::{Function, Lua, Value as LuaValue};
@@ -86,10 +86,12 @@ pub(crate) fn send(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<Function> {
                     name,
                     value,
                 };
-                match runtime.send_message(message, &script, at.clone()) {
+                match runtime.send_message(message, &script, at) {
                     Ok(()) => Ok(()),
                     Err(Unsent::Script) => {
-                        s.overran(Limit::Messages, at);
+                        // At the stack where the limit was met, as the timers' and the
+                        // operations' limits are.
+                        s.overran_at(Limit::Messages, stack(lua));
                         Err(Limit::Messages.message(&s.limits.get()))
                     }
                     Err(Unsent::Scene) => Err(format!(

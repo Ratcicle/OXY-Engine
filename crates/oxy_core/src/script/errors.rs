@@ -54,9 +54,9 @@ pub struct ScriptError {
     /// memory when the call writes it back, a panic of the engine, a function the module
     /// lacks, a coroutine left suspended, and what stops a script at load time (syntax,
     /// top-level locals, a missing file, a circular `require`). The limits of work, of
-    /// operations and of timers carry the stack where the limit was met (read with
-    /// `host::stack`); those of messages and of the object's memory carry their line, and a
-    /// stack only when the script's next API call is what places them.
+    /// operations, of timers and of messages carry the stack where the limit was met (read
+    /// with `host::stack`); that of the object's memory carries its line, and a stack only
+    /// when the script's next API call is what places it.
     pub stack: Vec<StackFrame>,
     /// The text the error came with, before `message` translated it: Luau's own, in English,
     /// or the refusal an API function raised; without the place it starts with and without

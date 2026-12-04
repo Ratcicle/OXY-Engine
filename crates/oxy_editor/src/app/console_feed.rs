@@ -1018,4 +1018,84 @@ mod tests {
         );
         assert!(refusal.get("original").is_none(), "{refusal}");
     }
+
+    #[test]
+    fn a_script_errors_stack_stays_on_its_line_when_only_its_caller_is_reloaded() {
+        const UTIL: &str = "scripts/util.luau";
+        const UTIL_SCRIPT: &str = "local U = {}\nfunction U.ler(valor)\n    return valor.campo\n\
+            end\nreturn U\n";
+        let door = |blank: usize| {
+            format!(
+                "local util = require('./util')\n{}local Porta = {{}}\n\
+                 function Porta.on_step(self)\n    util.ler(nil)\nend\nreturn Porta\n",
+                "\n".repeat(blank)
+            )
+        };
+        let texts = |door: &str| {
+            std::sync::Arc::new(ScriptSources::from_texts([
+                (DOOR, door),
+                (UTIL, UTIL_SCRIPT),
+                (STUCK, STUCK_SCRIPT),
+            ]))
+        };
+        let mut project = Project::new("Console");
+        for (name, path) in [("Porta", DOOR), ("Trava", STUCK)] {
+            let mut entity = Entity::new(name, None);
+            entity.scripts = vec![ScriptRef::new(path)];
+            project.scenes[0].entities.push(entity);
+        }
+        let options = RuntimeOptions {
+            scripts: texts(&door(0)),
+            ..Default::default()
+        };
+        let mut runtime = Runtime::with_options(&project, &project.start_scene, options).unwrap();
+        let mut feed = ConsoleFeed::default();
+        feed.copy_test(&runtime);
+        for _ in 0..3 {
+            runtime.advance(FIXED_DT, &InputFrame::default());
+            feed.copy_test(&runtime);
+        }
+        let read = |feed: &ConsoleFeed| {
+            let answer = feed.answer(&ConsoleQuery::parse(&json!({"script": UTIL})).unwrap());
+            assert_eq!(answer["lines"].as_array().unwrap().len(), 1, "{answer}");
+            answer["lines"][0].clone()
+        };
+        let stack = |line: u32| {
+            json!([
+                {"path": UTIL, "line": 3, "function": "ler"},
+                {"path": DOOR, "line": line, "function": "on_step"},
+            ])
+        };
+        let line = read(&feed);
+        assert_eq!(line["traceback"], stack(4), "{line}");
+        assert_eq!(line["count"], 3);
+        // Only the caller's new text: the module's error stays counted, without the stack that
+        // went through the old text.
+        let report = runtime.reload_scripts(texts(&door(2)));
+        assert_eq!(report.reloaded, [DOOR], "{report:?}");
+        let error = runtime
+            .script_error_counts()
+            .into_iter()
+            .find(|e| e.path.as_deref() == Some(UTIL))
+            .unwrap();
+        assert!(
+            error.stack.is_empty() && error.original.is_none(),
+            "{error:?}"
+        );
+        assert_eq!(error.count, 3);
+        // The line keeps the stack and the text it had until the error happens again.
+        feed.copy_test(&runtime);
+        let kept = read(&feed);
+        assert_eq!(kept["seq"], line["seq"]);
+        assert_eq!(kept["traceback"], stack(4), "{kept}");
+        assert_eq!(kept["original"], "attempt to index nil with 'campo'");
+        assert_eq!(kept["count"], 3);
+        // Again, with the caller's new line.
+        runtime.advance(FIXED_DT, &InputFrame::default());
+        feed.copy_test(&runtime);
+        let again = read(&feed);
+        assert_eq!(again["seq"], line["seq"]);
+        assert_eq!(again["traceback"], stack(6), "{again}");
+        assert_eq!(again["count"], 4);
+    }
 }

@@ -598,6 +598,16 @@ return M
         rt.disabled_scripts().collect::<Vec<_>>(),
         [(id.as_str(), PATH)]
     );
+    // The limit carries the stack where it was met, as the timers' does.
+    let errors = rt.script_error_counts();
+    assert_eq!(
+        errors[0].stack,
+        [oxy_core::script::StackFrame {
+            path: PATH.into(),
+            line: 4,
+            function: Some("on_message".into()),
+        }]
+    );
 
     // Scripts that each send a lot stop no one: past the scene's messages, a send fails.
     let crowd = "local M = {}\nfunction M.on_start(self)\n    for i = 1, 1000 do self:send(\"oi\") \

@@ -210,3 +210,57 @@ fn the_scene_start_has_its_own_room() {
         "the first step starts with all its room"
     );
 }
+
+#[test]
+fn lines_a_script_writes_outside_a_step_are_summed_up_before_the_next_one() {
+    const PLATE: &str = "scripts/placa.luau";
+    let limit = SCRIPT_LINES_PER_STEP as usize;
+    let mut project = Project::new("Chamada");
+    let mut entity = Entity::new("Placa", None);
+    entity.scripts = vec![ScriptRef::new(PLATE)];
+    let placa = entity.id.clone();
+    project.scenes[0].entities.push(entity);
+    let options = RuntimeOptions {
+        scripts: Arc::new(ScriptSources::from_texts([(
+            PLATE,
+            "local M = {}
+function M.on_step(self)
+    print('passo')
+end
+             function M.contar(self)
+    for i = 1, 60 do print('chamada', i) end
+end
+             return M
+",
+        )])),
+        ..Default::default()
+    };
+    let mut rt = Runtime::with_options(&project, &project.start_scene, options).unwrap();
+    assert!(rt.logs.is_empty(), "{:#?}", rt.logs);
+    let call = |rt: &mut Runtime| {
+        let done = rt.call_script(&placa, PLATE, "contar", &[]);
+        assert_eq!(done, oxy_core::script::ScriptCall::Done);
+        let lines = std::mem::take(&mut rt.logs);
+        assert_eq!(lines.len(), limit);
+        assert_eq!(lines[limit - 1].text, "Placa · chamada 50");
+    };
+    let summary = "… mais 10 linhas de scripts/placa.luau neste passo";
+    // A call the host makes between steps: summed up before the next step, which keeps all
+    // its room for its own line.
+    call(&mut rt);
+    let lines = step(&mut rt);
+    let texts: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
+    assert_eq!(texts, [summary, "Placa · passo"]);
+    assert_eq!(lines[0].level, LogLevel::Warn);
+    // One the host makes while the test is paused: summed up at the next advance, which runs
+    // no step.
+    rt.set_paused(true);
+    call(&mut rt);
+    let lines = step(&mut rt);
+    assert_eq!(lines.len(), 1, "{lines:#?}");
+    assert_eq!(lines[0].text, summary);
+    rt.set_paused(false);
+    let lines = step(&mut rt);
+    let texts: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
+    assert_eq!(texts, ["Placa · passo"]);
+}
