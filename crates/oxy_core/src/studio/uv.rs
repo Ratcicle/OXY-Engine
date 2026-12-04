@@ -10,7 +10,7 @@ use crate::{
         uv::{self, Flip, UvRect, UvSelection},
     },
     painting::uv_move::move_pixels,
-    studio::curve::PlaneView,
+    studio::{curve::PlaneView, select::Spec},
     texture_cache::TextureCache,
 };
 use glam::{Mat4, Vec2, Vec3};
@@ -21,8 +21,8 @@ use serde_json::{Value as Json, json};
 pub const NO_PIXELS: &str = "Não foi possível ler os pixels desta textura.";
 /// What the Console says when Auto UV had to lay the faces out smaller than the rest.
 pub const SMALLER: &str = "As faces ficaram menores que as outras porque a textura está cheia.";
-/// The largest side of a texture whose UVs an agent lays out again live (Auto UV and Separar
-/// ilhas): in the editor the edit runs where it draws, and on 4096 pixels it can take seconds.
+/// The largest side of a texture whose UVs an agent lays out again live (Auto UV, Desdobrar and
+/// Separar ilhas): in the editor the edit runs where it draws, and on 4096 pixels it can take seconds.
 pub const LIVE_MAX_SIDE: u32 = 2048;
 
 /// Gives the piece `piece` of `scene` the mesh `mesh`. A ready-made shape becomes an editable
@@ -218,7 +218,36 @@ pub enum UvEdit {
     Snap,
     /// Separar, in the warning of overlaps: the islands that lie on others go to free room.
     SeparateOverlaps,
+    /// Desdobrar: the faces laid out as [`Auto`](Self::Auto) lays them, flat, at their real
+    /// size and `density`, but a neighbour that bends by `angle` degrees or less (default
+    /// [`uv::UNFOLD_ANGLE`]) joins its island turned about the shared edge (see
+    /// [`uv::unfold_layout`]). The edges `seams` names (an edge select, resolved by the
+    /// command) are never joined; with `keep_seams`, nor are those where the UVs part now.
+    Unwrap {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        angle: Option<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        density: Option<f32>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "seams_spec"
+        )]
+        seams: Option<Spec>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        keep_seams: bool,
+    },
 }
+/// The `seams` of an unwrap, its refusal naming the field.
+fn seams_spec<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Spec>, D::Error> {
+    match Json::deserialize(deserializer)? {
+        Json::Null => Ok(None),
+        value => Spec::parse(&value)
+            .map(Some)
+            .map_err(|error| serde::de::Error::custom(format!("uv_edit unwrap: seams: {error}"))),
+    }
+}
+
 impl UvEdit {
     /// The `type` as written in JSON.
     pub fn name(&self) -> &'static str {
@@ -232,12 +261,16 @@ impl UvEdit {
             Self::Mirror { .. } => "mirror",
             Self::Snap => "snap",
             Self::SeparateOverlaps => "separate_overlaps",
+            Self::Unwrap { .. } => "unwrap",
         }
     }
     /// Whether it lays islands out again on free room of the image, which takes long on a large
     /// one (see [`LIVE_MAX_SIDE`]).
     pub fn lays_out(&self) -> bool {
-        matches!(self, Self::Auto { .. } | Self::SeparateOverlaps)
+        matches!(
+            self,
+            Self::Auto { .. } | Self::SeparateOverlaps | Self::Unwrap { .. }
+        )
     }
 }
 
@@ -264,8 +297,9 @@ fn finite(values: &[f32], field: &str) -> Result<(), String> {
 
 /// Edits the UVs of `faces` of `mesh` (with `islands`, of the whole islands they are in), on an
 /// image of `size` pixels, as the UV tab does: `world` is the piece's world matrix, which
-/// Projetar da vista composes with the view. Separar ilhas takes the whole piece. What the core
-/// refuses is the answer.
+/// Projetar da vista composes with the view. Separar ilhas takes the whole piece. `seams` are
+/// the edges the `seams` select of an unwrap named, which the command resolves (the other edits
+/// take none). What the core refuses is the answer.
 pub fn edit(
     mesh: &EditableMesh,
     faces: &[ComponentId],
@@ -273,6 +307,7 @@ pub fn edit(
     edit: &UvEdit,
     size: [u32; 2],
     world: Mat4,
+    seams: &[ComponentId],
 ) -> Result<UvEdited, String> {
     let selection = if islands {
         UvSelection::from_islands(mesh, faces)
@@ -337,6 +372,20 @@ pub fn edit(
             snapped.mesh
         }
         UvEdit::SeparateOverlaps => uv::separate_overlaps(mesh, size)?,
+        UvEdit::Unwrap {
+            angle,
+            density,
+            keep_seams,
+            ..
+        } => {
+            let request = Unwrap {
+                angle: *angle,
+                density: *density,
+                seams,
+                keep_seams: *keep_seams,
+            };
+            unwrap(mesh, &chosen, size, &request, &mut notes)?
+        }
     };
     if uv::changed_faces(mesh, &edited).is_empty() {
         notes.push("Nenhuma UV mudou".to_owned());
@@ -345,6 +394,88 @@ pub fn edit(
         mesh: edited,
         notes,
     })
+}
+
+/// An unwrap as the command gives it, its seams resolved to edges.
+struct Unwrap<'a> {
+    angle: Option<f32>,
+    density: Option<f32>,
+    seams: &'a [ComponentId],
+    keep_seams: bool,
+}
+
+/// What an unwrap tells when `keep_seams` leaves no edge to join.
+pub const NOTHING_TO_JOIN: &str = "keep_seams: o UV já se divide em todas as arestas entre as \
+    faces escolhidas, então nada se juntou; para juntar, tire keep_seams e diga os cortes em \
+    seams";
+/// What an unwrap tells when none of its seams runs between two of its faces.
+pub const SEAMS_ELSEWHERE: &str =
+    "Nenhuma aresta de seams fica entre duas das faces escolhidas: as costuras não mudaram nada";
+
+/// Unwraps `chosen` (see [`uv::unfold_layout`]), telling in `notes` the islands and the density
+/// it took, and when the seams it was given change nothing.
+fn unwrap(
+    mesh: &EditableMesh,
+    chosen: &[ComponentId],
+    size: [u32; 2],
+    request: &Unwrap,
+    notes: &mut Vec<String>,
+) -> Result<EditableMesh, String> {
+    let angle = match request.angle {
+        None => uv::UNFOLD_ANGLE,
+        Some(angle)
+            if angle.is_finite() && (0. ..=uv::MAX_UNFOLD_ANGLE).contains(&f64::from(angle)) =>
+        {
+            f64::from(angle)
+        }
+        Some(angle) => {
+            return Err(format!(
+                "uv_edit unwrap: angle precisa ser um número de 0 a {} graus; recebeu {angle}",
+                uv::MAX_UNFOLD_ANGLE
+            ));
+        }
+    };
+    // A seam joins nothing unless it runs between two of the faces laid out.
+    let prepared = mesh.prepared();
+    let mut taken = vec![false; mesh.data().faces.len()];
+    for face in chosen {
+        if let Some(&place) = prepared.faces.get(face) {
+            taken[place] = true;
+        }
+    }
+    let between = |edge: &ComponentId| {
+        prepared.edges.get(edge).is_some_and(|&place| {
+            matches!(prepared.incident_faces[place].as_slice(),
+                [(a, _), (b, _)] if taken[*a] && taken[*b])
+        })
+    };
+    if !request.seams.is_empty() && !request.seams.iter().any(between) {
+        notes.push(SEAMS_ELSEWHERE.to_owned());
+    }
+    let kept = if request.keep_seams {
+        uv::seams(mesh, chosen)
+    } else {
+        Vec::new()
+    };
+    let mut seams = request.seams.to_vec();
+    seams.extend(kept.iter().copied());
+    let unfolded = uv::unfold_layout(mesh, chosen, size, request.density, angle, &seams)?;
+    let layout = unfolded.layout;
+    let islands = match unfolded.islands {
+        1 => "1 ilha".to_owned(),
+        count => format!("{count} ilhas"),
+    };
+    notes.push(format!(
+        "O desdobrar deu {islands}, a {} pixels por unidade da peça",
+        layout.density.to_string().replace('.', ",")
+    ));
+    if layout.wanted.is_some_and(|wanted| layout.density < wanted) {
+        notes.push(SMALLER.to_owned());
+    }
+    if !kept.is_empty() && unfolded.free_edges == 0 {
+        notes.push(NOTHING_TO_JOIN.to_owned());
+    }
+    Ok(layout.mesh)
 }
 
 /// "1, 2 e 3".
@@ -586,6 +717,7 @@ mod tests {
             &UvEdit::Move { by: [0., -12.] },
             SIZE,
             Mat4::IDENTITY,
+            &[],
         )
         .unwrap();
         let core = uv::translate(&mesh, &selection, Vec2::new(0., -12. / 64.), SIZE);
@@ -599,6 +731,7 @@ mod tests {
             &UvEdit::Move { by: [0., 0.] },
             SIZE,
             Mat4::IDENTITY,
+            &[],
         )
         .unwrap();
         assert_eq!(still.notes, ["Nenhuma UV mudou"]);
@@ -612,6 +745,7 @@ mod tests {
             },
             SIZE,
             Mat4::IDENTITY,
+            &[],
         );
         assert_eq!(bad.unwrap_err(), "uv_edit: degrees precisa ser um número");
     }

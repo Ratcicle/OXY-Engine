@@ -4,7 +4,7 @@
 use crate::{
     animation,
     command::KeyInterpolation,
-    geometry::{atlas, bevel, curve as curves, cuts, primitives, proportional},
+    geometry::{atlas, bevel, curve as curves, cuts, primitives, proportional, uv as unfold},
     painting::{self, palette, resize},
     studio::{curve, keys, mesh, paint, read, select, texture, uv},
 };
@@ -132,6 +132,28 @@ pub fn section() -> Json {
             "mirror_axes": variants::<uv::UvAxis>(),
             "size_without_texture": mesh::PLAIN_ATLAS,
             "live_side_max": uv::LIVE_MAX_SIDE,
+            "live_side_max_applies_to": ["auto", "unwrap", "separate_overlaps"],
+            "unwrap": {
+                "angle_degrees": [0., unfold::MAX_UNFOLD_ANGLE],
+                "angle_default": unfold::UNFOLD_ANGLE,
+                "angle_zero": "only neighbours on one plane (bending under 1 degree) join",
+                "density": "as auto: pixels per unit of the mesh, before its scale; without \
+                    it the density of the faces left out, else the largest that fits",
+                "joins": "a neighbour joins its island turned about the shared edge when it \
+                    bends there by angle or less, runs that edge the other way (not mirrored), \
+                    lies on no face of the island and closes no seam; every face stays flat at \
+                    its real size; a folded face is an island of its own, laid as auto lays it",
+                "order": "an island starts at its first face in mesh order, upright as auto \
+                    lays it; the least bend joins first, then the earlier face and edge: the same \
+                    piece always gives the same UVs",
+                "seams": "an edge select (mode edge, loop, ring, vertex_pairs, {from: N} of a \
+                    command that left edges): those edges never join; seams between no two of \
+                    the faces change nothing, and a note says so",
+                "keep_seams": "true: the edges where the faces' UVs part now stay cut too (the \
+                    seams oxy_studio uv lists); a note says when that leaves nothing to join",
+                "notes": "the islands and the density used, as \"O desdobrar deu N ilhas, a D \
+                    pixels por unidade da peça\" (decimal comma)",
+            },
         },
         "texture": {
             "types": variants::<texture::TextureEdit>(),
@@ -216,6 +238,11 @@ pub fn section() -> Json {
             "top_max": read::MAX_TOP,
             "overlaps_max": read::MAX_OVERLAPS,
             "folded_faces_listed_max": read::MAX_FOLDED_LISTED,
+            "uv_seams": "seams_total always: the edges two faces read (every face without \
+                select) share where their UVs part; seams: true lists them in place of the \
+                islands or the corners, paged by offset and limit: seams [{edge, vertices, \
+                faces}], total, next_offset?; their ids go back to unwrap seams as {mode: edge, \
+                ids}",
             "palette_max": palette::MAX_COLORS,
         },
     })

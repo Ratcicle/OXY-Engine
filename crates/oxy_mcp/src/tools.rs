@@ -669,7 +669,7 @@ text_size among them), presets [{id, description, creates, params}] (creates lis
 the order create_entity answers them; params are the preset's options), movement_profiles [{id, \
 label, values}] (what apply_movement_profile writes), studio (the names and ranges the Estúdio \
 commands take: mesh_edit types, bevel segments, loop cuts, falloffs, curve views and limits, UV \
-edits, texture sizes and anchors, paint steps (boxes, gradient, copy and clone options), brush radius, stroke and step limits, key edits \
+edits and unwrap angles, texture sizes and anchors, paint steps (boxes, gradient, copy and clone options), brush radius, stroke and step limits, key edits \
 and speeds, the selection forms, the oxy_studio limits and the document screenshots' views, \
 displays and limits; studio: true gives only it), surface presets, the keys input actions \
 can use (input_keys), the value format and legacy_nodes. Read the API you will use before \
@@ -909,6 +909,10 @@ pub fn definitions() -> Json {
                         {any}; not from). \
                         components: which to list (default every face); uv: the faces whose \
                         corners to list; texture: the faces of faces: true."},
+                   "seams": {"type": "boolean", "description":
+                       "uv: pages the seams (UV splits between the faces read; seams_total \
+                        counts them) instead of islands or corners: seams [{edge, vertices, \
+                        faces}]."},
                    "space": {"type": "string", "enum": ["local", "world"], "description":
                        "components: positions, centers, normals, areas and lengths in the mesh \
                         (local, default) or in the scene (world)."},
@@ -1881,10 +1885,13 @@ per unit from 10 up, hundredths below); project {view: front|back|left|right|top
 target: [x, y, z]} (world), target?: {min: [px, px], max: [px, px]}} (as that view sees them, into target or where they are now); move {by: \
 [px, px]}; scale {by: n | [x, y], about?: [px, px]}; rotate {degrees (clockwise on the image), \
 about?}; quarter {turns}; mirror {axis: u|v}; snap (points on pixel corners); separate_overlaps \
-(whole piece, no select). A corner leaving the image is refused. With carry_paint the paint of the \
+(whole piece, no select); unwrap {angle? (degrees, default 40), density?, seams? (edge select), \
+keep_seams?} (as auto, but neighbours bending by angle or less unfold about the shared edge \
+unless they would overlap; seams never join; keep_seams keeps today's UV splits; notes: \
+islands, density). A corner leaving the image is refused. With carry_paint the paint of the \
 faces that move goes with them on the texture, in the same undo step. A ready-made shape becomes a \
 mesh. The faces it took (every face without select) are its selection ({from: N}); an edit \
-that moves no UV changes nothing. Only in 3D scenes; live in the editor, auto and \
+that moves no UV changes nothing. Only in 3D scenes; live in the editor, auto, unwrap and \
 separate_overlaps are refused on a texture over 2048 pixels a side.
 - texture {entity, edit}: the Estúdio's Textura menu. edit: create {size: [w, h] (1..4096), \
 color?: #RRGGBB(AA), name?, folder?} (a new image the entity shows under a white material; \
@@ -9037,6 +9044,98 @@ mod tests {
             assert_eq!(summary["assets"][0]["path"], "Pista/Pedra.png");
             assert!(summary.get("open_warnings").is_none(), "{summary}");
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn files_an_unwrap_cuts_where_the_seams_say_and_oxy_studio_lists_them() {
+        let dir = std::env::temp_dir().join(format!("oxy-mcp-desdobrar-{}", new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut project = editing::blank_project("Desdobrar", SceneKind::ThreeD).unwrap();
+        let mut tube = Entity::new("Cano", Some(Primitive::Cylinder));
+        tube.segments = 8;
+        project.scenes[0].entities.push(tube);
+        let file = dir.join(persistence::PROJECT_FILE);
+        persistence::save_project(&file, &project).unwrap();
+        let project_arg = dir.display().to_string();
+        let mut tools = Tools::default();
+        // A ring cut around the middle (edge 28 runs up the wall), then the unwrap with that
+        // ring as its seams: two bands of wall and the two lids.
+        let report = on_files(
+            &mut tools,
+            &project_arg,
+            "oxy_apply",
+            json!({"commands": [
+                {"op": "texture", "entity": "Cano", "edit": {"type": "create",
+                 "size": [256, 256], "color": "#9EA3A8"}},
+                {"op": "mesh_edit", "entity": "Cano", "edit": {"type": "loop_cut", "edge": 28}},
+                {"op": "uv_edit", "entity": "Cano",
+                 "edit": {"type": "unwrap", "angle": 50, "seams": {"from": 1}}},
+            ]}),
+        )
+        .unwrap();
+        let told = report["notes"]["2"][0].as_str().unwrap();
+        assert!(
+            told.starts_with("O desdobrar deu 4 ilhas, a ")
+                && told.ends_with(" pixels por unidade da peça"),
+            "{report}"
+        );
+        let read = on_files(
+            &mut tools,
+            &project_arg,
+            "oxy_studio",
+            json!({"what": "uv", "entity": "Cano", "seams": true, "limit": 3}),
+        )
+        .unwrap();
+        assert_eq!(read["islands_total"], 4, "{read}");
+        assert_eq!(read["seams_total"], 26, "{read}");
+        assert_eq!(read["total"], 26, "{read}");
+        assert_eq!(read["next_offset"], 3, "{read}");
+        assert_eq!(read["seams"].as_array().unwrap().len(), 3, "{read}");
+        // The seams read go back as seams, and keep_seams gives the same: nothing moves.
+        let all = on_files(
+            &mut tools,
+            &project_arg,
+            "oxy_studio",
+            json!({"what": "uv", "entity": "Cano", "seams": true, "limit": 100}),
+        )
+        .unwrap();
+        let edges: Vec<Json> = all["seams"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|seam| seam["edge"].clone())
+            .collect();
+        for edit in [
+            json!({"type": "unwrap", "angle": 50, "seams": {"mode": "edge", "ids": edges}}),
+            json!({"type": "unwrap", "angle": 50, "keep_seams": true}),
+        ] {
+            let again = on_files(
+                &mut tools,
+                &project_arg,
+                "oxy_apply",
+                json!({"commands": [{"op": "uv_edit", "entity": "Cano", "edit": edit}]}),
+            )
+            .unwrap();
+            assert_eq!(
+                again["notes"]["0"].as_array().unwrap().last().unwrap(),
+                "Nenhuma UV mudou",
+                "{again}"
+            );
+        }
+        // A refusal names the field.
+        let refused = on_files(
+            &mut tools,
+            &project_arg,
+            "oxy_apply",
+            json!({"commands": [{"op": "uv_edit", "entity": "Cano",
+                "edit": {"type": "unwrap", "angle": 200}}]}),
+        )
+        .unwrap_err();
+        assert!(
+            refused.contains("uv_edit unwrap: angle precisa ser um número de 0 a 180 graus"),
+            "{refused}"
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
