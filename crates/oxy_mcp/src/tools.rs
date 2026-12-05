@@ -1885,7 +1885,7 @@ per unit from 10 up, hundredths below); project {view: front|back|left|right|top
 target: [x, y, z]} (world), target?: {min: [px, px], max: [px, px]}} (as that view sees them, into target or where they are now); move {by: \
 [px, px]}; scale {by: n | [x, y], about?: [px, px]}; rotate {degrees (clockwise on the image), \
 about?}; quarter {turns}; mirror {axis: u|v}; snap (points on pixel corners); separate_overlaps \
-(whole piece, no select); unwrap {angle? (degrees, default 40), density?, seams? (edge select), \
+(whole piece, no select); unwrap {angle? (degrees, default 36), density?, seams? (edge select), \
 keep_seams?} (as auto, but neighbours bending by angle or less unfold about the shared edge \
 unless they would overlap; seams never join; keep_seams keeps today's UV splits; notes: \
 islands, density). A corner leaving the image is refused. With carry_paint the paint of the \

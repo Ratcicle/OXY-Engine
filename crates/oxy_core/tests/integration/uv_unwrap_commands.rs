@@ -176,7 +176,7 @@ fn an_unwrap_is_the_core_unfold_and_tells_its_islands_and_density() {
     // Every face is what the command took, for {"from": 0}.
     assert_eq!(report["selections"]["0"]["ids"], json!(faces), "{report}");
 
-    // Without an angle, the default: at 40° each wall is an island of its own.
+    // Without an angle, the default: at 36° each wall is an island of its own.
     let (mut project, mut images, _) = tube();
     let report = run(
         &mut project,

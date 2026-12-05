@@ -143,9 +143,17 @@ pub fn section() -> Json {
                     bends there by angle or less, runs that edge the other way (not mirrored), \
                     lies on no face of the island and closes no seam; every face stays flat at \
                     its real size; a folded face is an island of its own, laid as auto lays it",
-                "order": "an island starts at its first face in mesh order, upright as auto \
-                    lays it; the least bend joins first, then the earlier face and edge: the same \
-                    piece always gives the same UVs",
+                "order": "an island starts at its first face in mesh order; the least bend \
+                    joins first, then the earlier face and edge; the island then stands as its \
+                    largest face does under auto (sides on pixel rows): the same piece always \
+                    gives the same UVs",
+                "angle_advice": "36 joins anything turned with 10 or more sides and keeps 45° \
+                    chamfers cut; 8 sides (the default Cylinder and lathe) need 45; curved two \
+                    ways (balls, curved lathes): 20 gives compact patches, more gives one \
+                    sprawling island at a lower density",
+                "painted": "to carry paint pixel for pixel, pass the density the faces have now \
+                    (oxy_studio uv texel_density): without it the islands are resized to fit \
+                    and the paint is resampled",
                 "seams": "an edge select (mode edge, loop, ring, vertex_pairs, {from: N} of a \
                     command that left edges): those edges never join; seams between no two of \
                     the faces change nothing, and a note says so",

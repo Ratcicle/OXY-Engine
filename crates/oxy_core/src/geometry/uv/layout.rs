@@ -277,9 +277,12 @@ pub fn auto_layout(
 /// The largest angle an unfolding takes, in degrees: faces folded flat onto one another.
 pub const MAX_UNFOLD_ANGLE: f64 = 180.;
 
-/// The angle an unfolding takes when none is asked for, in degrees: provisional, until the
-/// trial of real pieces settles it.
-pub const UNFOLD_ANGLE: f64 = 40.;
+/// The angle an unfolding takes when none is asked for, in degrees, as the trial of real pieces
+/// settled it: the walls of anything turned with 10 or more sides join (a ring of 16 bends
+/// 22.5° per edge), while a 45° chamfer, the two-segment rounding of a box edge, stays a cut and
+/// keeps boxes compact. At 40 a chamfered slide already unfolded around its front corner into
+/// a slanted arm; the default 8-sided cylinder bends 45° and needs 45 or more.
+pub const UNFOLD_ANGLE: f64 = 36.;
 
 /// A piece unfolded by [`unfold_layout`].
 #[derive(Clone, Debug, PartialEq)]
@@ -299,11 +302,12 @@ pub struct Unfolded {
 /// join. The edges in `seams` are never joined: no face joins an island through one, nor where
 /// one would be a single line on the image. A face that does not lie on a plane (folded) is an
 /// island of its own, laid on the plane it is closest to. Each island starts from its first face
-/// in the order of the piece, laid upright as [`auto_layout`] lays a face, and takes first the
-/// neighbour that turns least (then the earlier face, then the earlier edge): the same piece
-/// always gives the same UVs, to the bit, whatever order `faces` names them in, though another
-/// order of the faces in the piece may give other islands. Where every face is alone (no two
-/// turn by `angle` or less), the UVs are those of [`auto_layout`].
+/// in the order of the piece and takes first the neighbour that turns least (then the earlier
+/// face, then the earlier edge); it is then turned so that its largest face (of equal ones, the
+/// earlier) stands upright as [`auto_layout`] lays a face, its sides on rows and columns of
+/// pixels. The same piece always gives the same UVs, to the bit, whatever order `faces` names
+/// them in, though another order of the faces in the piece may give other islands. Where every
+/// face is alone (no two turn by `angle` or less), the UVs are those of [`auto_layout`].
 ///
 /// The cost is about linear in the faces: under a second for the 200,000 faces a piece may
 /// have, as a tube, besides the layout on the image.

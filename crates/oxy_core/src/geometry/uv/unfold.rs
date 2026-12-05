@@ -27,6 +27,11 @@ const HINGE_TOLERANCE: f64 = 1e-5;
 /// one another: a side or a corner they share, laid from two faces, is never an overlap.
 const TOUCH: f64 = 1e-6;
 
+/// How much larger, relative to its area, a face must be than another to stand its island up
+/// instead (faces of one size differ by the rounding of their corners), and how small a turn
+/// is no turn at all.
+const SAME_SIZE: f64 = 1e-9;
+
 /// How many cells of the grid a face may cover before it is checked against every face of its
 /// island instead: a face far larger than the rest of the piece.
 const CELLS_PER_FACE: i64 = 1024;
@@ -95,11 +100,12 @@ struct Hinge {
 ///
 /// Growth: each island starts from the first face in the order of the piece that is in none,
 /// laid upright as [`super::auto_layout`] lays a face (a wall with its top up, a floor as seen
-/// from above), and the whole island takes its orientation. It then takes, of all the ways in
-/// from the faces it has, the one that turns least, the earlier face in the order of the piece
-/// and then the earlier edge first; a way refused is dropped, and the face may still join
-/// through another edge. When none is left, the next island starts. The same piece always
-/// gives the same islands, to the bit; the order of the faces in the piece can change them.
+/// from above). It then takes, of all the ways in from the faces it has, the one that turns
+/// least, the earlier face in the order of the piece and then the earlier edge first; a way
+/// refused is dropped, and the face may still join through another edge. When none is left,
+/// the island is turned so that its largest face stands upright instead (see [`stand_up`]),
+/// and the next island starts. The same piece always gives the same islands, to the bit; the
+/// order of the faces in the piece can change them.
 ///
 /// The cost is a heap of the ways in, at most two for each edge, and for each try the faces of
 /// the island in the cells the face covers: about linear in the faces.
@@ -256,12 +262,70 @@ pub(super) fn unfold(
             open(&mut ways, face, &island);
         }
         members.sort_unstable();
+        stand_up(&members, &mut laid, &local);
         groups.push(group(places, &members, &laid));
     }
     Unfolding {
         groups,
         free_edges,
         refused,
+    }
+}
+
+/// Turns an island, `members` in the order of the piece laid at `laid`, so that its largest
+/// face stands as it does on its own plane (`local`, upright as [`super::auto_layout`] lays a
+/// face): its sides then run along the rows and columns of pixels as Auto UV would lay them.
+/// Of faces as large as one another, within [`SAME_SIZE`], the earlier in the piece; when that
+/// is the first face, which the island was laid from, nothing moves.
+fn stand_up(members: &[usize], laid: &mut [Vec<DVec2>], local: &[Vec<DVec2>]) {
+    let area = |corners: &[DVec2]| {
+        let twice: f64 = (0..corners.len())
+            .map(|i| corners[i].perp_dot(corners[(i + 1) % corners.len()]))
+            .sum();
+        twice.abs() * 0.5
+    };
+    let Some((&first, rest)) = members.split_first() else {
+        return;
+    };
+    let mut largest = (first, area(&local[first]));
+    for &member in rest {
+        let size = area(&local[member]);
+        if size > largest.1 * (1. + SAME_SIZE) {
+            largest = (member, size);
+        }
+    }
+    let face = largest.0;
+    if face == first {
+        return;
+    }
+    // The turn from the face as laid to the face as it stands, along its longest side.
+    let corners = &local[face];
+    let side = (0..corners.len())
+        .max_by(|a, b| {
+            let length = |i: usize| corners[i].distance(corners[(i + 1) % corners.len()]);
+            length(*a).total_cmp(&length(*b)).then(b.cmp(a))
+        })
+        .expect("A face has corners");
+    let next = (side + 1) % corners.len();
+    let (from, to) = (
+        laid[face][next] - laid[face][side],
+        corners[next] - corners[side],
+    );
+    let scale = from.length() * to.length();
+    if scale <= 0. {
+        return;
+    }
+    let (cos, sin) = (from.dot(to) / scale, from.perp_dot(to) / scale);
+    if sin.abs() <= SAME_SIZE && cos > 0. {
+        return;
+    }
+    for member in members {
+        for corner in &mut laid[*member] {
+            *corner = DVec2::new(
+                cos * corner.x - sin * corner.y,
+                sin * corner.x + cos * corner.y,
+            );
+        }
     }
 }
 

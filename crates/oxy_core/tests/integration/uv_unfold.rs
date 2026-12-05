@@ -436,6 +436,106 @@ fn a_face_that_faces_the_other_way_starts_an_island_of_its_own() {
     }
 }
 
+/// The direction of the side from the corner `from` to the next one of `face`, on the image.
+fn side(mesh: &EditableMesh, face: ComponentId, from: usize, size: [u32; 2]) -> DVec2 {
+    let corners = corners(mesh, face, size);
+    (corners[(from + 1) % corners.len()] - corners[from]).normalize()
+}
+
+#[test]
+fn an_island_stands_as_its_largest_face_does() {
+    // A small wall first, and a large face hinged to it across a slanted edge, bent 30°: laid
+    // in the frame of the small one, the large one would come out slanted on the image.
+    let bend = 30f32.to_radians();
+    let away = (Vec3::new(1., -1., 0.).normalize() * bend.cos() + Vec3::Z * bend.sin()) * 2.;
+    let points = [
+        [0., 0., 0.],
+        [1., 1., 0.],
+        [0., 0.3, 0.],
+        away.into(),
+        (Vec3::new(1., 1., 0.) + away).into(),
+    ];
+    let mesh = piece(&points, &[vec![0, 1, 2], vec![1, 0, 3, 4]]);
+    let [small, large] = face_ids(&mesh)[..] else {
+        panic!("two faces")
+    };
+    let size = [256, 256];
+    let result = unfolded(&mesh, &[small, large], size, Some(32.), 40., &[]);
+    assert_eq!(result.islands, 1);
+    let after = &result.layout.mesh;
+    // Every side of the large face runs as Auto UV lays that face alone: its slanted sides
+    // are as slanted, its upright ones upright.
+    let alone = uv::auto_layout(&mesh, &[large], size, Some(32.))
+        .unwrap()
+        .mesh;
+    for corner in 0..4 {
+        let (laid, own) = (
+            side(after, large, corner, size),
+            side(&alone, large, corner, size),
+        );
+        assert!(laid.distance(own) < 1e-4, "{corner}: {laid} {own}");
+    }
+    // The small face goes along, turned: no longer as Auto UV lays it alone.
+    let alone = uv::auto_layout(&mesh, &[small], size, Some(32.))
+        .unwrap()
+        .mesh;
+    let (laid, own) = (side(after, small, 0, size), side(&alone, small, 0, size));
+    assert!(laid.angle_to(own).abs() > 1f64.to_radians(), "{laid} {own}");
+    // Both still at their real size: the shared edge is as long as on the piece.
+    let shared = (corners(after, large, size)[0] - corners(after, large, size)[1]).length();
+    assert!((shared - 32. * 2f64.sqrt()).abs() < 1e-3, "{shared}");
+    // Named in another order, the same bits.
+    let again = unfolded(&mesh, &[large, small], size, Some(32.), 40., &[]);
+    assert_eq!(uv_bits(&again.layout.mesh), uv_bits(after));
+}
+
+#[test]
+fn the_default_angle_joins_ten_sides_and_keeps_45_degree_chamfers_apart() {
+    let size = [512, 512];
+    let walls = |sides: u32| {
+        let mesh = primitives::generate(
+            Primitive::Cylinder,
+            sides,
+            Parameters::for_primitive(Primitive::Cylinder),
+        )
+        .unwrap();
+        let walls: Vec<ComponentId> = face_ids(&mesh)
+            .into_iter()
+            .filter(|face| normal(&mesh, *face).y.abs() < 0.5)
+            .collect();
+        unfolded(&mesh, &walls, size, None, uv::UNFOLD_ANGLE, &[]).islands
+    };
+    // Ten sides bend 36° at each edge, nine 40° and eight (the default Cylinder) 45°.
+    assert_eq!(uv::UNFOLD_ANGLE, 36.);
+    assert_eq!(walls(16), 1);
+    assert_eq!(walls(10), 1);
+    assert_eq!(walls(9), 9);
+    assert_eq!(walls(8), 8);
+    // A box edge rounded in two segments bends 45° twice: the chamfer stays apart.
+    let rounded = piece(
+        &[
+            [0., 0., 0.],
+            [0., 0., 1.],
+            [1., 0., 1.],
+            [1., 0., 0.],
+            [1.5, 0.5, 1.],
+            [1.5, 0.5, 0.],
+            [1.5, 1.5, 1.],
+            [1.5, 1.5, 0.],
+        ],
+        &[vec![0, 1, 2, 3], vec![3, 2, 4, 5], vec![5, 4, 6, 7]],
+    );
+    let all = face_ids(&rounded);
+    assert_eq!(
+        unfolded(&rounded, &all, size, Some(32.), uv::UNFOLD_ANGLE, &[]).islands,
+        3
+    );
+    assert_eq!(
+        unfolded(&rounded, &all, size, Some(32.), 45., &[]).islands,
+        1
+    );
+}
+
 /// The edges of a flat sheet on the line x = 0.
 fn middle_line(sheet: &EditableMesh) -> Vec<ComponentId> {
     sheet
