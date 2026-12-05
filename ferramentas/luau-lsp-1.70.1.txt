@@ -29,15 +29,18 @@ como publicados nas versões indicadas.
     que o aviso cita (o luau-lsp não o publica no repositório).
  8. Sentry Native SDK 0.11.0, Sentry. MIT. É o cliente de relato de falhas.
  9. MPack 1.0, Nicholas Fraser, dentro do Sentry Native. MIT.
-10. Crashpad, The Crashpad Authors (a cópia da Sentry, no commit que o Sentry
+10. jsmn, Serge Zaitsev, dentro do Sentry Native (vendor/jsmn.h). MIT.
+11. Crashpad, The Crashpad Authors (a cópia da Sentry, no commit que o Sentry
     Native 0.11.0 usa). Apache License 2.0. Só a parte cliente vai no executável.
-11. mini_chromium, The Chromium Authors (a cópia da Sentry, no commit que esse
+12. mini_chromium, The Chromium Authors (a cópia da Sentry, no commit que esse
     Crashpad usa). BSD-3-Clause.
 
 Ficam fora do executável: o doctest (só nos testes do luau-lsp), o
 crashpad_handler.exe (vai na extensão do VS Code, não no ZIP da release nem no
-pacote da OXY) e o zlib do Crashpad (nenhuma marca dele no executável). O
-executável usa o runtime C da Microsoft, ligado estaticamente (/MT).
+pacote da OXY), o zlib do Crashpad (nenhuma marca dele no executável) e, da
+pasta vendor/ do Sentry Native, o stb_sprintf (só no Linux) e o acutest (só
+nos testes). O executável usa o runtime C da Microsoft, ligado estaticamente
+(/MT).
 
 Esta relação não é uma auditoria jurídica.
 
@@ -384,7 +387,34 @@ SOFTWARE.
 
 
 ========================================================================
-10. Crashpad — LICENSE (getsentry/crashpad, commit 79a91fe62324c9c17c8ec1b8508778228ba955a7)
+10. jsmn — aviso de vendor/jsmn.h (getsentry/sentry-native, tag 0.11.0)
+========================================================================
+
+ * MIT License
+ *
+ * Copyright (c) 2010 Serge Zaitsev
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in
+ * all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+
+
+========================================================================
+11. Crashpad — LICENSE (getsentry/crashpad, commit 79a91fe62324c9c17c8ec1b8508778228ba955a7)
 ========================================================================
 
 
@@ -592,7 +622,7 @@ SOFTWARE.
 
 
 ========================================================================
-11. mini_chromium — LICENSE (getsentry/mini_chromium, commit fd75723d16e99fb1e6d1487c4f278a5ce618fdf0)
+12. mini_chromium — LICENSE (getsentry/mini_chromium, commit fd75723d16e99fb1e6d1487c4f278a5ce618fdf0)
 ========================================================================
 
 // Copyright 2006-2008 The Chromium Authors

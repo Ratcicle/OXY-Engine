@@ -420,6 +420,40 @@ fn script_types_the_engine_package_puts_luau_lsp_where_the_lookup_finds_it() {
 }
 
 #[test]
+fn script_types_the_luau_lsp_scripts_survive_a_parallel_fetch_and_a_hung_version() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    // Two runs sharing .tools (worktrees through the junction) may both download: the one that
+    // moves second accepts the file the first stored when it has the pinned SHA-256.
+    let fetch = std::fs::read_to_string(root.join("scripts/fetch-luau-lsp.ps1")).unwrap();
+    let moved = fetch
+        .find("try { [IO.File]::Move($extracted, $exe) }")
+        .expect("the fetch script's File.Move must be inside a try");
+    let caught = &fetch[moved..];
+    let caught = &caught[..caught.find("} finally {").unwrap()];
+    assert!(
+        caught.contains("catch [IO.IOException]")
+            && caught.contains("$found = Get-Sha256 $exe")
+            && caught.contains("$found -ne $exeSha256"),
+        "{caught}"
+    );
+    // The --version time limit holds only when stdout is read on its own before the wait.
+    let portable = std::fs::read_to_string(root.join("scripts/test-portable.ps1")).unwrap();
+    let read = portable
+        .find("$checker.StandardOutput.ReadToEndAsync()")
+        .expect("test-portable must read luau-lsp's stdout asynchronously");
+    let wait = portable.find("$checker.WaitForExit(30000)").unwrap();
+    assert!(read < wait);
+    assert!(!portable.contains("StandardOutput.ReadToEnd()"));
+    // Sentry Native's vendored libraries are compiled into the exe, so their notices ship.
+    let notices =
+        std::fs::read_to_string(root.join(format!("ferramentas/luau-lsp-{MEASURED_VERSION}.txt")))
+            .unwrap();
+    for library in ["MPack", "jsmn", "Copyright (c) 2010 Serge Zaitsev"] {
+        assert!(notices.contains(library), "{library}");
+    }
+}
+
+#[test]
 fn script_types_the_ci_names_the_fetched_luau_lsp_before_any_test() {
     // Both workflows fetch luau-lsp (cached by the fetch script's hash, which pins the version
     // and SHA-256) and export OXY_LUAU_LSP before their first test, so the type-check tests

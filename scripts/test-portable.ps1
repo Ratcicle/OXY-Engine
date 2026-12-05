@@ -175,8 +175,10 @@ if ($luauLspVersion) {
     $start.EnvironmentVariables['PATH'] = "$env:SystemRoot\System32;$env:SystemRoot"
     $checker = [Diagnostics.Process]::Start($start)
     try {
-        $said = $checker.StandardOutput.ReadToEnd().Trim()
+        # The read runs on its own, so the time limit holds even if luau-lsp keeps its stdout open.
+        $read = $checker.StandardOutput.ReadToEndAsync()
         if (!$checker.WaitForExit(30000)) { $checker.Kill(); throw 'luau-lsp.exe --version não terminou em 30 s.' }
+        $said = $read.GetAwaiter().GetResult().Trim()
         if ($checker.ExitCode -ne 0 -or $said -ne $luauLspVersion) { throw "luau-lsp.exe --version disse '$said' (código $($checker.ExitCode)); os avisos do pacote são do luau-lsp $luauLspVersion." }
         Write-Host "luau-lsp.exe $said abre sem o PATH de desenvolvimento."
     } finally {

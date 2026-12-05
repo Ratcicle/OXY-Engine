@@ -76,10 +76,24 @@ try {
     if ($got -ne $exeSha256 -or $length -ne $exeBytes) {
         throw "O $entry do ZIP tem SHA-256 $got ($length bytes), e o esperado é $exeSha256 ($exeBytes bytes); ele foi apagado. / The ZIP's $entry has SHA-256 $got ($length bytes), and $exeSha256 ($exeBytes bytes) was expected; it was deleted."
     }
-    # File.Move never replaces: a file that appeared meanwhile stays, and this run fails.
-    [IO.File]::Move($extracted, $exe)
+    # File.Move never replaces: a file that appeared meanwhile (another run sharing .tools, such
+    # as a second worktree through its junction) stays. With the pinned SHA-256 it is accepted;
+    # with another, this run fails without deleting it.
+    $stored = $true
+    try { [IO.File]::Move($extracted, $exe) }
+    catch [IO.IOException] {
+        if (!(Test-Path -LiteralPath $exe -PathType Leaf)) {
+            throw "Não foi possível guardar $entry em $folder : $($_.Exception.Message) / Could not store $entry in $folder : $($_.Exception.Message)"
+        }
+        $found = Get-Sha256 $exe
+        if ($found -ne $exeSha256) {
+            throw "Outro $entry apareceu em $folder durante o download, com SHA-256 $found, e o do luau-lsp $version é $exeSha256. Ele não foi apagado: confira de onde veio e apague-o para baixar de novo. / Another $entry appeared in $folder during the download, with SHA-256 $found, and luau-lsp $version's is $exeSha256. It was not deleted: check where it came from and delete it to download again."
+        }
+        $stored = $false
+    }
 } finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }
-Write-Host "luau-lsp $version guardado em $exe (SHA-256 conferido)."
+if ($stored) { Write-Host "luau-lsp $version guardado em $exe (SHA-256 conferido)." }
+else { Write-Host "luau-lsp $version já está em $exe, guardado por outra execução (SHA-256 conferido)." }
 Write-Output $exe
