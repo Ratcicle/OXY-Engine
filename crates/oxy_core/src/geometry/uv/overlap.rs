@@ -311,6 +311,67 @@ pub fn face_pixels(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::geometry::{Corner, MeshData};
+
+    /// Two unit squares side by side on the floor, sharing the edge from (1, 0) to (1, 1),
+    /// with the UVs `first` and `second` at their corners (in the order of each face).
+    fn two_squares(first: [[f32; 2]; 4], second: [[f32; 2]; 4]) -> EditableMesh {
+        let mut data = MeshData::default();
+        let points = [
+            [0., 0., 0.],
+            [1., 0., 0.],
+            [1., 1., 0.],
+            [0., 1., 0.],
+            [2., 0., 0.],
+            [2., 1., 0.],
+        ];
+        let ids: Vec<u32> = points
+            .iter()
+            .map(|at| data.add_vertex((*at).into()).unwrap())
+            .collect();
+        for (vertices, uvs) in [([0, 1, 2, 3], first), ([1, 4, 5, 2], second)] {
+            data.add_face(
+                vertices
+                    .iter()
+                    .zip(uvs)
+                    .map(|(at, uv)| Corner {
+                        vertex: ids[*at],
+                        uv,
+                        normal: None,
+                    })
+                    .collect(),
+            )
+            .unwrap();
+        }
+        data.complete_edges().unwrap();
+        EditableMesh::new(data).unwrap()
+    }
+
+    #[test]
+    fn faces_of_one_island_on_one_another_are_told_apart_from_those_of_two() {
+        let first = [[0., 0.], [0.5, 0.], [0.5, 0.5], [0., 0.5]];
+        // Folded back over the first across the edge they share, whose UVs are the same on
+        // both: one island, the second face on the left half of the first.
+        let folded = two_squares(first, [[0.5, 0.], [0.25, 0.], [0.25, 0.5], [0.5, 0.5]]);
+        let within = overlaps_within_islands(&folded, [8, 8]).unwrap();
+        let faces: Vec<ComponentId> = folded.data().faces.iter().map(|face| face.id).collect();
+        assert_eq!(within.len(), 1, "{within:?}");
+        assert_eq!(within[0].faces, [faces[0], faces[1]]);
+        // Columns 2 and 3 of rows 0 to 3.
+        assert_eq!(within[0].pixels, 8);
+        assert_eq!(overlapping_faces(&folded, [8, 8]).unwrap(), []);
+        // The same spot with the shared edge parted on the image: two islands, one on the other.
+        let apart = two_squares(first, [[0.375, 0.], [0.25, 0.], [0.25, 0.5], [0.375, 0.5]]);
+        assert_eq!(overlaps_within_islands(&apart, [8, 8]).unwrap(), []);
+        let across = overlapping_faces(&apart, [8, 8]).unwrap();
+        assert_eq!(across.len(), 1, "{across:?}");
+        assert_eq!(across[0].faces, [faces[0], faces[1]]);
+        assert_eq!(across[0].pixels, 4);
+        // Laid side by side, joined, they share no pixel.
+        let flat = two_squares(first, [[0.5, 0.], [1., 0.], [1., 0.5], [0.5, 0.5]]);
+        assert_eq!(overlaps_within_islands(&flat, [8, 8]).unwrap(), []);
+        assert_eq!(overlapping_faces(&flat, [8, 8]).unwrap(), []);
+    }
 
     fn row(y: u32, first: u32, last: u32) -> Row {
         Row { y, first, last }

@@ -153,7 +153,9 @@ pub fn section() -> Json {
                     sprawling island at a lower density",
                 "painted": "to carry paint pixel for pixel, pass the density the faces have now \
                     (oxy_studio uv texel_density): without it the islands are resized to fit \
-                    and the paint is resampled",
+                    and the paint is resampled; that density is the median of the faces, so a \
+                    face at another density now (see each island's texel_density) is still \
+                    resized and its paint resampled",
                 "seams": "an edge select (mode edge, loop, ring, vertex_pairs, {from: N} of a \
                     command that left edges): those edges never join; seams between no two of \
                     the faces change nothing, and a note says so",

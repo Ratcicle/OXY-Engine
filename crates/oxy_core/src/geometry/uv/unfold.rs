@@ -543,13 +543,13 @@ fn bounds(corners: &[DVec2]) -> (DVec2, DVec2) {
 }
 
 /// Whether two triangles lie on one another: no side of either has the other wholly on its
-/// outer side, or deeper into it than [`TOUCH`] of their size. A triangle without area lies on
-/// nothing.
+/// outer side, or deeper into it than [`TOUCH`] of their size. A triangle without area for its
+/// own size (a line) lies on nothing; a small triangle on a large one still lies on it.
 fn cross(a: &[DVec2; 3], b: &[DVec2; 3]) -> bool {
     let (a_min, a_max) = bounds(a);
     let (b_min, b_max) = bounds(b);
-    let size = (a_max - a_min).max(b_max - b_min).max_element();
-    let slack = TOUCH * size;
+    let (a_size, b_size) = ((a_max - a_min).max_element(), (b_max - b_min).max_element());
+    let slack = TOUCH * a_size.max(b_size);
     if a_min.x >= b_max.x - slack
         || b_min.x >= a_max.x - slack
         || a_min.y >= b_max.y - slack
@@ -557,8 +557,10 @@ fn cross(a: &[DVec2; 3], b: &[DVec2; 3]) -> bool {
     {
         return false;
     }
+    // Twice the area, against the square of the triangle's own size: measured against the
+    // other's, a face a thousand times smaller would count as a line and could lie on it.
     let area = |t: &[DVec2; 3]| (t[1] - t[0]).perp_dot(t[2] - t[0]).abs();
-    if area(a) <= slack * size || area(b) <= slack * size {
+    if area(a) <= TOUCH * a_size * a_size || area(b) <= TOUCH * b_size * b_size {
         return false;
     }
     let span = |t: &[DVec2; 3], axis: DVec2| {
@@ -627,6 +629,69 @@ mod tests {
         assert!(cross(&t([0.1, 0.1], [0.3, 0.1], [0.1, 0.3]), &one));
         // A line has no area to lie on anything.
         assert!(!cross(&one, &t([0., 0.], [1., 1.], [2., 2.])));
+        // A face a thousand times smaller still lies on a large one, either way round, and
+        // still only touches it along a side they share.
+        let large = t([0., 0.], [2000., 0.], [0., 2000.]);
+        let small = t([10., 10.], [11., 10.], [10., 11.]);
+        assert!(cross(&small, &large));
+        assert!(cross(&large, &small));
+        assert!(!cross(&t([10., 0.], [11., 0.], [10., -1.]), &large));
+        assert!(!cross(&large, &t([10., 0.], [11., 0.], [10.5, -1.])));
+        // A sliver along the large face's side is a line for its own size, as before.
+        assert!(!cross(&t([10., 10.], [11., 10.], [12., 10.]), &large));
+    }
+
+    #[test]
+    fn faces_far_larger_than_the_rest_are_checked_outside_the_grid() {
+        // Eight unit triangles and one square 64 units a side: the cell is the middle size, 1,
+        // so the square covers 65 × 65 cells, more than CELLS_PER_FACE.
+        let unit = |x: f64, y: f64| {
+            vec![
+                DVec2::new(x, y),
+                DVec2::new(x + 1., y),
+                DVec2::new(x, y + 1.),
+            ]
+        };
+        let square: Vec<DVec2> = [[0., 0.], [64., 0.], [64., 64.], [0., 64.]]
+            .into_iter()
+            .map(DVec2::from)
+            .collect();
+        let mut local: Vec<Vec<DVec2>> = (0..8).map(|_| unit(0., 0.)).collect();
+        local.push(square.clone());
+        let triangle = |corners| Triangle { face: 0, corners };
+        let three = [triangle([0, 1, 2])];
+        let two = [triangle([0, 1, 2]), triangle([0, 2, 3])];
+        let shapes: Vec<&[Triangle]> = (0..9)
+            .map(|face| if face == 8 { &two[..] } else { &three[..] })
+            .collect();
+        let mut laid: Vec<Vec<DVec2>> = (0..8).map(|at| unit(20. + 3. * at as f64, 20.)).collect();
+        laid.push(square.clone());
+        let mut grid = Grid::new(&local);
+        assert_eq!(grid.span(bounds(&square)), None);
+        assert!(grid.span(bounds(&laid[0])).is_some());
+
+        // The square in the island: a small face laid inside it is found in the large list, and
+        // one laid outside is not.
+        grid.insert(8, &square);
+        assert_eq!(grid.large, [8]);
+        assert!(grid.cells.is_empty());
+        let inside = unit(10., 10.);
+        let outside = unit(100., 100.);
+        assert!(grid.overlaps(0, &inside, &three, &laid, &shapes, &[8]));
+        assert!(!grid.overlaps(0, &outside, &three, &laid, &shapes, &[8]));
+        // A new island forgets it.
+        grid.clear();
+        assert!(!grid.overlaps(0, &inside, &three, &laid, &shapes, &[]));
+
+        // Small faces in the island: the square laid over them is checked against the members,
+        // since it covers too many cells to look them up.
+        for (face, corners) in laid.iter().enumerate().take(4) {
+            grid.insert(face, corners);
+        }
+        assert!(grid.overlaps(8, &square, &two, &laid, &shapes, &[0, 1, 2, 3]));
+        assert!(!grid.overlaps(8, &square, &two, &laid, &shapes, &[]));
+        let away: Vec<DVec2> = square.iter().map(|at| *at + DVec2::new(200., 0.)).collect();
+        assert!(!grid.overlaps(8, &away, &two, &laid, &shapes, &[0, 1, 2, 3]));
     }
 
     #[test]

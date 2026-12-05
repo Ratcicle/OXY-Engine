@@ -472,7 +472,14 @@ fn unwrap(
     if layout.wanted.is_some_and(|wanted| layout.density < wanted) {
         notes.push(SMALLER.to_owned());
     }
-    if !kept.is_empty() && unfolded.free_edges == 0 {
+    // Only when the splits of today alone part every edge between the faces: when the seams
+    // given part the rest, the note would blame the UV for cuts the request asked for.
+    let shared = prepared
+        .incident_faces
+        .iter()
+        .filter(|uses| matches!(uses.as_slice(), [(a, _), (b, _)] if taken[*a] && taken[*b]))
+        .count();
+    if !kept.is_empty() && kept.len() == shared {
         notes.push(NOTHING_TO_JOIN.to_owned());
     }
     Ok(layout.mesh)

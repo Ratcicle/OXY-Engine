@@ -482,6 +482,32 @@ fn keep_seams_keeps_the_splits_the_uvs_have_now() {
     assert_eq!(told[1], NOTHING_TO_JOIN);
     assert_eq!(told[2], "Nenhuma UV mudou");
     assert_eq!(uv::islands(&mesh_of(&project, "Cano")).len(), 10);
+
+    // The converted tube's wall is one strip with one cut. With its upright edges as seams and
+    // keep_seams (the lids' rims and that cut), nothing joins either, but the UV of today does
+    // not part every edge: the note does not blame it.
+    let (mut project, mut images, _) = tube();
+    let mesh = mesh_of(&project, "Cano");
+    let upright = upright_edges(&mesh);
+    let today = uv::seams(&mesh, &all_faces(&mesh));
+    assert_eq!(upright.len(), 8);
+    assert_eq!(
+        today.iter().filter(|edge| upright.contains(edge)).count(),
+        1
+    );
+    assert_eq!(today.len(), 17, "{today:?}");
+    let report = run(
+        &mut project,
+        &mut images,
+        json!([{"op": "uv_edit", "entity": "Cano",
+                "edit": {"type": "unwrap", "angle": 180, "keep_seams": true,
+                         "seams": {"mode": "edge", "ids": upright}}}]),
+        false,
+    )
+    .unwrap();
+    let told = notes(&report, 0);
+    assert!(told[0].starts_with("O desdobrar deu 10 ilhas"), "{told:?}");
+    assert!(!told.iter().any(|note| note == NOTHING_TO_JOIN), "{told:?}");
 }
 
 #[test]
