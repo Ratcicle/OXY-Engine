@@ -420,6 +420,30 @@ fn script_types_the_engine_package_puts_luau_lsp_where_the_lookup_finds_it() {
 }
 
 #[test]
+fn script_types_the_ci_names_the_fetched_luau_lsp_before_any_test() {
+    // Both workflows fetch luau-lsp (cached by the fetch script's hash, which pins the version
+    // and SHA-256) and export OXY_LUAU_LSP before their first test, so the type-check tests
+    // that skip without it run in the CI.
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for workflow in ["ci.yml", "portable-windows.yml"] {
+        let text = std::fs::read_to_string(root.join(".github/workflows").join(workflow)).unwrap();
+        let at = |needle: &str| {
+            text.find(needle)
+                .unwrap_or_else(|| panic!("{workflow} lacks {needle}"))
+        };
+        let cache = at("key: luau-lsp-${{ hashFiles('scripts/fetch-luau-lsp.ps1') }}");
+        let fetch = at("$exe = ./scripts/fetch-luau-lsp.ps1");
+        let exported = at("\"OXY_LUAU_LSP=$exe\" | Out-File -FilePath $env:GITHUB_ENV");
+        let first_test = at("cargo test");
+        assert!(text.contains("path: .tools/luau-lsp-*"), "{workflow}");
+        assert!(
+            cache < fetch && fetch < exported && exported < first_test,
+            "{workflow}: the cache, the fetch and OXY_LUAU_LSP come before the tests"
+        );
+    }
+}
+
+#[test]
 fn script_types_find_luau_lsp_by_the_variable_or_next_to_the_server() {
     let dir = std::env::temp_dir().join(format!("oxy-luau-lsp-busca-{}", new_id()));
     let named = dir.join("Ferramentas ação").join("server.exe");

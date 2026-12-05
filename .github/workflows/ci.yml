@@ -33,11 +33,22 @@ jobs:
         shell: pwsh
         run: ./scripts/check-luau-ehsc.ps1 -BuildDirectory target/debug/build
       # luau-lsp 1.70.1, checked against its pinned SHA-256: the type-check tests that need it run
-      # where OXY_LUAU_LSP names it, and skip without it (locally, by default).
+      # where OXY_LUAU_LSP names it (every test step below), and skip without it (locally, by
+      # default). The fetch script pins luau-lsp's version and SHA-256, so its own hash keys the
+      # cache; a file restored from the cache is checked against the pinned SHA-256 all the same.
+      - name: Cache do luau-lsp
+        uses: actions/cache@v6
+        with:
+          path: .tools/luau-lsp-*
+          key: luau-lsp-${{ hashFiles('scripts/fetch-luau-lsp.ps1') }}
       - name: Buscar luau-lsp
         shell: pwsh
         run: |
           $exe = ./scripts/fetch-luau-lsp.ps1
+          # It starts on the runner (only Windows DLLs) before any test depends on it.
+          $version = & $exe --version
+          if ($LASTEXITCODE -ne 0) { throw "luau-lsp --version terminou com o código $LASTEXITCODE." }
+          Write-Host "luau-lsp $version em $exe"
           "OXY_LUAU_LSP=$exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Testes sem janela
         run: cargo test --workspace --locked
