@@ -376,6 +376,50 @@ fn script_types_cap_the_findings_errors_first() {
 }
 
 #[test]
+fn script_types_the_engine_package_puts_luau_lsp_where_the_lookup_finds_it() {
+    // The package puts luau-lsp in the folder of oxy-mcp.exe, the program that runs it, under
+    // the name `locate` looks for next to the running executable; the fetch script pins the
+    // version this reader was measured with, and the package's notices name it.
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let package = std::fs::read_to_string(root.join("scripts/package-engine.ps1")).unwrap();
+    assert!(
+        package.contains(
+            "Copy-Item -LiteralPath $mcp -Destination (Join-Path $destinationPath 'oxy-mcp.exe')"
+        ),
+        "the package's oxy-mcp.exe moved"
+    );
+    assert_eq!(
+        EXECUTABLE,
+        if cfg!(windows) {
+            "luau-lsp.exe"
+        } else {
+            "luau-lsp"
+        }
+    );
+    assert!(
+        package.contains(
+            "Copy-Item -LiteralPath $luauLsp -Destination (Join-Path $destinationPath \
+             'luau-lsp.exe')"
+        ),
+        "the package must put luau-lsp.exe next to oxy-mcp.exe"
+    );
+    let fetch = std::fs::read_to_string(root.join("scripts/fetch-luau-lsp.ps1")).unwrap();
+    assert!(
+        fetch.contains(&format!("$version = '{MEASURED_VERSION}'")),
+        "the fetch script must pin luau-lsp {MEASURED_VERSION}"
+    );
+    let notices = root.join(format!("ferramentas/luau-lsp-{MEASURED_VERSION}.txt"));
+    assert!(notices.is_file(), "{}", notices.display());
+    assert!(root.join("ferramentas/LEIA-ME.txt").is_file());
+    // Never among the texts every exported game carries.
+    assert!(
+        !crate::export::LICENSES
+            .iter()
+            .any(|(name, text)| name.contains("luau-lsp") || text.contains("JohnnyMorganz"))
+    );
+}
+
+#[test]
 fn script_types_find_luau_lsp_by_the_variable_or_next_to_the_server() {
     let dir = std::env::temp_dir().join(format!("oxy-luau-lsp-busca-{}", new_id()));
     let named = dir.join("Ferramentas ação").join("server.exe");

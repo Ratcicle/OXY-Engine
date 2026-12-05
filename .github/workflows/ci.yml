@@ -32,6 +32,13 @@ jobs:
       - name: Luau compilado com /EHsc
         shell: pwsh
         run: ./scripts/check-luau-ehsc.ps1 -BuildDirectory target/debug/build
+      # luau-lsp 1.70.1, checked against its pinned SHA-256: the type-check tests that need it run
+      # where OXY_LUAU_LSP names it, and skip without it (locally, by default).
+      - name: Buscar luau-lsp
+        shell: pwsh
+        run: |
+          $exe = ./scripts/fetch-luau-lsp.ps1
+          "OXY_LUAU_LSP=$exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Testes sem janela
         run: cargo test --workspace --locked
       - name: Invariantes e contadores (sem limites de tempo)

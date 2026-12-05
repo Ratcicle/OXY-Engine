@@ -1102,6 +1102,14 @@ mod tests {
             fs::create_dir_all(&engine).unwrap();
             let player = engine.join(PLAYER_EXE);
             fs::write(&player, b"player de teste").unwrap();
+            // What the engine's package has next to the player and never goes in a game.
+            fs::write(
+                engine.join(crate::script_types::EXECUTABLE),
+                b"luau-lsp de teste",
+            )
+            .unwrap();
+            fs::create_dir_all(engine.join("ferramentas")).unwrap();
+            fs::write(engine.join("ferramentas/LEIA-ME.txt"), b"ferramentas").unwrap();
             let unsaved = HashMap::from([(painted.clone(), png([0, 200, 0, 255]))]);
             Self {
                 base,
@@ -1206,7 +1214,8 @@ mod tests {
         ];
         expected.extend(LICENSES.iter().map(|(name, _)| format!("licenses/{name}")));
         expected.sort();
-        // Backups, the file the project does not use and the model (in the document) stay out.
+        // Backups, the file the project does not use and the model (in the document) stay out,
+        // and so do luau-lsp and ferramentas next to the player.
         assert_eq!(files(&folder), expected);
         assert_eq!(report.files, expected.len());
         let bytes: u64 = expected

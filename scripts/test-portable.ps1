@@ -69,6 +69,18 @@ if ([version]([Diagnostics.FileVersionInfo]::GetVersionInfo($editor.FullName).Pr
     $backups = @(Get-ChildItem -LiteralPath $package -Recurse -File | Where-Object { $_.Name -like '*.agente.bak' -or $_.Name -like '*.backup.json' })
     if ($backups.Count) { throw "Backups de projeto no pacote: $($backups.Name -join ', ')" }
 }
+# luau-lsp, which the MCP server runs to check the scripts' types: from 0.7.3, or whenever the
+# package has it, next to oxy-mcp.exe, with its LEIA-ME and its third-party notices in
+# ferramentas; the notices' name (luau-lsp-<version>.txt) says the version the executable says.
+$luauLsp = Join-Path $package 'luau-lsp.exe'
+$luauLspVersion = $null
+if ([version]([Diagnostics.FileVersionInfo]::GetVersionInfo($editor.FullName).ProductVersion) -ge [version]'0.7.3' -or (Test-Path -LiteralPath $luauLsp)) {
+    if (!(Test-Path -LiteralPath $luauLsp -PathType Leaf)) { throw 'Arquivo da 0.7.3 ausente: luau-lsp.exe' }
+    if (!(Test-Path -LiteralPath (Join-Path $package 'ferramentas/LEIA-ME.txt') -PathType Leaf)) { throw 'Arquivo da 0.7.3 ausente: ferramentas/LEIA-ME.txt' }
+    $notices = @(Get-ChildItem -LiteralPath (Join-Path $package 'ferramentas') -File -Filter 'luau-lsp-*.txt')
+    if ($notices.Count -ne 1) { throw 'O pacote deve ter um aviso de terceiros do luau-lsp em ferramentas (luau-lsp-<versão>.txt).' }
+    $luauLspVersion = [IO.Path]::GetFileNameWithoutExtension($notices[0].Name).Substring('luau-lsp-'.Length)
+}
 # Nor what stays out of a project, anywhere in the package: entries starting with a dot (OXY's
 # .oxy, with the agent's copies and the backups, .vscode, .luaurc).
 $outside = @(Get-ChildItem -LiteralPath $package -Recurse -Force | Where-Object { $_.Name.StartsWith('.') } | ForEach-Object { $_.FullName.Substring($package.Length + 1) })
@@ -146,10 +158,31 @@ function Assert-PortablePe([string]$Path) {
         Write-Host "$file -> $name"
     }
 }
-# The editor, the player (an exported game's executable) and the MCP server import only
-# Windows' own DLLs: neither GCC's runtime nor Visual C++'s, nor a DLL the package carries.
-$windowsOnly = @('OXY Engine.exe', 'oxy_player.exe', 'oxy-mcp.exe')
+# The editor, the player (an exported game's executable), the MCP server and luau-lsp import
+# only Windows' own DLLs: neither GCC's runtime nor Visual C++'s, nor a DLL the package carries.
+$windowsOnly = @('OXY Engine.exe', 'oxy_player.exe', 'oxy-mcp.exe', 'luau-lsp.exe')
 foreach ($binary in Get-ChildItem -LiteralPath $package -File | Where-Object Extension -In '.exe','.dll') { Assert-PortablePe $binary.FullName }
+# luau-lsp starts outside the development PATH and says the version of its notices. Only
+# --version runs here, without a window, as the MCP server runs it.
+if ($luauLspVersion) {
+    $start = [Diagnostics.ProcessStartInfo]::new()
+    $start.FileName = $luauLsp
+    $start.Arguments = '--version'
+    $start.WorkingDirectory = $testRoot
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardOutput = $true
+    $start.EnvironmentVariables['PATH'] = "$env:SystemRoot\System32;$env:SystemRoot"
+    $checker = [Diagnostics.Process]::Start($start)
+    try {
+        $said = $checker.StandardOutput.ReadToEnd().Trim()
+        if (!$checker.WaitForExit(30000)) { $checker.Kill(); throw 'luau-lsp.exe --version não terminou em 30 s.' }
+        if ($checker.ExitCode -ne 0 -or $said -ne $luauLspVersion) { throw "luau-lsp.exe --version disse '$said' (código $($checker.ExitCode)); os avisos do pacote são do luau-lsp $luauLspVersion." }
+        Write-Host "luau-lsp.exe $said abre sem o PATH de desenvolvimento."
+    } finally {
+        $checker.Dispose()
+    }
+}
 $manifest = Get-Content -LiteralPath (Join-Path $package 'data/project.oxy.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 if ($manifest.schema_version -notin @(1,2,3,4,5,6) -or $manifest.scenes.Count -lt 3) { throw 'As cenas de exemplo devem estar presentes em formato suportado (schema 1 a 6).' }
 foreach ($asset in $manifest.assets) {

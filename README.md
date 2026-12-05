@@ -70,6 +70,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 # Testes nativos (Windows e GPU), um processo por teste. Capturas vão para target/qa/.
 ./scripts/test-native.ps1
 # Engine portátil: editor + player + exemplos. -SkipBuild reutiliza o release já compilado.
+# Baixa uma vez o luau-lsp 1.70.1 (scripts/fetch-luau-lsp.ps1, SHA-256 conferido) para .tools/.
 ./scripts/package-engine.ps1
 ./scripts/test-portable.ps1 -Zip './dist/OXY-Engine-0.7.2-windows-x64.zip'
 ```
@@ -78,7 +79,9 @@ Para exportar um jogo, use o editor: **Projeto → Exportar jogo…** cria `<Des
 
 Os testes nativos e as medições gravam capturas e relatórios em `target/qa/` (ou na pasta de `OXY_QA_DIR`). Benchmarks e comparações estão descritos em [`benchmarks/README.md`](benchmarks/README.md).
 
-O CI (`ci.yml`) verifica formatação, build (com o Luau compilado com `/EHsc`), testes e Clippy. `portable-windows.yml` gera o ZIP x64 com SHA-256: artifact em pushes para `main` e anexo de Release em tags `v*` que correspondem à versão do workspace. Não há instalador, atualizador automático ou assinatura digital.
+O ZIP da engine leva também o `luau-lsp.exe` (luau-lsp 1.70.1), ao lado do `oxy-mcp.exe`, com que o servidor MCP confere os tipos dos scripts do agente; o LEIA-ME e os avisos de terceiros dele ficam na pasta `ferramentas/`, que só o pacote da engine leva: um jogo exportado nunca leva o luau-lsp.
+
+O CI (`ci.yml`) verifica formatação, build (com o Luau compilado com `/EHsc`), testes (com o luau-lsp baixado e conferido, para os testes de tipos) e Clippy. `portable-windows.yml` gera o ZIP x64 com SHA-256: artifact em pushes para `main` e anexo de Release em tags `v*` que correspondem à versão do workspace. Não há instalador, atualizador automático ou assinatura digital.
 
 ## Compatibilidade
 
@@ -86,4 +89,4 @@ O formato atual dos projetos é **schema_version 6**, da 0.7, que acrescenta a l
 
 ## Licença
 
-[MIT](LICENSE). As licenças de terceiros estão em [`licenses/`](licenses/).
+[MIT](LICENSE). As licenças de terceiros estão em [`licenses/`](licenses/); as do luau-lsp, que vai só no pacote da engine, em [`ferramentas/`](ferramentas/).

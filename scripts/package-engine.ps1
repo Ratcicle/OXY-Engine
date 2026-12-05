@@ -24,6 +24,20 @@ $binaryRoot = if ($BinaryDirectory) { [IO.Path]::GetFullPath($(if ([IO.Path]::Is
 $mcp = Join-Path $binaryRoot 'oxy-mcp.exe'
 if (!(Test-Path -LiteralPath $mcp -PathType Leaf)) { throw "Servidor MCP não encontrado: $mcp" }
 Copy-Item -LiteralPath $mcp -Destination (Join-Path $destinationPath 'oxy-mcp.exe') -Force
+# luau-lsp, which the MCP server runs to check the scripts' types, goes next to oxy-mcp.exe, where
+# script_types.rs looks for it: fetched once into .tools with its SHA-256 checked (with or without
+# -SkipBuild; no network when it is there already). Its LEIA-ME and third-party notices go in
+# ferramentas, which only this package carries: an exported game takes the player alone (and the
+# texts of licenses), never luau-lsp.
+$fetched = @(& (Join-Path $PSScriptRoot 'fetch-luau-lsp.ps1'))
+if ($fetched.Count -ne 1 -or !(Test-Path -LiteralPath $fetched[0] -PathType Leaf)) { throw "A busca do luau-lsp não devolveu um executável: $($fetched -join ', ')" }
+$luauLsp = $fetched[0]
+Copy-Item -LiteralPath $luauLsp -Destination (Join-Path $destinationPath 'luau-lsp.exe') -Force
+$tools = Join-Path $destinationPath 'ferramentas'
+New-Item -ItemType Directory -Path $tools -Force | Out-Null
+Get-ChildItem -LiteralPath (Join-Path $workspace 'ferramentas') -File | ForEach-Object {
+    Copy-Item -LiteralPath $_.FullName -Destination $tools
+}
 $lab = Join-Path $destinationPath 'laboratorio-3d'
 New-Item -ItemType Directory -Path $lab -Force | Out-Null
 Copy-Item -LiteralPath (Join-Path $workspace 'examples/laboratorio-3d/project.oxy.json') -Destination $lab
@@ -108,6 +122,10 @@ entram no histórico como "Agente: ..." e podem ser desfeitas com Ctrl+Z; quem s
 é você. Sem o editor aberto, o agente edita os arquivos do projeto e guarda o projeto
 como estava antes da primeira mudança de cada sessão em .oxy\agente. O agente também
 escreve, confere, anexa e testa scripts.
+O luau-lsp.exe (luau-lsp 1.70.1, licença MIT), ao lado do oxy-mcp.exe, confere os
+tipos dos scripts para o agente: o servidor MCP só roda o luau-lsp analyze, que não
+usa a rede, e o luau-lsp nunca vai num jogo exportado. Veja ferramentas\LEIA-ME.txt,
+com os avisos de terceiros.
 
 oxy_player.exe é o runtime separado de jogos exportados. Neste pacote,
 abre os dados de exemplo; os painéis de edição pertencem apenas ao editor.

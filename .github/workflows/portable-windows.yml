@@ -42,6 +42,13 @@ jobs:
       - name: Luau compilado com /EHsc
         shell: pwsh
         run: ./scripts/check-luau-ehsc.ps1 -BuildDirectory target/x86_64-pc-windows-msvc/release/build
+      # luau-lsp 1.70.1, checked against its pinned SHA-256, before the tests (the type-check
+      # tests run where OXY_LUAU_LSP names it); the package takes the same file without the network.
+      - name: Buscar luau-lsp
+        shell: pwsh
+        run: |
+          $exe = ./scripts/fetch-luau-lsp.ps1
+          "OXY_LUAU_LSP=$exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       # The ZIP's build is the only one with Luau's C++ in release with the static runtime (-MT):
       # ci.yml builds dev with -MD. The script tests of oxy_core run on it, among them the
       # engine's errors (Rust) crossing Luau's C++ exceptions to a script's pcall and back, the

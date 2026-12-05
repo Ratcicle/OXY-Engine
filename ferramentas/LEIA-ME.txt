@@ -1,0 +1,35 @@
+OXY Engine — ferramentas que vão só no pacote da engine
+
+Esta pasta vem no ZIP da OXY Engine e nunca vai num jogo exportado: um jogo
+exportado leva só o player (com o nome do jogo), os dados e a pasta licenses.
+O que está aqui fica de fora, e os textos de licenses valem para a engine e
+para todo jogo exportado.
+
+luau-lsp 1.70.1 (o luau-lsp.exe, ao lado do oxy-mcp.exe)
+
+De JohnnyMorganz e colaboradores, licença MIT. Os avisos de terceiros, com as
+bibliotecas que ele embute e o cliente de relato de falhas (Sentry e Crashpad),
+estão em luau-lsp-1.70.1.txt. É o executável da release oficial 1.70.1, sem
+alterações, o mesmo que a extensão luau-lsp 1.70.1 do VS Code usa.
+
+Para que serve: o servidor MCP (oxy-mcp.exe) confere com ele os tipos dos
+scripts quando um agente de IA confere, grava ou muda um script e quando valida
+o projeto. O editor nunca o abre, e os achados ficam só para o agente.
+
+O que a OXY roda: só "luau-lsp --version", para ler a versão, e
+"luau-lsp analyze", numa cópia temporária dos scripts do projeto, sem janela.
+Nunca o modo "lsp", o servidor de linguagem que o VS Code usa.
+
+Rede: o analyze não usa a rede. No código da 1.70.1, o relato de falhas
+(Sentry) só começa no modo lsp com a opção --enable-crash-reporting, que o
+analyze nem aceita; o analyze não baixa arquivos de definições nem flags (as do
+Roblox, quem baixa é a extensão do VS Code); e o luau-lsp não tem outro código
+de rede. O executável importa o WINHTTP.dll por causa do cliente do Sentry, que
+vai embutido nele. Como nada de rede fica ligado no analyze, não há opção a
+passar para desligar, e a OXY não passa nenhuma. O crashpad_handler.exe, que
+mandaria os relatos, não vem neste pacote.
+
+Sem o luau-lsp.exe, os agentes continuam funcionando, só sem a conferência de
+tipos: as respostas dizem types_unavailable e o motivo. Para usar outro
+executável, defina a variável de ambiente OXY_LUAU_LSP com o caminho dele. Ao
+copiar o oxy-mcp.exe para outra pasta, copie o luau-lsp.exe junto.
