@@ -2355,7 +2355,8 @@ impl eframe::App for Editor {
                     self.set_spatial_tool(Tool::Object);
                     self.transform_ui.gizmo = Gizmo::Rotate;
                 }
-                if ctx.input(|i| i.key_pressed(egui::Key::R)) && !mapping {
+                // With Selecionar área R turns the pixels of the area, whoever has the keys.
+                if ctx.input(|i| i.key_pressed(egui::Key::R)) && !mapping && !self.marks_area() {
                     self.set_spatial_tool(Tool::Object);
                     self.transform_ui.gizmo = Gizmo::Scale;
                 }

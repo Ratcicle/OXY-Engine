@@ -23,9 +23,14 @@
 //! ([`Editor::check_paint_piece`]).
 //!
 //! The area goes with it: the box of the piece, the part of it on the image.
+//!
+//! The person moves it with the pointer (see `drag`), the arrows, H, V, R and the buttons of the
+//! options row; the first of them lifts the area. Enter lands it, Esc and Ctrl+Z give it up, and
+//! Ctrl+Y waits for either.
 use super::area::PaintArea;
 use crate::app::Editor;
 use crate::studio::PaintTool;
+use egui::Event;
 use oxy_core::{
     document::Id,
     painting::{Flip, PaintImage, PasteMode, PixelBox, PixelPiece},
@@ -36,6 +41,9 @@ use std::sync::Arc;
 /// The names of the steps a landing leaves in the undo.
 pub(super) const MOVE_STEP: &str = "Mover pixels";
 pub(super) const PASTE_STEP: &str = "Colar pixels";
+
+/// How long the status line says that a redo waits for the piece, at most, in seconds.
+pub(super) const REDO_NOTICE: f64 = 4.;
 
 /// What the Console says of a piece given up without the person asking.
 pub(crate) const AGENT_CHANGED: &str =
@@ -65,6 +73,8 @@ pub(crate) struct FloatingPiece {
     /// What the screen shows, and the box of it the piece covers.
     shown: PaintImage,
     covered: PixelBox,
+    /// When the person asked for a redo, which waits for the piece; until their next press.
+    redo_asked: Option<f64>,
 }
 
 /// The place nearest to `at` for a box of `piece` pixels that keeps one of them on an image of
@@ -112,6 +122,7 @@ impl FloatingPiece {
             free: at,
             before,
             shown,
+            redo_asked: None,
         };
         floating.lay()?;
         Ok(floating)
@@ -175,6 +186,11 @@ impl FloatingPiece {
             size: self.start.size(),
             pixels: self.covered,
         }
+    }
+    /// What the status line tells of it: its size, whether it was lifted, and whether a redo
+    /// waits for it.
+    pub(super) fn told(&self) -> ([u32; 2], bool, bool) {
+        (self.piece.size(), self.lifted, self.redo_asked.is_some())
     }
     /// [`Editor::shown_image`], for whoever is changing another part of the editor.
     pub(crate) fn shown<'a>(
@@ -273,28 +289,22 @@ impl Editor {
         }
     }
     /// Takes the top-left pixel of the piece to the pixel `to` of the image, or as near as the
-    /// edge lets it, lifting the area first when nothing floats. This and the next two: true
-    /// when a piece floats.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the gestures come in step 14b.2")
-    )]
+    /// edge lets it, lifting the area first when nothing floats. This and the next three: true
+    /// when a piece floats, and the warning of a shared texture does not hold it.
     pub(crate) fn move_paint_piece(&mut self, to: [i64; 2]) -> bool {
         self.change_paint_piece(|floating| floating.put(to))
     }
+    /// The arrows: takes the piece this many pixels across and down.
+    pub(super) fn nudge_paint_piece(&mut self, by: [i64; 2]) -> bool {
+        self.change_paint_piece(|floating| {
+            floating.put([floating.at[0] + by[0], floating.at[1] + by[1]])
+        })
+    }
     /// Espelhar: mirrors the piece, lifting the area first when nothing floats.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the buttons come in step 14b.2")
-    )]
     pub(crate) fn flip_paint_piece(&mut self, flip: Flip) -> bool {
         self.change_paint_piece(|floating| floating.flip(flip))
     }
     /// Girar 90°: turns the piece, lifting the area first when nothing floats.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the buttons come in step 14b.2")
-    )]
     pub(crate) fn turn_paint_piece(&mut self) -> bool {
         self.change_paint_piece(FloatingPiece::turn)
     }
@@ -303,6 +313,11 @@ impl Editor {
         change: impl FnOnce(&mut FloatingPiece) -> Result<bool, String>,
     ) -> bool {
         if !self.lift_paint_piece() {
+            return false;
+        }
+        // Another object may have begun to use the texture with the piece in the air.
+        let waits = |floating: &FloatingPiece| self.shared_texture_waits(&floating.texture);
+        if self.studio.floating.as_ref().is_none_or(waits) {
             return false;
         }
         let Some(floating) = &mut self.studio.floating else {
@@ -318,6 +333,17 @@ impl Editor {
             }
         }
         true
+    }
+    /// The pixel `at` of the image counted from the top-left one of the piece, or of the area
+    /// when nothing floats; none outside the area.
+    pub(super) fn grab_paint_area(&self, at: [i64; 2]) -> Option<[i64; 2]> {
+        let area = self.studio.area.pixels()?;
+        if !matches!(at.map(u32::try_from), [Ok(x), Ok(y)] if area.contains(x, y)) {
+            return None;
+        }
+        let floating = self.studio.floating.as_ref();
+        let first = floating.map_or(area.min().map(i64::from), |floating| floating.at);
+        Some([at[0] - first[0], at[1] - first[1]])
     }
     /// The area goes around the piece, and the screen gets the composition.
     fn show_paint_piece(&mut self) {
@@ -457,8 +483,8 @@ impl Editor {
         }
     }
     /// The person's undo, or redo, with a piece: the first gives it up and the second waits for
-    /// it to land. True when there was one: that press, with its repeats, does nothing to the
-    /// document.
+    /// it to end, which the status line then says. True when there was one: that press, with its
+    /// repeats, does nothing to the document.
     pub(crate) fn undo_paint_piece(&mut self, redo: bool) -> bool {
         if self.studio.floating.is_none() {
             return false;
@@ -467,14 +493,52 @@ impl Editor {
         if !redo {
             self.give_up_paint_piece();
         }
+        let now = self.egui_context().input(|i| i.time);
+        if let Some(floating) = &mut self.studio.floating {
+            floating.redo_asked = Some(now);
+        }
         true
     }
+    /// Takes the notice of a redo that waits off the status line: at the next press of a key or
+    /// of a button, or after [`REDO_NOTICE`].
+    pub(super) fn follow_redo_notice(&mut self, ctx: &egui::Context) {
+        let Some(floating) = &mut self.studio.floating else {
+            return;
+        };
+        let Some(asked) = floating.redo_asked else {
+            return;
+        };
+        let (now, pressed) = ctx.input(|i| (i.time, i.events.iter().any(is_press)));
+        let left = asked + REDO_NOTICE - now;
+        if pressed || left <= 0. {
+            floating.redo_asked = None;
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+        }
+    }
+}
+
+/// Whether the person pressed a key or a button. The repeats of a key held do not count, and the
+/// keys of the clipboard arrive only as what they ask.
+fn is_press(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::PointerButton { pressed: true, .. }
+            | Event::Key {
+                pressed: true,
+                repeat: false,
+                ..
+            }
+            | Event::Copy
+            | Event::Cut
+            | Event::Paste(_)
+    )
 }
 
 #[cfg(test)]
 impl Editor {
     /// Where the piece is, its size, and whether it was lifted.
-    pub(super) fn qa_paint_piece(&self) -> Option<([i64; 2], [u32; 2], bool)> {
+    pub(crate) fn qa_paint_piece(&self) -> Option<([i64; 2], [u32; 2], bool)> {
         let floating = self.studio.floating.as_ref()?;
         Some((floating.at, floating.piece.size(), floating.lifted))
     }

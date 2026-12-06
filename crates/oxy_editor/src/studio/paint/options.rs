@@ -3,7 +3,7 @@
 use crate::studio::PaintTool;
 use crate::{icons, theme, widgets};
 use egui::{Color32, Rect, RichText, Sense, Ui, Vec2};
-use oxy_core::painting::{Brush, BrushShape, PixelBox, ShapeKind, gradient::MAX_BANDS};
+use oxy_core::painting::{Brush, BrushShape, Flip, PixelBox, ShapeKind, gradient::MAX_BANDS};
 
 /// The radius of the brush the interface gives, in pixels of the texture.
 pub(crate) const RADIUS: std::ops::RangeInclusive<f32> = 0.5..=64.;
@@ -19,6 +19,11 @@ const PERCENT_FIELD: f32 = 48.;
 pub(crate) const SPACING: f32 = 4.;
 /// Space between two options of the row, on top of the spacing between two controls.
 const GROUP_GAP: f32 = 6.;
+/// The same between two buttons of Selecionar área, which stand closer.
+const BUTTON_GAP: f32 = 2.;
+/// The line between two groups of those buttons, with what it keeps at each side of it on top of
+/// the space between two buttons, and its height.
+const DIVIDER: Vec2 = Vec2::new(9., 18.);
 /// Side of the box of a check, and the space before its label.
 const CHECK: f32 = 14.;
 const CHECK_GAP: f32 = 6.;
@@ -40,9 +45,13 @@ const WHERE_TIP: &str = "O que o gradiente pinta: a face onde o arraste começa 
 const SOFTNESS_TIP: &str = "Quanto do pincel desbota até a borda: 0% é inteiro, 100% desbota \
                             desde o centro.";
 
-/// The button of Selecionar área, which the Delete key does too.
+/// The buttons of Selecionar área.
 pub(crate) const ERASE: &str = "Apagar";
-const ERASE_TIP: &str = "Deixa transparentes os pixels da área (Delete).";
+pub(crate) const TURN: &str = "Girar 90°";
+pub(crate) const FLIP_ACROSS: &str = "Espelhar ↔";
+pub(crate) const FLIP_DOWN: &str = "Espelhar ↕";
+pub(crate) const LAND: &str = "Pousar";
+pub(crate) const GIVE_UP: &str = "Desistir";
 const NO_AREA_TIP: &str = "Marque uma área primeiro.";
 
 pub(crate) use oxy_core::studio::paint::FillMode;
@@ -166,14 +175,54 @@ pub(crate) enum Item {
     Bands,
     Where,
     FaceLock,
-    /// Selecionar área: Apagar.
-    Erase,
+    /// Selecionar área: a button, and the line between two groups of them.
+    Area(AreaAction),
+    Divider,
 }
 
-/// What a button of the row asks of the area.
+/// What a button of the row asks of the area and of the piece that floats.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AreaAction {
     Erase,
+    Turn,
+    Flip(Flip),
+    Land,
+    GiveUp,
+}
+impl AreaAction {
+    /// The text of its button, and the hover text.
+    fn texts(self) -> [&'static str; 2] {
+        match self {
+            Self::Erase => [ERASE, "Deixa transparentes os pixels da área (Delete)."],
+            Self::Turn => [TURN, "Girar 90° (R). Gira o pedaço um quarto de volta."],
+            Self::Flip(Flip::Horizontal) => [
+                FLIP_ACROSS,
+                "Espelhar ↔ (H). Troca a esquerda e a direita do pedaço.",
+            ],
+            Self::Flip(Flip::Vertical) => [
+                FLIP_DOWN,
+                "Espelhar ↕ (V). Troca o de cima e o de baixo do pedaço.",
+            ],
+            Self::Land => [LAND, "Cola o pedaço onde ele está (Enter)."],
+            Self::GiveUp => [GIVE_UP, "Devolve o pedaço ao lugar de onde saiu (Esc)."],
+        }
+    }
+    /// Whether its button works.
+    fn works(self, area: AreaState) -> bool {
+        match self {
+            Self::Land | Self::GiveUp => area == AreaState::Floating,
+            _ => area != AreaState::None,
+        }
+    }
+}
+
+/// What the buttons of Selecionar área have to work on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AreaState {
+    None,
+    Marked,
+    /// A piece floats.
+    Floating,
 }
 
 /// The options `tool` takes, in the order of the row. The two colours are always there.
@@ -205,8 +254,26 @@ pub(crate) fn items(tool: PaintTool) -> &'static [Item] {
         PaintTool::Sample => &[],
         // The faces it selects are the ones the lock holds painting to.
         PaintTool::Select => &[Item::FaceLock],
-        // 14b: the buttons of the floating piece come around this one.
-        PaintTool::Area => &[Item::Erase],
+        PaintTool::Area => &[
+            Item::Area(AreaAction::Erase),
+            Item::Divider,
+            Item::Area(AreaAction::Turn),
+            Item::Area(AreaAction::Flip(Flip::Horizontal)),
+            Item::Area(AreaAction::Flip(Flip::Vertical)),
+            Item::Divider,
+            Item::Area(AreaAction::Land),
+            Item::Area(AreaAction::GiveUp),
+        ],
+    }
+}
+
+/// The space before each option of `tool`, on top of the spacing between two controls. Every row
+/// starts at the same place: the first option has [`GROUP_GAP`].
+fn gap(tool: PaintTool) -> f32 {
+    if tool == PaintTool::Area {
+        BUTTON_GAP
+    } else {
+        GROUP_GAP
     }
 }
 
@@ -347,6 +414,12 @@ pub(crate) fn area_status(area: Option<PixelBox>) -> String {
     }
 }
 
+/// The title of the status line with a piece that floats, lifted off the area or pasted.
+pub(crate) fn piece_status([width, height]: [u32; 2], lifted: bool) -> String {
+    let name = if lifted { "flutuando" } else { "colado" };
+    format!("Pedaço {name} · {width} × {height} px")
+}
+
 /// What the status line says of the opacity: nothing when it is whole.
 fn opacity_note(options: &PaintOptions) -> String {
     let percent = (options.opacity * 100.).round() as u32;
@@ -463,7 +536,8 @@ fn width(ui: &mut Ui, item: Item, options: &PaintOptions) -> f32 {
         Item::Bands => check_width(ui, "Faixas") + SPACING + PERCENT_FIELD,
         Item::Where => icons::width(ui, where_label(options.kept.whole_piece), true),
         Item::FaceLock => check_width(ui, FACE_LOCK),
-        Item::Erase => button_width(ui, ERASE),
+        Item::Area(action) => button_width(ui, action.texts()[0]),
+        Item::Divider => DIVIDER.x,
     }
 }
 
@@ -480,10 +554,10 @@ pub(crate) fn check_width(ui: &Ui, label: &str) -> f32 {
 /// How wide the options of `tool` are with every one of them on the row, counted from the end
 /// of the control before them.
 pub(crate) fn needed(ui: &mut Ui, tool: PaintTool, options: &PaintOptions) -> f32 {
-    items(tool)
+    let options = items(tool)
         .iter()
-        .map(|item| GROUP_GAP + width(ui, *item, options) + SPACING)
-        .sum::<f32>()
+        .map(|item| gap(tool) + width(ui, *item, options) + SPACING);
+    GROUP_GAP - gap(tool) + options.sum::<f32>()
 }
 
 /// A box to tick with its label, exactly as wide as [`check_width`] says.
@@ -613,13 +687,13 @@ fn choice<T: PartialEq + Copy>(
     }
 }
 
-/// One option, on the row or in a line of the Opções menu. `marked` is whether there is an area.
-/// Answers what a click on it asks of the area.
+/// One option, on the row or in a line of the Opções menu. `area` is what the buttons of
+/// Selecionar área have to work on. Answers what a click on it asks of the area.
 fn item(
     ui: &mut Ui,
     item: Item,
     options: &mut PaintOptions,
-    marked: bool,
+    area: AreaState,
     menu: bool,
 ) -> Option<AreaAction> {
     match item {
@@ -714,53 +788,82 @@ fn item(
         Item::FaceLock => {
             tick(ui, menu, &mut options.face_lock, FACE_LOCK).on_hover_text(FACE_LOCK_TIP);
         }
-        Item::Erase => {
-            let size = Vec2::new(button_width(ui, ERASE), theme::CONTROL_HEIGHT);
-            let button = egui::Button::new(RichText::new(ERASE).font(caption_font()));
-            let response = ui.add_enabled(marked, button.min_size(size));
-            icons::register_qa(ui, ERASE, response.rect);
+        Item::Area(action) => {
+            let [label, tip] = action.texts();
+            let size = Vec2::new(button_width(ui, label), theme::CONTROL_HEIGHT);
+            let mut text = RichText::new(label).font(caption_font());
+            let main = action == AreaAction::Land && area == AreaState::Floating;
+            if main {
+                text = text.color(Color32::WHITE);
+            }
+            let mut button = egui::Button::new(text).min_size(size);
+            if main {
+                button = button.fill(theme::ACCENT);
+            }
+            let response = ui.add_enabled(action.works(area), button);
+            icons::register_qa(ui, label, response.rect);
             let clicked = response
-                .on_hover_text(ERASE_TIP)
-                .on_disabled_hover_text(NO_AREA_TIP)
+                .on_hover_text(tip)
+                .on_disabled_hover_text(if area == AreaState::None {
+                    NO_AREA_TIP
+                } else {
+                    tip
+                })
                 .clicked();
             if clicked {
                 if menu {
                     ui.close();
                 }
-                return Some(AreaAction::Erase);
+                return Some(action);
             }
+        }
+        // The menu has its own line.
+        Item::Divider => {
+            let (rect, _) = ui.allocate_exact_size(DIVIDER, Sense::hover());
+            let line = egui::Stroke::new(1., theme::BORDER);
+            ui.painter().vline(rect.center().x, rect.y_range(), line);
         }
     }
     None
 }
 
 /// The options of `tool` on what is left of the row in `ui`, a left-to-right layout: as many
-/// as fit, and the others in the Opções menu. `marked` is whether there is an area. Answers what
-/// a click on them asks of it.
+/// as fit, and the others in the Opções menu. `area` is what the buttons of Selecionar área have
+/// to work on. Answers what a click on them asks of it.
 pub(crate) fn row(
     ui: &mut Ui,
     tool: PaintTool,
     options: &mut PaintOptions,
-    marked: bool,
+    area: AreaState,
 ) -> Option<AreaAction> {
     let items = items(tool);
     if items.is_empty() {
         return None;
     }
     let mut asked = None;
+    let gap = gap(tool);
     ui.spacing_mut().item_spacing.x = SPACING;
     let widths: Vec<f32> = items.iter().map(|item| width(ui, *item, options)).collect();
     let named = icons::width(ui, "Opções", true);
     let icon = icons::width(ui, "Opções", false);
     // The row's spacing after its last control is not needed.
-    let room = ui.available_width() + SPACING;
-    let fold = fold(&widths, GROUP_GAP + SPACING, room, named, icon);
-    for option in &items[..fold.inline] {
-        ui.add_space(GROUP_GAP);
-        asked = item(ui, *option, options, marked, false).or(asked);
+    let room = ui.available_width() + SPACING - (GROUP_GAP - gap);
+    let fold = fold(&widths, gap + SPACING, room, named, icon);
+    let (mut inline, mut folded) = items.split_at(fold.inline);
+    // A line between the buttons and the menu, or before the first entry of it, divides nothing.
+    if fold.menu.is_some() {
+        inline = inline.strip_suffix(&[Item::Divider]).unwrap_or(inline);
+        folded = folded.strip_prefix(&[Item::Divider]).unwrap_or(folded);
+    }
+    if !inline.is_empty() || fold.menu.is_some() {
+        ui.add_space(GROUP_GAP - gap);
+    }
+    for option in inline {
+        ui.add_space(gap);
+        asked = item(ui, *option, options, area, false).or(asked);
     }
     if let Some(names) = fold.menu {
-        ui.add_space(GROUP_GAP);
+        ui.add_space(gap);
         icons::lit_menu_button(
             ui,
             icons::Icon::More,
@@ -769,8 +872,12 @@ pub(crate) fn row(
             names,
             |ui| {
                 ui.set_min_width(MENU_WIDTH);
-                for option in &items[fold.inline..] {
-                    let line = ui.horizontal(|ui| item(ui, *option, options, marked, true));
+                for option in folded {
+                    if *option == Item::Divider {
+                        ui.separator();
+                        continue;
+                    }
+                    let line = ui.horizontal(|ui| item(ui, *option, options, area, true));
                     asked = line.inner.or(asked);
                 }
             },
@@ -813,7 +920,26 @@ mod tests {
         assert!(items(PaintTool::Sample).is_empty());
         assert_eq!(items(PaintTool::Select), [FaceLock]);
         // It paints nothing, so the lock has nothing to hold.
-        assert_eq!(items(PaintTool::Area), [Erase]);
+        let buttons: Vec<_> = items(PaintTool::Area)
+            .iter()
+            .map(|item| match item {
+                Area(action) => action.texts()[0],
+                _ => "|",
+            })
+            .collect();
+        assert_eq!(
+            buttons,
+            [
+                "Apagar",
+                "|",
+                "Girar 90°",
+                "Espelhar ↔",
+                "Espelhar ↕",
+                "|",
+                "Pousar",
+                "Desistir"
+            ]
+        );
     }
 
     #[test]
@@ -937,6 +1063,11 @@ mod tests {
             area_status(Some(PixelBox::new([120, 140], [167, 171]))),
             "Seleção de área · 48 × 32 px"
         );
+        assert_eq!(
+            piece_status([48, 32], true),
+            "Pedaço flutuando · 48 × 32 px"
+        );
+        assert_eq!(piece_status([48, 32], false), "Pedaço colado · 48 × 32 px");
         assert_eq!(pixels(64.), "64");
         assert_eq!(pixels(0.5), "0.5");
     }
@@ -1054,7 +1185,7 @@ mod tests {
                                 .max_rect(rect)
                                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
                         );
-                        row(&mut left, tool, options, false);
+                        row(&mut left, tool, options, AreaState::Floating);
                         right = left.min_rect().right() - rect.left();
                     });
             }));
@@ -1096,12 +1227,7 @@ mod tests {
             assert!((right - asked).abs() < 1., "{tool:?}: {right} of {asked}");
             // A point less, and the last option gives way to the menu.
             let (_, texts) = drawn(tool, &mut options, asked.floor() - 1.);
-            if tool == PaintTool::Area {
-                // Apagar is narrower than the name of the menu, which shows its icon alone.
-                assert!(texts.is_empty(), "{texts:?}");
-            } else {
-                assert!(texts.iter().any(|text| text == "Opções"), "{tool:?}");
-            }
+            assert!(texts.iter().any(|text| text == "Opções"), "{tool:?}");
         }
         // The whole row of the brush fits what the Pintura tab has for it in a window of 1440
         // points with its panels as they open, as the prototype shows it: 868 points, less the
@@ -1223,6 +1349,15 @@ mod tests {
             assert!(!narrow.iter().any(|found| found == text), "{text}");
         }
         assert!(narrow.iter().any(|found| found == "Opções"));
+        // Selecionar área keeps Apagar at least.
+        let (_, wide) = drawn(PaintTool::Area, &mut options, 900.);
+        let (_, narrow) = drawn(PaintTool::Area, &mut options, 314.);
+        for text in [ERASE, TURN, FLIP_ACROSS, FLIP_DOWN, LAND, GIVE_UP] {
+            assert!(wide.iter().any(|found| found == text), "{text}: {wide:?}");
+        }
+        assert!(narrow.iter().any(|found| found == ERASE));
+        assert!(narrow.iter().any(|found| found == "Opções"));
+        assert!(!narrow.iter().any(|found| found == GIVE_UP));
         let (right, none) = drawn(PaintTool::Sample, &mut options, 900.);
         assert!(none.is_empty() && right <= 0.5, "{none:?}");
     }

@@ -11,13 +11,15 @@
 //! Selecionar área marks it (see `drag`), and Ctrl+A with that tool marks the whole image. With
 //! any tool of the Pintura tab Esc lets go of it and Delete makes its pixels transparent: while
 //! there is an area no Delete there reaches the piece, unless the last click was in the
-//! Hierarchy or in the Library, whose keys stay theirs.
+//! Hierarchy or in the Library, whose keys stay theirs. The pixels of the area, lifted off the
+//! image, are the floating piece of `floating`: its keys are read here too.
 //!
 //! The clip of a painting tool is made by [`Editor::hold_to_area`] alone: the pixels it would
 //! paint (the selected faces, the face of a gradient, or any) that are in the area too. The mask
 //! is kept while the area and those pixels are the same, so a frame of a stroke copies nothing:
 //! it compares the area and the address of the lock, and the brush looks one bit up for each
 //! pixel under it.
+use super::shortcuts::{PieceKey, piece_keys, take_enter};
 use super::{LockedPixels, PaintDrag};
 use crate::app::Editor;
 use crate::studio::PaintTool;
@@ -185,9 +187,11 @@ impl Editor {
         if !painting || self.hierarchy_ui.pressed {
             return;
         }
-        let free = !self.paint_dragging()
-            && !ctx.input(|i| i.pointer.any_down())
-            && ctx.memory(|m| m.top_modal_layer().is_none());
+        let dialog = ctx.memory(|m| m.top_modal_layer().is_some());
+        let free = !self.paint_dragging() && !ctx.input(|i| i.pointer.any_down()) && !dialog;
+        if self.studio.tool == PaintTool::Area && !dialog && !egui::Popup::is_any_open(ctx) {
+            self.paint_piece_keys(ctx, free);
+        }
         if self.studio.tool == PaintTool::Area
             && let Some(id) = self.texture_id()
             && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::A))
@@ -206,19 +210,61 @@ impl Editor {
             }
         }
     }
-    /// Esc, with no button held, no menu, dialog nor text field open: lets go of the area. True
-    /// when it did, and that press does nothing else.
+    /// The arrows, H, V, R and Enter over the area, in the order they were pressed. With a button
+    /// held, or a drag that ends in this frame (not `free`), only Enter counts; without a piece
+    /// Enter is left to the rest of the editor.
+    fn paint_piece_keys(&mut self, ctx: &egui::Context, free: bool) {
+        for key in ctx.input(piece_keys) {
+            match key {
+                PieceKey::Land => {
+                    if self.paint_piece_floats() {
+                        ctx.input_mut(take_enter);
+                        self.land_paint_piece();
+                    }
+                }
+                _ if !free => {}
+                PieceKey::Nudge(by) => {
+                    if self.nudge_paint_piece(by) {
+                        // A control reached with Tab would pass the focus on to the one beside
+                        // it, maybe a field, and the next arrow would be the field's.
+                        ctx.memory_mut(|m| {
+                            if let Some(id) = m.focused() {
+                                m.surrender_focus(id);
+                            }
+                        });
+                    }
+                }
+                PieceKey::Turn => {
+                    self.turn_paint_piece();
+                }
+                PieceKey::Flip(flip) => {
+                    self.flip_paint_piece(flip);
+                }
+            }
+        }
+    }
+    /// Esc, with no button held, no menu, dialog nor text field open: gives the floating piece
+    /// up, or lets go of the area when there is none. The piece goes also with the button still
+    /// down on the texture, as after a move the window lost the focus in, or with the image being
+    /// panned. True when either went, and that press does nothing else.
     pub(crate) fn paint_area_escape(&mut self, ctx: &egui::Context) -> bool {
-        let lets_go = self.studio.area.marked.is_some()
+        let floats = self.paint_piece_floats();
+        let on_panel = self.studio.gesture.on_panel;
+        let lets_go = (floats || self.studio.area.marked.is_some())
             && self.painting_shown()
             // Held down it repeats: the press that gave a drag up, or closed a menu, is over.
-            && ctx.input(|i| widgets::pressed_once(i, Key::Escape) && !i.pointer.any_down())
+            && ctx.input(|i| {
+                let elsewhere =
+                    i.pointer.secondary_down() || i.pointer.primary_down() && !on_panel;
+                let held = if floats { elsewhere } else { i.pointer.any_down() };
+                widgets::pressed_once(i, Key::Escape) && !held
+            })
             // egui takes the focus from a field before this frame.
             && !self.was_typing
             && !self.fitting_box()
             && !egui::Popup::is_any_open(ctx)
             && ctx.memory(|m| m.top_modal_layer().is_none());
-        if lets_go {
+        if lets_go && !self.give_up_paint_piece() {
             self.drop_paint_area();
         }
         lets_go

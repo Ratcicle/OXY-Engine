@@ -61,9 +61,8 @@ const PAINT_TOOLS: &[(PaintTool, Icon, &str, &str)] = &[
         PaintTool::Area,
         Icon::PaintArea,
         "Selecionar área",
-        // 14b: "Arraste por dentro para mover os pixels." goes before the last sentence.
         "Arraste na textura para marcar um retângulo de pixels: as outras ferramentas só pintam \
-         dentro dele. Esc solta a área.",
+         dentro dele. Arraste por dentro para mover os pixels. Esc solta a área.",
     ),
 ];
 
@@ -447,7 +446,8 @@ mod tests {
             "Conta-gotas (I). Copia",
             "Selecionar faces (F). Escolha",
             "Selecionar área (M). Arraste na textura para marcar um retângulo de pixels: as outras \
-             ferramentas só pintam dentro dele. Esc solta a área.",
+             ferramentas só pintam dentro dele. Arraste por dentro para mover os pixels. Esc solta \
+             a área.",
         ];
         assert_eq!(entries().len(), starts.len());
         for (entry, start) in entries().iter().zip(starts) {

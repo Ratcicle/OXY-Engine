@@ -1,6 +1,6 @@
 //! The texture panel of the Pintura tab: its header, the image under zoom and pan, and what the
 //! pointer paints on it.
-use super::drag::box_on_screen;
+use super::drag::{box_on_screen, pressed_pixel};
 use super::zoom::{self, HeaderFit, TextureView};
 use super::{FloatingPiece, RING, RING_SHADOW, ants};
 use crate::app::Editor;
@@ -454,12 +454,21 @@ impl Editor {
         if let Some(drag) = &self.studio.drag {
             drag.draw_guide(painter, rect);
         }
-        // A tool that drags shows the pixel it starts from with the cross of the pointer.
-        // 14b: inside the area, the cursor that moves.
+        // A tool that drags shows the pixel it starts from with the cross of the pointer, and
+        // Selecionar área the pixels it would move with the one that moves.
         if self.studio.tool.drags() && !alt {
-            let beside = self.studio.tool == PaintTool::Area;
-            let over = pointer.is_some_and(|at| beside || rect.contains(at));
-            if over || self.studio.drag.is_some() {
+            let area = self.studio.tool == PaintTool::Area;
+            let over = pointer.filter(|at| area || rect.contains(*at));
+            let moves = match &self.studio.drag {
+                Some(drag) => drag.moves(),
+                None => over.is_some_and(|at| {
+                    let pixel = pressed_pixel(rect, size, at);
+                    area && self.grab_paint_area(pixel).is_some() && !self.shared_texture_waits(id)
+                }),
+            };
+            if moves {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Move);
+            } else if over.is_some() || self.studio.drag.is_some() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
             }
             on_image = None;

@@ -16,9 +16,16 @@
 //! The rectangle of Selecionar área is no pixel of the image: its drag has no preview and no
 //! step, and begins and is given up as the others. The area of before stays until the button
 //! goes up; a click, with no drag, outside that area lets go of it.
+//!
+//! A press inside the area moves its pixels instead, the floating piece of `floating`: the drag
+//! only says where, and the piece is lifted once the pointer went far enough for a drag. What
+//! ends that drag leaves the piece floating where it is, unless it was the piece that ended. A
+//! press outside lands it first.
+use super::shortcuts::{enter_pressed, take_enter};
 use super::{Canvas, LockedPixels, RING, RING_SHADOW, fill, zoom};
 use crate::app::Editor;
 use crate::studio::PaintTool;
+use crate::widgets;
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, Ui};
 use oxy_core::{
     document::Id,
@@ -111,6 +118,9 @@ pub(crate) struct PaintDrag {
     /// for a drag and not a click.
     pressed: Pos2,
     moved: bool,
+    /// With Selecionar área, a press inside the area: the pixel held, counted from the top-left
+    /// one of the piece. The drag moves the piece, and draws no rectangle.
+    grab: Option<[i64; 2]>,
     /// What the image shows of the drag.
     mark: Option<Mark>,
     /// A step of the history closed under the drag and took its preview away.
@@ -140,6 +150,7 @@ impl PaintDrag {
             to: from,
             pressed,
             moved: false,
+            grab: None,
             mark: None,
             hidden: false,
         })
@@ -175,6 +186,10 @@ impl PaintDrag {
         self.preview.as_ref().is_none_or(|preview| {
             !hidden || images.get(&self.place.texture) == Some(preview.start())
         })
+    }
+    /// Whether it moves the pixels of the area.
+    pub(super) fn moves(&self) -> bool {
+        self.grab.is_some()
     }
     /// The rectangle Selecionar área is drawing, once it is a drag and not a click.
     pub(super) fn marking(&self) -> Option<PixelBox> {
@@ -246,6 +261,17 @@ fn pixel_at(rect: Rect, size: [u32; 2], at: Pos2) -> [i64; 2] {
 /// The pixel of an image of `size` nearest to `pixel`.
 fn on_image(pixel: [i64; 2], size: [u32; 2]) -> [i64; 2] {
     [0, 1].map(|axis| pixel[axis].clamp(0, i64::from(size[axis].max(1)) - 1))
+}
+
+/// [`pixel_at`], as a press at `at` takes it: the right and bottom edges of the image are still
+/// on it.
+pub(super) fn pressed_pixel(rect: Rect, size: [u32; 2], at: Pos2) -> [i64; 2] {
+    let pixel = pixel_at(rect, size, at);
+    if rect.contains(at) {
+        on_image(pixel, size)
+    } else {
+        pixel
+    }
 }
 
 /// Whether the box from the pixel `from` to `to` has any pixel of an image of `size`.
@@ -333,11 +359,12 @@ fn button_lost(input: &egui::InputState) -> bool {
     first.unwrap_or(!input.focused || !input.pointer.primary_down())
 }
 
-/// Takes Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y from this frame's keys; true when one was pressed.
-fn take_undo_keys(input: &mut egui::InputState) -> bool {
-    input.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)
-        | input.consume_key(Modifiers::COMMAND, Key::Z)
-        | input.consume_key(Modifiers::COMMAND, Key::Y)
+/// Takes Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y from this frame's keys: whether the undo was pressed,
+/// and whether the redo was.
+fn take_undo_keys(input: &mut egui::InputState) -> [bool; 2] {
+    let redo = input.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
+    let undo = input.consume_key(Modifiers::COMMAND, Key::Z);
+    [undo, input.consume_key(Modifiers::COMMAND, Key::Y) || redo]
 }
 
 /// Drops the repeats of Z and Y, the keys of the undo; false once both are up.
@@ -419,8 +446,10 @@ impl Editor {
     /// editor: Esc, the undo keys and the window losing the focus give it up. Its empty step
     /// closes too, so an edit made with the button still held does not take its name. The undo
     /// keys are taken with their repeats, so that press undoes nothing else. `escape` is whether
-    /// Esc was pressed. True when the drag ended by one of them.
+    /// Esc was pressed. True when the drag ended by one of them. A drag that moves a floating
+    /// piece has keys of its own ([`Self::moving_piece_keys`]).
     pub(crate) fn paint_drag_keys(&mut self, ctx: &egui::Context, escape: bool) -> bool {
+        self.follow_redo_notice(ctx);
         if self.studio.undo_held {
             self.studio.undo_held = ctx.input_mut(drop_undo_repeats);
         }
@@ -428,7 +457,10 @@ impl Editor {
         if self.studio.drag.is_none() {
             return false;
         }
-        let undo = ctx.input_mut(take_undo_keys);
+        if self.paint_piece_floats() {
+            return self.moving_piece_keys(ctx);
+        }
+        let undo = ctx.input_mut(take_undo_keys).contains(&true);
         self.studio.undo_held |= undo;
         // The panel takes the release.
         let ended = escape || undo || ctx.input(button_lost);
@@ -436,6 +468,32 @@ impl Editor {
             self.end_paint_drag();
         }
         ended
+    }
+    /// [`Self::paint_drag_keys`] with the button moving a floating piece: Esc and the undo give
+    /// the piece up and Enter lands it where it is; the button still held then does nothing. The
+    /// redo only says that it waits, and the move goes on. Losing the focus stops the move, and
+    /// the piece floats on.
+    fn moving_piece_keys(&mut self, ctx: &egui::Context) -> bool {
+        let [undo, redo] = ctx.input_mut(take_undo_keys);
+        // An Esc held since before the drag was for something else.
+        let escape = ctx.input(|i| widgets::pressed_once(i, Key::Escape));
+        if undo {
+            self.undo_paint_piece(false);
+        } else if escape {
+            self.give_up_paint_piece();
+        } else if ctx.input(enter_pressed) {
+            ctx.input_mut(take_enter);
+            self.land_paint_piece();
+        } else {
+            if redo {
+                self.undo_paint_piece(true);
+            }
+            if !ctx.input(button_lost) {
+                return false;
+            }
+            self.cancel_paint_drag();
+        }
+        true
     }
     /// A frame of the drag in progress, over its image: it follows the pointer, or ends where
     /// the button went up.
@@ -506,11 +564,22 @@ impl Editor {
             self.studio.drag = Some(drag);
         }
     }
-    /// A frame of the drag of Selecionar área. With the button up (`over`) its rectangle is the
-    /// area, or the click is outside the one there is and lets go of it.
+    /// A frame of the drag of Selecionar área. From inside the area the piece follows the
+    /// pointer, and with the button up (`over`) it floats on. From outside the rectangle is then
+    /// the area, or the click lets go of the one there is.
     fn move_area_drag(&mut self, mut drag: PaintDrag, shift: bool, over: bool) {
         let (from, to, size) = (drag.from, drag.to, drag.place.size);
-        // 14b: a drag that starts inside the area moves its pixels, and draws no rectangle.
+        if let Some(grab) = drag.grab {
+            let moved = drag.moved;
+            if !over {
+                self.studio.drag = Some(drag);
+            }
+            if moved && !self.move_paint_piece([to[0] - grab[0], to[1] - grab[1]]) {
+                // There is nothing to move any more.
+                self.cancel_paint_drag();
+            }
+            return;
+        }
         drag.mark = (drag.moved && touches(from, to, size))
             .then(|| Mark::Area(shape_box(from, to, size, shift)));
         if !over {
@@ -518,13 +587,7 @@ impl Editor {
         } else if let Some(pixels) = drag.marking() {
             self.mark_paint_area(pixels);
         } else if !drag.moved {
-            let inside = self.studio.area.pixels().is_some_and(|area| {
-                let pixel = from.map(u32::try_from);
-                matches!(pixel, [Ok(x), Ok(y)] if area.contains(x, y))
-            });
-            if !inside {
-                self.drop_paint_area();
-            }
+            self.drop_paint_area();
         }
     }
     /// The button went down at `at`, on the image, or beside it with Selecionar área: the drag
@@ -552,13 +615,16 @@ impl Editor {
             self.painting_clip(&place.texture)
         };
         let Some(clip) = clip else { return };
-        let mut from = pixel_at(canvas.rect, canvas.size, at);
-        if canvas.rect.contains(at) {
-            // The right and bottom edges of the image are still on it.
-            from = on_image(from, canvas.size);
+        let from = pressed_pixel(canvas.rect, canvas.size, at);
+        let mut grab = None;
+        if place.tool == PaintTool::Area {
+            grab = self.grab_paint_area(from);
+            if grab.is_none() {
+                self.land_paint_piece();
+            }
         }
         match PaintDrag::begin(&self.state.images, place, from, at, clip) {
-            Ok(drag) => self.studio.drag = Some(drag),
+            Ok(drag) => self.studio.drag = Some(PaintDrag { grab, ..drag }),
             Err(why) => self.log_once(why),
         }
     }

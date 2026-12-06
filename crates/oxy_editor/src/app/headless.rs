@@ -24,6 +24,8 @@ pub(crate) struct Headless {
     pub(crate) shapes: Vec<egui::epaint::ClippedShape>,
     /// How long after the last frame the editor asked for the next one.
     pub(crate) repaint: std::time::Duration,
+    /// The pointer the last frame asked the window for.
+    pub(crate) cursor: egui::CursorIcon,
     controls: Vec<(String, Rect)>,
     /// The pixels last sent to the screen for each texture of the interface.
     uploads: HashMap<egui::TextureId, Arc<egui::ColorImage>>,
@@ -83,6 +85,7 @@ impl Headless {
             repaint: Default::default(),
             controls: Vec::new(),
             uploads: HashMap::new(),
+            cursor: egui::CursorIcon::Default,
         }
     }
     /// One frame with these events.
@@ -130,6 +133,7 @@ impl Headless {
             }
         }
         self.shapes = output.shapes;
+        self.cursor = output.platform_output.cursor_icon;
         let window = output.viewport_output.get(&egui::ViewportId::ROOT);
         self.repaint = window.map_or(std::time::Duration::MAX, |window| window.repaint_delay);
     }
@@ -159,6 +163,10 @@ impl Headless {
             pressed,
             modifiers: self.modifiers,
         }
+    }
+    /// Whether a control has the focus of the keyboard.
+    pub(crate) fn keyboard_on_control(&self) -> bool {
+        self.ctx.memory(|m| m.focused().is_some())
     }
     /// Whether what the person does now holds the requests of the agents.
     pub(crate) fn person_editing(&self) -> bool {

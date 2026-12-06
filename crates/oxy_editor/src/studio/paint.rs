@@ -85,6 +85,8 @@ pub(crate) struct QaPaint {
     pub(crate) whole_piece: bool,
     /// The area marked on the texture: its first and its last pixel.
     pub(crate) area: Option<[[u32; 2]; 2]>,
+    /// The floating piece: where its top-left pixel is, its size, and whether it was lifted.
+    pub(crate) piece: Option<([i64; 2], [u32; 2], bool)>,
 }
 
 impl PaintTool {
@@ -137,6 +139,7 @@ impl Editor {
             bands: options.kept.banded.then_some(options.kept.bands),
             whole_piece: options.kept.whole_piece,
             area: self.studio.area.pixels().map(|a| [a.min(), a.max()]),
+            piece: self.qa_paint_piece(),
         }
     }
     /// The pixels the selected faces show on the texture of the selected piece, as the lock
@@ -363,15 +366,39 @@ impl Editor {
         let named = room >= colors::button_width(&left, color, true) + every_option;
         if named || room >= colors::button_width(&left, color, false) {
             self.paint_colors(&mut left, named);
-            let marked = self.studio.area.pixels().is_some();
-            match options::row(&mut left, tool, &mut self.studio.options, marked) {
-                Some(options::AreaAction::Erase) => self.erase_paint_area(),
-                None => {}
+            let area = if self.paint_piece_floats() {
+                options::AreaState::Floating
+            } else if self.studio.area.pixels().is_some() {
+                options::AreaState::Marked
+            } else {
+                options::AreaState::None
+            };
+            if let Some(asked) = options::row(&mut left, tool, &mut self.studio.options, area) {
+                self.paint_area_action(asked);
             }
         }
         #[cfg(test)]
         {
             self.studio.header_bottom = ui.cursor().top();
+        }
+    }
+    /// What a button of Selecionar área does.
+    fn paint_area_action(&mut self, asked: options::AreaAction) {
+        use options::AreaAction;
+        match asked {
+            AreaAction::Erase => self.erase_paint_area(),
+            AreaAction::Turn => {
+                self.turn_paint_piece();
+            }
+            AreaAction::Flip(flip) => {
+                self.flip_paint_piece(flip);
+            }
+            AreaAction::Land => {
+                self.land_paint_piece();
+            }
+            AreaAction::GiveUp => {
+                self.give_up_paint_piece();
+            }
         }
     }
     /// Whether changing the pixels of the texture `id` waits for the person: other pieces or
@@ -526,8 +553,12 @@ impl Editor {
         let dragged = self.studio.drag.as_ref().and_then(PaintDrag::extent);
         let area = self.shown_paint_area();
         let in_area = self.studio.area.pixels().is_some();
+        let floating = self.studio.floating.as_ref().map(FloatingPiece::told);
         let title = match dragged {
-            _ if tool == PaintTool::Area => options::area_status(area),
+            _ if tool == PaintTool::Area => floating.map_or_else(
+                || options::area_status(area),
+                |(size, lifted, _)| options::piece_status(size, lifted),
+            ),
             Some(size) => options::dragging_status(tool, &self.studio.options, size),
             None if tool.drags() && self.studio.hover_uv.is_some() => {
                 let kept = &self.studio.options.kept;
@@ -594,17 +625,28 @@ impl Editor {
                 "clique numa face na peça ou na ilha · Ctrl alterna",
             ),
             PaintTool::Area => {
-                let hint = if dragged.is_some() {
+                let redo_waits = floating.is_some_and(|(.., waits)| waits);
+                let hint = if redo_waits {
+                    "pouse ou desista antes de refazer"
+                } else if let Some((_, lifted, _)) = floating {
+                    // On the piece too, where the person looks at how the pixels fit.
+                    if lifted {
+                        "Enter pousa · Esc desiste"
+                    } else {
+                        "arraste até o lugar · Enter pousa · Esc desiste"
+                    }
+                } else if dragged.is_some() {
                     "solte para marcar · Esc cancela"
                 } else if self.studio.hover_uv.is_some() {
                     ON_PIECE
                 } else if area.is_some() {
-                    // 14b: "arraste por dentro para mover · Esc solta".
-                    "Delete apaga · Esc solta"
+                    "arraste por dentro para mover · Esc solta"
                 } else {
                     "arraste na textura para marcar um retângulo"
                 };
-                let dot = if area.is_some() {
+                let dot = if redo_waits {
+                    crate::theme::WARNING
+                } else if area.is_some() {
                     Color32::WHITE
                 } else {
                     crate::theme::TEXT_MUTED

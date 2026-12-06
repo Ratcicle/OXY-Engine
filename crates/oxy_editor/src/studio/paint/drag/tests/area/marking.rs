@@ -36,7 +36,7 @@ impl Bench {
         assert!(self.h.editor.scene().entity("Caixa").is_none(), "{what}");
     }
     /// A click on the empty part of the Library, which gives it the keys.
-    fn click_library(&mut self) {
+    pub(super) fn click_library(&mut self) {
         self.h.editor.set_dock_open(true);
         self.rest(20);
         let panel = self.h.control("Painel da Biblioteca").unwrap();
@@ -44,7 +44,7 @@ impl Bench {
         assert!(self.h.editor.library_focused());
     }
     /// The dashes of the ants in the last frame: short white lines, over the texture.
-    fn dashes(&self) -> Vec<[Pos2; 2]> {
+    pub(super) fn dashes(&self) -> Vec<[Pos2; 2]> {
         fn find(shape: &egui::Shape, found: &mut Vec<[Pos2; 2]>) {
             match shape {
                 egui::Shape::LineSegment { points, stroke } if *stroke == RING => {
@@ -92,6 +92,8 @@ fn the_rectangle_is_the_pixels_under_the_pointer_at_any_zoom() {
             (middle, middle + vec2(7., 0.)),
         ] {
             let expected = PixelBox::new(pixel(from), pixel(to));
+            // From inside the area it would move the pixels.
+            bench.h.editor.drop_paint_area();
             bench.press_at(from);
             bench.move_at(from.lerp(to, 0.5));
             bench.move_at(to);
@@ -114,6 +116,7 @@ fn the_rectangle_stops_at_the_edges_of_the_image() {
         (pos2(window.x - 2., 1.), [[20, 0], [63, 20]]),
     ] {
         let from = bench.at([20, 20]);
+        bench.h.editor.drop_paint_area();
         bench.press_at(from);
         bench.move_at(to);
         let expected = PixelBox::new(expected[0], expected[1]);
@@ -190,9 +193,8 @@ fn row_03_a_click_outside_lets_go_of_the_area_and_one_inside_keeps_it() {
 #[test]
 fn the_area_of_before_stays_until_the_button_goes_up() {
     let mut bench = Bench::marking();
-    // From the inside too: until the pixels of the area move with it.
-    bench.hold([20, 20], [30, 29]);
-    let drawn = PixelBox::new([20, 20], [30, 29]);
+    bench.hold([10, 20], [30, 29]);
+    let drawn = PixelBox::new([10, 20], [30, 29]);
     assert_eq!(bench.marked(), Some(area()));
     assert_eq!(bench.h.editor.shown_paint_area(), Some(drawn));
     let to = bench.at([30, 29]);
@@ -237,7 +239,7 @@ fn what_gives_the_drag_up_keeps_the_area_of_before_and_undoes_nothing() {
             if let Some(area) = before {
                 bench.mark(area);
             }
-            bench.hold([30, 20], [50, 40]);
+            bench.hold([50, 20], [30, 40]);
             assert!(bench.dragging(), "{what}");
             give_up(&mut bench);
             if what != "a release nobody saw" {
@@ -673,7 +675,7 @@ fn the_status_line_says_what_the_tool_does_next() {
     says(&bench, sized, "solte para marcar · Esc cancela");
     let at = bench.at([41, 33]);
     bench.release_at(at);
-    says(&bench, sized, "Delete apaga · Esc solta");
+    says(&bench, sized, "arraste por dentro para mover · Esc solta");
     bench.on_piece();
     bench.rest(1);
     says(&bench, sized, ON_PIECE);

@@ -1,13 +1,15 @@
 //! The floating piece in the whole editor: what the screen gets while the document knows nothing
 //! of it, its moves, how it lands, how it is given up, and who does either. The tests named after
-//! a row follow the column "O pedaço" of the table of states the person approved. No gesture nor
-//! key moves a piece yet: the tests call what they will.
+//! a row follow the column "O pedaço" of the table of states the person approved. Most of these
+//! call what the gestures and the keys do; `moving` goes through the events of the window.
 use super::*;
 use crate::studio::paint::{
     area::ERASE_STEP,
     floating::{AGENT_CHANGED, FILE_CHANGED, MOVE_STEP, PASTE_STEP, TEXTURE_GONE},
 };
 use oxy_core::painting::{Flip, PasteMode, PixelPiece};
+
+mod moving;
 
 /// Where most tests take the piece: half over its own hole.
 const TO: [i64; 2] = [20, 14];

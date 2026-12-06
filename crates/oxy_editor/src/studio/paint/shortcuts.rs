@@ -2,13 +2,14 @@
 use crate::app::Editor;
 use crate::studio::PaintTool;
 use crate::{theme, widgets};
-use egui::{Key, RichText};
+use egui::{Event, Key, Modifiers, RichText};
+use oxy_core::painting::Flip;
 
 /// The name of the button that shows the list, beside Visualização.
 pub(crate) const HELP: &str = "Atalhos da pintura";
 
 /// What the keys and the mouse do in the Pintura tab, as the list tells it.
-pub(crate) const SHORTCUTS: [(&str, &str); 16] = [
+pub(crate) const SHORTCUTS: [(&str, &str); 19] = [
     ("Pincel", "B"),
     ("Borracha", "E"),
     ("Preencher", "G"),
@@ -23,6 +24,9 @@ pub(crate) const SHORTCUTS: [(&str, &str); 16] = [
     ("Conta-gotas rápido", "Alt+clique"),
     ("Selecionar tudo", "Ctrl+A"),
     ("Apagar a área", "Delete"),
+    ("Mover 1 pixel", "Setas"),
+    ("Espelhar ↔ e ↕, girar 90°", "H, V e R"),
+    ("Pousar e desistir", "Enter e Esc"),
     ("Zoom na textura", "Roda do mouse"),
     ("Deslocar a textura", "Botão do meio"),
 ];
@@ -38,6 +42,69 @@ const TOOL_KEYS: [(Key, PaintTool); 8] = [
     (Key::F, PaintTool::Select),
     (Key::M, PaintTool::Area),
 ];
+
+/// How far an arrow with Shift takes the piece, in pixels; alone, one.
+const LONG_NUDGE: i64 = 8;
+
+/// What a key asks of the pixels of the area, with Selecionar área.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PieceKey {
+    /// An arrow: this many pixels across and down.
+    Nudge([i64; 2]),
+    Turn,
+    Flip(Flip),
+    /// Enter.
+    Land,
+}
+
+/// What this event asks of the pixels of the area. The letters and Enter go alone and once for
+/// each press; the arrows go alone or with Shift, and repeat while held.
+fn piece_key(event: &Event) -> Option<PieceKey> {
+    let Event::Key {
+        key,
+        pressed: true,
+        repeat,
+        modifiers,
+        ..
+    } = event
+    else {
+        return None;
+    };
+    let step = match *modifiers {
+        Modifiers::NONE => 1,
+        Modifiers::SHIFT => LONG_NUDGE,
+        _ => return None,
+    };
+    let once = step == 1 && !repeat;
+    Some(match key {
+        Key::ArrowLeft => PieceKey::Nudge([-step, 0]),
+        Key::ArrowRight => PieceKey::Nudge([step, 0]),
+        Key::ArrowUp => PieceKey::Nudge([0, -step]),
+        Key::ArrowDown => PieceKey::Nudge([0, step]),
+        Key::R if once => PieceKey::Turn,
+        Key::H if once => PieceKey::Flip(Flip::Horizontal),
+        Key::V if once => PieceKey::Flip(Flip::Vertical),
+        Key::Enter if once => PieceKey::Land,
+        _ => return None,
+    })
+}
+
+/// Every press of this frame that asks something of the pixels of the area, in order: a slow
+/// frame may hold more than one.
+pub(super) fn piece_keys(input: &egui::InputState) -> Vec<PieceKey> {
+    input.events.iter().filter_map(piece_key).collect()
+}
+
+/// Whether Enter, alone, went down this frame.
+pub(super) fn enter_pressed(input: &egui::InputState) -> bool {
+    piece_keys(input).contains(&PieceKey::Land)
+}
+
+/// Takes Enter from this frame's keys, so a control with the focus of the keyboard is not
+/// clicked by it.
+pub(super) fn take_enter(input: &mut egui::InputState) {
+    input.consume_key(Modifiers::NONE, Key::Enter);
+}
 
 /// What a key asks of the Pintura tab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,6 +171,10 @@ impl Editor {
             && self.studio.tab == crate::studio::StudioTab::Paint
             && !self.showing_game()
     }
+    /// Whether the Pintura tab shows with Selecionar área in use.
+    pub(crate) fn marks_area(&self) -> bool {
+        self.painting_shown() && self.studio.tool == PaintTool::Area
+    }
     /// The keys of the Pintura tab. The caller keeps them from text fields, dialogs and the
     /// navigation of the view.
     pub(crate) fn paint_shortcuts(&mut self, ctx: &egui::Context) {
@@ -124,7 +195,6 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui::Modifiers;
 
     /// What a key press asks; `held` looks at the frame of its first repeat.
     fn key(key: Key, modifiers: Modifiers, held: bool) -> Option<PaintKey> {
@@ -233,6 +303,51 @@ mod tests {
         assert_eq!(keys("Conta-gotas rápido"), Some("Alt+clique"));
         assert_eq!(keys("Selecionar tudo"), Some("Ctrl+A"));
         assert_eq!(keys("Apagar a área"), Some("Delete"));
+        assert_eq!(keys("Mover 1 pixel"), Some("Setas"));
+        assert_eq!(keys("Espelhar ↔ e ↕, girar 90°"), Some("H, V e R"));
+        assert_eq!(keys("Pousar e desistir"), Some("Enter e Esc"));
+    }
+
+    #[test]
+    fn the_keys_of_the_piece_go_alone_and_only_the_arrows_repeat() {
+        let ask = |key, modifiers, repeat| {
+            piece_key(&Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat,
+                modifiers,
+            })
+        };
+        let others = [Modifiers::CTRL, Modifiers::COMMAND, Modifiers::ALT];
+        for (key, by) in [
+            (Key::ArrowLeft, [-1, 0]),
+            (Key::ArrowRight, [1, 0]),
+            (Key::ArrowUp, [0, -1]),
+            (Key::ArrowDown, [0, 1]),
+        ] {
+            for repeat in [false, true] {
+                let alone = ask(key, Modifiers::NONE, repeat);
+                assert_eq!(alone, Some(PieceKey::Nudge(by)));
+                let long = PieceKey::Nudge(by.map(|by| by * 8));
+                assert_eq!(ask(key, Modifiers::SHIFT, repeat), Some(long));
+                for modifiers in others {
+                    assert_eq!(ask(key, modifiers, repeat), None);
+                }
+            }
+        }
+        for (key, asked) in [
+            (Key::R, PieceKey::Turn),
+            (Key::H, PieceKey::Flip(Flip::Horizontal)),
+            (Key::V, PieceKey::Flip(Flip::Vertical)),
+            (Key::Enter, PieceKey::Land),
+        ] {
+            assert_eq!(ask(key, Modifiers::NONE, false), Some(asked));
+            assert_eq!(ask(key, Modifiers::NONE, true), None, "{key:?} held");
+            for modifiers in others.into_iter().chain([Modifiers::SHIFT]) {
+                assert_eq!(ask(key, modifiers, false), None, "{key:?} {modifiers:?}");
+            }
+        }
     }
 
     #[test]

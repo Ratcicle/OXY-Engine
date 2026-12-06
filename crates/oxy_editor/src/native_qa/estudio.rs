@@ -1203,6 +1203,55 @@ impl NativeQa {
             &format!("Esperados {steps} passos de desfazer pela forma"),
         )
     }
+    /// Since `est_paint_mark` the pixels of the area 40, 40 to 103, 79 were lifted, turned this
+    /// many quarters and taken to `at`, as the core does it. `landed` is whether the image has
+    /// them; else they float, only on the screen.
+    fn piece_moved(&self, at: [i64; 2], quarters: u32, landed: bool) -> Result<(), String> {
+        use oxy_core::painting::{PasteMode, PixelBox, PixelPiece};
+        let (before, now) = self.paint_images()?;
+        let mut piece = PixelPiece::take(before, PixelBox::new([40, 40], [103, 79]), None)?;
+        let mut expected = before.clone();
+        piece.clear_origin(&mut expected, None)?;
+        piece.turn(quarters);
+        piece.paste(&mut expected, at, PasteMode::Moved, None)?;
+        let paint = self.editor.qa_paint();
+        let undo = self.editor.qa_mesh_info().3;
+        if landed {
+            let area = piece.placed(at, now.size()).map(|a| [a.min(), a.max()]);
+            return ensure(
+                expected != *before
+                    && expected == *now
+                    && undo == self.undo_mark + 1
+                    && paint.piece.is_none()
+                    && paint.area == area,
+                "Enter deveria colar o pedaço, pixel a pixel, num passo, com a área em volta dele",
+            );
+        }
+        ensure(
+            before == now && undo == self.undo_mark,
+            "Enquanto o pedaço flutua, a imagem e o desfazer não podem mudar",
+        )?;
+        ensure(
+            paint.piece == Some((at, piece.size(), true)),
+            &format!("Pedaço: {:?}; esperado em {at:?}", paint.piece),
+        )?;
+        let selected = self.editor.selected.as_ref().ok_or("Seleção ausente")?;
+        let entity = self.editor.scene().entity(selected).ok_or("Peça ausente")?;
+        let texture = entity.material.texture.as_ref().ok_or("Textura ausente")?;
+        ensure(
+            self.editor.shown_image(texture) == Some(&expected),
+            "A tela deveria mostrar o buraco e o pedaço onde ele está",
+        )?;
+        let [width, height] = piece.size();
+        let status = [
+            &format!("Pedaço flutuando · {width} × {height} px"),
+            "Enter pousa · Esc desiste",
+        ];
+        ensure(
+            status.iter().all(|text| self.studio_shows(text)),
+            "A linha de status deveria dizer o tamanho do pedaço e como terminar",
+        )
+    }
     /// The texture is the one `est_paint_mark` kept with the gradient of the flow over the near
     /// face, pixel by pixel, the other faces as they were, and `steps` steps of the undo more.
     fn gradient_drawn(&self, bands: Option<u32>, steps: usize) -> Result<(), String> {
@@ -1772,7 +1821,10 @@ impl NativeQa {
                     before == now && undo == self.undo_mark,
                     "Marcar uma área não muda a imagem nem o desfazer",
                 )?;
-                let status = ["Seleção de área · 64 × 40 px", "Delete apaga · Esc solta"];
+                let status = [
+                    "Seleção de área · 64 × 40 px",
+                    "arraste por dentro para mover · Esc solta",
+                ];
                 ensure(
                     paint.tool != PaintTool::Area || status.iter().all(|t| self.studio_shows(t)),
                     "A linha de status deveria dizer o tamanho da área e o que fazer com ela",
@@ -1797,6 +1849,29 @@ impl NativeQa {
                 // The piece itself.
                 self.studio_mesh().map(|_| ())
             }
+            "est_piece_dragged" => self.piece_moved([70, 60], 0, false),
+            "est_piece_arrows" => self.piece_moved([71, 68], 0, false),
+            // 64 by 40 turned about its middle.
+            "est_piece_turned" => self.piece_moved([83, 56], 1, false),
+            "est_piece_landed" => self.piece_moved([83, 56], 1, true),
+            // The area stays around where it landed, after the undo and after Esc.
+            "est_piece_none" => {
+                let (before, now) = self.paint_images()?;
+                ensure(
+                    paint.piece.is_none()
+                        && paint.area == Some([[83, 56], [122, 119]])
+                        && before == now
+                        && undo == self.undo_mark,
+                    &format!(
+                        "A textura deveria estar como antes do pedaço, com a área: {:?}, {:?}",
+                        paint.piece, paint.area
+                    ),
+                )
+            }
+            "est_piece_again" => ensure(
+                paint.piece == Some(([82, 56], [40, 64], true)) && undo == self.undo_mark,
+                &format!("A seta deveria levantar a área: {:?}", paint.piece),
+            ),
             "est_area_gone" => {
                 let (before, now) = self.paint_images()?;
                 ensure(
@@ -3274,6 +3349,9 @@ fn native_estudio_painting_workflow() {
             // A stroke that starts and ends outside the rectangle between them.
             let [across_from, across_to] = [[30., 30.], [115., 90.]]
                 .map(|[x, y]: [f32; 2]| [(x + 0.5) / 256., (y + 0.5) / 256.]);
+            // Thirty pixels right and twenty down, from inside that rectangle.
+            let [piece_from, piece_to] = [[70., 60.], [100., 80.]]
+                .map(|[x, y]: [f32; 2]| [(x + 0.5) / 256., (y + 0.5) / 256.]);
             // Preencher by face fills the far face; the lock holds painting to the near one.
             qa.paint_faces = Some((far, near));
             qa.actions = VecDeque::from([
@@ -3476,6 +3554,40 @@ fn native_estudio_painting_workflow() {
                 Action::Key(Key::Z, true),
                 Action::Wait(3),
                 Action::Check("est_area_marked"),
+                // Its pixels lifted by a drag, the arrows, a turn, Enter and Ctrl+Z; then lifted again and given up.
+                Action::Key(Key::M, false),
+                Action::Wait(3),
+                Action::Check("est_area_marked"),
+                Action::ImageHold(piece_from, piece_to, Modifiers::NONE),
+                Action::Wait(3),
+                Action::Check("est_piece_dragged"),
+                Action::Screenshot("pintura-pedaco-arraste.png"),
+                Action::Release,
+                Action::Wait(3),
+                Action::Check("est_piece_dragged"),
+                Action::Screenshot("pintura-pedaco.png"),
+                Action::Idle,
+                Action::Key(Key::ArrowRight, false),
+                Action::Chord(Key::ArrowDown, Modifiers::SHIFT),
+                Action::Wait(3),
+                Action::Check("est_piece_arrows"),
+                Action::Key(Key::R, false),
+                Action::Wait(3),
+                Action::Check("est_piece_turned"),
+                Action::Screenshot("pintura-pedaco-girado.png"),
+                Action::Key(Key::Enter, false),
+                Action::Wait(3),
+                Action::Check("est_piece_landed"),
+                Action::Screenshot("pintura-pedaco-pousado.png"),
+                Action::Key(Key::Z, true),
+                Action::Wait(3),
+                Action::Check("est_piece_none"),
+                Action::Key(Key::ArrowLeft, false),
+                Action::Wait(3),
+                Action::Check("est_piece_again"),
+                Action::Key(Key::Escape, false),
+                Action::Wait(3),
+                Action::Check("est_piece_none"),
                 Action::Key(Key::Escape, false),
                 Action::Wait(3),
                 Action::Check("est_area_gone"),
