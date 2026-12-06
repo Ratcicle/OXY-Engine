@@ -551,6 +551,13 @@ fn a_text_selected_in_the_console_keeps_its_copy() {
         assert_eq!(bench.memory().unwrap().0.size(), [4, 4]);
         bench.untouched("the text");
     }
+    // The arrows are of the pixels, and leave the text selected as it is.
+    bench.h.key(Key::ArrowRight, Modifiers::SHIFT);
+    bench.h.key(Key::ArrowLeft, Modifiers::SHIFT);
+    bench.h.clipboard = None;
+    bench.clip(Clip::Copy);
+    assert_eq!(bench.h.clipboard.as_deref(), Some("mensagem"));
+    assert!(bench.h.editor.land_paint_piece());
     // It has nothing to paste in.
     bench.clip(Clip::Paste);
     assert_eq!(bench.piece(), Some(([0, 0], [4, 4], false)));
@@ -560,6 +567,41 @@ fn a_text_selected_in_the_console_keeps_its_copy() {
     bench.h.key(Key::ArrowRight, Modifiers::NONE);
     bench.clip(Clip::Copy);
     assert_eq!(bench.memory().unwrap().1, [1, 0]);
+}
+
+#[test]
+fn a_click_on_a_label_leaves_the_copy_to_the_pixels() {
+    let labels: [(&str, Change); 3] = [
+        ("Ilhas UV", |_| {}),
+        ("mensagem", |b| {
+            b.h.editor.show_dock(crate::app::DockTab::Console);
+            b.h.editor.log("mensagem");
+            b.rest(20);
+        }),
+        // With another tool, and then the key of this one.
+        ("Ilhas UV", |b| {
+            b.h.editor.studio.tool = PaintTool::Brush;
+            b.rest(1);
+        }),
+    ];
+    for (label, go) in labels {
+        let mut bench = Bench::lifting();
+        go(&mut bench);
+        let at = bench.text_at(label);
+        bench.click_at(at);
+        bench.h.key(Key::M, Modifiers::NONE);
+        bench.clip(Clip::Copy);
+        let taken = Some(CLIPBOARD_TEXT);
+        assert_eq!(bench.h.clipboard.as_deref(), taken, "{label}");
+        assert!(bench.memory() == Some((&copied(&bench.start), [12, 9])));
+        // The arrow moves the pixels, and selects no text.
+        bench.h.key(Key::ArrowRight, Modifiers::SHIFT);
+        bench.h.clipboard = None;
+        bench.clip(Clip::Cut);
+        assert_eq!(bench.h.clipboard.as_deref(), taken, "{label}");
+        assert_eq!(bench.memory().unwrap().1, [20, 9], "{label}");
+        assert_eq!(bench.h.steps(), (1, false), "{label}");
+    }
 }
 
 #[test]

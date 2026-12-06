@@ -10,7 +10,7 @@
 //! it moves; at rest nothing is drawn nor sent.
 //!
 //! It ends in one of two ways, whatever is selected by then. [`Editor::land_paint_piece`] makes
-//! what the screen shows the image, in one step of the undo, or in none when no pixel changed.
+//! what the screen shows the image, in one step of the undo, or in none when it looks the same.
 //! [`Editor::give_up_paint_piece`] touches nothing and sends the document's image back to the
 //! screen. The piece holds the image it floats over: once the document has other pixels there it
 //! never lands, for that would lay old pixels over new ones.
@@ -364,7 +364,7 @@ impl Editor {
         self.show_texture(&texture);
     }
     /// The piece becomes part of the image where it is, in one step of the undo, and the area
-    /// stays around it; what is past the edge is lost. No step when no pixel changed. Given up
+    /// stays around it; what is past the edge is lost. No step when it looks the same. Given up
     /// instead when the document's image is no longer the one it floats over. Nothing without a
     /// piece, and true when one landed.
     pub(crate) fn land_paint_piece(&mut self) -> bool {
@@ -383,7 +383,10 @@ impl Editor {
             shown,
             ..
         } = floating;
-        if shown == *start {
+        if shown.looks_like(&start) {
+            // The colour under transparent pixels may still be another: the screen gets the
+            // document's.
+            self.refresh_texture(&texture);
             return true;
         }
         let step = if lifted { MOVE_STEP } else { PASTE_STEP };

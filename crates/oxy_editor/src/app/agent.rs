@@ -391,6 +391,8 @@ impl Editor {
                 ) {
                     self.log(error);
                 }
+                // A texture painted and not saved may have its PNG back.
+                self.check_paint_piece(AGENT_CHANGED);
                 if made {
                     self.rebase_scan();
                 }

@@ -126,6 +126,36 @@ pub(super) fn take_enter(input: &mut egui::InputState) {
     input.consume_key(Modifiers::NONE, Key::Enter);
 }
 
+/// Takes the arrows from this frame's keys, so they change no text selected in a label.
+pub(super) fn take_arrows(input: &mut egui::InputState) {
+    input.events.retain(|event| {
+        !matches!(
+            event,
+            Event::Key {
+                key: Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown,
+                pressed: true,
+                ..
+            }
+        )
+    });
+}
+
+/// Takes the repeats of Enter and of Space from this frame's keys: each would click again the
+/// control with the focus of the keyboard.
+pub(super) fn take_click_repeats(input: &mut egui::InputState) {
+    input.events.retain(|event| {
+        !matches!(
+            event,
+            Event::Key {
+                key: Key::Enter | Key::Space,
+                pressed: true,
+                repeat: true,
+                ..
+            }
+        )
+    });
+}
+
 /// What a key asks of the Pintura tab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PaintKey {
@@ -204,7 +234,14 @@ impl Editor {
             return;
         }
         match ctx.input(paint_key) {
-            Some(PaintKey::Tool(tool)) => self.studio.tool = tool,
+            Some(PaintKey::Tool(tool)) => {
+                if tool == PaintTool::Area && self.studio.tool != tool {
+                    // Its Ctrl+C is of the pixels, and a click on a label may have left one
+                    // (see `widgets::drop_clicked_label`).
+                    widgets::drop_text_selection(ctx);
+                }
+                self.studio.tool = tool;
+            }
             Some(PaintKey::SwapColors) => self.studio.swap_colors(),
             Some(PaintKey::Radius { larger }) => self.studio.options.step_radius(larger),
             None => {}

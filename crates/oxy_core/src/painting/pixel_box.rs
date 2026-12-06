@@ -145,6 +145,16 @@ impl PaintImage {
                 .any(|y| (area.min[0]..=area.max[0]).any(|x| self.pixel(x, y)[3] > 0))
         })
     }
+    /// Whether the two have the same size and the same pixels, whatever colour is under the
+    /// wholly transparent ones.
+    pub fn looks_like(&self, other: &Self) -> bool {
+        let mut pairs = self
+            .pixels
+            .chunks_exact(4)
+            .zip(other.pixels.chunks_exact(4));
+        let alike = |(a, b): (&[u8], &[u8])| a == b || a[3] == 0 && b[3] == 0;
+        self == other || self.size() == other.size() && pairs.all(alike)
+    }
 }
 
 #[cfg(test)]
@@ -154,6 +164,18 @@ mod tests {
         document::Primitive,
         geometry::primitives::{self, Parameters},
     };
+
+    #[test]
+    fn two_images_look_alike_whatever_is_under_their_transparent_pixels() {
+        let clear = PaintImage::new(2, 1, [0; 4]).unwrap();
+        let mut white = clear.clone();
+        white.set_pixel(1, 0, [255, 255, 255, 0]);
+        assert!(clear != white && clear.looks_like(&white));
+        white.set_pixel(0, 0, [0, 0, 0, 1]);
+        assert!(!clear.looks_like(&white) && !white.looks_like(&clear));
+        assert!(white.looks_like(&white));
+        assert!(!clear.looks_like(&PaintImage::new(1, 2, [0; 4]).unwrap()));
+    }
 
     #[test]
     fn a_box_takes_its_corners_in_any_order_and_both_are_included() {

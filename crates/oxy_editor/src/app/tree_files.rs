@@ -143,6 +143,26 @@ impl Editor {
         self.asset_ui.thumbnails.clear();
     }
 
+    /// [`Self::land_paint_piece`] before a save, a test, an export or the question about what was
+    /// not saved, with a look at the files first: an image written outside OXY is read again and
+    /// the piece given up. Landed over the old one it would be painting not saved, and the next
+    /// save would write it over that file.
+    pub(crate) fn land_paint_piece_over_files(&mut self) {
+        if !self.paint_piece_floats() || self.mesh_operation_active() {
+            return;
+        }
+        self.cancel_paint_drag();
+        let open = self.history.is_pending();
+        self.finish_history(true);
+        self.scan_project();
+        self.land_paint_piece();
+        if open && !self.history.is_pending() {
+            // What comes after it in that press still has a step to go into.
+            self.history
+                .begin("Editar projeto", &self.state.project, &self.state.images);
+        }
+    }
+
     /// Takes the tree as it is now as the last walk, after OXY's own operations: they are no
     /// change from outside.
     pub(crate) fn rebase_scan(&mut self) {

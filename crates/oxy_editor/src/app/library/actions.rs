@@ -181,8 +181,9 @@ impl Editor {
     }
 
     /// Colocar na cena: a placement of the model `id`, selected; the keys go back to the scene.
-    pub(super) fn place_model(&mut self, id: &str) {
+    pub(in crate::app) fn place_model(&mut self, id: &str) {
         self.library.focus = false;
+        self.land_paint_piece();
         let scene_id = self.scene_id.clone();
         match self.state.project.instantiate_model(id, &scene_id) {
             Ok(id) => {

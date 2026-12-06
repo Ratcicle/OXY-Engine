@@ -928,7 +928,7 @@ impl Editor {
     /// in folders first, and answers false while it asks.
     pub fn save(&mut self) -> bool {
         // Organizing the project in folders asks which images are painted.
-        self.land_paint_piece();
+        self.land_paint_piece_over_files();
         if self.organize_first() {
             return false;
         }
@@ -940,7 +940,7 @@ impl Editor {
         let elsewhere = std::mem::take(&mut self.library.save_elsewhere);
         let including = std::mem::take(&mut self.library.save_including);
         // The files hold what the screen shows.
-        self.land_paint_piece();
+        self.land_paint_piece_over_files();
         if self.mesh_operation_active() {
             self.warn("Termine o gesto de modelagem ou pressione Esc antes de salvar.");
             return false;
@@ -1166,7 +1166,7 @@ impl Editor {
             return;
         }
         // Floating pixels are nothing to save: they would go without a question.
-        self.land_paint_piece();
+        self.land_paint_piece_over_files();
         if self.dirty() || !self.studio.animation.drafts.is_empty() {
             self.pending = Some(transition)
         } else {
@@ -1547,7 +1547,7 @@ impl Editor {
         }
         self.cancel_mesh_operation();
         self.cancel_paint_drag();
-        self.land_paint_piece();
+        self.land_paint_piece_over_files();
         self.set_spatial_tool(Tool::Object);
         self.finish_history(true);
         // A new test starts in silence, the Library's Ouvir included.
@@ -1707,7 +1707,10 @@ impl Editor {
             });
         }
     }
+    /// Adds an object and selects it. Here, as in the next three, floating pixels land first: the
+    /// new selection would land them after the edit, and Ctrl+Z would then undo them and not it.
     pub fn add_entity(&mut self, primitive: Option<Primitive>, name: &str) {
+        self.land_paint_piece();
         let mut entity = Entity::new(name, primitive);
         if self.tab == Tab::Studio {
             // New pieces join the isolated object: under the selection, else its root.
@@ -1718,6 +1721,7 @@ impl Editor {
         self.select(Some(id));
     }
     fn duplicate(&mut self) {
+        self.land_paint_piece();
         let ids = self.selection.ids.clone();
         match editing::duplicate_selection(self.scene_mut(), &ids) {
             Ok(copies) => {
@@ -1728,6 +1732,7 @@ impl Editor {
         }
     }
     fn delete(&mut self) {
+        self.land_paint_piece();
         let roots = editing::selection_roots(self.scene(), &self.selection.ids);
         for id in roots {
             self.scene_mut().remove_subtree(&id);
@@ -1735,6 +1740,7 @@ impl Editor {
         self.select(None);
     }
     fn group(&mut self) {
+        self.land_paint_piece();
         let ids = self.selection.ids.clone();
         match editing::group_selection(self.scene_mut(), &ids) {
             Ok(group) => self.select(Some(group)),
@@ -2169,7 +2175,7 @@ impl eframe::App for Editor {
         if close_requested {
             // A shape halfway is nothing to save; floating pixels are.
             self.end_paint_drag();
-            self.land_paint_piece();
+            self.land_paint_piece_over_files();
             if self.dirty() || !self.studio.animation.drafts.is_empty() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.pending = Some(Transition::Close);
@@ -2450,6 +2456,9 @@ impl eframe::App for Editor {
         if self.pending.is_some() {
             self.pause();
             self.unsaved_dialog(ctx);
+        }
+        if self.marks_area() {
+            crate::widgets::drop_clicked_label(ctx);
         }
         // What this frame changed under a floating piece: it lands before its image can leave
         // the memory, below.

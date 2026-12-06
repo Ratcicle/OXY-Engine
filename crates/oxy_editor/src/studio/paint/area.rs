@@ -19,7 +19,7 @@
 //! is kept while the area and those pixels are the same, so a frame of a stroke copies nothing:
 //! it compares the area and the address of the lock, and the brush looks one bit up for each
 //! pixel under it.
-use super::shortcuts::{PieceKey, piece_keys, take_enter};
+use super::shortcuts::{PieceKey, piece_keys, take_arrows, take_click_repeats, take_enter};
 use super::{LockedPixels, PaintDrag};
 use crate::app::Editor;
 use crate::studio::PaintTool;
@@ -188,6 +188,10 @@ impl Editor {
                 i.key_down(Key::Delete)
             });
         }
+        if self.marks_area() {
+            // Held, Enter lands a piece and then clicks nothing, and a button pastes once.
+            ctx.input_mut(take_click_repeats);
+        }
         if !painting || self.hierarchy_ui.pressed {
             return;
         }
@@ -241,6 +245,7 @@ impl Editor {
             _ if !free => {}
             PieceKey::Nudge(by) => {
                 if self.nudge_paint_piece(by) {
+                    ctx.input_mut(take_arrows);
                     // A control reached with Tab would pass the focus on to the one beside it,
                     // maybe a field, and the next arrow would be the field's.
                     ctx.memory_mut(|m| {
@@ -312,6 +317,10 @@ impl Editor {
     /// land on the texture they were over.
     pub(crate) fn follow_paint_area(&mut self) {
         self.follow_paint_piece();
+        if self.paint_piece_floats() {
+            // The area is the piece's until it ends.
+            return;
+        }
         let Some(area) = &self.studio.area.marked else {
             return;
         };

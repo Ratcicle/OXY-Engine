@@ -598,7 +598,7 @@ impl Editor {
     pub(super) fn open_export(&mut self) {
         self.pause();
         // The game goes with the image the person sees, as a test does.
-        self.land_paint_piece();
+        self.land_paint_piece_over_files();
         if self.path.is_none() && !self.save() {
             return;
         }

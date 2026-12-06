@@ -325,6 +325,30 @@ pub fn text_selected(ctx: &egui::Context) -> bool {
         .unwrap_or(false)
 }
 
+/// Lets go of the text selected in a label.
+pub fn drop_text_selection(ctx: &egui::Context) {
+    ctx.with_plugin(|labels: &mut egui::text_selection::LabelSelectionState| {
+        labels.clear_selection();
+    });
+}
+
+/// A plain click on a label selects none of its text, but egui keeps the place of the click as a
+/// selection: [`text_selected`] would say yes, and a copy would take the whole label. This lets go
+/// of it, once the labels of the frame are drawn. What a double or a triple click, a drag or
+/// Shift+click selects stays.
+pub fn drop_clicked_label(ctx: &egui::Context) {
+    let primary = egui::PointerButton::Primary;
+    let clicked = ctx.input(|i| {
+        i.pointer.button_clicked(primary)
+            && !i.pointer.button_double_clicked(primary)
+            && !i.pointer.button_triple_clicked(primary)
+            && !i.modifiers.shift
+    });
+    if clicked {
+        drop_text_selection(ctx);
+    }
+}
+
 /// A key that went down this frame, not the repeat of one held: for what toggles or applies at
 /// once. `key_pressed` and `consume_key` also answer to the repeats.
 pub fn pressed_once(input: &egui::InputState, key: egui::Key) -> bool {

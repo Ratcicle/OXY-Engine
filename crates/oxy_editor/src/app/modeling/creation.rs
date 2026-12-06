@@ -8,6 +8,8 @@ impl Editor {
             self.warn("Pause e grave ou descarte a pose provisória antes de criar uma forma.");
             return;
         }
+        // Floating pixels cannot land with the card open.
+        self.land_paint_piece();
         self.finish_history(true);
         self.history.begin(
             "Criar forma paramétrica",
@@ -48,6 +50,8 @@ impl Editor {
             self.warn("Esta peça não é uma forma paramétrica. Edite seus componentes.");
             return;
         }
+        // Floating pixels cannot land with the card open.
+        self.land_paint_piece();
         self.finish_history(true);
         self.history.begin(
             "Ajustar forma paramétrica",

@@ -66,6 +66,30 @@ impl Bench {
         self.untouched(what);
         self.stays(what);
     }
+    /// Takes the focus of the keyboard to the control of this name, with Tab.
+    fn tab_to(&mut self, name: &str) {
+        let ctx = self.h.editor.egui_context().clone();
+        for _ in 0..400 {
+            self.press_key(Key::Tab);
+            let on = self.h.control(name).expect(name);
+            let focused = ctx.memory(|m| m.focused());
+            let focused = focused.and_then(|id| ctx.read_response(id));
+            if focused.is_some_and(|it| it.rect.center().distance(on.center()) < 1.) {
+                return;
+            }
+        }
+        panic!("{name}: no focus");
+    }
+    /// The key held down for a few repeats.
+    fn held(&mut self, key: Key) {
+        for _ in 0..5 {
+            let down = self.h.key_event(key, true);
+            self.h.frame(vec![down]);
+        }
+        let up = self.h.key_event(key, false);
+        self.h.frame(vec![up]);
+        self.rest(2);
+    }
     /// Whether the last frame filled the control of this name with the main colour.
     fn is_main(&self, name: &str) -> bool {
         fn find(shape: &egui::Shape, on: Rect) -> bool {
@@ -301,6 +325,27 @@ fn enter_on_a_control_reached_with_tab_only_lands_the_piece() {
         assert!(!bench.h.keyboard_on_control());
     }
     assert_eq!(bench.piece_at(), [TO[0], TO[1] + 6]);
+}
+
+#[test]
+fn enter_or_space_held_on_a_button_clicks_once() {
+    // It lands the piece, and the button does not erase what landed.
+    let mut bench = Bench::floating();
+    bench.tab_to(options::ERASE);
+    bench.held(Key::Enter);
+    assert_eq!(bench.piece(), None);
+    assert_image!(bench.image(), &bench.moved());
+    assert_eq!(bench.h.steps(), (1, false));
+    // One paste floats; another would land it, and glass over glass is a step.
+    for key in [Key::Enter, Key::Space] {
+        let mut bench = Bench::lifting();
+        bench.h.frame(vec![Event::Copy]);
+        bench.rest(2);
+        bench.tab_to(options::PASTE);
+        bench.held(key);
+        assert_eq!(bench.piece(), Some(([12, 9], [30, 25], false)), "{key:?}");
+        assert_eq!(bench.h.steps(), (0, false), "{key:?}");
+    }
 }
 
 #[test]
@@ -925,7 +970,10 @@ fn row_07_the_notice_of_the_redo_goes_with_the_next_press_or_after_four_seconds(
             b.rest(1);
         }),
     ];
-    let waits = |bench: &Bench| bench.h.shows(REDO_HINT) && bench.h.shows(LIFTED);
+    let dot = |bench: &Bench| bench.h.editor.paint_status(|_, _| true).0;
+    let waits = |bench: &Bench| {
+        bench.h.shows(REDO_HINT) && bench.h.shows(LIFTED) && dot(bench) == theme::WARNING
+    };
     for (what, ask) in asks {
         for (end, finish) in ends {
             let mut bench = undone();
@@ -943,6 +991,7 @@ fn row_07_the_notice_of_the_redo_goes_with_the_next_press_or_after_four_seconds(
             finish(&mut bench);
             assert!(!bench.h.shows(REDO_HINT), "{what}, {end}");
             assert!(bench.h.shows(LIFTED_HINT), "{what}, {end}");
+            assert_eq!(dot(&bench), egui::Color32::WHITE, "{what}, {end}");
         }
     }
     // The redo is still there once the piece went.

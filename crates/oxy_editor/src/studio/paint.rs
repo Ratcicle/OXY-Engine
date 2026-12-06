@@ -1,9 +1,9 @@
 //! PNG painting shared by the texture panel and the native viewport: the tools, what a click or
 //! a drag paints, the second row of the Pintura tab and its status line. The stroke from frame
 //! to frame, the area painting is held to and its ants, the piece of the image that floats over
-//! it, what was copied of it, the drag of a shape, a gradient or an area, the choice of the tool, the options row, the
-//! two colours and the palette, the fills, the texture panel and its zoom, the texture of a piece
-//! and its size, and the keys are each in a module of their own.
+//! it, what was copied of it, the drag of a shape, a gradient or an area, the choice of the tool,
+//! the options row, the two colours and the palette, the fills, the texture panel and its zoom,
+//! the texture of a piece and its size, and the keys are each in a module of their own.
 mod ants;
 mod area;
 mod clipboard;

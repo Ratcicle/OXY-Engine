@@ -295,6 +295,44 @@ fn a_landing_that_changes_no_pixel_leaves_no_step() {
 }
 
 #[test]
+fn a_move_of_transparent_pixels_alone_leaves_no_step() {
+    // A colour nobody sees under them, as the background of many a PNG has.
+    let mut bench = Bench::lifting();
+    let empty = area().mask(SIZE).unwrap();
+    bench.start = pattern();
+    for y in 0..SIZE[1] {
+        for x in 0..SIZE[0] {
+            if empty.contains(x, y) {
+                bench.start.set_pixel(x, y, [255, 255, 255, 0]);
+            }
+        }
+    }
+    bench.start.save(&bench.root.join(SAVE)).unwrap();
+    bench.h.key(Key::F5, Modifiers::NONE);
+    bench.rest(2);
+    bench.untouched("the file");
+    bench.mark(PixelBox::new([15, 12], [20, 20]));
+    // Something to redo.
+    let other = PixelBox::new([0, 0], [3, 3]);
+    bench.mark(other);
+    bench.h.key(Key::Delete, Modifiers::NONE);
+    bench.command(Key::Z);
+    assert!(!bench.h.unsaved());
+    bench.mark(PixelBox::new([15, 12], [20, 20]));
+    bench.h.key(Key::ArrowRight, Modifiers::NONE);
+    assert!(bench.h.editor.shown_image("um").unwrap() != &bench.start);
+    bench.h.key(Key::Enter, Modifiers::NONE);
+    bench.rest(2);
+    assert_eq!(bench.piece(), None);
+    bench.untouched("landed");
+    assert!(!bench.h.unsaved());
+    bench.shows_image(&bench.start, "landed");
+    assert_eq!(bench.marked(), Some(PixelBox::new([16, 12], [21, 20])));
+    bench.command(Key::Y);
+    assert_eq!(bench.image().pixel(2, 2), [0; 4], "the redo is still there");
+}
+
+#[test]
 fn four_turns_bring_it_back_and_a_mirror_keeps_its_place() {
     for (marked, at) in [
         ([[10, 10], [14, 12]], [30, 20]),
@@ -817,16 +855,11 @@ fn row_30_the_exported_png_is_what_the_screen_showed() {
 
 #[test]
 fn row_31_every_save_lands_it_and_writes_it() {
-    let saves: [(&str, Change); 4] = [
+    let saves: [(&str, Change); 3] = [
         ("Ctrl+S", |b| b.command(Key::S)),
         ("the menu", |b| assert!(b.h.editor.save())),
         ("an agent's save", |b| {
             assert!(b.h.editor.save_from("Agente: "));
-        }),
-        ("past the edge", |b| {
-            b.h.editor.move_paint_piece([50, 40]);
-            b.h.editor.move_paint_piece(TO);
-            assert!(b.h.editor.save());
         }),
     ];
     for (what, save) in saves {
@@ -847,6 +880,18 @@ fn row_31_every_save_lands_it_and_writes_it() {
         bench.shows_image(&bench.start, what);
         assert!(bench.h.unsaved(), "{what}");
     }
+    // Past the edge: what is on the image is written.
+    let mut bench = Bench::floating();
+    bench.h.editor.move_paint_piece([50, 40]);
+    assert!(bench.h.editor.save());
+    let expected = laid(&bench.start, &copied(&bench.start), [50, 40], true);
+    assert_image!(bench.image(), &expected);
+    let file = bench.root.join(SAVE);
+    assert_image!(PaintImage::load(&file).unwrap(), expected);
+    assert_eq!(bench.marked(), Some(PixelBox::new([50, 40], [63, 47])));
+    assert_eq!(bench.h.steps(), (1, false));
+    assert_eq!(bench.h.undo_label(), Some(MOVE_STEP));
+    assert!(!bench.h.unsaved());
 }
 
 #[test]
@@ -1072,6 +1117,71 @@ fn a_file_changed_outside_gives_it_up() {
 }
 
 #[test]
+fn a_file_changed_outside_is_never_written_over_by_the_piece() {
+    let outside = PaintImage::new(SIZE[0], SIZE[1], [9, 9, 9, 255]).unwrap();
+    let leaves: [(&str, Change); 7] = [
+        ("Ctrl+S", |b| b.command(Key::S)),
+        ("the menu", |b| assert!(b.h.editor.save())),
+        ("an agent's save", |b| {
+            assert!(b.h.editor.save_from("Agente: "));
+        }),
+        ("a test", |b| {
+            let scene = b.h.editor.scene_id.clone();
+            b.h.editor.start_with(&scene, Driver::Agent).unwrap();
+            b.h.stop_test();
+        }),
+        ("Exportar jogo", |b| b.h.open_export()),
+        ("the window", |b| {
+            b.h.close = true;
+            b.rest(1);
+            assert!(b.h.closes() && !b.h.asks_to_save());
+        }),
+        // With the button that moves it still held.
+        ("Ctrl+S in a move", |b| {
+            b.hold([25, 20], [30, 30]);
+            assert!(b.dragging());
+            b.command(Key::S);
+            assert!(!b.dragging());
+            let at = b.at([30, 30]);
+            b.release_at(at);
+        }),
+    ];
+    for (what, leave) in leaves {
+        // The editor has the focus all along: nothing else looks at the files.
+        let mut bench = Bench::floating();
+        let file = bench.root.join(SAVE);
+        outside.save(&file).unwrap();
+        leave(&mut bench);
+        assert_eq!(bench.piece(), None, "{what}");
+        assert_image!(bench.image(), &outside, "{what}");
+        assert!(bench.h.editor.save(), "{what}");
+        assert_image!(PaintImage::load(&file).unwrap(), outside, "{what}");
+        assert_eq!(bench.console(FILE_CHANGED), 1, "{what}");
+        assert_eq!(bench.h.steps(), (0, false), "{what}");
+    }
+}
+
+#[test]
+fn an_agent_that_imports_the_file_of_the_texture_gives_it_up() {
+    let mut bench = Bench::lifting();
+    // Painted and not saved: the file has other pixels.
+    let image = bench.h.editor.state.images.get_mut("um").unwrap();
+    image.set_pixel(0, 0, COLOR);
+    bench.h.editor.refresh_texture("um");
+    bench.h.editor.move_paint_piece(TO);
+    bench.rest(1);
+    assert!(bench.piece().is_some());
+    let asked = json!({ "path": bench.root.join(SAVE) });
+    bench.h.agent("import", asked).unwrap();
+    assert_eq!(bench.piece(), None);
+    bench.rest(2);
+    assert_image!(bench.image(), &bench.start);
+    bench.shows_image(&bench.start, "the file");
+    assert_eq!(bench.console(AGENT_CHANGED), 1);
+    assert_eq!(bench.console(FILE_CHANGED), 0);
+}
+
+#[test]
 fn another_file_for_the_texture_gives_it_up() {
     let mut bench = Bench::floating();
     pattern()
@@ -1139,5 +1249,103 @@ fn an_edit_of_the_objects_that_reads_the_image_lands_it_first() {
         }
         assert_eq!(bench.h.undo_label(), Some(MOVE_STEP), "{what}");
         assert_image!(bench.image(), &bench.moved(), "{what}");
+    }
+}
+
+#[test]
+fn the_card_of_a_shape_lands_it_first() {
+    // The parameters of the piece itself: with the card open nothing lands.
+    let mut bench = Bench::floating();
+    let moved = bench.moved();
+    bench.h.editor.edit_primitive_parameters("Caixa");
+    assert!(bench.h.shape_card());
+    assert_eq!(bench.piece(), None);
+    assert_image!(bench.image(), &moved);
+    assert_eq!(bench.h.undo_label(), Some(MOVE_STEP));
+    assert_eq!(bench.marked(), Some(bench.landed_area()));
+    bench.h.close = true;
+    bench.rest(1);
+    assert!(bench.h.asks_to_save() && !bench.h.closes());
+    // A new shape, given up: the pixels, the area and Delete are as after any landing.
+    let mut bench = Bench::floating();
+    bench.h.editor.create_primitive(Primitive::Cube, "Cubo");
+    assert_eq!(bench.piece(), None);
+    bench.rest(2);
+    assert!(bench.h.shape_card());
+    bench.h.key(Key::Escape, Modifiers::NONE);
+    bench.rest(2);
+    assert!(!bench.h.shape_card());
+    assert_eq!(bench.h.editor.selected.as_deref(), Some("Caixa"));
+    assert_image!(bench.image(), &moved);
+    assert_eq!(bench.h.steps(), (1, false));
+    assert_eq!(bench.h.undo_label(), Some(MOVE_STEP));
+    // Kept, it is the step over the landing.
+    bench.h.editor.create_primitive(Primitive::Cube, "Cubo");
+    bench.rest(2);
+    bench.h.key(Key::Enter, Modifiers::NONE);
+    bench.rest(2);
+    assert!(!bench.h.shape_card());
+    assert_eq!(bench.h.steps(), (2, false));
+    assert_eq!(bench.h.undo_label(), Some("Criar forma paramétrica"));
+    bench.command(Key::Z);
+    assert_image!(bench.image(), &moved);
+    assert_eq!(bench.h.undo_label(), Some(MOVE_STEP));
+}
+
+#[test]
+fn an_edit_that_selects_another_object_is_the_step_over_the_landing() {
+    let changes: [(&str, Change); 6] = [
+        ("Ctrl+D", |b| b.command(Key::D)),
+        ("Delete", |b| {
+            b.click("Objeto: Caixa");
+            assert!(b.piece().is_some());
+            b.h.key(Key::Delete, Modifiers::NONE);
+        }),
+        ("Agrupar", |b| {
+            let at = b.h.control("Objeto: Caixa").unwrap().center();
+            b.move_at(at);
+            for pressed in [true, false] {
+                b.h.frame(vec![Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Secondary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                }]);
+            }
+            b.rest(20);
+            assert!(b.piece().is_some());
+            b.click_text("Agrupar");
+        }),
+        ("Grupo vazio", |b| {
+            b.click("+ Objeto");
+            assert!(b.piece().is_some());
+            b.click_text("Grupo vazio");
+        }),
+        ("Câmera", |b| {
+            b.click("+ Objeto");
+            b.click_text("Câmera");
+        }),
+        ("Colocar na cena", |b| {
+            let scene = b.h.editor.scene_id.clone();
+            let project = &mut b.h.editor.state.project;
+            let model = project.save_model(&scene, "Outra", "Modelo").unwrap();
+            b.h.place_model(&model);
+        }),
+    ];
+    for (what, change) in changes {
+        let mut bench = Bench::floating();
+        let moved = bench.moved();
+        let objects = |b: &Bench| b.h.editor.scene().entities.len();
+        let before = objects(&bench);
+        change(&mut bench);
+        bench.rest(2);
+        assert_eq!(bench.piece(), None, "{what}");
+        assert_image!(bench.image(), &moved, "{what}");
+        assert!(objects(&bench) != before, "{what}");
+        assert_eq!(bench.h.steps(), (2, false), "{what}");
+        bench.command(Key::Z);
+        assert_eq!(objects(&bench), before, "{what}");
+        assert_image!(bench.image(), &moved, "{what}: only the edit");
+        assert_eq!(bench.h.undo_label(), Some(MOVE_STEP), "{what}");
     }
 }

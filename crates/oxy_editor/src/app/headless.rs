@@ -227,6 +227,19 @@ impl Headless {
         let asset = self.editor.state.project.asset(id).unwrap().clone();
         self.editor.apply_texture_asset(&asset);
     }
+    /// Colocar na cena, in the Library: the click opens the step and its release closes it.
+    pub(crate) fn place_model(&mut self, id: &str) {
+        let editor = &mut self.editor;
+        let state = &editor.state;
+        let history = &mut editor.history;
+        history.begin("Editar projeto", &state.project, &state.images);
+        editor.place_model(id);
+        self.frame(Vec::new());
+    }
+    /// The card of the parameters of a shape is open.
+    pub(crate) fn shape_card(&self) -> bool {
+        self.editor.modeling.creation.is_some()
+    }
     /// The name of the step Ctrl+Z undoes.
     pub(crate) fn undo_label(&self) -> Option<&str> {
         self.editor.history.undo_label()
