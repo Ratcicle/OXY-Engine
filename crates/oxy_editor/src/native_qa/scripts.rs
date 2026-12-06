@@ -13,6 +13,12 @@ const SPIN: &str = "local M = {}\nM.attributes = { Velocidade = 90 }\nreturn M\n
 /// The door of the code tab's flow: it prints at line 3 and fails at line 6 every step.
 const VIEWED: &str = "local Porta = {}\nfunction Porta.on_start(self)\n    print(\"Porta pronta\")\nend\n\
                       function Porta.on_step(self)\n    self.attr.Nada = 1\nend\nreturn Porta\n";
+/// The door of the card's flow, as written at first, and after an agent added Tranca to it.
+const DOOR_TEXT: &str = "local Porta = {}\nPorta.attributes = { Aberta = false }\nfunction \
+                         Porta.on_start(self)\n    self.attr.Aberta = false\nend\nreturn Porta\n";
+const DOOR_LOCKED: &str = "local Porta = {}\nPorta.attributes = { Aberta = false, Tranca = true \
+                           }\nfunction Porta.on_start(self)\n    self.attr.Aberta = false\nend\n\
+                           return Porta\n";
 /// The same door after an agent fixed it.
 const FIXED: &str = "local Porta = {}\n-- Consertado pelo agente.\nfunction Porta.on_start(self)\n    \
                      print(\"Porta consertada\")\nend\nreturn Porta\n";
@@ -37,6 +43,25 @@ impl NativeQa {
         let visible = |text: &str| self.surface.texts.iter().any(|t| t.text == text);
         let starts = |text: &str| self.surface.texts.iter().any(|t| t.text.starts_with(text));
         let told = |line: &str| self.editor.console.messages.iter().any(|m| m == line);
+        // The note of a script without attributes, told whole on its line, before the switch.
+        let whole_note = |script: &str| {
+            let switch = self.editor.qa_icon_rect(&format!("{script} ligado"));
+            let note = self.surface.texts.iter().find(|t| {
+                t.text == "sem atributos"
+                    && switch.is_some_and(|s| (t.rect.center().y - s.center().y).abs() < 6.)
+            });
+            match (note, switch) {
+                (Some(note), Some(switch))
+                    if !note.elided && note.rect.right() <= switch.left() =>
+                {
+                    Ok(())
+                }
+                _ => Err(format!(
+                    "A nota sem atributos de {script} não aparece inteira"
+                )),
+            }
+        };
+        let has = |e: &oxy_core::document::Entity, name: &str| e.attributes.contains_key(name);
         let root = self
             .editor
             .path
@@ -139,13 +164,12 @@ impl NativeQa {
                 if paths != [DOOR, BROKEN] {
                     return Err(format!("O segundo script não foi anexado: {paths:?}"));
                 }
-                // A script without attributes is a line, with how it fails under its name.
-                shows(&[
-                    "{ } 2 !",
-                    "quebrado.luau",
-                    "sem atributos",
-                    "1 erro na linha 2",
-                ])?;
+                // A script that does not load is a line, with how it fails under its name, and
+                // says nothing of attributes it is not known to declare.
+                shows(&["{ } 2 !", "quebrado.luau", "1 erro na linha 2"])?;
+                if visible("sem atributos") {
+                    return Err("O script que não carrega diz sem atributos".into());
+                }
             }
             "sc7_drag_already" => {
                 if self.editor.qa_drop_shown().is_some() || visible("Solte para anexar a Porta") {
@@ -250,6 +274,7 @@ impl NativeQa {
                     return Err("Soltar no objeto da cena não o selecionou".into());
                 }
                 shows(&["contagem.luau", "sem atributos"])?;
+                whole_note("contagem.luau")?;
             }
             "sc7_outside_hover" => {
                 lands(Some(&door.id), "Porta")?;
@@ -343,6 +368,60 @@ impl NativeQa {
                         self.editor.qa_library_selection()
                     ));
                 }
+            }
+            "sc7_door_on_floor" => {
+                if floor_paths != [COUNT, DOOR] || !has(&floor, "Aberta") {
+                    return Err(format!("Soltar porta.luau no Chão deixou {floor_paths:?}"));
+                }
+                std::fs::write(root.join(DOOR), DOOR_LOCKED).map_err(|e| e.to_string())?;
+            }
+            "sc7_lacking" => {
+                if has(&door, "Tranca") || has(&floor, "Tranca") {
+                    return Err("Tranca apareceu antes do botão".into());
+                }
+                shows(&[
+                    "Atributos (porta.luau)",
+                    "Falta 1 atributo: Tranca",
+                    "Criar atributos que faltam",
+                    "Criar nos 2 objetos que usam o script",
+                ])?;
+            }
+            "sc7_created" => {
+                if door.attributes.get("Tranca") != Some(&Value::Bool(true)) {
+                    return Err("Criar atributos que faltam não criou Tranca na Porta".into());
+                }
+                if has(&floor, "Tranca") {
+                    return Err("O botão deste objeto criou Tranca no Chão".into());
+                }
+                undo_is("Criar atributos que faltam")?;
+                if visible("Falta 1 atributo: Tranca") || visible("Criar atributos que faltam") {
+                    return Err("O cartão ainda diz que falta Tranca".into());
+                }
+                shows(&["Tranca"])?;
+            }
+            "sc7_create_undone" => {
+                if has(&door, "Tranca") {
+                    return Err("Ctrl+Z não tirou Tranca da Porta".into());
+                }
+                shows(&[
+                    "Falta 1 atributo: Tranca",
+                    "Criar nos 2 objetos que usam o script",
+                ])?;
+            }
+            "sc7_created_everywhere" => {
+                if !has(&door, "Tranca") || !has(&floor, "Tranca") {
+                    return Err("Criar nos 2 objetos não criou Tranca nos dois".into());
+                }
+                undo_is("Criar atributos que faltam")?;
+                if visible("Criar nos 2 objetos que usam o script") {
+                    return Err("O atalho para todos continua depois de criar".into());
+                }
+            }
+            "sc7_everywhere_undone" => {
+                if has(&door, "Tranca") || has(&floor, "Tranca") {
+                    return Err("Um Ctrl+Z não tirou Tranca dos dois objetos".into());
+                }
+                std::fs::write(root.join(DOOR), DOOR_TEXT).map_err(|e| e.to_string())?;
             }
             _ => return Err(format!("Verificação de scripts desconhecida: {label}")),
         }
@@ -493,11 +572,7 @@ fn native_scripts_card() {
     let base = std::env::temp_dir().join(format!("oxy-scripts-card-{}", new_id()));
     let root = base.join("projeto");
     for (path, text) in [
-        (
-            DOOR,
-            "local Porta = {}\nPorta.attributes = { Aberta = false }\nfunction Porta.on_start(self)\n    \
-             self.attr.Aberta = false\nend\nreturn Porta\n",
-        ),
+        (DOOR, DOOR_TEXT),
         (BROKEN, "local M = {\nreturn M\n"),
         (COUNT, "return {}\n"),
         (LIFE, LIFE_INSIDE),
@@ -694,6 +769,31 @@ fn native_scripts_card() {
                 Action::DropFile,
                 Action::Wait(6),
                 Action::Check("sc7_library_copy"),
+                // porta.luau on the floor too; then an agent adds Tranca to it: both lack it.
+                Action::DragHoldWorld("Recurso: porta", [0., 0., 0.]),
+                Action::Wait(4),
+                Action::Release,
+                Action::Wait(4),
+                Action::Check("sc7_door_on_floor"),
+                Action::Key(Key::F5, false),
+                Action::Wait(6),
+                Action::SelectEntity("Porta"),
+                Action::Wait(4),
+                Action::Check("sc7_lacking"),
+                Action::Screenshot("scripts-missing.png"),
+                // This object, one undo step; then every object that uses the script, one step.
+                Action::ClickControl("Criar atributos que faltam"),
+                Action::Wait(4),
+                Action::Check("sc7_created"),
+                Action::Key(Key::Z, true),
+                Action::Wait(4),
+                Action::Check("sc7_create_undone"),
+                Action::ClickControl("Criar nos 2 objetos que usam o script"),
+                Action::Wait(4),
+                Action::Check("sc7_created_everywhere"),
+                Action::Key(Key::Z, true),
+                Action::Wait(4),
+                Action::Check("sc7_everywhere_undone"),
             ]);
             Ok(Box::new(qa))
         }),
@@ -710,7 +810,7 @@ fn native_scripts_card() {
     std::fs::write(output.join("native-scripts-card.txt"), &text).unwrap();
     let _ = std::fs::remove_dir_all(&base);
     assert!(report.done && report.error.is_none(), "{text}");
-    assert_eq!(report.screenshots.len(), 8, "{text}");
+    assert_eq!(report.screenshots.len(), 9, "{text}");
 }
 
 #[test]

@@ -8,9 +8,11 @@
 //! Library on the object (see `script_drop`) or the Library's Anexar. Each change is a command
 //! with its own undo step.
 use super::*;
+use crate::app::library::EDIT_DURING_TEST;
 use crate::app::script_status::{self, file_name};
 use crate::theme;
 use crate::widgets::CardHeader;
+use egui::RichText;
 use oxy_core::command::{self, Command};
 use std::collections::BTreeMap;
 
@@ -23,6 +25,11 @@ pub(crate) enum ScriptAction {
     Move(String, usize),
     /// Opens the script at that line.
     View(String, u32),
+    /// Creates on the object the attributes its scripts declare and it lacks.
+    CreateMissing,
+    /// Creates them on every object of the scenes that attaches that script and lacks any
+    /// attribute it declares.
+    CreateMissingEverywhere(String),
 }
 
 /// A script of the object, as drawn.
@@ -37,6 +44,15 @@ pub(crate) struct ScriptRow {
     /// Where Ver código opens: the script, or the one it requires where it fails first, and
     /// the line.
     pub(crate) view: (String, u32),
+    /// The script was read and declares no attribute: only then its line says so. One that
+    /// was not read (missing, or it does not load) says nothing of its attributes.
+    pub(crate) declares_none: bool,
+    /// What the script declares that the object lacks, by name; a name an earlier script of
+    /// the object also declares is told under that one.
+    pub(crate) missing: Vec<String>,
+    /// How many objects of the scenes attach the script and lack an attribute it declares,
+    /// this one included.
+    pub(crate) lacking: usize,
 }
 
 /// The undo step of an attach, whatever attaches: a drop or the Library's Anexar.
@@ -58,17 +74,18 @@ pub(crate) fn attach_commands(path: &str, targets: &[Id]) -> Vec<Command> {
 /// One block of the Properties about scripts and attributes.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Block {
-    /// A script and the attributes it declares.
+    /// A script and the attributes it declares that the object has; also a script whose
+    /// attributes the object lacks, with none of them.
     Card(ScriptRow, Vec<String>),
-    /// A script that declares no attribute.
+    /// A script with no attribute to show: one that declares none, or one not read.
     Line(ScriptRow),
     /// The attributes no attached script declares.
     Loose(Vec<String>),
 }
 
 /// The blocks of an object: its scripts (`rows`) in the order they run, each a card with the
-/// attributes `groups` gives it (see [`group_attributes`]) or a line without any, then the
-/// attributes of no script.
+/// attributes `groups` gives it (see [`group_attributes`]), a card without any when the object
+/// lacks what the script declares, or a line, then the attributes of no script.
 pub(crate) fn blocks(
     rows: Vec<ScriptRow>,
     mut groups: Vec<(Option<String>, Vec<String>)>,
@@ -80,6 +97,7 @@ pub(crate) fn blocks(
             .position(|(path, _)| path.as_deref() == Some(&row.path));
         blocks.push(match group {
             Some(group) => Block::Card(row, groups.remove(group).1),
+            None if !row.missing.is_empty() => Block::Card(row, Vec::new()),
             None => Block::Line(row),
         });
     }
@@ -104,15 +122,59 @@ impl Editor {
                     errors.iter().map(|(at, line, _)| (*at, *line)).collect();
                 let missing = self.script_status.missing(&s.path);
                 let (at, line) = script_status::first_line(&places).unwrap_or((&s.path, 1));
+                let declares = self.script_status.declares(&s.path);
+                // Told under the first script of the object that declares it.
+                let absent: Vec<String> = declares
+                    .unwrap_or_default()
+                    .iter()
+                    .filter(|name| {
+                        !entity.attributes.contains_key(*name)
+                            && self.script_status.declaring(&entity.scripts, name).first()
+                                == Some(&s.path.as_str())
+                    })
+                    .cloned()
+                    .collect();
+                let lacking = if absent.is_empty() {
+                    0
+                } else {
+                    self.lacking_objects(&s.path, Some(entity)).len()
+                };
                 ScriptRow {
                     path: s.path.clone(),
                     enabled: s.enabled,
                     users: oxy_core::script::attached_by(&self.state.project, &s.path),
                     failure: script_status::failure(&s.path, missing, &places),
                     view: (at.to_owned(), line),
+                    declares_none: declares.is_some_and(<[String]>::is_empty),
+                    missing: absent,
+                    lacking,
                 }
             })
             .collect()
+    }
+
+    /// The objects of the scenes, as (scene, object), that attach the script `path` and lack
+    /// an attribute it declares; `editing`, when given, stands for the object of its ID as the
+    /// Properties hold it this frame.
+    fn lacking_objects(&self, path: &str, editing: Option<&Entity>) -> Vec<(Id, Id)> {
+        let declared = self.script_status.declares(path).unwrap_or_default();
+        if declared.is_empty() {
+            return Vec::new();
+        }
+        let mut found = Vec::new();
+        for scene in &self.state.project.scenes {
+            for e in &scene.entities {
+                let e = editing
+                    .filter(|editing| scene.id == self.scene_id && editing.id == e.id)
+                    .unwrap_or(e);
+                if e.scripts.iter().any(|s| s.path == path)
+                    && declared.iter().any(|name| !e.attributes.contains_key(name))
+                {
+                    found.push((scene.id.clone(), e.id.clone()));
+                }
+            }
+        }
+        found
     }
 
     /// The scripts of `entity` and its attributes, edited in place; what a script's block
@@ -125,6 +187,7 @@ impl Editor {
     ) -> Option<ScriptAction> {
         let blocks = blocks(self.script_rows(entity), self.attribute_groups(entity));
         let id = entity.id.clone();
+        let playing = self.playing();
         let surfaces = &self.state.project.surfaces;
         let mut attributes = |ui: &mut egui::Ui, names: &[String], loose: bool| {
             if loose {
@@ -155,7 +218,7 @@ impl Editor {
                 }
             }
         };
-        block_list(ui, &id, &blocks, &mut attributes)
+        block_list(ui, &id, &blocks, playing, &mut attributes)
     }
 
     /// Does what the block of a script of the object `entity` asked for, as its own undo step
@@ -168,6 +231,17 @@ impl Editor {
             }
             ScriptAction::Move(path, to) => {
                 self.move_script(entity, &path, to);
+                return;
+            }
+            ScriptAction::CreateMissing | ScriptAction::CreateMissingEverywhere(_) => {
+                let everywhere = match &action {
+                    ScriptAction::CreateMissingEverywhere(path) => Some(path.as_str()),
+                    _ => None,
+                };
+                self.create_missing_attributes(entity, everywhere);
+                // What the panel changes next is another edit.
+                self.history
+                    .begin("Editar projeto", &self.state.project, &self.state.images);
                 return;
             }
             ScriptAction::Detach(path) => Command::DetachScript {
@@ -211,13 +285,171 @@ impl Editor {
     /// when they read them; what they warn, and a refusal, go to the Console and Avisos.
     /// Answers whether they ran.
     fn run_script_commands(&mut self, label: &str, commands: Vec<Command>) -> bool {
+        match self.apply_script_commands(label, commands) {
+            Some((warnings, _)) => {
+                for warning in warnings {
+                    self.warn(warning);
+                }
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Creates the attributes that objects lack of what their scripts declare, through the
+    /// agents' create_missing_attributes, as one undo step: on the object `entity` (all of its
+    /// scripts) or, with `everywhere`, on every object of the scenes that attaches that script
+    /// and lacks an attribute it declares. The card opens on what was created, and a short toast
+    /// tells it; pieces of models that still lack them are warned about.
+    pub(super) fn create_missing_attributes(&mut self, entity: &Id, everywhere: Option<&str>) {
+        let targets = match everywhere {
+            Some(path) => self.lacking_objects(path, None),
+            None => vec![(self.scene_id.clone(), entity.clone())],
+        };
+        let keys = |editor: &Self| -> Vec<usize> {
+            targets
+                .iter()
+                .map(|(scene, id)| {
+                    editor
+                        .state
+                        .project
+                        .scene(scene)
+                        .and_then(|s| s.entity(id))
+                        .map_or(0, |e| e.attributes.len())
+                })
+                .collect()
+        };
+        let before = keys(self);
+        let names_before: Vec<String> = self
+            .scene()
+            .entity(entity)
+            .map(|e| e.attributes.keys().cloned().collect())
+            .unwrap_or_default();
+        let commands = targets
+            .iter()
+            .map(|(scene, id)| Command::CreateMissingAttributes {
+                scene: Some(scene.clone()),
+                entity: Some(id.clone()),
+                all: false,
+            })
+            .collect::<Vec<_>>();
+        if commands.is_empty() {
+            return;
+        }
+        let label = commands[0].label();
+        let Some((warnings, scripts)) = self.apply_script_commands(label, commands) else {
+            return;
+        };
+        // A script of the object that was not read already says in red why; the agents' advice
+        // on it names their commands.
+        for warning in warnings {
+            if !(warning.starts_with("os atributos que ") && warning.contains("não foram criados"))
+            {
+                self.warn(warning);
+            }
+        }
+        let grown = before
+            .iter()
+            .zip(keys(self))
+            .filter(|(before, after)| after > before)
+            .count();
+        let (object, created): (String, Vec<String>) = match self.scene().entity(entity) {
+            Some(e) => (
+                e.name.clone(),
+                e.attributes
+                    .keys()
+                    .filter(|name| !names_before.contains(name))
+                    .cloned()
+                    .collect(),
+            ),
+            None => (String::new(), Vec::new()),
+        };
+        if !created.is_empty()
+            && let Some(card) = self.scene().entity(entity).and_then(|e| {
+                e.scripts
+                    .iter()
+                    .find(|s| {
+                        created.iter().any(|name| {
+                            self.script_status.declaring(&e.scripts, name).first()
+                                == Some(&s.path.as_str())
+                        })
+                    })
+                    .map(|s| attributes_title(Some(&s.path)))
+            })
+        {
+            crate::widgets::request_card_open(&self.context, &card);
+        }
+        match everywhere {
+            None if !created.is_empty() => self.inform(format!(
+                "{object} ganhou {}, com o valor que o script define. Ctrl+Z desfaz.",
+                crate::app::library::model::listed(&created)
+            )),
+            Some(path) if grown > 0 => {
+                let objects = match grown {
+                    1 => "1 objeto ganhou".to_owned(),
+                    n => format!("{n} objetos ganharam"),
+                };
+                self.inform(format!(
+                    "{objects} os atributos que faltavam de {}. Ctrl+Z desfaz.",
+                    file_name(path)
+                ));
+                self.warn_model_pieces(path, &scripts);
+            }
+            _ => {}
+        }
+    }
+
+    /// Warns about the pieces of models that attach the script `path` and lack an attribute it
+    /// declares: create_missing_attributes never changes them.
+    fn warn_model_pieces(&mut self, path: &str, scripts: &ScriptSources) {
+        let gaps = oxy_core::script::attribute_gaps(&self.state.project, scripts, |p| p == path);
+        let mut pieces: Vec<(String, String, Vec<String>)> = Vec::new();
+        for asset in &self.state.project.assets {
+            let Some(entities) = asset.model.as_deref() else {
+                continue;
+            };
+            for e in entities {
+                let missing: Vec<String> = gaps
+                    .iter()
+                    .filter(|gap| gap.scene.is_none() && gap.object == e.id)
+                    .flat_map(|gap| gap.gap.missing.iter().map(|(name, _)| name.clone()))
+                    .collect();
+                if !missing.is_empty() {
+                    pieces.push((e.name.clone(), asset.name.clone(), missing));
+                }
+            }
+        }
+        let advice = "Peças de modelo mudam pelo modelo: crie os atributos numa cópia colocada e \
+                      use Atualizar modelo….";
+        match pieces.as_slice() {
+            [] => {}
+            [(piece, model, missing)] => self.warn(format!(
+                "A peça {piece} do modelo {model} também não tem {}. {advice}",
+                crate::app::library::model::listed(missing)
+            )),
+            many => self.warn(format!(
+                "{} peças de modelos também não têm atributos que {} declara. {advice}",
+                many.len(),
+                file_name(path)
+            )),
+        }
+    }
+
+    /// Runs `commands` about scripts as one undo step named `label`, with the project's scripts
+    /// when they read them; a refusal goes to the Console and Avisos. Answers what they warn,
+    /// said without the batch's place, and the scripts they read, when they ran.
+    fn apply_script_commands(
+        &mut self,
+        label: &str,
+        commands: Vec<Command>,
+    ) -> Option<(Vec<String>, ScriptSources)> {
         let scripts = match self.project_root() {
             Some(root) if command::needs_scripts(&commands) => {
                 match persistence::load_scripts(&root) {
                     Ok(scripts) => scripts,
                     Err(error) => {
                         self.warn(format!("{label}: {error}"));
-                        return false;
+                        return None;
                     }
                 }
             }
@@ -236,16 +468,18 @@ impl Editor {
                     self.log(error);
                 }
                 // Said as in the agents' answers, without the batch's place.
-                for warning in applied.into_iter().flat_map(|a| a.warnings) {
-                    self.warn(oxy_core::script_files::without_command(&warning));
-                }
-                true
+                let warnings = applied
+                    .into_iter()
+                    .flat_map(|a| a.warnings)
+                    .map(|warning| oxy_core::script_files::without_command(&warning))
+                    .collect();
+                Some((warnings, scripts))
             }
             Err(error) => {
                 self.history
                     .cancel(&mut self.state.project, &mut self.state.images);
                 self.warn(format!("{label}: {}", error.message));
-                false
+                None
             }
         }
     }
@@ -331,12 +565,13 @@ pub(crate) fn attributes_title(script: Option<&str>) -> String {
 }
 
 /// The `blocks` of the object `object`, one under the other; `attributes` draws the editors of
-/// the attributes a card names (those of no script with `true`). What a script's block asked
-/// for.
+/// the attributes a card names (those of no script with `true`). While a test runs
+/// (`playing`), what edits the scene waits. What a script's block asked for.
 pub(crate) fn block_list(
     ui: &mut egui::Ui,
     object: &str,
     blocks: &[Block],
+    playing: bool,
     attributes: &mut dyn FnMut(&mut egui::Ui, &[String], bool),
 ) -> Option<ScriptAction> {
     let count = blocks
@@ -350,12 +585,13 @@ pub(crate) fn block_list(
             Block::Card(row, names) => {
                 let mut body = |ui: &mut egui::Ui| attributes(ui, names, false);
                 let salt = ("attributes", object, Some(&row.path));
-                let asked = script_block(ui, salt, row, (index, count), Some(&mut body));
+                let place = (index, count);
+                let asked = script_block(ui, salt, row, place, playing, Some(&mut body));
                 action = asked.or(action);
                 index += 1;
             }
             Block::Line(row) => {
-                let asked = script_block(ui, (), row, (index, count), None);
+                let asked = script_block(ui, (), row, (index, count), playing, None);
                 action = asked.or(action);
                 index += 1;
             }
@@ -370,14 +606,88 @@ pub(crate) fn block_list(
     action
 }
 
+/// How the card of a script says what the object lacks of it: "Faltam 2 atributos: A, B".
+pub(crate) fn missing_line(missing: &[String]) -> String {
+    match missing {
+        [one] => format!("Falta 1 atributo: {one}"),
+        many => format!("Faltam {} atributos: {}", many.len(), many.join(", ")),
+    }
+}
+
+/// What a card asks for when the object lacks attributes its script declares, whether the card
+/// is open or not: the line that says which (unless the card's problem already does), the
+/// button for this object and, when other objects of the scenes lack them too, the one for all.
+fn missing_actions(
+    ui: &mut egui::Ui,
+    row: &ScriptRow,
+    playing: bool,
+    line: bool,
+) -> Option<ScriptAction> {
+    let mut asked = None;
+    if line {
+        ui.horizontal(|ui| {
+            ui.add_space(4.);
+            ui.add(
+                egui::Label::new(
+                    RichText::new(missing_line(&row.missing))
+                        .size(12.)
+                        .color(theme::WARNING),
+                )
+                .wrap(),
+            );
+        });
+    }
+    let create = egui::Button::new(
+        RichText::new("Criar atributos que faltam")
+            .size(13.)
+            .color(theme::TEXT),
+    )
+    .fill(theme::BG_RAISED)
+    .stroke(egui::Stroke::new(1., theme::BORDER))
+    .corner_radius(3)
+    .min_size(egui::vec2(0., 24.));
+    let create = ui
+        .add_enabled(!playing, create)
+        .on_hover_text(
+            "Cria neste objeto, com o valor que o script define, os atributos que os scripts \
+             dele pedem e ele não tem. Um passo de Ctrl+Z.",
+        )
+        .on_disabled_hover_text(EDIT_DURING_TEST);
+    crate::icons::register_qa(ui, "Criar atributos que faltam", create.rect);
+    if create.clicked() {
+        asked = Some(ScriptAction::CreateMissing);
+    }
+    if row.lacking > 1 {
+        let text = format!("Criar nos {} objetos que usam o script", row.lacking);
+        let all = egui::Button::new(RichText::new(&text).size(12.).color(theme::ACCENT_BRIGHT))
+            .frame(false);
+        let all = ui
+            .add_enabled(!playing, all)
+            .on_hover_text(format!(
+                "Cria os atributos que faltam em todos os objetos das cenas que usam {}. Um \
+                 passo de Ctrl+Z.",
+                file_name(&row.path)
+            ))
+            .on_disabled_hover_text(EDIT_DURING_TEST);
+        crate::icons::register_qa(ui, &text, all.rect);
+        if all.clicked() {
+            asked = Some(ScriptAction::CreateMissingEverywhere(row.path.clone()));
+        }
+    }
+    ui.add_space(2.);
+    asked
+}
+
 /// The block of the script `row`, the `place.0`th of the `place.1` its object attaches: a card
-/// around `attributes`, the editors of what it declares, or a line when it declares nothing.
-/// The header has the script's mark, the Ligado switch and the menu; what was asked.
+/// around `attributes`, the editors of what it declares, or a line when it has none to show.
+/// The header has the script's mark, the Ligado switch and the menu; a card whose object lacks
+/// attributes says which in amber, with the buttons that create them. What was asked.
 fn script_block(
     ui: &mut egui::Ui,
     salt: impl std::hash::Hash,
     row: &ScriptRow,
     place: (usize, usize),
+    playing: bool,
     attributes: Option<&mut dyn FnMut(&mut egui::Ui)>,
 ) -> Option<ScriptAction> {
     let name = file_name(&row.path);
@@ -418,18 +728,28 @@ fn script_block(
     let (switch, more) = (format!("{name} ligado"), format!("Mais ações de {name}"));
     // Off, the object keeps the script but the game runs it without it.
     let mut on = row.enabled;
+    // A failure is the card's problem, in red; otherwise what the object lacks, in amber.
+    let lacks = attributes.is_some() && !row.missing.is_empty();
+    let lacking = missing_line(&row.missing);
+    let problem = match (&row.failure, lacks) {
+        (Some(failure), _) => Some((failure.as_str(), theme::ERROR)),
+        (None, true) => Some((lacking.as_str(), theme::WARNING)),
+        (None, false) => None,
+    };
+    let mut create = None;
+    let mut below = |ui: &mut egui::Ui| {
+        create = missing_actions(ui, row, playing, row.failure.is_some());
+    };
     let header = CardHeader {
         mark: Some(&mark),
         tip: &tip,
-        note: if attributes.is_some() {
-            ""
-        } else {
+        note: if attributes.is_none() && row.declares_none {
             "sem atributos"
+        } else {
+            ""
         },
-        problem: row
-            .failure
-            .as_deref()
-            .map(|failure| (failure, theme::ERROR)),
+        problem,
+        below: if lacks { Some(&mut below) } else { None },
         switch: Some((&mut on, &switch)),
         menu: Some((&more, &mut menu)),
         ..Default::default()
@@ -449,7 +769,7 @@ fn script_block(
     if on != row.enabled {
         asked = Some(ScriptAction::Switch(row.path.clone(), on));
     }
-    asked
+    create.or(asked)
 }
 
 #[cfg(test)]
@@ -502,7 +822,35 @@ mod tests {
             users: 1,
             failure: None,
             view: (path.into(), 1),
+            declares_none: false,
+            missing: Vec::new(),
+            lacking: 0,
         }
+    }
+
+    #[test]
+    fn a_script_whose_attributes_the_object_lacks_is_a_card_even_with_none_of_them() {
+        let lacking = ScriptRow {
+            missing: vec!["Escudo".to_owned(), "Nome".to_owned()],
+            lacking: 1,
+            ..row("Comum/vida.luau")
+        };
+        let empty = ScriptRow {
+            declares_none: true,
+            ..row("Comum/vazio.luau")
+        };
+        assert_eq!(
+            blocks(vec![lacking.clone(), empty.clone()], Vec::new()),
+            vec![Block::Card(lacking, Vec::new()), Block::Line(empty)]
+        );
+        assert_eq!(
+            missing_line(&["Tranca".to_owned(), "Velocidade".to_owned()]),
+            "Faltam 2 atributos: Tranca, Velocidade"
+        );
+        assert_eq!(
+            missing_line(&["Tranca".to_owned()]),
+            "Falta 1 atributo: Tranca"
+        );
     }
 
     #[test]
@@ -565,7 +913,24 @@ mod tests {
         found
     }
 
-    /// A card of a script used by six objects, then a line of a script that is off and fails.
+    /// Whether `label` is drawn cut short, with an ellipsis.
+    fn elided(output: &egui::FullOutput, label: &str) -> bool {
+        fn find(shape: &Shape, label: &str) -> Option<bool> {
+            match shape {
+                Shape::Text(text) if text.galley.text() == label => Some(text.galley.elided),
+                Shape::Vec(shapes) => shapes.iter().find_map(|s| find(s, label)),
+                _ => None,
+            }
+        }
+        output
+            .shapes
+            .iter()
+            .find_map(|shape| find(&shape.shape, label))
+            .unwrap_or_else(|| panic!("{label} is not drawn"))
+    }
+
+    /// A card of a script used by six objects, a line of a script that declares nothing, is off
+    /// and failed in the test, and a line of one that does not load.
     fn sample() -> Vec<Block> {
         vec![
             Block::Card(
@@ -579,7 +944,13 @@ mod tests {
                 enabled: false,
                 failure: Some("1 erro na linha 25".into()),
                 view: ("Pista/contagem.luau".into(), 25),
+                declares_none: true,
                 ..row("Pista/contagem.luau")
+            }),
+            Block::Line(ScriptRow {
+                failure: Some("1 erro na linha 2".into()),
+                view: ("Pista/quebrado.luau".into(), 2),
+                ..row("Pista/quebrado.luau")
             }),
         ]
     }
@@ -601,6 +972,18 @@ mod tests {
         events: Vec<egui::Event>,
         controls: &[&str],
     ) -> Frame {
+        frame_while(ctx, blocks, width, events, controls, false)
+    }
+
+    /// [`frame`] while a test runs (`playing`) or not.
+    fn frame_while(
+        ctx: &egui::Context,
+        blocks: &[Block],
+        width: f32,
+        events: Vec<egui::Event>,
+        controls: &[&str],
+        playing: bool,
+    ) -> Frame {
         // The registry of the controls' names fills from the frame after it is first asked.
         crate::icons::qa_control_rect(ctx, "");
         let mut action = None;
@@ -614,7 +997,7 @@ mod tests {
         let output = ctx.run(input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.allocate_ui(vec2(width, 560.), |ui| {
-                    action = block_list(ui, "porta", blocks, &mut |ui, names, _| {
+                    action = block_list(ui, "porta", blocks, playing, &mut |ui, names, _| {
                         for name in names {
                             ui.label(name);
                         }
@@ -667,9 +1050,15 @@ mod tests {
             "contagem.luau",
             "sem atributos",
             "1 erro na linha 25",
+            "quebrado.luau",
         ] {
             assert_eq!(drawn(&shown.output, label).len(), 1, "{label}");
         }
+        // Only the script that was read and declares nothing says so: the one that does not
+        // load says nothing of its attributes.
+        let note = drawn(&shown.output, "sem atributos")[0];
+        let line = drawn(&shown.output, "contagem.luau")[0];
+        assert!((note.y - line.y).abs() < 2.);
         // Who uses a script is told when its name is pointed at, and its actions are in the menu.
         for label in ["Usado por 6 objetos", "Ligado", "Ver código", "Scripts"] {
             assert!(drawn(&shown.output, label).is_empty(), "{label}");
@@ -700,6 +1089,120 @@ mod tests {
         );
     }
 
+    /// The card of a script whose attributes the object lacks, closed: Tranca and Velocidade
+    /// missing on six objects, Aberta present; then a closed card with one missing on this
+    /// object only, which also fails.
+    fn lacking() -> Vec<Block> {
+        vec![
+            Block::Card(
+                ScriptRow {
+                    missing: vec!["Tranca".to_owned(), "Velocidade".to_owned()],
+                    lacking: 6,
+                    ..row("Pista/porta.luau")
+                },
+                vec!["Aberta".to_owned()],
+            ),
+            Block::Card(
+                ScriptRow {
+                    missing: vec!["Escudo".to_owned()],
+                    lacking: 1,
+                    failure: Some("1 erro na linha 25".into()),
+                    ..row("Comum/vida.luau")
+                },
+                Vec::new(),
+            ),
+        ]
+    }
+
+    #[test]
+    fn a_card_says_what_the_object_lacks_and_creates_it_here_or_on_every_object() {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let blocks = lacking();
+        frame(&ctx, &blocks, 260., vec![], &[]);
+        let shown = frame(&ctx, &blocks, 260., vec![], &[]);
+        // Closed, the cards still tell what is missing and offer to create it.
+        assert!(drawn(&shown.output, "Aberta").is_empty());
+        for (label, count) in [
+            ("Faltam 2 atributos: Tranca, Velocidade", 1),
+            ("Falta 1 atributo: Escudo", 1),
+            ("Criar atributos que faltam", 2),
+            ("Criar nos 6 objetos que usam o script", 1),
+            ("1 erro na linha 25", 1),
+        ] {
+            assert_eq!(drawn(&shown.output, label).len(), count, "{label}");
+        }
+        // Under the header, in order: what is missing, this object, every object.
+        let title = drawn(&shown.output, "Atributos (porta.luau)")[0];
+        let line = drawn(&shown.output, "Faltam 2 atributos: Tranca, Velocidade")[0];
+        let here = drawn(&shown.output, "Criar atributos que faltam")[0];
+        let all = drawn(&shown.output, "Criar nos 6 objetos que usam o script")[0];
+        assert!(title.y < line.y && line.y < here.y && here.y < all.y);
+        // A failure stays the card's problem, the missing line under it.
+        let failure = drawn(&shown.output, "1 erro na linha 25")[0];
+        let one = drawn(&shown.output, "Falta 1 atributo: Escudo")[0];
+        assert!(failure.y < one.y);
+        assert_eq!(
+            click(&ctx, &blocks, here),
+            Some(ScriptAction::CreateMissing)
+        );
+        assert_eq!(
+            click(&ctx, &blocks, all),
+            Some(ScriptAction::CreateMissingEverywhere(
+                "Pista/porta.luau".into()
+            ))
+        );
+        // Opened, the attributes it has come under the buttons.
+        assert_eq!(click(&ctx, &blocks, title), None);
+        let open = frame(&ctx, &blocks, 260., vec![], &[]);
+        let attribute = drawn(&open.output, "Aberta")[0];
+        assert!(drawn(&open.output, "Criar nos 6 objetos que usam o script")[0].y < attribute.y);
+        // While a test runs, the buttons wait.
+        let button = |pressed| egui::Event::PointerButton {
+            pos: here,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let events = vec![egui::Event::PointerMoved(here), button(true)];
+        let pressed = frame_while(&ctx, &blocks, 260., events, &[], true).action;
+        let released = frame_while(&ctx, &blocks, 260., vec![button(false)], &[], true).action;
+        assert_eq!(pressed.or(released), None);
+    }
+
+    #[test]
+    fn the_note_of_a_script_without_attributes_is_told_whole() {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        // The card's width with the Properties at their default width (290 of a 1440 window).
+        for (name, width, cut) in [
+            ("Pista/contagem.luau", 274., false),
+            ("Pista/quebrado.luau", 274., false),
+            // Narrower, the name gives way first.
+            ("Pista/contagem.luau", 240., true),
+            (
+                "Pista/um_nome_de_script_bem_comprido_mesmo.luau",
+                274.,
+                true,
+            ),
+        ] {
+            let blocks = vec![Block::Line(ScriptRow {
+                declares_none: true,
+                failure: Some("1 erro na linha 2".into()),
+                ..row(name)
+            })];
+            frame(&ctx, &blocks, width, vec![], &[]);
+            let shown = frame(&ctx, &blocks, width, vec![], &[]);
+            assert!(!elided(&shown.output, "sem atributos"), "{name} at {width}");
+            // A long name is cut short instead.
+            assert_eq!(
+                elided(&shown.output, file_name(name)),
+                cut,
+                "{name} at {width}"
+            );
+        }
+    }
+
     #[test]
     fn the_blocks_keep_to_the_width_of_the_panel() {
         let ctx = egui::Context::default();
@@ -711,8 +1214,17 @@ mod tests {
             ),
             Block::Line(ScriptRow {
                 failure: Some("2 erros, o primeiro em util.luau, linha 25".into()),
+                declares_none: true,
                 ..row("Pista/outro_nome_de_script_bem_comprido.luau")
             }),
+            Block::Card(
+                ScriptRow {
+                    missing: vec!["Velocidade_maxima_da_porta".to_owned(), "Tranca".to_owned()],
+                    lacking: 12,
+                    ..row("Pista/porta_com_nome_comprido.luau")
+                },
+                Vec::new(),
+            ),
         ];
         for width in [260., 200.] {
             frame(&ctx, &blocks, width, vec![], &[]);
@@ -724,15 +1236,20 @@ mod tests {
                 &[
                     "Mais ações de um_nome_de_script_bem_comprido_mesmo.luau",
                     "Mais ações de outro_nome_de_script_bem_comprido.luau",
+                    "Mais ações de porta_com_nome_comprido.luau",
+                    "Criar atributos que faltam",
+                    "Criar nos 12 objetos que usam o script",
                 ],
             );
             let area = shown.area;
             assert!(area.width() <= width + 0.5, "{area:?} > {width}");
-            // The menus stay inside it, at the right.
-            for more in &shown.controls {
-                let more = more.expect("the menu is drawn");
-                assert!(more.right() <= area.left() + width + 0.5, "{more:?}");
-                assert!(more.left() > area.center().x, "{more:?}");
+            // The menus stay inside it, at the right; the buttons of what is missing inside it.
+            for (i, control) in shown.controls.iter().enumerate() {
+                let control = control.expect("the control is drawn");
+                assert!(control.right() <= area.left() + width + 0.5, "{control:?}");
+                if i < 3 {
+                    assert!(control.left() > area.center().x, "{control:?}");
+                }
             }
         }
     }
@@ -789,6 +1306,12 @@ mod tests {
         assert_eq!(choose("checkpoint.luau", "Mover para cima"), None);
         frame(&ctx, &blocks, 260., vec![egui::Event::PointerGone], &[]);
         click(&ctx, &blocks, egui::pos2(700., 500.));
-        assert_eq!(choose("contagem.luau", "Mover para baixo"), None);
+        assert_eq!(choose("quebrado.luau", "Mover para baixo"), None);
+        frame(&ctx, &blocks, 260., vec![egui::Event::PointerGone], &[]);
+        click(&ctx, &blocks, egui::pos2(700., 500.));
+        assert_eq!(
+            choose("contagem.luau", "Mover para baixo"),
+            Some(ScriptAction::Move(LINE.into(), 2))
+        );
     }
 }

@@ -28,7 +28,7 @@ Requisitos: Windows 10/11 x64, driver gráfico atualizado e GPU compatível com 
 
 1. Baixe o ZIP da [última Release](https://github.com/Ratcicle/OXY-Engine/releases/latest) e extraia tudo em uma pasta gravável.
 2. Abra **`OXY Engine.exe`**. Mantenha as pastas `data` e `parkour` junto dos executáveis.
-3. Na tela inicial, escolha **Novo projeto**, **Abrir projeto**, **Projeto de exemplo**, **Laboratório 3D · movimento** ou **OXY Parkour**.
+3. Na tela inicial, escolha **Novo projeto**, **Abrir projeto**, **OXY Parkour**, **Projeto de exemplo** ou **Laboratório 3D · movimento**.
 
 Os exemplos abrem como cópias seguras. Projetos recentes e preferências ficam em `%LOCALAPPDATA%/OXY Engine`, fora do projeto.
 

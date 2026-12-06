@@ -346,6 +346,12 @@ impl ScriptStatus {
         self.declared.get(path).map_or(&[], Vec::as_slice)
     }
 
+    /// The attributes the attached script `path` declares, when the last check could read
+    /// them: none for a script the folder lacks or that does not load.
+    pub(crate) fn declares(&self, path: &str) -> Option<&[String]> {
+        self.declared.get(path).map(Vec::as_slice)
+    }
+
     /// The scripts of `scripts` that declare the attribute `name`, in their order.
     pub(crate) fn declaring<'a>(&self, scripts: &'a [ScriptRef], name: &str) -> Vec<&'a str> {
         scripts

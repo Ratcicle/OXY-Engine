@@ -1055,6 +1055,9 @@ pub struct CardHeader<'a> {
     /// A problem inside the card, told under the header whether the card is open or not, with
     /// the border in the same colour.
     pub problem: Option<(&'a str, Color32)>,
+    /// What goes under the problem whether the card is open or not, such as the button that
+    /// fixes it.
+    pub below: Option<CardMenu<'a>>,
     /// A switch at the right, with its accessible name.
     pub switch: Option<(&'a mut bool, &'a str)>,
     /// A "⋯" button at the right, with its accessible name and the actions of its menu.
@@ -1174,8 +1177,24 @@ fn header_row(ui: &mut Ui, title: &str, header: &mut CardHeader<'_>, open: Optio
         let right = detail.as_ref().map_or(0., |d| d.size().x + gap)
             + header.switch.as_ref().map_or(0., |_| 30. + gap)
             + header.menu.as_ref().map_or(0., |_| 24. + gap);
-        let room = Vec2::new((ui.available_width() - right).max(24.), 20.);
+        let note = (!header.note.is_empty()).then(|| {
+            ui.painter().layout_no_wrap(
+                header.note.to_owned(),
+                egui::FontId::proportional(12.5),
+                theme::TEXT_MUTED,
+            )
+        });
+        let mut room = Vec2::new((ui.available_width() - right).max(24.), 20.);
+        if note.is_some() {
+            // The note may take 4 points of the gap before the switch.
+            room.x += 4.;
+        }
         ui.allocate_ui_with_layout(room, Layout::left_to_right(Align::Center), |ui| {
+            // The note keeps 3 points from the title and is told whole: the title is cut short
+            // first, and the note only where the panel leaves no room even for that.
+            ui.spacing_mut().item_spacing.x = 3.;
+            let note_width = note.as_ref().map_or(0., |note| note.size().x + 3.);
+            let title_room = (ui.available_width() - note_width).max(24.);
             let mut name = egui::Label::new(
                 RichText::new(title)
                     .font(theme::medium(13.))
@@ -1186,12 +1205,17 @@ fn header_row(ui: &mut Ui, title: &str, header: &mut CardHeader<'_>, open: Optio
             if open.is_some() {
                 name = name.sense(Sense::click());
             }
-            let name = ui.add(name);
+            let name = ui
+                .scope(|ui| {
+                    ui.set_max_width(title_room);
+                    ui.add(name)
+                })
+                .inner;
             clicked |= open.is_some() && name.clicked();
             if !header.tip.is_empty() {
                 name.on_hover_text(header.tip);
             }
-            if !header.note.is_empty() {
+            if note.is_some() {
                 ui.add(
                     egui::Label::new(
                         RichText::new(header.note)
@@ -1234,6 +1258,9 @@ fn header_row(ui: &mut Ui, title: &str, header: &mut CardHeader<'_>, open: Optio
             ui.add_space(4.);
             ui.add(egui::Label::new(RichText::new(problem).size(12.).color(color)).wrap());
         });
+    }
+    if let Some(below) = header.below.as_mut() {
+        below(ui);
     }
     clicked
 }

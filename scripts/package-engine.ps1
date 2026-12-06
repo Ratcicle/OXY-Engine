@@ -75,12 +75,12 @@ Windows 10/11 x64 e um driver gráfico compatível com DirectX 12 ou Vulkan.
 Novo projeto: escolha a primeira cena 2D/3D e use Salvar para escolher sua pasta.
 Abrir projeto: escolha project.oxy.json de um projeto existente.
 Projetos recentes: lista local em %LOCALAPPDATA%\OXY Engine.
-Projeto de exemplo: sala 2D, oficina 3D e cartas; Salvar cria sua cópia.
-Laboratório 3D · movimento: pista editável; WASD, mouse, Espaço, Shift e C.
-V alterna primeira/terceira pessoa; Q muda ombro; R retorna ao checkpoint.
 OXY Parkour: jogo completo em primeira pessoa (menu, pista, pausa, recorde e música),
 aberto como cópia, em pastas (Pista, Menu e Comum) e com a lógica em scripts Luau;
 R volta ao checkpoint e Esc abre o menu de pausa do jogo.
+Projeto de exemplo: sala 2D, oficina 3D e cartas; Salvar cria sua cópia.
+Laboratório 3D · movimento: pista editável; WASD, mouse, Espaço, Shift e C.
+V alterna primeira/terceira pessoa; Q muda ombro; R retorna ao checkpoint.
 Jogador e Câmera principal são objetos separados, ligados pelo Alvo da câmera.
 Personagem 3D > Corpo de movimento: escolha cápsula, caixa, esfera ou convexo.
 Deslocamento local alinha a colisão sem mover a raiz ou a aparência.

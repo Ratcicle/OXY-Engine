@@ -110,6 +110,79 @@ const PARKOUR: Example = Example {
     source: "examples/parkour",
 };
 
+/// The sentence under the home screen's title.
+const OPENING: &str = "Cenas 2D e 3D · Modelagem · Pintura · Animação · Scripts em Luau";
+
+/// What a card of the home screen does when clicked.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum HomeAction {
+    NewProject,
+    OpenProject,
+    Parkour,
+    Sample,
+    Laboratory,
+}
+
+impl HomeAction {
+    /// The example's logic is a graph of nodes: its card has the seal "Nós (legado)".
+    fn legacy(self) -> bool {
+        matches!(self, Self::Sample | Self::Laboratory)
+    }
+}
+
+/// A card of the home screen: its icon, its title (which native QA clicks by), the sentence
+/// that explains it and what it does.
+struct HomeCard {
+    icon: Icon,
+    title: &'static str,
+    text: &'static str,
+    action: HomeAction,
+}
+
+/// The two ways to start, the first in the accent colour.
+const START: [HomeCard; 2] = [
+    HomeCard {
+        icon: Icon::Plus,
+        title: "Novo projeto",
+        text: "Comece com uma cena 2D ou 3D vazia.",
+        action: HomeAction::NewProject,
+    },
+    HomeCard {
+        icon: Icon::Folder,
+        title: "Abrir projeto",
+        text: "Escolha o arquivo project.oxy.json de uma pasta.",
+        action: HomeAction::OpenProject,
+    },
+];
+
+/// The bundled examples: the one in scripts first, then those in nodes.
+const EXAMPLES: [HomeCard; 3] = [
+    HomeCard {
+        icon: Icon::Game,
+        title: "OXY Parkour",
+        text: "Jogo completo em primeira pessoa, feito com scripts em Luau: menu, pista, \
+               cronômetro, pausa, recorde salvo e música.",
+        action: HomeAction::Parkour,
+    },
+    HomeCard {
+        icon: Icon::Examples,
+        title: "Projeto de exemplo",
+        text: "Três cenas para explorar. Abre como cópia; ao salvar, você escolhe a pasta.",
+        action: HomeAction::Sample,
+    },
+    HomeCard {
+        icon: Icon::Track,
+        title: "Laboratório 3D · movimento",
+        text: "Pista com rampas, gelo, plataformas e checkpoints.",
+        action: HomeAction::Laboratory,
+    },
+];
+
+/// The seal of the examples in nodes and what pointing at it tells.
+const LEGACY_SEAL: &str = "Nós (legado)";
+const LEGACY_TIP: &str = "Este exemplo usa nós, o jeito antigo de fazer a lógica. Ele continua \
+                          funcionando; a lógica nova é escrita em scripts.";
+
 fn bundled_example(exe: &Path, example: Example) -> Option<PathBuf> {
     let dir = exe.parent()?;
     let mut candidates = vec![dir.join(example.folder).join(persistence::PROJECT_FILE)];
@@ -317,49 +390,17 @@ impl Editor {
                 .font(theme::medium(22.))
                 .color(theme::TEXT),
         );
-        ui.label(
-            RichText::new("Cenas 2D e 3D · Modelagem · Pintura · Animação · Lógica visual")
-                .size(12.5)
-                .color(theme::TEXT_MUTED),
-        );
+        ui.label(RichText::new(OPENING).size(12.5).color(theme::TEXT_MUTED));
         ui.add_space(16.);
-        let start = [
-            (
-                Icon::Plus,
-                "Novo projeto",
-                "Comece com uma cena 2D ou 3D vazia.",
-            ),
-            (
-                Icon::Folder,
-                "Abrir projeto",
-                "Escolha o arquivo project.oxy.json de uma pasta.",
-            ),
-        ];
-        let examples = [
-            (
-                Icon::Examples,
-                "Projeto de exemplo",
-                "Três cenas para explorar. Abre como cópia; ao salvar, você escolhe a pasta.",
-            ),
-            (
-                Icon::Track,
-                "Laboratório 3D · movimento",
-                "Pista com rampas, gelo, plataformas e checkpoints feitos com nós.",
-            ),
-            (
-                Icon::Game,
-                "OXY Parkour",
-                "Parkour em primeira pessoa: pista com checkpoints, plataformas que giram, cronômetro, pausa, recorde salvo e música.",
-            ),
-        ];
-        let clicked = |ui: &mut egui::Ui, cards: &[(Icon, &str, &str)], first_primary: bool| {
+        let clicked = |ui: &mut egui::Ui, cards: &[HomeCard], first_primary: bool| {
             let mut clicked = None;
             if pairs {
                 let gap = 8.;
                 let width = (ui.available_width() - gap) / 2.;
+                // Every card of the group takes the height of the tallest.
                 let height = cards
                     .iter()
-                    .map(|(_, _, text)| action_card_height(ui, width, text))
+                    .map(|card| action_card_height(ui, width, card))
                     .fold(0., f32::max);
                 for (row, pair) in cards.chunks(2).enumerate() {
                     if row > 0 {
@@ -367,32 +408,39 @@ impl Editor {
                     }
                     ui.horizontal_top(|ui| {
                         ui.spacing_mut().item_spacing.x = gap;
-                        for (i, (icon, title, text)) in pair.iter().enumerate() {
-                            let index = 2 * row + i;
-                            let primary = first_primary && index == 0;
-                            if action_card(ui, *icon, title, text, primary, width, height).clicked()
-                            {
-                                clicked = Some(index);
+                        for (i, card) in pair.iter().enumerate() {
+                            let primary = first_primary && row == 0 && i == 0;
+                            if action_card(ui, card, primary, width, height).clicked() {
+                                clicked = Some(card.action);
                             }
                         }
                     });
                 }
             } else {
                 let width = ui.available_width();
-                for (i, (icon, title, text)) in cards.iter().enumerate() {
-                    let height = action_card_height(ui, width, text);
+                for (i, card) in cards.iter().enumerate() {
+                    let height = action_card_height(ui, width, card);
                     let primary = first_primary && i == 0;
-                    if action_card(ui, *icon, title, text, primary, width, height).clicked() {
-                        clicked = Some(i);
+                    if action_card(ui, card, primary, width, height).clicked() {
+                        clicked = Some(card.action);
                     }
                     ui.add_space(8. - ui.spacing().item_spacing.y);
                 }
             }
             clicked
         };
-        match clicked(ui, &start, true) {
-            Some(0) => self.new_project_dialog(),
-            Some(_) => {
+        let mut action = clicked(ui, &START, true);
+        ui.add_space(20.);
+        ui.label(
+            RichText::new("EXEMPLOS")
+                .font(theme::medium(11.))
+                .color(theme::TEXT_MUTED),
+        );
+        ui.add_space(4.);
+        action = clicked(ui, &EXAMPLES, false).or(action);
+        match action {
+            Some(HomeAction::NewProject) => self.new_project_dialog(),
+            Some(HomeAction::OpenProject) => {
                 if let Some(path) = rfd::FileDialog::new()
                     .set_title("Abrir projeto OXY")
                     .add_filter("Projeto OXY", &["json"])
@@ -401,19 +449,9 @@ impl Editor {
                     self.transition(Transition::Open(path));
                 }
             }
-            None => {}
-        }
-        ui.add_space(20.);
-        ui.label(
-            RichText::new("EXEMPLOS")
-                .font(theme::medium(11.))
-                .color(theme::TEXT_MUTED),
-        );
-        ui.add_space(4.);
-        match clicked(ui, &examples, false) {
-            Some(0) => self.open_example(SAMPLE),
-            Some(1) => self.open_laboratory(),
-            Some(_) => self.open_example(PARKOUR),
+            Some(HomeAction::Parkour) => self.open_example(PARKOUR),
+            Some(HomeAction::Sample) => self.open_example(SAMPLE),
+            Some(HomeAction::Laboratory) => self.open_laboratory(),
             None => {}
         }
     }
@@ -726,22 +764,51 @@ fn action_card_text(ui: &egui::Ui, width: f32, text: &str) -> std::sync::Arc<egu
     )
 }
 
-fn action_card_height(ui: &egui::Ui, width: f32, text: &str) -> f32 {
-    let body = 18. + 2. + action_card_text(ui, width, text).size().y;
-    body.max(CARD_ICON) + 2. * 12.
+/// The seal "Nós (legado)" of a card `width` wide whose title is `title`: its size, and whether
+/// it goes under the description because the title line has no room for it.
+fn legacy_seal(ui: &egui::Ui, width: f32, title: &str) -> (Vec2, bool) {
+    let text = ui.painter().layout_no_wrap(
+        LEGACY_SEAL.into(),
+        egui::FontId::proportional(11.5),
+        theme::WARNING,
+    );
+    let size = Vec2::new(text.size().x + 2. * 9., 18.);
+    let title = ui
+        .painter()
+        .layout_no_wrap(title.into(), theme::medium(13.), theme::TEXT);
+    let title_right = CARD_PADDING + CARD_ICON + 12. + title.size().x;
+    let seal_left = width - CARD_PADDING - size.x;
+    (size, title_right + 8. > seal_left)
 }
 
-/// Large button with an icon tile, a title and one explaining sentence.
+/// The height of the block of title, description and, when it goes under them, the seal.
+fn action_card_body(ui: &egui::Ui, width: f32, card: &HomeCard) -> f32 {
+    let mut body = 18. + 2. + action_card_text(ui, width, card.text).size().y;
+    if card.action.legacy() {
+        let (size, below) = legacy_seal(ui, width, card.title);
+        if below {
+            body += 4. + size.y;
+        }
+    }
+    body
+}
+
+fn action_card_height(ui: &egui::Ui, width: f32, card: &HomeCard) -> f32 {
+    action_card_body(ui, width, card).max(CARD_ICON) + 2. * 12.
+}
+
+/// Large button with an icon tile, a title and one explaining sentence; an example in nodes
+/// has the seal "Nós (legado)" on the title line, 14 points from the right edge (under the
+/// description when the title leaves no room).
 fn action_card(
     ui: &mut egui::Ui,
-    icon: Icon,
-    title: &str,
-    text: &str,
+    card: &HomeCard,
     primary: bool,
     width: f32,
     height: f32,
 ) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
+    let title = card.title;
+    let (rect, mut response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
     icons::register_qa(ui, title, rect);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, title));
     let hovered = response.hovered();
@@ -778,12 +845,12 @@ fn action_card(
     icons::paint(
         ui,
         Rect::from_center_size(tile.center(), Vec2::splat(18.)),
-        icon,
+        card.icon,
         ink,
     );
-    let body = action_card_text(ui, width, text);
+    let body = action_card_text(ui, width, card.text);
     let left = tile.right() + 12.;
-    let top = rect.center().y - (18. + 2. + body.size().y) / 2.;
+    let top = rect.center().y - action_card_body(ui, width, card) / 2.;
     painter.text(
         egui::pos2(left, top),
         egui::Align2::LEFT_TOP,
@@ -791,13 +858,150 @@ fn action_card(
         theme::medium(13.),
         Color32::from_rgb(240, 240, 242),
     );
+    let body_bottom = top + 20. + body.size().y;
     painter.galley(egui::pos2(left, top + 20.), body, theme::TEXT_MUTED);
+    if card.action.legacy() {
+        let (size, below) = legacy_seal(ui, width, title);
+        let seal = if below {
+            Rect::from_min_size(egui::pos2(left, body_bottom + 4.), size)
+        } else {
+            Rect::from_min_size(egui::pos2(rect.right() - CARD_PADDING - size.x, top), size)
+        };
+        painter.rect(
+            seal,
+            10.,
+            Color32::from_rgb(58, 51, 34),
+            Stroke::new(1., Color32::from_rgb(107, 90, 47)),
+            egui::StrokeKind::Inside,
+        );
+        painter.text(
+            seal.center(),
+            egui::Align2::CENTER_CENTER,
+            LEGACY_SEAL,
+            egui::FontId::proportional(11.5),
+            theme::WARNING,
+        );
+        // The card is one button: its seal explains itself while the pointer is on it.
+        if response
+            .hover_pos()
+            .is_some_and(|pointer| seal.contains(pointer))
+        {
+            response = response.on_hover_text(LEGACY_TIP);
+        }
+    }
     response
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn each_card_does_what_its_title_says_in_the_order_of_the_screen() {
+        let cards = |cards: &[HomeCard]| -> Vec<(&str, HomeAction, bool)> {
+            cards
+                .iter()
+                .map(|c| (c.title, c.action, c.action.legacy()))
+                .collect()
+        };
+        assert_eq!(
+            cards(&START),
+            [
+                ("Novo projeto", HomeAction::NewProject, false),
+                ("Abrir projeto", HomeAction::OpenProject, false),
+            ]
+        );
+        // The example in scripts first, without the seal; those in nodes after it, with it.
+        assert_eq!(
+            cards(&EXAMPLES),
+            [
+                ("OXY Parkour", HomeAction::Parkour, false),
+                ("Projeto de exemplo", HomeAction::Sample, true),
+                ("Laboratório 3D · movimento", HomeAction::Laboratory, true),
+            ]
+        );
+        assert!(OPENING.ends_with("· Scripts em Luau"));
+    }
+
+    #[test]
+    fn the_seal_sits_on_the_title_line_and_the_cards_keep_their_heights() {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let mut heights = Vec::new();
+        let mut rects = Vec::new();
+        let draw = |ctx: &egui::Context, heights: &mut Vec<Vec<f32>>, rects: &mut Vec<Rect>| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(920., 600.))),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        heights.clear();
+                        rects.clear();
+                        for width in [436., 400.] {
+                            heights.push(
+                                EXAMPLES
+                                    .iter()
+                                    .map(|card| action_card_height(ui, width, card))
+                                    .collect(),
+                            );
+                        }
+                        for card in &EXAMPLES {
+                            rects.push(action_card(ui, card, false, 436., 76.).rect);
+                        }
+                    });
+                },
+            )
+        };
+        draw(&ctx, &mut heights, &mut rects);
+        let output = draw(&ctx, &mut heights, &mut rects);
+        // Two by two (436 points), the descriptions take 2, 2 and 1 lines; in the wide column
+        // (400 points) the parkour's takes 3. The seal never makes a card taller.
+        assert_eq!(heights, [vec![76., 76., 60.], vec![92., 76., 60.]]);
+        let mut seals = Vec::new();
+        let mut titles = Vec::new();
+        fn find(shape: &egui::Shape, out: &mut Vec<(String, Rect)>) {
+            match shape {
+                egui::Shape::Text(text) => out.push((
+                    text.galley.text().to_owned(),
+                    Rect::from_min_size(text.pos, text.galley.size()),
+                )),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| find(s, out)),
+                _ => {}
+            }
+        }
+        let mut texts = Vec::new();
+        for shape in &output.shapes {
+            find(&shape.shape, &mut texts);
+        }
+        for (text, rect) in texts {
+            if text == LEGACY_SEAL {
+                seals.push(rect);
+            } else if EXAMPLES.iter().any(|c| c.title == text) {
+                titles.push((text, rect));
+            }
+        }
+        assert_eq!(seals.len(), 2, "{seals:?}");
+        for (card, rect) in EXAMPLES.iter().zip(&rects) {
+            let seal = seals.iter().find(|s| rect.contains(s.center()));
+            assert_eq!(seal.is_some(), card.action.legacy(), "{}", card.title);
+            if let Some(seal) = seal {
+                let (_, title) = titles.iter().find(|(t, _)| t == card.title).unwrap();
+                // On the title line, ending 14 points (plus the padding of 9) from the edge.
+                assert!(
+                    (seal.center().y - title.center().y).abs() < 3.,
+                    "{}",
+                    card.title
+                );
+                assert!(
+                    (rect.right() - 14. - 9. - seal.right()).abs() < 1.,
+                    "{}",
+                    card.title
+                );
+                assert!(title.right() < seal.left(), "{}", card.title);
+            }
+        }
+    }
     #[test]
     fn recents_are_bounded_deduplicated_and_reordered() {
         let mut paths = Vec::new();

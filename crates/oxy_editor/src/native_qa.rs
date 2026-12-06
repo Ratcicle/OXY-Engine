@@ -202,6 +202,8 @@ struct TextTarget {
     rect: Rect,
     /// Painted below the open modal's layer: egui sends it no clicks.
     behind_modal: bool,
+    /// Cut short with an ellipsis where its room ended.
+    elided: bool,
 }
 #[derive(Default)]
 struct Surface {
@@ -943,6 +945,48 @@ impl NativeQa {
                         "Comando ausente na tela inicial",
                     )?;
                 }
+                // The parkour comes first among the examples; the two in nodes carry the seal
+                // "Nós (legado)" on their title line, the parkour none.
+                let at = |label: &str| {
+                    self.surface
+                        .texts
+                        .iter()
+                        .find(|t| t.text == label)
+                        .map(|t| t.rect)
+                };
+                let seals: Vec<Rect> = self
+                    .surface
+                    .texts
+                    .iter()
+                    .filter(|t| t.text == "Nós (legado)")
+                    .map(|t| t.rect)
+                    .collect();
+                let parkour = at("OXY Parkour").ok_or("OXY Parkour ausente na tela inicial")?;
+                let sample =
+                    at("Projeto de exemplo").ok_or("Projeto de exemplo ausente na tela inicial")?;
+                ensure(
+                    parkour.top() < sample.top()
+                        || (parkour.top() == sample.top() && parkour.left() < sample.left()),
+                    "OXY Parkour não é o primeiro exemplo da tela inicial",
+                )?;
+                let on_line = |title: Rect| {
+                    seals.iter().any(|seal| {
+                        (seal.center().y - title.center().y).abs() < 4.
+                            && seal.left() > title.right()
+                    })
+                };
+                ensure(
+                    seals.len() == 2,
+                    "A tela inicial não mostra dois selos Nós (legado)",
+                )?;
+                for title in ["Projeto de exemplo", "Laboratório 3D · movimento"] {
+                    let rect = at(title).ok_or("Exemplo em nós ausente na tela inicial")?;
+                    ensure(on_line(rect), "Exemplo em nós sem o selo Nós (legado)")?;
+                }
+                ensure(
+                    !on_line(parkour),
+                    "O OXY Parkour mostra o selo Nós (legado)",
+                )?;
                 Ok(())
             }
             "home_new" => {
@@ -3175,6 +3219,7 @@ fn capture_surface(ctx: &egui::Context) -> Surface {
                         text: text.galley.text().to_owned(),
                         rect,
                         behind_modal: surface.modal.is_some() && !in_modal,
+                        elided: text.galley.elided,
                     });
                 }
             }
@@ -3351,6 +3396,7 @@ mod pick_tests {
             text: text.into(),
             rect: Rect::from_min_max(min.into(), max.into()),
             behind_modal,
+            elided: false,
         }
     }
 

@@ -9,7 +9,7 @@
 mod actions;
 mod dialogs;
 mod drag;
-mod model;
+pub(super) mod model;
 mod project;
 
 pub(crate) use drag::LibraryDrag;
@@ -1289,7 +1289,10 @@ impl Editor {
         match (&item.key, item.kind) {
             (Key::Script(path), _) => {
                 if edit(ui, "Anexar")
-                    .on_hover_text("Anexa o script aos objetos selecionados.")
+                    .on_hover_text(
+                        "Anexa o script aos objetos selecionados. Num objeto que já o tem, cria \
+                         os atributos que faltam.",
+                    )
                     .clicked()
                 {
                     self.attach_from_library(path);
