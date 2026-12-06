@@ -753,3 +753,111 @@ fn the_ants_ask_for_eight_frames_a_second_and_none_without_the_focus() {
     bench.h.focused = false;
     assert!(frames(&mut bench) <= still + 1);
 }
+
+impl Bench {
+    /// The area the last frame of the view showed on the piece: what the editor gave the
+    /// renderer, and whether a piece was drawn with it.
+    fn darkened(&self) -> Option<PixelBox> {
+        let editor = &self.h.editor;
+        assert_eq!(editor.renderer.marked_area, None, "only around the render");
+        let sent = editor.area_on_piece();
+        let drawn = editor.renderer.stats().marked_draws;
+        assert_eq!(drawn, u64::from(sent.is_some()), "{sent:?}");
+        sent.map(|area| {
+            assert_eq!(Some(area.piece), editor.selected);
+            area.pixels
+        })
+    }
+}
+
+#[test]
+fn the_piece_is_darker_past_the_area_with_every_tool_of_the_pintura_tab_alone() {
+    let mut bench = Bench::tool(PaintTool::Brush);
+    assert_eq!(bench.darkened(), None);
+    bench.mark(area());
+    for tool in ALL {
+        bench.h.editor.studio.tool = tool;
+        bench.rest(1);
+        assert_eq!(bench.darkened(), Some(area()), "{tool:?}");
+    }
+    for tab in [StudioTab::Model, StudioTab::Uv, StudioTab::Animation] {
+        bench.h.editor.studio.tab = tab;
+        bench.rest(2);
+        assert_eq!(bench.darkened(), None, "{tab:?}");
+    }
+    bench.h.editor.studio.tab = StudioTab::Paint;
+    bench.h.editor.set_tab(Tab::Scene);
+    bench.rest(2);
+    assert_eq!(bench.darkened(), None, "Cena");
+    bench.h.editor.set_tab(Tab::Studio);
+    bench.rest(2);
+    assert_eq!(bench.darkened(), Some(area()), "back");
+    for driver in [Driver::Person, Driver::Agent] {
+        let scene = bench.h.editor.scene_id.clone();
+        bench.h.editor.start_with(&scene, driver).unwrap();
+        bench.rest(2);
+        assert_eq!(bench.darkened(), None, "a test of the game");
+        bench.h.stop_test();
+        bench.rest(2);
+        bench.h.editor.set_tab(Tab::Studio);
+        bench.rest(2);
+        assert_eq!(bench.darkened(), Some(area()), "after the test");
+    }
+    bench.h.key(Key::Escape, Modifiers::NONE);
+    bench.rest(1);
+    assert_eq!((bench.marked(), bench.darkened()), (None, None));
+    bench.untouched("looking");
+}
+
+#[test]
+fn the_piece_follows_the_rectangle_being_drawn() {
+    let mut bench = Bench::marking();
+    let drawn = PixelBox::new([45, 5], [60, 20]);
+    bench.hold([45, 5], [60, 20]);
+    assert_eq!(bench.marked(), Some(area()));
+    assert_eq!(bench.darkened(), Some(drawn));
+    bench.h.key(Key::Escape, Modifiers::NONE);
+    assert_eq!(bench.darkened(), Some(area()), "given up");
+    let end = bench.at([60, 20]);
+    bench.release_at(end);
+    bench.drag([45, 5], [60, 20]);
+    assert_eq!(bench.darkened(), Some(drawn));
+    bench.untouched("marking");
+}
+
+#[test]
+fn the_area_darkens_the_selected_piece_where_its_texture_shows() {
+    let mut bench = shared();
+    bench.mark(area());
+    bench.h.editor.select(Some("Outra".into()));
+    bench.h.editor.studio.focus = Some("Outra".into());
+    bench.rest(2);
+    assert_eq!(bench.darkened(), Some(area()), "the other piece");
+    for (mode, drawn) in [
+        (oxy_render::DisplayMode::Solid, 0),
+        (oxy_render::DisplayMode::Wireframe, 0),
+        (oxy_render::DisplayMode::Textured, 1),
+    ] {
+        for edges in [false, true] {
+            bench.h.editor.view.studio_display = mode;
+            bench.h.editor.view.studio_edges = edges;
+            bench.rest(1);
+            let stats = bench.h.editor.renderer.stats();
+            assert_eq!(stats.marked_draws, drawn, "{mode:?}, {edges}");
+        }
+    }
+}
+
+#[test]
+fn a_capture_of_the_window_shows_the_area_as_the_person_sees_it() {
+    let mut bench = Bench::marked_bench();
+    // Drawn again for the colliders; there is no picture to read without a GPU.
+    let capture = json!({"colliders": true});
+    let _ = bench.h.agent("screenshot", capture.clone());
+    assert_eq!(bench.darkened(), Some(area()));
+    let scene = bench.h.editor.scene_id.clone();
+    bench.h.editor.start_with(&scene, Driver::Person).unwrap();
+    bench.rest(2);
+    let _ = bench.h.agent("screenshot", capture);
+    assert_eq!(bench.darkened(), None, "the game");
+}

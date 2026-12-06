@@ -670,12 +670,13 @@ impl Editor {
         let scene = self.view_scene();
         self.renderer.show_grid = self.grid_shown();
         self.renderer.hide_selection_behind = self.studio_box_is_solid();
-        // The stage the person sees in the Studio, with its display mode and its reference
-        // picture, only around this capture as in `viewport`.
+        // The stage the person sees in the Studio, with its display mode, its reference
+        // picture and the area of the Pintura tab, only around this capture as in `viewport`.
         self.renderer
             .set_background_override(self.studio_backdrop());
         self.renderer.display = display.unwrap_or_else(|| self.studio_display());
         self.renderer.reference = self.studio_reference();
+        self.renderer.marked_area = self.area_on_piece();
         let capture = self.renderer.capture(
             &self.render_state,
             &self.state.project,
@@ -699,6 +700,7 @@ impl Editor {
         self.renderer.hide_selection_behind = false;
         self.renderer.display = Default::default();
         self.renderer.reference = None;
+        self.renderer.marked_area = None;
         capture
     }
 }

@@ -1282,6 +1282,71 @@ impl NativeQa {
         }
         ensure(changed > 0, "Nenhum pixel mudou")
     }
+    /// The piece in the capture `after`, with the area marked, against the same view in
+    /// `before`, without one: the same colour where it shows the pixels of the area, and 35%
+    /// darker where it shows the others.
+    fn area_on_piece(&self, before: &str, after: &str) -> Result<(), String> {
+        let [first, last] = self.editor.qa_paint().area.ok_or("Área ausente")?;
+        let area = oxy_core::painting::PixelBox::new(first, last);
+        let texture = self.studio_pixels()?;
+        let viewport = self.surface.native_viewport.ok_or("Viewport ausente")?;
+        let open = |name: &str| {
+            let image = image::open(self.output.join(name)).map_err(|error| error.to_string())?;
+            Ok::<_, String>(image.to_rgb8())
+        };
+        let (before, after) = (open(before)?, open(after)?);
+        let scene = self.editor.view_scene();
+        let size = [viewport.width() as u32, viewport.height() as u32];
+        // Inside and outside: the points seen, and those with the right colour.
+        let mut seen = [[0; 2]; 2];
+        for y in (2..size[1]).step_by(4) {
+            for x in (2..size[0]).step_by(4) {
+                let at = [x as f32, y as f32];
+                let Some(hit) = oxy_render::pick(&scene, &self.editor.camera, size, at) else {
+                    continue;
+                };
+                let [u, v] = texture.uv_pixel(hit.uv);
+                // Two pixels of the image around the border of the area, for the rounding of the
+                // window, and what is not painted are left out.
+                let around = |by: i64| {
+                    let grown = |v: u32, by: i64| (i64::from(v) + by).max(0) as u32;
+                    (grown(area.min()[0], -by)..=grown(area.max()[0], by)).contains(&u)
+                        && (grown(area.min()[1], -by)..=grown(area.max()[1], by)).contains(&v)
+                };
+                let inside = around(-2);
+                if inside != around(2) || texture.pixel(u, v)[3] < 255 {
+                    continue;
+                }
+                let point = (viewport.min + Vec2::from(at)) * self.surface.pixels_per_point;
+                let pixel = [point.x as u32, point.y as u32];
+                let [Some(was), Some(now)] =
+                    [&before, &after].map(|image| image.get_pixel_checked(pixel[0], pixel[1]))
+                else {
+                    continue;
+                };
+                let expected = was.0.map(|channel| {
+                    let kept = if inside { 1. } else { 0.65 };
+                    (f32::from(channel) * kept).round() as u8
+                });
+                let count = &mut seen[usize::from(!inside)];
+                count[0] += 1;
+                count[1] += usize::from(near(now.0, &expected, 4));
+            }
+        }
+        // The box of the piece and what floats over the view cover a few of them.
+        ensure(
+            seen.iter()
+                .all(|[all, right]| *all > 30 && right * 10 >= all * 9),
+            &format!(
+                "Na peça, dentro da área a cor deveria ser a mesma e fora dela 35% mais escura \
+                 (pontos vistos e certos, dentro e fora): {seen:?}"
+            ),
+        )?;
+        ensure(
+            self.editor.renderer.marked_area.is_none(),
+            "O escurecido vale só em volta do desenho do Estúdio",
+        )
+    }
     /// The Pintura tab of the Studio: the options row, the two colours and the palette, the
     /// line of a Shift+click, the fill modes, the lock to the selected faces, the zoom of the
     /// texture panel, the size of the texture and the keys.
@@ -1713,6 +1778,7 @@ impl NativeQa {
                     "A linha de status deveria dizer o tamanho da área e o que fazer com ela",
                 )
             }
+            "est_area_on_piece" => self.area_on_piece("pintura-area-antes.png", "pintura-area.png"),
             // The stroke came in and went out: only the pixels inside changed.
             "est_area_stroke" => {
                 tool(PaintTool::Brush)?;
@@ -3378,11 +3444,12 @@ fn native_estudio_painting_workflow() {
                 Action::Key(Key::Z, true),
                 Action::Wait(3),
                 Action::Check("est_shape_none"),
-                // Selecionar área: a rectangle, the brush across its border, Delete with the
+                // Selecionar área: a rectangle, the piece darker past it, the brush across its border, Delete with the
                 // piece still there, and Esc. The ants ask for few frames.
                 Action::Key(Key::M, false),
                 Action::Wait(3),
                 Action::Check("est_tool_area"),
+                Action::Screenshot("pintura-area-antes.png"),
                 Action::ImageHold(shape_from, shape_to, Modifiers::NONE),
                 Action::Wait(3),
                 Action::Check("est_area_held"),
@@ -3391,6 +3458,7 @@ fn native_estudio_painting_workflow() {
                 Action::Wait(3),
                 Action::Check("est_area_marked"),
                 Action::Screenshot("pintura-area.png"),
+                Action::Check("est_area_on_piece"),
                 Action::Idle,
                 Action::Key(Key::B, false),
                 Action::Wait(2),

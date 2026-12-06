@@ -745,7 +745,7 @@ fn edges_on_an_oblique_face_stay_in_front_of_it_under_the_edges() {
     assert!(hidden_pushed > 0);
 }
 
-fn shader(source: &str) -> wgpu::naga::Module {
+pub(crate) fn shader(source: &str) -> wgpu::naga::Module {
     let module = wgpu::naga::front::wgsl::parse_str(source).unwrap();
     wgpu::naga::valid::Validator::new(
         wgpu::naga::valid::ValidationFlags::all(),

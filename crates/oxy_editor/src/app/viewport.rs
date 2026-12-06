@@ -182,11 +182,12 @@ impl Editor {
         self.renderer.show_grid = self.grid_shown();
         self.renderer.hide_selection_behind = self.studio_box_is_solid();
         // Only around this render: previews, tests and captures keep the scene's background,
-        // draw the pieces as the game does and show no reference picture.
+        // draw the pieces as the game does and show no reference picture nor area.
         self.renderer
             .set_background_override(self.studio_backdrop());
         self.renderer.display = self.studio_display();
         self.renderer.reference = self.studio_reference();
+        self.renderer.marked_area = self.area_on_piece();
         let animating = self.tab == Tab::Studio && self.studio.tab == StudioTab::Animation;
         if animating {
             self.renderer.ghosts = self.animation_ghosts();
@@ -210,6 +211,7 @@ impl Editor {
         self.renderer.hide_selection_behind = false;
         self.renderer.display = Default::default();
         self.renderer.reference = None;
+        self.renderer.marked_area = None;
         self.renderer.ghosts.clear();
         self.renderer.see_through.clear();
         ui.painter().image(

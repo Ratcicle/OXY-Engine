@@ -9,6 +9,7 @@ mod display;
 pub mod game_ui;
 pub mod input;
 pub mod labels;
+mod marked_area;
 pub mod mesh;
 pub mod mesh_selection;
 pub mod offscreen;
@@ -18,6 +19,7 @@ pub use camera::{CameraState, CameraView};
 pub use display::{DISPLAY_MODES, Display, DisplayMode, Ghost, ReferencePlane, seen_side};
 pub use game_ui::GameUi;
 pub use game_ui::pick_ui;
+pub use marked_area::MarkedArea;
 #[cfg(test)]
 mod gpu_test;
 
@@ -86,6 +88,8 @@ struct Draw {
 pub struct RendererStats {
     pub visible_objects: u64,
     pub draw_calls: u64,
+    /// Those of them that darkened a piece past the area marked on its texture.
+    pub marked_draws: u64,
     pub vertices: u64,
     pub triangles: u64,
     pub meshes: usize,
@@ -150,6 +154,7 @@ pub struct Renderer {
     pipeline_lines_tested: wgpu::RenderPipeline,
     uniform: wgpu::Buffer,
     last_view: [f32; 16],
+    uniform_layout: wgpu::BindGroupLayout,
     uniform_group: wgpu::BindGroup,
     geometry: GeometryCache,
     instances: DynamicBuffer,
@@ -189,6 +194,11 @@ pub struct Renderer {
     /// and taken away around the same render: a result still being drawn over a reference
     /// picture lets the picture show through it, in Sólido too.
     pub see_through: Vec<Id>,
+    /// The area marked on the texture of a piece, set and taken away around the same render:
+    /// where that texture shows, the piece is darker past the area.
+    pub marked_area: Option<MarkedArea>,
+    /// Made by the first frame with an area.
+    area_pass: Option<marked_area::AreaPass>,
     reference_images: HashMap<u64, TextureEntry>,
     edges: EdgeCache,
     /// For the pipelines only an editor view asks for, made when one first does.
@@ -265,7 +275,8 @@ impl Renderer {
             source: wgpu::ShaderSource::Wgsl(include_str!("shader.wgsl").into()),
         });
         let make = |depth, shape| {
-            make_pipeline(device, &layout, &shader, depth, shape, Default::default())
+            let bias = Default::default();
+            make_pipeline(device, &layout, &shader, &shader, depth, shape, bias)
         };
         let pipeline_3d = make(DepthUse::Written, Shape::Pieces);
         let pipeline_2d = make(DepthUse::Ignored, Shape::Pieces);
@@ -290,6 +301,7 @@ impl Renderer {
             pipeline_lines_tested,
             uniform,
             last_view: Mat4::IDENTITY.to_cols_array(),
+            uniform_layout,
             uniform_group,
             geometry: GeometryCache::default(),
             instances: DynamicBuffer::new(device, "OXY object instance stream"),
@@ -316,6 +328,8 @@ impl Renderer {
             reference: None,
             ghosts: Vec::new(),
             see_through: Vec::new(),
+            marked_area: None,
+            area_pass: None,
             reference_images: HashMap::new(),
             edges: EdgeCache::default(),
             pipeline_layout: layout,
@@ -531,11 +545,13 @@ impl Renderer {
         let reference = self.reference.take();
         let ghosts = std::mem::take(&mut self.ghosts);
         let see_through = std::mem::take(&mut self.see_through);
+        let marked_area = self.marked_area.take();
         let result = self.render(rs, project, scene, root, camera, size, None, false);
         self.display = display;
         self.reference = reference;
         self.ghosts = ghosts;
         self.see_through = see_through;
+        self.marked_area = marked_area;
         self.show_grid = grid;
         self.debug_colliders = debug;
         std::mem::swap(&mut self.target, &mut target);
@@ -592,6 +608,8 @@ impl Renderer {
         let display = self.display;
         let mut instances = Vec::new();
         let mut draws = Vec::new();
+        // The instance of the piece with an area marked on the texture it shows.
+        let mut marked = None;
         let mut edge_draws = Vec::new();
         let entities = prepare_scene(scene, camera);
         self.last_entity_count = entities.len();
@@ -624,6 +642,13 @@ impl Renderer {
                 color[3] = color[3].min(entity.material.color[3]);
             }
             let instance = instances.len() as u32;
+            let area = self.marked_area.as_ref();
+            if let Some(area) = area.filter(|area| area.piece == entity.id)
+                && entity.material.texture.is_some()
+                && display.textured()
+            {
+                marked = Some((instance, area.pixels));
+            }
             instances.push(InstanceData {
                 world: world.to_cols_array_2d(),
                 normal: world.inverse().transpose().to_cols_array_2d(),
@@ -707,6 +732,18 @@ impl Renderer {
             && display.fills()
             && display.shows_edges()
             && self.display_pipelines.is_some();
+        // As the pipelines of the faces below have it, for the one of the marked piece.
+        let (depth, bias) = if scene.kind != SceneKind::ThreeD {
+            (DepthUse::Ignored, Default::default())
+        } else if self.last_faces_under_edges {
+            (DepthUse::Written, display::FACES_UNDER_EDGES)
+        } else {
+            (DepthUse::Written, Default::default())
+        };
+        if let Some((_, pixels)) = marked {
+            self.prepare_area(rs, pixels, depth, bias);
+        }
+        self.stats.marked_draws = u64::from(marked.is_some());
         // The picture leads the buffer of the grid: both are drawn behind the pieces.
         let mut grid = Vec::new();
         if let Some((vertices, _)) = &reference {
@@ -814,12 +851,18 @@ impl Renderer {
             }
             pass.set_vertex_buffer(1, self.instances.buffer.slice(..));
             if display.fills() {
-                pass.set_pipeline(match &self.display_pipelines {
+                let faces = match &self.display_pipelines {
                     _ if scene.kind != SceneKind::ThreeD => &self.pipeline_2d,
                     Some(pipelines) if display.shows_edges() => pipelines.faces_under_edges(),
                     _ => &self.pipeline_3d,
-                });
+                };
+                pass.set_pipeline(faces);
                 for draw in &draws {
+                    let area = self.area_pass.as_ref();
+                    let area = area.filter(|_| marked.is_some_and(|m| m.0 == draw.instance));
+                    if let Some(area) = area {
+                        area.begin(&mut pass, depth, bias);
+                    }
                     pass.set_vertex_buffer(0, draw.mesh.vertices.slice(..));
                     pass.set_index_buffer(draw.mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
                     pass.set_bind_group(1, &draw.texture, &[]);
@@ -831,6 +874,9 @@ impl Renderer {
                         0,
                         draw.instance..draw.instance + 1,
                     );
+                    if area.is_some() {
+                        pass.set_pipeline(faces);
+                    }
                 }
             }
             if !edge_draws.is_empty()
@@ -1107,6 +1153,7 @@ fn make_pipeline(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
     shader: &wgpu::ShaderModule,
+    fragment: &wgpu::ShaderModule,
     depth: DepthUse,
     shape: Shape,
     bias: wgpu::DepthBiasState,
@@ -1169,7 +1216,7 @@ fn make_pipeline(
         }),
         multisample: Default::default(),
         fragment: Some(wgpu::FragmentState {
-            module: shader,
+            module: fragment,
             entry_point: Some("fs_main"),
             compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState {

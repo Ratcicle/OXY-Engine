@@ -119,6 +119,17 @@ impl Editor {
         let drawn = self.studio.drag.as_ref().and_then(PaintDrag::marking);
         drawn.or_else(|| self.studio.area.pixels())
     }
+    /// What the view of the Pintura tab shows of it on the selected piece, with any tool: the
+    /// piece is darker past the area. An image of the interface is not drawn there.
+    pub(crate) fn area_on_piece(&self) -> Option<oxy_render::MarkedArea> {
+        if !self.painting_shown() {
+            return None;
+        }
+        Some(oxy_render::MarkedArea {
+            piece: self.selected.clone()?,
+            pixels: self.shown_paint_area()?,
+        })
+    }
     /// Makes the pixels of the area transparent, in one step of the undo: what Delete and the
     /// Apagar button do. The whole rectangle, whatever faces are selected. Nothing while a
     /// shared texture waits for the person, nor when every pixel is transparent already.
