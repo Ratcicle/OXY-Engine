@@ -61,7 +61,7 @@ impl Bench {
         assert_eq!(now, (piece, area, (steps, false)), "{what}");
     }
     /// Piece, area, gizmo, pixels and undo are as the bench of [`Self::lifting`] has them.
-    fn nothing_lifted(&mut self, what: &str) {
+    pub(super) fn nothing_lifted(&mut self, what: &str) {
         assert_eq!(self.piece(), None, "{what}");
         self.untouched(what);
         self.stays(what);

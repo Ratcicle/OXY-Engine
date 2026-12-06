@@ -324,6 +324,7 @@ impl Editor {
             Sense::click_and_drag(),
         );
         icons::register_qa(ui, CANVAS, area);
+        self.studio.canvas_area = Some(area);
         let view = &mut self.studio.view;
         match zoom {
             Some(ZoomAction::Step { larger }) => view.step(area, size, larger),

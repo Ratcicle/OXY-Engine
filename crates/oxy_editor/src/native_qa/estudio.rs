@@ -1181,6 +1181,58 @@ impl NativeQa {
             self.studio_pixels()?,
         ))
     }
+    /// Since `est_paint_mark` the pixels from 83, 56 to 122, 119 were copied, pasted and taken to
+    /// `at`, as the core does it. `landed` is whether the image has them; else they float, only
+    /// on the screen, with no hole.
+    fn piece_pasted(&self, at: [i64; 2], landed: bool) -> Result<(), String> {
+        use oxy_core::painting::{PasteMode, PixelBox, PixelPiece};
+        let (before, now) = self.paint_images()?;
+        let piece = PixelPiece::take(before, PixelBox::new([83, 56], [122, 119]), None)?;
+        let mut expected = before.clone();
+        piece.paste(&mut expected, at, PasteMode::Over, None)?;
+        let paint = self.editor.qa_paint();
+        let undo = self.editor.qa_mesh_info().3;
+        let area = piece.placed(at, now.size()).map(|a| [a.min(), a.max()]);
+        ensure(
+            paint.area == area,
+            &format!(
+                "A área deveria ficar em volta do pedaço colado: {:?}",
+                paint.area
+            ),
+        )?;
+        if landed {
+            return ensure(
+                expected != *before
+                    && expected == *now
+                    && undo == self.undo_mark + 1
+                    && paint.piece.is_none(),
+                "Enter deveria pousar o pedaço colado, pixel a pixel, num passo",
+            );
+        }
+        ensure(
+            before == now && undo == self.undo_mark,
+            "Enquanto o pedaço colado flutua, a imagem e o desfazer não podem mudar",
+        )?;
+        ensure(
+            paint.piece == Some((at, [40, 64], false)),
+            &format!("Pedaço colado: {:?}; esperado em {at:?}", paint.piece),
+        )?;
+        let selected = self.editor.selected.as_ref().ok_or("Seleção ausente")?;
+        let entity = self.editor.scene().entity(selected).ok_or("Peça ausente")?;
+        let texture = entity.material.texture.as_ref().ok_or("Textura ausente")?;
+        ensure(
+            self.editor.shown_image(texture) == Some(&expected),
+            "A tela deveria mostrar o pedaço colado, sem buraco",
+        )?;
+        let status = [
+            "Pedaço colado · 40 × 64 px",
+            "arraste até o lugar · Enter pousa · Esc desiste",
+        ];
+        ensure(
+            status.iter().all(|text| self.studio_shows(text)),
+            "A linha de status deveria dizer o tamanho do pedaço colado e o que fazer com ele",
+        )
+    }
     /// Since `est_paint_mark` the image got the outline of an ellipse of 2 pixels from the
     /// pixel 40, 40 to `end`, as the core draws it, and the undo got `steps`.
     fn shape_drawn(&self, end: [u32; 2], steps: usize) -> Result<(), String> {
@@ -1405,7 +1457,12 @@ impl NativeQa {
         const CREAM: [u8; 4] = [233, 228, 212, 255];
         /// The area of the flow, 64 by 40 pixels.
         const AREA: [[u32; 2]; 2] = [[40, 40], [103, 79]];
-        let area_mask = || oxy_core::painting::PixelBox::new(AREA[0], AREA[1]).mask([256, 256]);
+        /// Where the flow lands the pasted piece.
+        const PASTED: [[u32; 2]; 2] = [[83, 160], [122, 223]];
+        let mask = |[min, max]: [[u32; 2]; 2]| {
+            oxy_core::painting::PixelBox::new(min, max).mask([256, 256])
+        };
+        let area_mask = || mask(AREA);
         let paint = self.editor.qa_paint();
         let undo = self.editor.qa_mesh_info().3;
         let palette = self.editor.state.project.palette.clone();
@@ -1872,6 +1929,58 @@ impl NativeQa {
                 paint.piece == Some(([82, 56], [40, 64], true)) && undo == self.undo_mark,
                 &format!("A seta deveria levantar a área: {:?}", paint.piece),
             ),
+            "est_clip_pasted" => self.piece_pasted([83, 56], false),
+            "est_clip_dragged" => self.piece_pasted([83, 160], false),
+            "est_clip_landed" => self.piece_pasted([83, 160], true),
+            // After the undo of the landing, and after that of the cut.
+            "est_clip_undone" => {
+                let (before, now) = self.paint_images()?;
+                ensure(
+                    paint.piece.is_none()
+                        && paint.area == Some(PASTED)
+                        && before == now
+                        && undo == self.undo_mark,
+                    &format!(
+                        "A textura deveria estar como antes, com a área: {:?}, {:?}",
+                        paint.piece, paint.area
+                    ),
+                )
+            }
+            "est_clip_cut" => {
+                self.paint_changed(1, Some(&mask(PASTED)?), Some([0; 4]))?;
+                ensure(
+                    paint.piece.is_none() && paint.area == Some(PASTED),
+                    "Cortar não pode soltar a área",
+                )?;
+                // The piece itself.
+                self.studio_mesh().map(|_| ())
+            }
+            "est_clip_button" => {
+                ensure(
+                    paint.piece == Some(([83, 160], [40, 64], false)),
+                    &format!("O botão Colar deveria colar o cortado: {:?}", paint.piece),
+                )?;
+                for text in [
+                    "Copiar",
+                    "Cortar",
+                    "Colar",
+                    "Apagar",
+                    "Girar 90°",
+                    "Espelhar ↔",
+                    "Espelhar ↕",
+                    "Pousar",
+                    "Desistir",
+                ] {
+                    ensure(
+                        self.studio_shown(text),
+                        &format!("Em 1440, a linha de opções deveria mostrar: {text}"),
+                    )?;
+                }
+                ensure(
+                    !self.studio_shown("Opções"),
+                    "Em 1440, os nove botões deveriam caber na linha",
+                )
+            }
             "est_area_gone" => {
                 let (before, now) = self.paint_images()?;
                 ensure(
@@ -3352,6 +3461,9 @@ fn native_estudio_painting_workflow() {
             // Thirty pixels right and twenty down, from inside that rectangle.
             let [piece_from, piece_to] = [[70., 60.], [100., 80.]]
                 .map(|[x, y]: [f32; 2]| [(x + 0.5) / 256., (y + 0.5) / 256.]);
+            // Where the pasted piece is held, and where it goes: over the straight line.
+            let [pasted_from, pasted_to] = [[100., 80.], [100., 184.]]
+                .map(|[x, y]: [f32; 2]| [(x + 0.5) / 256., (y + 0.5) / 256.]);
             // Preencher by face fills the far face; the lock holds painting to the near one.
             qa.paint_faces = Some((far, near));
             qa.actions = VecDeque::from([
@@ -3588,6 +3700,46 @@ fn native_estudio_painting_workflow() {
                 Action::Key(Key::Escape, false),
                 Action::Wait(3),
                 Action::Check("est_piece_none"),
+                // Copied, pasted, dragged and landed; cut, and pasted again by the button.
+                Action::Clipboard {
+                    clip: ClipKey::Copy,
+                    shift: false,
+                },
+                Action::Wait(3),
+                Action::Check("est_piece_none"),
+                Action::Clipboard {
+                    clip: ClipKey::Paste,
+                    shift: false,
+                },
+                Action::Wait(3),
+                Action::Check("est_clip_pasted"),
+                Action::ImageDrag(pasted_from, pasted_to),
+                Action::Wait(3),
+                Action::Check("est_clip_dragged"),
+                Action::Screenshot("pintura-colado.png"),
+                Action::Key(Key::Enter, false),
+                Action::Wait(3),
+                Action::Check("est_clip_landed"),
+                Action::Screenshot("pintura-colado-pousado.png"),
+                Action::Key(Key::Z, true),
+                Action::Wait(3),
+                Action::Check("est_clip_undone"),
+                Action::Clipboard {
+                    clip: ClipKey::Cut,
+                    shift: false,
+                },
+                Action::Wait(3),
+                Action::Check("est_clip_cut"),
+                Action::Screenshot("pintura-cortado.png"),
+                Action::ClickControl("Colar"),
+                Action::Wait(3),
+                Action::Check("est_clip_button"),
+                Action::Key(Key::Escape, false),
+                Action::Wait(3),
+                Action::Check("est_clip_cut"),
+                Action::Key(Key::Z, true),
+                Action::Wait(3),
+                Action::Check("est_clip_undone"),
                 Action::Key(Key::Escape, false),
                 Action::Wait(3),
                 Action::Check("est_area_gone"),

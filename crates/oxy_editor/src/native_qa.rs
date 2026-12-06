@@ -39,6 +39,14 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// The letter of a clipboard shortcut: C, X or V.
+#[derive(Clone, Copy)]
+enum ClipKey {
+    Copy,
+    Cut,
+    Paste,
+}
+
 #[derive(Clone)]
 enum Action {
     BodyPatch(&'static str),
@@ -157,10 +165,10 @@ enum Action {
     HoverFileWorld(&'static str, [f32; 3]),
     /// The file hovering is dropped where the pointer is.
     DropFile,
-    /// Ctrl+C (Copy) or Ctrl+V (Paste), with Shift held for the pose: the events egui-winit
-    /// makes of those keys, which never arrive as key presses.
+    /// Ctrl+C, Ctrl+X or Ctrl+V, with Shift held for the pose: the events egui-winit makes of
+    /// those keys, which never arrive as key presses.
     Clipboard {
-        paste: bool,
+        clip: ClipKey,
         shift: bool,
     },
     /// A drag on the timeline from the lane registered for QA as the first label, at this
@@ -2088,7 +2096,7 @@ impl NativeQa {
                 self.dropped_file = Some(file);
                 description = "Soltar o arquivo de fora".into();
             }
-            Action::Clipboard { paste, shift } => {
+            Action::Clipboard { clip, shift } => {
                 let modifiers = Modifiers {
                     ctrl: true,
                     command: true,
@@ -2096,27 +2104,28 @@ impl NativeQa {
                     ..Modifiers::NONE
                 };
                 // The release of the letter carries the keys held, as winit tells egui; it
-                // presses nothing.
-                let key = if paste { Key::V } else { Key::C };
-                let event = if paste {
-                    Event::Paste("Quadros da OXY Engine".into())
-                } else {
-                    Event::Copy
+                // presses nothing. The second one lets the letter go, for the next press.
+                let (key, event, name) = match clip {
+                    ClipKey::Copy => (Key::C, Event::Copy, "Copiar"),
+                    ClipKey::Cut => (Key::X, Event::Cut, "Cortar"),
+                    // The editor reads none of the text: any one tells it to paste.
+                    ClipKey::Paste => {
+                        let text = "Quadros da OXY Engine".into();
+                        (Key::V, Event::Paste(text), "Colar")
+                    }
                 };
-                self.events.push_back(vec![
-                    Event::Key {
-                        key,
-                        physical_key: Some(key),
-                        pressed: false,
-                        repeat: false,
-                        modifiers,
-                    },
-                    event,
-                ]);
+                let release = Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed: false,
+                    repeat: false,
+                    modifiers,
+                };
+                self.events.push_back(vec![release.clone(), event]);
+                self.events.push_back(vec![release]);
                 self.events.push_back(vec![]);
                 description = format!(
-                    "{} {}pela área de transferência",
-                    if paste { "Colar" } else { "Copiar" },
+                    "{name} {}pela área de transferência",
                     if shift { "a pose " } else { "" }
                 );
             }

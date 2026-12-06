@@ -26,7 +26,8 @@
 //!
 //! The person moves it with the pointer (see `drag`), the arrows, H, V, R and the buttons of the
 //! options row; the first of them lifts the area. Enter lands it, Esc and Ctrl+Z give it up, and
-//! Ctrl+Y waits for either.
+//! Ctrl+Y waits for either. Copiar, Cortar and Colar are in `clipboard`.
+use super::CopiedPixels;
 use super::area::PaintArea;
 use crate::app::Editor;
 use crate::studio::PaintTool;
@@ -187,6 +188,15 @@ impl FloatingPiece {
             pixels: self.covered,
         }
     }
+    /// What a copy takes of it: its pixels as they are now, and where they are. None when what
+    /// was lifted is all transparent.
+    pub(super) fn to_copy(&self) -> Option<CopiedPixels> {
+        let blank = self.lifted && !self.start.shows_any(self.piece.origin());
+        (!blank).then(|| CopiedPixels {
+            piece: self.piece.clone(),
+            at: self.at,
+        })
+    }
     /// What the status line tells of it: its size, whether it was lifted, and whether a redo
     /// waits for it.
     pub(super) fn told(&self) -> ([u32; 2], bool, bool) {
@@ -262,7 +272,6 @@ impl Editor {
     /// Lays `piece` over the texture of the selected object with its top-left pixel at `at`, or
     /// as near as the edge lets it, floating. The one that floated lands first. True when it
     /// floats.
-    #[cfg_attr(not(test), expect(dead_code, reason = "Colar comes in step 14b.3"))]
     pub(crate) fn paste_paint_piece(&mut self, piece: PixelPiece, at: [i64; 2]) -> bool {
         let Some(place) = self.piece_place() else {
             return false;

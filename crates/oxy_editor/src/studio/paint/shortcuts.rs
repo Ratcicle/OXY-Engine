@@ -9,7 +9,7 @@ use oxy_core::painting::Flip;
 pub(crate) const HELP: &str = "Atalhos da pintura";
 
 /// What the keys and the mouse do in the Pintura tab, as the list tells it.
-pub(crate) const SHORTCUTS: [(&str, &str); 19] = [
+pub(crate) const SHORTCUTS: [(&str, &str); 20] = [
     ("Pincel", "B"),
     ("Borracha", "E"),
     ("Preencher", "G"),
@@ -23,6 +23,7 @@ pub(crate) const SHORTCUTS: [(&str, &str); 19] = [
     ("Linha reta até o clique", "Shift+clique"),
     ("Conta-gotas rápido", "Alt+clique"),
     ("Selecionar tudo", "Ctrl+A"),
+    ("Copiar, cortar e colar", "Ctrl+C, Ctrl+X, Ctrl+V"),
     ("Apagar a área", "Delete"),
     ("Mover 1 pixel", "Setas"),
     ("Espelhar ↔ e ↕, girar 90°", "H, V e R"),
@@ -46,7 +47,7 @@ const TOOL_KEYS: [(Key, PaintTool); 8] = [
 /// How far an arrow with Shift takes the piece, in pixels; alone, one.
 const LONG_NUDGE: i64 = 8;
 
-/// What a key asks of the pixels of the area, with Selecionar área.
+/// What a key asks of the area, or of its pixels with Selecionar área.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PieceKey {
     /// An arrow: this many pixels across and down.
@@ -55,11 +56,25 @@ pub(super) enum PieceKey {
     Flip(Flip),
     /// Enter.
     Land,
+    /// The keys of the clipboard, which arrive as events of their own (see `clipboard`).
+    Copy,
+    Cut,
+    Paste,
+    /// Ctrl+A.
+    All,
+    /// Delete, with any modifier and with its repeats.
+    Erase,
 }
 
-/// What this event asks of the pixels of the area. The letters and Enter go alone and once for
+/// What this event asks of the area or of its pixels. The letters and Enter go alone and once for
 /// each press; the arrows go alone or with Shift, and repeat while held.
 fn piece_key(event: &Event) -> Option<PieceKey> {
+    match event {
+        Event::Copy => return Some(PieceKey::Copy),
+        Event::Cut => return Some(PieceKey::Cut),
+        Event::Paste(_) => return Some(PieceKey::Paste),
+        _ => {}
+    }
     let Event::Key {
         key,
         pressed: true,
@@ -70,6 +85,11 @@ fn piece_key(event: &Event) -> Option<PieceKey> {
     else {
         return None;
     };
+    match key {
+        Key::Delete => return Some(PieceKey::Erase),
+        Key::A if modifiers.matches_logically(Modifiers::COMMAND) => return Some(PieceKey::All),
+        _ => {}
+    }
     let step = match *modifiers {
         Modifiers::NONE => 1,
         Modifiers::SHIFT => LONG_NUDGE,
@@ -89,7 +109,7 @@ fn piece_key(event: &Event) -> Option<PieceKey> {
     })
 }
 
-/// Every press of this frame that asks something of the pixels of the area, in order: a slow
+/// Every press of this frame that asks something of the area or of its pixels, in order: a slow
 /// frame may hold more than one.
 pub(super) fn piece_keys(input: &egui::InputState) -> Vec<PieceKey> {
     input.events.iter().filter_map(piece_key).collect()
@@ -302,6 +322,8 @@ mod tests {
         assert_eq!(keys("Linha reta até o clique"), Some("Shift+clique"));
         assert_eq!(keys("Conta-gotas rápido"), Some("Alt+clique"));
         assert_eq!(keys("Selecionar tudo"), Some("Ctrl+A"));
+        let clipboard = Some("Ctrl+C, Ctrl+X, Ctrl+V");
+        assert_eq!(keys("Copiar, cortar e colar"), clipboard);
         assert_eq!(keys("Apagar a área"), Some("Delete"));
         assert_eq!(keys("Mover 1 pixel"), Some("Setas"));
         assert_eq!(keys("Espelhar ↔ e ↕, girar 90°"), Some("H, V e R"));

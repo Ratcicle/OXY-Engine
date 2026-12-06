@@ -4,7 +4,10 @@ mod uv;
 mod uv_editor;
 use crate::app::{Editor, Tab};
 pub use animation::AnimationState;
-pub(crate) use paint::{AGENT_CHANGED, BANDS, FILE_CHANGED, FloatingPiece, KeptOptions, THICKNESS};
+pub(crate) use paint::{
+    AGENT_CHANGED, BANDS, ClipboardKeys, CopiedPixels, FILE_CHANGED, FloatingPiece, KeptOptions,
+    THICKNESS,
+};
 #[cfg(test)]
 pub(crate) use uv_editor::UvMode;
 
@@ -95,6 +98,8 @@ pub struct Studio {
     texture: Option<egui::TextureHandle>,
     pub(crate) texture_key: Option<(Id, usize)>,
     pub(crate) canvas_uploads: u64,
+    /// The part of the texture panel the image last had.
+    canvas_area: Option<egui::Rect>,
 }
 impl Default for Studio {
     fn default() -> Self {
@@ -136,6 +141,7 @@ impl Default for Studio {
             texture: None,
             texture_key: None,
             canvas_uploads: 0,
+            canvas_area: None,
         }
     }
 }

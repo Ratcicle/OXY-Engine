@@ -46,13 +46,19 @@ const SOFTNESS_TIP: &str = "Quanto do pincel desbota até a borda: 0% é inteiro
                             desde o centro.";
 
 /// The buttons of Selecionar área.
+pub(crate) const COPY: &str = "Copiar";
+pub(crate) const CUT: &str = "Cortar";
+pub(crate) const PASTE: &str = "Colar";
 pub(crate) const ERASE: &str = "Apagar";
 pub(crate) const TURN: &str = "Girar 90°";
 pub(crate) const FLIP_ACROSS: &str = "Espelhar ↔";
 pub(crate) const FLIP_DOWN: &str = "Espelhar ↕";
 pub(crate) const LAND: &str = "Pousar";
 pub(crate) const GIVE_UP: &str = "Desistir";
-const NO_AREA_TIP: &str = "Marque uma área primeiro.";
+pub(crate) const NO_AREA_TIP: &str = "Marque uma área primeiro.";
+pub(crate) const NO_COPY_TIP: &str = "Copie ou corte uma área primeiro.";
+/// Desistir with a pasted piece, which came from nowhere of the image.
+pub(crate) const DISCARD_TIP: &str = "Descarta o pedaço colado (Esc).";
 
 pub(crate) use oxy_core::studio::paint::FillMode;
 
@@ -183,6 +189,9 @@ pub(crate) enum Item {
 /// What a button of the row asks of the area and of the piece that floats.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AreaAction {
+    Copy,
+    Cut,
+    Paste,
     Erase,
     Turn,
     Flip(Flip),
@@ -193,6 +202,16 @@ impl AreaAction {
     /// The text of its button, and the hover text.
     fn texts(self) -> [&'static str; 2] {
         match self {
+            Self::Copy => [COPY, "Copia os pixels da área (Ctrl+C)."],
+            Self::Cut => [
+                CUT,
+                "Copia os pixels da área e deixa o lugar transparente (Ctrl+X).",
+            ],
+            Self::Paste => [
+                PASTE,
+                "Põe o pedaço copiado sobre a textura, solto, para você levar ao lugar (Ctrl+V). \
+                 Se o Ctrl+V não responder, use este botão.",
+            ],
             Self::Erase => [ERASE, "Deixa transparentes os pixels da área (Delete)."],
             Self::Turn => [TURN, "Girar 90° (R). Gira o pedaço um quarto de volta."],
             Self::Flip(Flip::Horizontal) => [
@@ -210,19 +229,32 @@ impl AreaAction {
     /// Whether its button works.
     fn works(self, area: AreaState) -> bool {
         match self {
-            Self::Land | Self::GiveUp => area == AreaState::Floating,
-            _ => area != AreaState::None,
+            Self::Land | Self::GiveUp => area.lifted.is_some(),
+            Self::Paste => area.copied,
+            _ => area.marked,
+        }
+    }
+    /// The hover text of its button.
+    fn tip(self, area: AreaState) -> &'static str {
+        match self {
+            Self::Paste if !area.copied => NO_COPY_TIP,
+            Self::Paste => self.texts()[1],
+            _ if !area.marked => NO_AREA_TIP,
+            Self::GiveUp if area.lifted == Some(false) => DISCARD_TIP,
+            _ => self.texts()[1],
         }
     }
 }
 
 /// What the buttons of Selecionar área have to work on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum AreaState {
-    None,
-    Marked,
-    /// A piece floats.
-    Floating,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct AreaState {
+    /// There is an area; around the piece, when one floats.
+    pub(crate) marked: bool,
+    /// Whether the piece that floats was lifted, or else pasted; none when nothing floats.
+    pub(crate) lifted: Option<bool>,
+    /// There is something to paste.
+    pub(crate) copied: bool,
 }
 
 /// The options `tool` takes, in the order of the row. The two colours are always there.
@@ -255,6 +287,9 @@ pub(crate) fn items(tool: PaintTool) -> &'static [Item] {
         // The faces it selects are the ones the lock holds painting to.
         PaintTool::Select => &[Item::FaceLock],
         PaintTool::Area => &[
+            Item::Area(AreaAction::Copy),
+            Item::Area(AreaAction::Cut),
+            Item::Area(AreaAction::Paste),
             Item::Area(AreaAction::Erase),
             Item::Divider,
             Item::Area(AreaAction::Turn),
@@ -789,10 +824,10 @@ fn item(
             tick(ui, menu, &mut options.face_lock, FACE_LOCK).on_hover_text(FACE_LOCK_TIP);
         }
         Item::Area(action) => {
-            let [label, tip] = action.texts();
+            let (label, tip) = (action.texts()[0], action.tip(area));
             let size = Vec2::new(button_width(ui, label), theme::CONTROL_HEIGHT);
             let mut text = RichText::new(label).font(caption_font());
-            let main = action == AreaAction::Land && area == AreaState::Floating;
+            let main = action == AreaAction::Land && area.lifted.is_some();
             if main {
                 text = text.color(Color32::WHITE);
             }
@@ -804,11 +839,7 @@ fn item(
             icons::register_qa(ui, label, response.rect);
             let clicked = response
                 .on_hover_text(tip)
-                .on_disabled_hover_text(if area == AreaState::None {
-                    NO_AREA_TIP
-                } else {
-                    tip
-                })
+                .on_disabled_hover_text(tip)
                 .clicked();
             if clicked {
                 if menu {
@@ -848,21 +879,35 @@ pub(crate) fn row(
     let icon = icons::width(ui, "Opções", false);
     // The row's spacing after its last control is not needed.
     let room = ui.available_width() + SPACING - (GROUP_GAP - gap);
-    let fold = fold(&widths, gap + SPACING, room, named, icon);
-    let (mut inline, mut folded) = items.split_at(fold.inline);
+    let mut laid = fold(&widths, gap + SPACING, room, named, icon);
+    // Copiar, Cortar, Colar and Apagar stay on the row before the name of the menu does.
+    let first = items.iter().position(|item| *item == Item::Divider);
+    if let Some(first) = first
+        && laid.menu == Some(true)
+        && laid.inline < first
+    {
+        let unnamed = fold(&widths, gap + SPACING, room, icon, icon);
+        if unnamed.inline >= first {
+            laid = Fold {
+                menu: Some(false),
+                ..unnamed
+            };
+        }
+    }
+    let (mut inline, mut folded) = items.split_at(laid.inline);
     // A line between the buttons and the menu, or before the first entry of it, divides nothing.
-    if fold.menu.is_some() {
+    if laid.menu.is_some() {
         inline = inline.strip_suffix(&[Item::Divider]).unwrap_or(inline);
         folded = folded.strip_prefix(&[Item::Divider]).unwrap_or(folded);
     }
-    if !inline.is_empty() || fold.menu.is_some() {
+    if !inline.is_empty() || laid.menu.is_some() {
         ui.add_space(GROUP_GAP - gap);
     }
     for option in inline {
         ui.add_space(gap);
         asked = item(ui, *option, options, area, false).or(asked);
     }
-    if let Some(names) = fold.menu {
+    if let Some(names) = laid.menu {
         ui.add_space(gap);
         icons::lit_menu_button(
             ui,
@@ -889,6 +934,12 @@ pub(crate) fn row(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const FLOATING: AreaState = AreaState {
+        marked: true,
+        lifted: Some(true),
+        copied: true,
+    };
 
     const TOOLS: [PaintTool; 8] = [
         PaintTool::Brush,
@@ -930,6 +981,9 @@ mod tests {
         assert_eq!(
             buttons,
             [
+                "Copiar",
+                "Cortar",
+                "Colar",
                 "Apagar",
                 "|",
                 "Girar 90°",
@@ -1185,7 +1239,7 @@ mod tests {
                                 .max_rect(rect)
                                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
                         );
-                        row(&mut left, tool, options, AreaState::Floating);
+                        row(&mut left, tool, options, FLOATING);
                         right = left.min_rect().right() - rect.left();
                     });
             }));
@@ -1349,15 +1403,22 @@ mod tests {
             assert!(!narrow.iter().any(|found| found == text), "{text}");
         }
         assert!(narrow.iter().any(|found| found == "Opções"));
-        // Selecionar área keeps Apagar at least.
+        // Selecionar área keeps the first four buttons there.
         let (_, wide) = drawn(PaintTool::Area, &mut options, 900.);
         let (_, narrow) = drawn(PaintTool::Area, &mut options, 314.);
-        for text in [ERASE, TURN, FLIP_ACROSS, FLIP_DOWN, LAND, GIVE_UP] {
-            assert!(wide.iter().any(|found| found == text), "{text}: {wide:?}");
-        }
-        assert!(narrow.iter().any(|found| found == ERASE));
-        assert!(narrow.iter().any(|found| found == "Opções"));
-        assert!(!narrow.iter().any(|found| found == GIVE_UP));
+        let buttons = [
+            COPY,
+            CUT,
+            PASTE,
+            ERASE,
+            TURN,
+            FLIP_ACROSS,
+            FLIP_DOWN,
+            LAND,
+            GIVE_UP,
+        ];
+        assert_eq!(wide, buttons);
+        assert_eq!(narrow, [COPY, CUT, PASTE, ERASE, "Opções"]);
         let (right, none) = drawn(PaintTool::Sample, &mut options, 900.);
         assert!(none.is_empty() && right <= 0.5, "{none:?}");
     }

@@ -26,6 +26,8 @@ pub(crate) struct Headless {
     pub(crate) repaint: std::time::Duration,
     /// The pointer the last frame asked the window for.
     pub(crate) cursor: egui::CursorIcon,
+    /// The last text the editor put in the clipboard of the system.
+    pub(crate) clipboard: Option<String>,
     controls: Vec<(String, Rect)>,
     /// The pixels last sent to the screen for each texture of the interface.
     uploads: HashMap<egui::TextureId, Arc<egui::ColorImage>>,
@@ -86,6 +88,7 @@ impl Headless {
             controls: Vec::new(),
             uploads: HashMap::new(),
             cursor: egui::CursorIcon::Default,
+            clipboard: None,
         }
     }
     /// One frame with these events.
@@ -134,6 +137,11 @@ impl Headless {
         }
         self.shapes = output.shapes;
         self.cursor = output.platform_output.cursor_icon;
+        for command in output.platform_output.commands {
+            if let egui::OutputCommand::CopyText(text) = command {
+                self.clipboard = Some(text);
+            }
+        }
         let window = output.viewport_output.get(&egui::ViewportId::ROOT);
         self.repaint = window.map_or(std::time::Duration::MAX, |window| window.repaint_delay);
     }

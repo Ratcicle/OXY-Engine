@@ -142,15 +142,15 @@ impl Editor {
             pixels: self.shown_paint_area()?,
         })
     }
-    /// Makes the pixels of the area transparent, in one step of the undo: what Delete and the
-    /// Apagar button do. The whole rectangle, whatever faces are selected. Nothing while a
-    /// shared texture waits for the person, nor when every pixel is transparent already. With
-    /// floating pixels, they are what goes.
-    pub(super) fn erase_paint_area(&mut self) {
+    /// Makes the pixels of the area transparent, in one step of the undo named `step`: what
+    /// Delete and the Apagar button do, and Cortar after it copied them. The whole rectangle,
+    /// whatever faces are selected. Nothing while a shared texture waits for the person, nor when
+    /// every pixel is transparent already. With floating pixels, they are what goes.
+    pub(super) fn erase_paint_area(&mut self, step: &str) {
         // Something earlier in this frame may have changed the image.
         self.follow_paint_area();
         if self.paint_piece_floats() {
-            return self.drop_paint_piece(ERASE_STEP);
+            return self.drop_paint_piece(step);
         }
         let Some(area) = self.studio.area.marked.clone() else {
             return;
@@ -163,7 +163,7 @@ impl Editor {
         if !image.is_some_and(|image| image.shows_any(area.pixels)) {
             return;
         }
-        let erased = self.own_step(ERASE_STEP, |editor| {
+        let erased = self.own_step(step, |editor| {
             let clip = area.pixels.mask(area.size)?;
             let image = editor.state.images.get_mut(&id).ok_or("Textura ausente.")?;
             image.fill_mask(&clip, [0; 4])
@@ -173,10 +173,14 @@ impl Editor {
             Err(why) => self.log_once(why),
         }
     }
-    /// Ctrl+A and Delete, taken from this frame's keys before the scene reads them: with
+    /// Ctrl+A, Delete and the keys of the pixels of the area, each in its turn: a slow frame may
+    /// hold a Ctrl+A and the Ctrl+C after it. `painting` is whether the keys go to the Pintura
+    /// tab.
+    ///
+    /// Ctrl+A and Delete are taken from this frame's keys before the scene reads them: with
     /// Selecionar área and a texture Ctrl+A marks the whole image, and with an area and any tool
-    /// Delete is the area's. `painting` is whether the keys go to the Pintura tab. With a button
-    /// held or a dialog open they do nothing, and are taken all the same.
+    /// Delete is the area's. With a button held or a dialog open they do nothing, and are taken
+    /// all the same.
     pub(crate) fn paint_area_keys(&mut self, ctx: &egui::Context, painting: bool) {
         if self.studio.area.delete_held {
             self.studio.area.delete_held = ctx.input_mut(|i| {
@@ -189,58 +193,78 @@ impl Editor {
         }
         let dialog = ctx.memory(|m| m.top_modal_layer().is_some());
         let free = !self.paint_dragging() && !ctx.input(|i| i.pointer.any_down()) && !dialog;
-        if self.studio.tool == PaintTool::Area && !dialog && !egui::Popup::is_any_open(ctx) {
-            self.paint_piece_keys(ctx, free);
-        }
-        if self.studio.tool == PaintTool::Area
-            && let Some(id) = self.texture_id()
-            && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::A))
-            && free
-            && !self.shared_texture_waits(&id)
-            && let Some(size) = self.state.images.get(&id).map(|image| image.size())
-        {
-            self.mark_paint_area(PixelBox::image(size));
-        }
-        // The first rectangle being drawn counts too: the key may still be down after it.
-        let taken = self.studio.area.marked.is_some() || self.paint_dragging();
-        if taken && ctx.input_mut(|i| take_delete(i, false)) {
-            self.studio.area.delete_held = true;
-            if free {
-                self.erase_paint_area();
+        let marks = self.studio.tool == PaintTool::Area;
+        let piece = marks && !dialog && !egui::Popup::is_any_open(ctx);
+        let mut erased = false;
+        for key in ctx.input(piece_keys) {
+            match key {
+                PieceKey::All => {
+                    if marks && let Some(id) = self.texture_id() {
+                        ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::A));
+                        let size = self.state.images.get(&id).map(|image| image.size());
+                        if let Some(size) = size
+                            && free
+                            && !self.shared_texture_waits(&id)
+                        {
+                            self.mark_paint_area(PixelBox::image(size));
+                        }
+                    }
+                }
+                PieceKey::Erase => {
+                    // The first rectangle being drawn counts too: the key may still be down
+                    // after it.
+                    if self.studio.area.marked.is_some() || self.paint_dragging() {
+                        ctx.input_mut(|i| take_delete(i, false));
+                        self.studio.area.delete_held = true;
+                        // Its repeats may be in this frame too.
+                        if free && !std::mem::replace(&mut erased, true) {
+                            self.erase_paint_area(ERASE_STEP);
+                        }
+                    }
+                }
+                _ if piece => self.paint_piece_key(ctx, key, free),
+                _ => {}
             }
         }
     }
-    /// The arrows, H, V, R and Enter over the area, in the order they were pressed. With a button
-    /// held, or a drag that ends in this frame (not `free`), only Enter counts; without a piece
-    /// Enter is left to the rest of the editor.
-    fn paint_piece_keys(&mut self, ctx: &egui::Context, free: bool) {
-        for key in ctx.input(piece_keys) {
-            match key {
-                PieceKey::Land => {
-                    if self.paint_piece_floats() {
-                        ctx.input_mut(take_enter);
-                        self.land_paint_piece();
-                    }
-                }
-                _ if !free => {}
-                PieceKey::Nudge(by) => {
-                    if self.nudge_paint_piece(by) {
-                        // A control reached with Tab would pass the focus on to the one beside
-                        // it, maybe a field, and the next arrow would be the field's.
-                        ctx.memory_mut(|m| {
-                            if let Some(id) = m.focused() {
-                                m.surrender_focus(id);
-                            }
-                        });
-                    }
-                }
-                PieceKey::Turn => {
-                    self.turn_paint_piece();
-                }
-                PieceKey::Flip(flip) => {
-                    self.flip_paint_piece(flip);
+    /// What `key` does to the pixels of the area: the arrows, H, V, R, Enter and the keys of the
+    /// clipboard. With a button held, or a drag that ends in this frame (not `free`), only Enter
+    /// counts; without a piece Enter is left to the rest of the editor.
+    fn paint_piece_key(&mut self, ctx: &egui::Context, key: PieceKey, free: bool) {
+        match key {
+            PieceKey::Land => {
+                if self.paint_piece_floats() {
+                    ctx.input_mut(take_enter);
+                    self.land_paint_piece();
                 }
             }
+            _ if !free => {}
+            PieceKey::Nudge(by) => {
+                if self.nudge_paint_piece(by) {
+                    // A control reached with Tab would pass the focus on to the one beside it,
+                    // maybe a field, and the next arrow would be the field's.
+                    ctx.memory_mut(|m| {
+                        if let Some(id) = m.focused() {
+                            m.surrender_focus(id);
+                        }
+                    });
+                }
+            }
+            PieceKey::Turn => {
+                self.turn_paint_piece();
+            }
+            PieceKey::Flip(flip) => {
+                self.flip_paint_piece(flip);
+            }
+            PieceKey::Paste => self.paste_copied_pixels(),
+            // With a message of the Console selected egui copies its text, on a cut too.
+            PieceKey::Copy | PieceKey::Cut if widgets::text_selected(ctx) => {}
+            PieceKey::Copy => {
+                self.copy_paint_area();
+            }
+            PieceKey::Cut => self.cut_paint_area(),
+            // The caller's.
+            PieceKey::All | PieceKey::Erase => {}
         }
     }
     /// Esc, with no button held, no menu, dialog nor text field open: gives the floating piece

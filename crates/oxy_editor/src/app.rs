@@ -473,6 +473,9 @@ pub struct Editor {
     was_focused: bool,
     /// A text field had the keyboard when the last frame ended.
     pub(crate) was_typing: bool,
+    /// The pixels copied in the Pintura tab, kept for the session, and the keys of the clipboard.
+    pub(crate) copied_pixels: Option<crate::studio::CopiedPixels>,
+    pub(crate) clipboard_keys: crate::studio::ClipboardKeys,
     /// What the Properties and the Hierarchy show of the attached scripts.
     script_status: script_status::ScriptStatus,
     /// A script dragged to an object, from the Library or from outside the engine.
@@ -646,6 +649,8 @@ impl Editor {
             scan_forced: false,
             was_focused: true,
             was_typing: false,
+            copied_pixels: None,
+            clipboard_keys: Default::default(),
             script_status: Default::default(),
             script_drop: Default::default(),
             code_view: None,
@@ -2092,6 +2097,8 @@ impl Editor {
 
 impl eframe::App for Editor {
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        // First: the navigation takes keys, and their releases with them.
+        self.follow_clipboard_keys(&mut input.events);
         self.navigation_input(ctx, input);
         // During a Transform drag with the edição proporcional, the wheel is the radius.
         self.proportional_wheel(ctx, input);

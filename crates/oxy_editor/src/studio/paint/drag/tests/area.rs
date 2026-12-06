@@ -76,8 +76,8 @@ impl Bench {
         self.press_at(at);
         self.release_at(at);
     }
-    /// A click on the first text drawn that says this.
-    fn click_text(&mut self, text: &str) {
+    /// The middle of the first text drawn that says this.
+    fn text_at(&self, text: &str) -> Pos2 {
         fn find(shape: &egui::Shape, text: &str) -> Option<Pos2> {
             match shape {
                 egui::Shape::Text(drawn) if drawn.galley.text() == text => {
@@ -89,7 +89,10 @@ impl Bench {
         }
         let mut shapes = self.h.shapes.iter();
         let at = shapes.find_map(|clipped| find(&clipped.shape, text));
-        let at = at.unwrap_or_else(|| panic!("{text}: {:?}", self.h.texts));
+        at.unwrap_or_else(|| panic!("{text}: {:?}", self.h.texts))
+    }
+    fn click_text(&mut self, text: &str) {
+        let at = self.text_at(text);
         self.click_at(at);
         self.rest(20);
     }

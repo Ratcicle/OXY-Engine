@@ -1,7 +1,8 @@
 //! The floating piece in the whole editor: what the screen gets while the document knows nothing
 //! of it, its moves, how it lands, how it is given up, and who does either. The tests named after
 //! a row follow the column "O pedaço" of the table of states the person approved. Most of these
-//! call what the gestures and the keys do; `moving` goes through the events of the window.
+//! call what the gestures and the keys do; `moving` and `clipboard` go through the events of the
+//! window.
 use super::*;
 use crate::studio::paint::{
     area::ERASE_STEP,
@@ -9,6 +10,7 @@ use crate::studio::paint::{
 };
 use oxy_core::painting::{Flip, PasteMode, PixelPiece};
 
+mod clipboard;
 mod moving;
 
 /// Where most tests take the piece: half over its own hole.
@@ -384,7 +386,7 @@ fn giving_up_brings_the_area_of_before_back() {
 fn row_06_ctrl_z_gives_the_piece_up_and_undoes_nothing_else() {
     for by_button in [false, true] {
         let mut bench = Bench::lifting();
-        bench.h.editor.erase_paint_area();
+        bench.h.editor.erase_paint_area(ERASE_STEP);
         bench.rest(1);
         let erased = bench.image().clone();
         bench.mark(PixelBox::new([0, 0], [20, 20]));
@@ -422,7 +424,7 @@ fn row_06_ctrl_z_gives_the_piece_up_and_undoes_nothing_else() {
 #[test]
 fn row_07_ctrl_y_leaves_the_piece_floating() {
     let mut bench = Bench::lifting();
-    bench.h.editor.erase_paint_area();
+    bench.h.editor.erase_paint_area(ERASE_STEP);
     bench.rest(1);
     bench.command(Key::Z);
     bench.untouched("undone");

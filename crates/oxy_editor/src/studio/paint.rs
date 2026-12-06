@@ -1,11 +1,12 @@
 //! PNG painting shared by the texture panel and the native viewport: the tools, what a click or
 //! a drag paints, the second row of the Pintura tab and its status line. The stroke from frame
 //! to frame, the area painting is held to and its ants, the piece of the image that floats over
-//! it, the drag of a shape, a gradient or an area, the choice of the tool, the options row, the
+//! it, what was copied of it, the drag of a shape, a gradient or an area, the choice of the tool, the options row, the
 //! two colours and the palette, the fills, the texture panel and its zoom, the texture of a piece
 //! and its size, and the keys are each in a module of their own.
 mod ants;
 mod area;
+mod clipboard;
 mod colors;
 mod drag;
 mod fill;
@@ -23,6 +24,7 @@ mod zoom;
 use super::PaintTool;
 use crate::app::Editor;
 pub(crate) use area::AreaClip;
+pub(crate) use clipboard::{ClipboardKeys, CopiedPixels};
 pub(crate) use drag::PaintDrag;
 use egui::{Color32, Pos2, Rect};
 pub(crate) use fill::FaceLock;
@@ -366,12 +368,10 @@ impl Editor {
         let named = room >= colors::button_width(&left, color, true) + every_option;
         if named || room >= colors::button_width(&left, color, false) {
             self.paint_colors(&mut left, named);
-            let area = if self.paint_piece_floats() {
-                options::AreaState::Floating
-            } else if self.studio.area.pixels().is_some() {
-                options::AreaState::Marked
-            } else {
-                options::AreaState::None
+            let area = options::AreaState {
+                marked: self.studio.area.pixels().is_some(),
+                lifted: self.studio.floating.as_ref().map(|piece| piece.told().1),
+                copied: self.copied_pixels.is_some(),
             };
             if let Some(asked) = options::row(&mut left, tool, &mut self.studio.options, area) {
                 self.paint_area_action(asked);
@@ -386,7 +386,12 @@ impl Editor {
     fn paint_area_action(&mut self, asked: options::AreaAction) {
         use options::AreaAction;
         match asked {
-            AreaAction::Erase => self.erase_paint_area(),
+            AreaAction::Copy => {
+                self.copy_paint_area();
+            }
+            AreaAction::Cut => self.cut_paint_area(),
+            AreaAction::Paste => self.paste_copied_pixels(),
+            AreaAction::Erase => self.erase_paint_area(area::ERASE_STEP),
             AreaAction::Turn => {
                 self.turn_paint_piece();
             }

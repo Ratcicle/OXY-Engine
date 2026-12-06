@@ -136,11 +136,7 @@ impl Editor {
             return;
         };
         let focus = self.studio.animation.focus;
-        let text_selected = ctx
-            .with_plugin(|labels: &mut egui::text_selection::LabelSelectionState| {
-                labels.has_selection()
-            })
-            .unwrap_or(false);
+        let text_selected = widgets::text_selected(ctx);
         if let Some(op) = ctx.input_mut(|input| animation_key(input, focus, text_selected)) {
             // In the middle of a drag of the timeline the selection stays as it is.
             if self.studio.animation.gesture.is_none() {

@@ -743,7 +743,7 @@ fn native_estudio_animation_workflow() {
                 Action::SelectEntity(LEFT),
                 Action::Wait(2),
                 Action::Clipboard {
-                    paste: false,
+                    clip: ClipKey::Copy,
                     shift: true,
                 },
                 Action::Wait(3),
@@ -753,7 +753,7 @@ fn native_estudio_animation_workflow() {
                 Action::Wait(2),
                 Action::Check("est_anim_mark"),
                 Action::Clipboard {
-                    paste: true,
+                    clip: ClipKey::Paste,
                     shift: true,
                 },
             ]);
@@ -843,7 +843,7 @@ fn native_estudio_animation_workflow() {
                 Action::ClickControl("Quadro Braço Esq 0.30"),
                 Action::Wait(2),
                 Action::Clipboard {
-                    paste: false,
+                    clip: ClipKey::Copy,
                     shift: false,
                 },
                 Action::Wait(3),
@@ -851,7 +851,7 @@ fn native_estudio_animation_workflow() {
                 Action::EditValue("Cursor", "0.45"),
                 Action::Check("est_anim_mark"),
                 Action::Clipboard {
-                    paste: true,
+                    clip: ClipKey::Paste,
                     shift: false,
                 },
             ]);

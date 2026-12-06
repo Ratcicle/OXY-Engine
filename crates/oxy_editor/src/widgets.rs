@@ -319,6 +319,12 @@ fn segmented_cells<T: PartialEq + Copy>(
     changed
 }
 
+/// Whether text of a label is selected, as in a message of the Console: the copy is then its.
+pub fn text_selected(ctx: &egui::Context) -> bool {
+    ctx.with_plugin(|labels: &mut egui::text_selection::LabelSelectionState| labels.has_selection())
+        .unwrap_or(false)
+}
+
 /// A key that went down this frame, not the repeat of one held: for what toggles or applies at
 /// once. `key_pressed` and `consume_key` also answer to the repeats.
 pub fn pressed_once(input: &egui::InputState, key: egui::Key) -> bool {
