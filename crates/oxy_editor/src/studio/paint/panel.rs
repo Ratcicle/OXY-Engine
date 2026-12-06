@@ -394,11 +394,16 @@ impl Editor {
             self.studio.stroke_blocked = egui::Popup::is_any_open(ui.ctx());
             let modifiers = ui.input(|i| i.modifiers);
             self.studio.begin_gesture(modifiers, true);
-            if !self.studio.stroke_blocked {
+            if !self.studio.stroke_blocked && !self.studio.tool.drags() {
                 let [u, v] = zoom::uv_at(rect, at);
                 self.studio.last_pixel = Some([u * size[0] as f32, v * size[1] as f32]);
                 self.arm_line();
             }
+        }
+        // With Alt the press picks a colour, as with any tool.
+        if self.studio.tool.drags() && !self.studio.gesture.sample {
+            self.drag_on_panel(ui, &canvas, press.filter(|_| !self.studio.stroke_blocked));
+            return;
         }
         if (response.dragged_by(egui::PointerButton::Primary)
             || response.clicked()
@@ -418,7 +423,8 @@ impl Editor {
         }
     }
     /// The outline of the brush on the image: under the pointer, and where the pointer is on
-    /// the piece. With Shift held, also the line a click would draw.
+    /// the piece. With Shift held, also the line a click would draw. The guide line of a shape
+    /// being dragged, with the pixels the last frame drew of it.
     fn draw_panel_brush(
         &self,
         ui: &Ui,
@@ -430,7 +436,18 @@ impl Editor {
     ) {
         let (shift, alt) = ui.input(|i| (i.modifiers.shift, i.modifiers.alt));
         let strokes = self.studio.tool.strokes() && !alt;
-        let on_image = pointer.map(|at| zoom::uv_at(rect, at));
+        let mut on_image = pointer.map(|at| zoom::uv_at(rect, at));
+        if let Some(drag) = &self.studio.drag {
+            drag.draw_guide(painter, rect);
+        }
+        // A tool that drags shows the pixel it starts from with the cross of the pointer.
+        if self.studio.tool.drags() && !alt {
+            let over = pointer.is_some_and(|at| rect.contains(at));
+            if over || self.studio.drag.is_some() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+            }
+            on_image = None;
+        }
         for uv in self.studio.hover_uv.into_iter().chain(on_image) {
             if strokes {
                 // The stamp is centred on the pixel under the pointer.

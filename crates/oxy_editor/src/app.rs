@@ -7,6 +7,8 @@ mod console_feed;
 mod console_panel;
 mod diagnostics;
 mod export;
+#[cfg(test)]
+pub(crate) mod headless;
 mod hierarchy;
 pub(crate) use hierarchy::entity_icon;
 mod home;
@@ -567,6 +569,7 @@ impl Editor {
             images: TextureCache::default(),
         };
         let (preferences, preference_error) = preferences::Preferences::load();
+        let studio = Studio::with(preferences.paint);
         let scale = preferences.scale_percent as f32 / 100.;
         cc.egui_ctx.set_zoom_factor(scale);
         let mut this = Self {
@@ -599,7 +602,7 @@ impl Editor {
             selection: Selection::default(),
             hierarchy_ui: Default::default(),
             tab: Tab::Scene,
-            studio: Studio::default(),
+            studio,
             graph: GraphView::default(),
             renderer: Renderer::new(&rs),
             render_state: rs,
@@ -703,7 +706,7 @@ impl Editor {
         self.hierarchy_ui.rename = None;
         self.hierarchy_ui.last_object_click = None;
         self.tab = Tab::Scene;
-        self.studio = Studio::default();
+        self.studio = Studio::with(self.preferences.paint);
         self.graph = GraphView::default();
         self.scene_id = self.state.project.start_scene.clone();
         self.camera = CameraState::for_scene(self.scene());
@@ -1139,6 +1142,7 @@ impl Editor {
         Ok(told)
     }
     fn transition(&mut self, transition: Transition) {
+        self.end_paint_drag();
         if self.export.running() {
             // The export finishes, and answers, in the project that started it.
             self.warn("Espere a exportação do jogo terminar para trocar de projeto.");
@@ -1278,6 +1282,10 @@ impl Editor {
         if self.mesh_operation_active() {
             return;
         }
+        if force {
+            // A shape still being dragged is in no step until its button goes up.
+            self.hide_paint_drag();
+        }
         if force
             && let Some(committed) = modeling::close_pending_step(
                 &self.modeling,
@@ -1296,6 +1304,13 @@ impl Editor {
         }
         self.validate_last_mesh_operation();
     }
+    /// Gives up the shape being dragged, if any, before something that is not the drag changes
+    /// or leaves the document, and closes its empty step.
+    pub(crate) fn end_paint_drag(&mut self) {
+        if self.cancel_paint_drag() {
+            self.finish_history(true);
+        }
+    }
     /// Runs `edit` as a step of the undo history of its own, named `label`: what was pending
     /// before it is committed first. An edit that fails leaves the project and the images as
     /// they were and answers why.
@@ -1307,6 +1322,7 @@ impl Editor {
         if self.mesh_operation_active() {
             return Err("Termine o gesto de modelagem ou pressione Esc antes.".into());
         }
+        self.cancel_paint_drag();
         self.finish_history(true);
         self.history
             .begin(label, &self.state.project, &self.state.images);
@@ -1326,6 +1342,7 @@ impl Editor {
     /// button is held: what was pending before it is committed first, and the step ends by
     /// itself once the button goes up.
     pub(crate) fn begin_gesture_step(&mut self, label: &str) {
+        self.cancel_paint_drag();
         self.finish_history(true);
         self.history
             .begin(label, &self.state.project, &self.state.images);
@@ -1349,6 +1366,10 @@ impl Editor {
         }
         // A drag of the UV tab still held: undoing lets go of it, as Esc does.
         if self.cancel_uv_gesture() {
+            return Ok(());
+        }
+        // So with a shape being dragged over the texture.
+        if self.cancel_paint_drag() {
             return Ok(());
         }
         // So with a drag of keys on the timeline.
@@ -1471,6 +1492,7 @@ impl Editor {
             return Err("Termine o gesto de modelagem ou pressione Esc antes de jogar.".into());
         }
         self.cancel_mesh_operation();
+        self.cancel_paint_drag();
         self.set_spatial_tool(Tool::Object);
         self.finish_history(true);
         // A new test starts in silence, the Library's Ouvir included.
@@ -1669,6 +1691,7 @@ impl Editor {
     }
     fn set_scene(&mut self, id: Id) {
         self.cancel_box_selection();
+        self.cancel_paint_drag();
         self.cancel_mesh_operation();
         self.forget_last_mesh_operation();
         self.set_spatial_tool(Tool::Object);
@@ -1684,7 +1707,7 @@ impl Editor {
         self.scene_id = id;
         self.select(None);
         self.camera = CameraState::for_scene(self.scene());
-        self.studio = Studio::default();
+        self.studio = Studio::with(self.preferences.paint);
         self.graph = GraphView::default();
     }
 
@@ -2076,6 +2099,8 @@ impl eframe::App for Editor {
                 .begin("Editar projeto", &self.state.project, &self.state.images);
         }
         if close_requested {
+            // A shape halfway is nothing to save.
+            self.end_paint_drag();
             if self.dirty() || !self.studio.animation.drafts.is_empty() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.pending = Some(Transition::Close);
@@ -2118,8 +2143,11 @@ impl eframe::App for Editor {
         // Esc lets go of a drag of the UV tab or of keys on the timeline; Ctrl+Z does the same
         // on its way to the undo.
         let uv_cancelled = escape && (self.cancel_uv_gesture() | self.cancel_timeline_gesture());
+        // A shape being dragged takes Esc and the undo keys for itself, with the button held.
+        let drag_cancelled = self.paint_drag_keys(ctx, escape);
         let dialog_open = body_cancelled
             || uv_cancelled
+            || drag_cancelled
             || self.body_dragging()
             || camera_cancelled
             || self.camera_dragging()
@@ -2344,6 +2372,7 @@ impl eframe::App for Editor {
             self.pause();
             self.unsaved_dialog(ctx);
         }
+        self.keep_paint_options(ctx);
         if self.save_requested {
             self.save_requested = false;
             self.save();

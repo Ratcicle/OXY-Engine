@@ -1181,6 +1181,28 @@ impl NativeQa {
             self.studio_pixels()?,
         ))
     }
+    /// Since `est_paint_mark` the image got the outline of an ellipse of 2 pixels from the
+    /// pixel 40, 40 to `end`, as the core draws it, and the undo got `steps`.
+    fn shape_drawn(&self, end: [u32; 2], steps: usize) -> Result<(), String> {
+        use oxy_core::painting::{PixelBox, Shape, ShapeKind};
+        let (before, now) = self.paint_images()?;
+        let mut expected = before.clone();
+        let shape = Shape {
+            kind: ShapeKind::Ellipse,
+            area: PixelBox::new([40, 40], end),
+            outline: Some(2),
+        };
+        expected.shape(&shape, self.editor.qa_paint().color, 1., None)?;
+        ensure(
+            expected != *before && expected == *now,
+            "A imagem deveria ter o contorno da elipse, pixel a pixel",
+        )?;
+        let undo = self.editor.qa_mesh_info().3;
+        ensure(
+            undo == self.undo_mark + steps,
+            &format!("Esperados {steps} passos de desfazer pela forma"),
+        )
+    }
     /// One step of the undo since `est_paint_mark` changed pixels of the texture, all of them
     /// inside `mask` when there is one; `whole` asks that every pixel of the mask is `color` now.
     fn paint_changed(
@@ -1510,6 +1532,49 @@ impl NativeQa {
             }
             "est_tool_eraser" => tool(PaintTool::Eraser),
             "est_tool_fill" => tool(PaintTool::Fill),
+            "est_tool_shapes" => {
+                tool(PaintTool::Shapes)?;
+                for text in ["Retângulo", "Elipse", "Cheia", "Contorno", "Espessura"] {
+                    ensure(
+                        self.studio_shown(text),
+                        &format!("A linha de opções de Formas deveria mostrar: {text}"),
+                    )?;
+                }
+                ensure(
+                    self.studio_shows("Formas · retângulo"),
+                    "A linha de status deveria dizer Formas · retângulo",
+                )
+            }
+            "est_shape_held" => {
+                ensure(
+                    paint.ellipse && paint.outline == Some(2),
+                    "Elipse e Contorno deveriam estar escolhidos, com 2 px",
+                )?;
+                ensure(
+                    paint.dragging == Some([64, 40]),
+                    &format!("A elipse deveria ter 64 × 40 px: {:?}", paint.dragging),
+                )?;
+                for text in ["Formas · elipse · 64 × 40 px", "Esc desiste"] {
+                    ensure(
+                        self.studio_shows(text),
+                        &format!("Durante o arraste, a linha de status deveria dizer: {text}"),
+                    )?;
+                }
+                // The image already shows it, and no step of the undo has it yet.
+                self.shape_drawn([103, 79], 0)
+            }
+            "est_shape_none" => {
+                let (before, now) = self.paint_images()?;
+                ensure(
+                    paint.dragging.is_none() && before == now && undo == self.undo_mark,
+                    "A forma desistida ou desfeita deveria deixar a imagem e o desfazer como antes",
+                )
+            }
+            // Shift: a circle from the same corner, as wide as the longer side of the drag.
+            "est_shape_circle" => {
+                ensure(paint.dragging.is_none(), "Soltar deveria terminar a forma")?;
+                self.shape_drawn([103, 103], 1)
+            }
             "est_tool_sample" => tool(PaintTool::Sample),
             "est_tool_select" => tool(PaintTool::Select),
             "est_tool_brush" => tool(PaintTool::Brush),
@@ -2945,6 +3010,9 @@ fn native_estudio_painting_workflow() {
         },
         Box::new(move |cc| {
             let mut qa = NativeQa::new(cc, path, artifacts, shared);
+            // The middles of two pixels of the image, 64 by 40 pixels from corner to corner.
+            let [shape_from, shape_to] = [[40., 40.], [103., 79.]]
+                .map(|[x, y]: [f32; 2]| [(x + 0.5) / 256., (y + 0.5) / 256.]);
             // Preencher by face fills the far face; the lock holds painting to the near one.
             qa.paint_faces = Some((far, near));
             qa.actions = VecDeque::from([
@@ -3058,6 +3126,39 @@ fn native_estudio_painting_workflow() {
                 Action::Key(Key::OpenBracket, false),
                 Action::Wait(2),
                 Action::Check("est_radius_down"),
+                // Formas: the outline of an ellipse, given up with Esc while the button is
+                // held, and a circle with Shift, undone with Ctrl+Z.
+                Action::Key(Key::U, false),
+                Action::Wait(3),
+                Action::Check("est_tool_shapes"),
+                Action::Screenshot("pintura-formas.png"),
+                Action::Click("Elipse"),
+                Action::Wait(2),
+                Action::Click("Contorno"),
+                Action::Wait(2),
+                Action::Check("est_paint_mark"),
+                Action::ImageHold(shape_from, shape_to, Modifiers::NONE),
+                Action::Wait(3),
+                Action::Check("est_shape_held"),
+                Action::Screenshot("pintura-formas-arraste.png"),
+                Action::Key(Key::Escape, false),
+                Action::Wait(2),
+                Action::Check("est_shape_none"),
+                Action::Release,
+                Action::Wait(2),
+                Action::Check("est_shape_none"),
+                Action::ImageHold(shape_from, shape_to, Modifiers::SHIFT),
+                Action::Wait(3),
+                Action::Release,
+                Action::Wait(3),
+                Action::Check("est_shape_circle"),
+                Action::Screenshot("pintura-formas-circulo.png"),
+                Action::Key(Key::Z, true),
+                Action::Wait(3),
+                Action::Check("est_shape_none"),
+                Action::Key(Key::B, false),
+                Action::Wait(2),
+                Action::Check("est_tool_brush"),
                 // Gerar da textura takes the place of the palette, and Ctrl+Z brings it back.
                 Action::Click("Cor do pincel"),
                 Action::Wait(3),

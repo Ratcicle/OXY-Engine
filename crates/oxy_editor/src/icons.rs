@@ -30,6 +30,8 @@ pub enum Icon {
     Brush,
     Eraser,
     Fill,
+    /// A square and a circle over its corner: the Formas tool.
+    Shapes,
     Sample,
     PaintSelect,
     TextureNew,
@@ -477,19 +479,22 @@ pub fn small(ui: &mut Ui, icon: Icon, label: &str, size: f32) -> Response {
 /// Native QA uses the real response allocation, including unlabeled accessible icons.
 #[cfg(test)]
 pub(crate) fn qa_control_rect(ctx: &egui::Context, label: &str) -> Option<Rect> {
+    qa_controls(ctx)
+        .into_iter()
+        .rev()
+        .find(|(name, _)| name == label)
+        .map(|(_, rect)| rect)
+}
+/// Every control the frame being drawn registered so far, in the order they were drawn.
+#[cfg(test)]
+pub(crate) fn qa_controls(ctx: &egui::Context) -> Vec<(String, Rect)> {
     // Benchmarks use a different host and never enable the semantic QA registry.
     QA_CONTROLS_ENABLED.store(true, std::sync::atomic::Ordering::Relaxed);
     ctx.data(|data| {
         data.get_temp::<(u64, Vec<(String, Rect)>)>(egui::Id::new("oxy_native_icon_controls"))
     })
     .filter(|(frame, _)| *frame == ctx.cumulative_frame_nr())
-    .and_then(|(_, controls)| {
-        controls
-            .into_iter()
-            .rev()
-            .find(|(name, _)| name == label)
-            .map(|(_, rect)| rect)
-    })
+    .map_or_else(Vec::new, |(_, controls)| controls)
 }
 fn draw(ui: &Ui, r: Rect, icon: Icon, color: Color32) {
     let p = ui.painter();
@@ -610,6 +615,21 @@ fn draw(ui: &Ui, r: Rect, icon: Icon, color: Color32) {
                 color,
                 Stroke::NONE,
             ));
+        }
+        Icon::Shapes => {
+            // A 14-unit grid, as the other tools.
+            let unit = |x: f32, y: f32| at(x / 14., y / 14.);
+            p.rect_stroke(
+                Rect::from_min_max(unit(1.2, 1.2), unit(8.8, 8.8)),
+                0.8,
+                Stroke::new(1.3, color),
+                egui::StrokeKind::Middle,
+            );
+            p.circle_stroke(
+                unit(9.4, 9.4),
+                3.6 / 14. * r.width(),
+                Stroke::new(1.3, color),
+            );
         }
         Icon::Sample => {
             p.add(egui::Shape::closed_line(

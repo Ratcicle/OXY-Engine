@@ -31,6 +31,13 @@ const PAINT_TOOLS: &[(PaintTool, Icon, &str, &str)] = &[
          ou toda a cor clicada.",
     ),
     (
+        PaintTool::Shapes,
+        Icon::Shapes,
+        "Formas",
+        "Desenha um retângulo ou uma elipse na textura: arraste de um canto ao outro. Shift faz \
+         um quadrado ou um círculo; Esc desiste.",
+    ),
+    (
         PaintTool::Sample,
         Icon::Sample,
         "Conta-gotas",
@@ -396,6 +403,7 @@ mod tests {
                 "Pincel",
                 "Borracha",
                 "Preencher",
+                "Formas",
                 "Conta-gotas",
                 "Selecionar faces"
             ]
@@ -417,6 +425,7 @@ mod tests {
             "Pincel (B). Pinta",
             "Borracha (E). Apaga",
             "Preencher (G). Preenche",
+            "Formas (U). Desenha um retângulo ou uma elipse na textura: arraste",
             "Conta-gotas (I). Copia",
             "Selecionar faces (F). Escolha",
         ];

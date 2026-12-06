@@ -8,10 +8,11 @@ use egui::{Key, RichText};
 pub(crate) const HELP: &str = "Atalhos da pintura";
 
 /// What the keys and the mouse do in the Pintura tab, as the list tells it.
-pub(crate) const SHORTCUTS: [(&str, &str); 11] = [
+pub(crate) const SHORTCUTS: [(&str, &str); 12] = [
     ("Pincel", "B"),
     ("Borracha", "E"),
     ("Preencher", "G"),
+    ("Formas", "U"),
     ("Conta-gotas", "I"),
     ("Selecionar faces", "F"),
     ("Trocar as duas cores", "X"),
@@ -23,10 +24,11 @@ pub(crate) const SHORTCUTS: [(&str, &str); 11] = [
 ];
 
 /// The key that chooses each tool.
-const TOOL_KEYS: [(Key, PaintTool); 5] = [
+const TOOL_KEYS: [(Key, PaintTool); 6] = [
     (Key::B, PaintTool::Brush),
     (Key::E, PaintTool::Eraser),
     (Key::G, PaintTool::Fill),
+    (Key::U, PaintTool::Shapes),
     (Key::I, PaintTool::Sample),
     (Key::F, PaintTool::Select),
 ];
@@ -144,6 +146,7 @@ mod tests {
             (Key::B, PaintTool::Brush),
             (Key::E, PaintTool::Eraser),
             (Key::G, PaintTool::Fill),
+            (Key::U, PaintTool::Shapes),
             (Key::I, PaintTool::Sample),
             (Key::F, PaintTool::Select),
         ] {
@@ -206,6 +209,7 @@ mod tests {
             ("Pincel", PaintTool::Brush),
             ("Borracha", PaintTool::Eraser),
             ("Preencher", PaintTool::Fill),
+            ("Formas", PaintTool::Shapes),
             ("Conta-gotas", PaintTool::Sample),
             ("Selecionar faces", PaintTool::Select),
         ] {

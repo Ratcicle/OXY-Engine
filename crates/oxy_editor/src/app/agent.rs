@@ -125,6 +125,7 @@ impl Editor {
         if let Some(reason) = self.agent_busy() {
             return Err(reason.into());
         }
+        self.end_paint_drag();
         if commands.is_empty() {
             // No undo step for nothing; the answer leaves out the project's warnings, as on
             // files.
@@ -343,6 +344,7 @@ impl Editor {
                     .into(),
             );
         }
+        self.end_paint_drag();
         let sources = match batch.read() {
             Ok(sources) => sources,
             Err(error) => {
@@ -438,6 +440,7 @@ impl Editor {
                     .into(),
             );
         }
+        self.end_paint_drag();
         let root = self.root();
         // A texture painted and not saved is never relinked to by its file's bytes.
         request.unsaved = self
@@ -679,6 +682,8 @@ impl Editor {
         if label.is_none() {
             return Ok(None);
         }
+        // The agent asked for the last step, not for the shape the person drags.
+        self.end_paint_drag();
         // Moving files back can be refused (a file open in another program, one changed
         // outside OXY): the agent hears it.
         self.undo_step(redo)?;

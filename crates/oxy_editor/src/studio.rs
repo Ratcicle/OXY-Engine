@@ -4,6 +4,7 @@ mod uv;
 mod uv_editor;
 use crate::app::{Editor, Tab};
 pub use animation::AnimationState;
+pub(crate) use paint::{KeptOptions, THICKNESS};
 #[cfg(test)]
 pub(crate) use uv_editor::UvMode;
 
@@ -25,6 +26,7 @@ pub(crate) enum PaintTool {
     Brush,
     Eraser,
     Fill,
+    Shapes,
     Sample,
     Select,
 }
@@ -73,6 +75,10 @@ pub struct Studio {
     stroke_mask: Option<(Id, StrokeMask)>,
     /// What the keys held at the press ask of the gesture in progress.
     gesture: paint::Gesture,
+    /// The shape being dragged over the texture.
+    drag: Option<paint::PaintDrag>,
+    /// Ctrl+Z or Ctrl+Y gave a drag up and is still held: its repeats undo nothing.
+    undo_held: bool,
     /// Where the last stroke painted last, which a Shift+click draws a line from.
     line_anchor: Option<paint::LineAnchor>,
     /// The pixels of the selected faces, while painting is locked to them.
@@ -113,6 +119,8 @@ impl Default for Studio {
             last_hit: None,
             stroke_mask: None,
             gesture: paint::Gesture::default(),
+            drag: None,
+            undo_held: false,
             line_anchor: None,
             face_lock: paint::FaceLock::default(),
             resize: None,
@@ -123,6 +131,17 @@ impl Default for Studio {
     }
 }
 impl Studio {
+    /// The Studio of a project or a scene just opened, with the options of the paint tools the
+    /// preferences keep.
+    pub(crate) fn with(kept: KeptOptions) -> Self {
+        let mut studio = Self::default();
+        studio.options.kept = kept;
+        studio
+    }
+    /// The options of the paint tools the preferences keep between sessions.
+    pub(crate) fn kept_options(&self) -> KeptOptions {
+        self.options.kept
+    }
     /// Exchanges the camera on screen with the parked one, on a change between the Studio and
     /// the other modes.
     fn swap_camera(&mut self, camera: &mut CameraState) {

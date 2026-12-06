@@ -1,5 +1,8 @@
 use super::*;
-use oxy_core::geometry::proportional::{Falloff, MAX_RADIUS, MIN_RADIUS};
+use oxy_core::{
+    geometry::proportional::{Falloff, MAX_RADIUS, MIN_RADIUS},
+    painting::ShapeKind,
+};
 
 /// The switch of Teste › Fora de foco, and the text beside it.
 const PLAY_UNFOCUSED: &str = "Continuar o teste quando a OXY perde o foco";
@@ -30,6 +33,8 @@ pub(super) struct Preferences {
     /// the icons' squares. A list of 72-point squares by default.
     pub library_view: super::library::View,
     pub library_icon_size: u8,
+    /// The options of the paint tools the Pintura tab remembers: what Formas draws.
+    pub paint: crate::studio::KeptOptions,
     /// Edição proporcional, in Modelagem: the radius the person chose, in world metres. It
     /// counts only with `proportional_radius_set`; until then the radius is automatic, from the
     /// size of the piece being edited. Whether the switch is on is never kept: a switch
@@ -55,6 +60,7 @@ impl Default for Preferences {
             mirror_live: false,
             library_view: super::library::View::List,
             library_icon_size: super::library::grid::DEFAULT,
+            paint: Default::default(),
             proportional_radius: DEFAULT_RADIUS,
             proportional_radius_set: false,
             proportional_falloff: Falloff::Smooth,
@@ -65,6 +71,11 @@ impl Default for Preferences {
 /// How the file names the Library's two views.
 const LIBRARY_LIST: &str = "lista";
 const LIBRARY_ICONS: &str = "icones";
+/// How the file names the shapes of Formas.
+const SHAPE_KEYS: [(ShapeKind, &str); 2] = [
+    (ShapeKind::Rect, "retangulo"),
+    (ShapeKind::Ellipse, "elipse"),
+];
 /// The radius kept before the person sets one; only used once it is set.
 const DEFAULT_RADIUS: f32 = 0.5;
 /// How the file names each shape of the edição proporcional.
@@ -167,6 +178,7 @@ impl Preferences {
                 .and_then(serde_json::Value::as_f64)
                 .filter(|v| v.is_finite())
                 .map_or(super::library::grid::DEFAULT, super::library::grid::snap),
+            paint: paint_options(&json),
             proportional_radius: proportional_radius.unwrap_or(DEFAULT_RADIUS),
             // A flag whose radius is missing or broken leaves the radius automatic.
             proportional_radius_set: proportional_radius.is_some()
@@ -225,6 +237,8 @@ impl Preferences {
                 super::library::View::Icons => LIBRARY_ICONS,
             },
             "library_icon_size":self.library_icon_size,
+            "paint_shape_outline":self.paint.outline,
+            "paint_shape_thickness":self.paint.thickness,
             "proportional_radius_set":self.proportional_radius_set,
             "proportional_connected":self.proportional_connected});
         if let Some(folder) = &self.export_folder {
@@ -234,6 +248,12 @@ impl Preferences {
         if self.proportional_radius_set {
             json["proportional_radius"] = self.proportional_radius.into();
         }
+        if let Some((_, key)) = SHAPE_KEYS
+            .iter()
+            .find(|(kind, _)| *kind == self.paint.shape)
+        {
+            json["paint_shape"] = (*key).into();
+        }
         if let Some((_, key)) = FALLOFF_KEYS
             .iter()
             .find(|(falloff, _)| *falloff == self.proportional_falloff)
@@ -242,6 +262,30 @@ impl Preferences {
         }
         let bytes = serde_json::to_vec_pretty(&json).map_err(|e| e.to_string())?;
         Ok(persistence::safe_write(path, &bytes)?)
+    }
+}
+/// The options of the paint tools in the file. Each is optional, as Gravar ao mover: a missing
+/// key or a value of another kind keeps the default, and a thickness out of range the nearest.
+fn paint_options(json: &serde_json::Value) -> crate::studio::KeptOptions {
+    let default = crate::studio::KeptOptions::default();
+    let thickness = crate::studio::THICKNESS;
+    crate::studio::KeptOptions {
+        shape: json
+            .get("paint_shape")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|key| SHAPE_KEYS.iter().find(|(_, name)| *name == key))
+            .map_or(default.shape, |(kind, _)| *kind),
+        outline: json
+            .get("paint_shape_outline")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(default.outline),
+        thickness: json
+            .get("paint_shape_thickness")
+            .and_then(serde_json::Value::as_f64)
+            .filter(|v| v.is_finite())
+            .map_or(default.thickness, |v| {
+                (v.round() as u32).clamp(*thickness.start(), *thickness.end())
+            }),
     }
 }
 fn local_number(
@@ -329,6 +373,19 @@ impl Editor {
         if keep {
             self.keep_preferences();
         }
+    }
+    /// Keeps for the next session what the person changed in the options of the paint tools,
+    /// once the button is up: not at every step of a drag on a field.
+    pub(super) fn keep_paint_options(&mut self, ctx: &egui::Context) {
+        let kept = self.studio.kept_options();
+        if self.preferences.paint == kept || ctx.input(|i| i.pointer.any_down()) {
+            return;
+        }
+        self.preferences.paint = kept;
+        if let Some(pending) = &mut self.pending_preferences {
+            pending.paint = kept;
+        }
+        self.keep_preferences();
     }
     fn keep_preferences(&mut self) {
         if let Err(error) = self.preferences.save() {
@@ -720,6 +777,52 @@ mod tests {
             (read.library_view, read.library_icon_size),
             (View::List, 112)
         );
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_dir(&folder).unwrap();
+    }
+    #[test]
+    fn the_options_of_formas_are_remembered() {
+        use crate::studio::{KeptOptions, THICKNESS};
+        use oxy_core::painting::ShapeKind;
+        // A file from before them, or with values of another kind, keeps the rest.
+        let default = KeptOptions::default();
+        let old = Preferences::decode(br#"{"scale_percent":125,"mirror_live":true}"#).unwrap();
+        assert_eq!((old.paint, old.mirror_live), (default, true));
+        assert_eq!(
+            (default.shape, default.outline, default.thickness),
+            (ShapeKind::Rect, false, 2)
+        );
+        for odd in [
+            r#""paint_shape":"estrela","paint_shape_outline":1,"paint_shape_thickness":"grossa""#,
+            r#""paint_shape":7,"paint_shape_outline":null,"paint_shape_thickness":[3]"#,
+        ] {
+            let json = format!(r#"{{"scale_percent":150,{odd}}}"#);
+            let read = Preferences::decode(json.as_bytes()).unwrap();
+            assert_eq!((read.paint, read.scale_percent), (default, 150), "{odd}");
+        }
+        // A thickness out of range takes the nearest one, in whole pixels.
+        for (written, read) in [("0", 1), ("-9", 1), ("2.6", 3), ("64", 64), ("1e30", 64)] {
+            let json = format!(r#"{{"scale_percent":100,"paint_shape_thickness":{written}}}"#);
+            let paint = Preferences::decode(json.as_bytes()).unwrap().paint;
+            assert_eq!(paint.thickness, read, "{written}");
+            assert!(THICKNESS.contains(&paint.thickness));
+        }
+        let folder = std::env::temp_dir().join(format!("oxy-preferences-{}", new_id()));
+        let path = folder.join("interface.json");
+        for shape in [ShapeKind::Ellipse, ShapeKind::Rect] {
+            let paint = KeptOptions {
+                shape,
+                outline: shape == ShapeKind::Ellipse,
+                thickness: 5,
+            };
+            let preferences = Preferences {
+                paint,
+                ..Preferences::default()
+            };
+            preferences.save_to(&path).unwrap();
+            let read = Preferences::decode(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(read.paint, paint);
+        }
         std::fs::remove_file(&path).unwrap();
         std::fs::remove_dir(&folder).unwrap();
     }

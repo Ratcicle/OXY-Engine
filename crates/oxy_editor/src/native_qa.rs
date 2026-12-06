@@ -117,6 +117,8 @@ enum Action {
     /// A drag on the texture of the Pintura and UV tabs between two points of the image, as
     /// fractions of its sides. For the image fitted to its panel.
     ImageDrag([f32; 2], [f32; 2]),
+    /// ImageDrag that keeps holding the button, and these modifiers with it, until `Release`.
+    ImageHold([f32; 2], [f32; 2], Modifiers),
     /// A drag that starts on the control registered for QA under this label and goes this much
     /// of the sides of the texture's image: a handle of the UV box pulled by so many pixels.
     ControlDrag(&'static str, [f32; 2]),
@@ -143,7 +145,7 @@ enum Action {
     /// Presses on the control registered for QA as the first label and moves to the second,
     /// holding the button: the next actions see the drag over its target.
     DragHold(&'static str, &'static str),
-    /// Releases the button held by DragHold where the pointer is.
+    /// Releases the button held by DragHold or ImageHold where the pointer is.
     Release,
     /// DragHold from the control registered for QA as the label to where this point of the
     /// world shows in the scene view.
@@ -328,6 +330,8 @@ struct NativeQa {
     unfocused: bool,
     /// Whether the editor was last told its window has the focus (egui's WindowFocused).
     told_focused: bool,
+    /// The modifiers a held drag keeps down in the frames with no input of their own.
+    held_modifiers: Modifiers,
     /// The game time when the flow took the focus away.
     focus_time: Option<f64>,
     /// The folder of the project the flow checks, kept once the editor leaves it.
@@ -672,6 +676,7 @@ impl NativeQa {
             cursor_captured: false,
             unfocused: false,
             told_focused: true,
+            held_modifiers: Modifiers::NONE,
             focus_time: None,
             qa_root: None,
             fold_before: None,
@@ -2259,7 +2264,7 @@ impl NativeQa {
                     pos: at,
                     button: PointerButton::Primary,
                     pressed: false,
-                    modifiers: Modifiers::NONE,
+                    modifiers: std::mem::take(&mut self.held_modifiers),
                 }]);
                 description = "Soltar o arrasto".into();
             }
@@ -2761,6 +2766,17 @@ impl NativeQa {
                 self.drag(at(from), at(to));
                 description = format!("Arrasto na imagem da textura de {from:?} até {to:?}");
             }
+            Action::ImageHold(from, to, modifiers) => {
+                let rect = self.surface.png.ok_or("Imagem da textura não encontrada")?;
+                let at = |uv: [f32; 2]| rect.min + Vec2::from(uv) * rect.size();
+                self.drag(at(from), at(to));
+                // Without the release, which comes with `Release`.
+                self.events.pop_back();
+                self.held_modifiers = modifiers;
+                description = format!(
+                    "Arrasto segurado na imagem da textura de {from:?} até {to:?}, com {modifiers:?}"
+                );
+            }
             Action::ControlDrag(label, by) => {
                 let rect = self.surface.png.ok_or("Imagem da textura não encontrada")?;
                 let from = self
@@ -2976,7 +2992,7 @@ impl eframe::App for NativeQa {
                     None
                 }
             })
-            .unwrap_or_default();
+            .unwrap_or(self.held_modifiers);
         input.events.extend(scripted);
         // As winit tells a change of focus: egui lets go of the keys it held.
         if self.told_focused == self.unfocused {

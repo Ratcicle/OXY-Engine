@@ -3,10 +3,12 @@
 use crate::studio::PaintTool;
 use crate::{icons, theme, widgets};
 use egui::{Color32, Rect, RichText, Sense, Ui, Vec2};
-use oxy_core::painting::{Brush, BrushShape};
+use oxy_core::painting::{Brush, BrushShape, ShapeKind};
 
 /// The radius of the brush the interface gives, in pixels of the texture.
 pub(crate) const RADIUS: std::ops::RangeInclusive<f32> = 0.5..=64.;
+/// The thickness of the outline of a shape the interface gives, in pixels of the texture.
+pub(crate) const THICKNESS: std::ops::RangeInclusive<u32> = 1..=64;
 /// Width of the field of the radius, and of a field that shows a percentage.
 /// Each as wide as its longest text asks for: "12.5 px" and "100%".
 const FIELD: f32 = 58.;
@@ -20,15 +22,36 @@ const CHECK: f32 = 14.;
 const CHECK_GAP: f32 = 6.;
 
 pub(crate) const FACE_LOCK: &str = "Só nas faces selecionadas";
-const FACE_LOCK_TIP: &str = "Com faces selecionadas, o pincel, a borracha, a linha e o \
-                             preencher só mudam os pixels dessas faces.";
+const FACE_LOCK_TIP: &str = "Com faces selecionadas, o pincel, a borracha, a linha, o \
+                             preencher e as formas só mudam os pixels dessas faces.";
 const RADIUS_TIP: &str = "Raio em pixels da textura, independente do zoom ([ e ]).";
-const OPACITY_TIP: &str = "Força da pincelada: uma só demão por traço, por cima da \
+const OPACITY_TIP: &str = "Força da tinta: uma só demão por traço ou forma, por cima da \
                            transparência da cor.";
+const THICKNESS_TIP: &str = "Espessura do contorno em pixels da textura, para dentro da forma.";
+const FILLED_TIP: &str = "Vale com Contorno.";
 const SOFTNESS_TIP: &str = "Quanto do pincel desbota até a borda: 0% é inteiro, 100% desbota \
                             desde o centro.";
 
 pub(crate) use oxy_core::studio::paint::FillMode;
+
+/// What the editor's preferences keep of the options between sessions (never the project).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct KeptOptions {
+    /// What Formas draws, filled or only its outline, and how thick the outline is in pixels
+    /// of the texture.
+    pub(crate) shape: ShapeKind,
+    pub(crate) outline: bool,
+    pub(crate) thickness: u32,
+}
+impl Default for KeptOptions {
+    fn default() -> Self {
+        Self {
+            shape: ShapeKind::Rect,
+            outline: false,
+            thickness: 2,
+        }
+    }
+}
 
 /// How the tools paint, besides the two colours.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -45,6 +68,7 @@ pub(crate) struct PaintOptions {
     pub(crate) fill: FillMode,
     /// How far from the clicked colour, per channel, a fill still takes a pixel.
     pub(crate) tolerance: u8,
+    pub(crate) kept: KeptOptions,
 }
 impl Default for PaintOptions {
     fn default() -> Self {
@@ -56,6 +80,7 @@ impl Default for PaintOptions {
             face_lock: false,
             fill: FillMode::Connected,
             tolerance: 0,
+            kept: KeptOptions::default(),
         }
     }
 }
@@ -108,6 +133,10 @@ pub(crate) enum Item {
     Softness,
     Shape,
     FillMode,
+    /// Formas: Retângulo or Elipse, Cheia or Contorno, and the thickness of the outline.
+    ShapeKind,
+    ShapeOutline,
+    Thickness,
     FaceLock,
 }
 
@@ -123,6 +152,13 @@ pub(crate) fn items(tool: PaintTool) -> &'static [Item] {
         ],
         // The core's fills put the colour in place of what was there: they have no opacity.
         PaintTool::Fill => &[Item::FillMode, Item::FaceLock],
+        PaintTool::Shapes => &[
+            Item::ShapeKind,
+            Item::ShapeOutline,
+            Item::Thickness,
+            Item::Opacity,
+            Item::FaceLock,
+        ],
         PaintTool::Sample => &[],
         // The faces it selects are the ones the lock holds painting to.
         PaintTool::Select => &[Item::FaceLock],
@@ -149,13 +185,19 @@ pub(crate) fn status(tool: PaintTool, options: &PaintOptions, locked: bool) -> S
                 "Borracha"
             };
             let mut text = format!("{name} · raio {} px", pixels(options.radius));
-            let percent = (options.opacity * 100.).round() as u32;
-            if percent < 100 {
-                text.push_str(&format!(" · {percent}%"));
-            }
+            text.push_str(&opacity_note(options));
             text
         }
         PaintTool::Fill => format!("Preencher · {}", options.fill.short()),
+        PaintTool::Shapes => {
+            let kept = options.kept;
+            let mut text = format!("Formas · {}", shape_name(kept.shape));
+            if kept.outline {
+                text.push_str(&format!(" · contorno {} px", kept.thickness));
+            }
+            text.push_str(&opacity_note(options));
+            text
+        }
         PaintTool::Sample => "Conta-gotas ativo".to_owned(),
         PaintTool::Select => "Seleção de faces".to_owned(),
     };
@@ -164,6 +206,31 @@ pub(crate) fn status(tool: PaintTool, options: &PaintOptions, locked: bool) -> S
         text.push_str(" · nas faces selecionadas");
     }
     text
+}
+
+/// The title of the status line while a shape `size` pixels across and down is dragged. Short,
+/// so that what to do next fits after it.
+pub(crate) fn dragging_status(options: &PaintOptions, size: [u32; 2]) -> String {
+    let [width, height] = size;
+    let name = shape_name(options.kept.shape);
+    format!("Formas · {name} · {width} × {height} px")
+}
+
+/// What the status line says of the opacity: nothing when it is whole.
+fn opacity_note(options: &PaintOptions) -> String {
+    let percent = (options.opacity * 100.).round() as u32;
+    if percent < 100 {
+        format!(" · {percent}%")
+    } else {
+        String::new()
+    }
+}
+
+fn shape_name(kind: ShapeKind) -> &'static str {
+    match kind {
+        ShapeKind::Rect => "retângulo",
+        ShapeKind::Ellipse => "elipse",
+    }
 }
 
 /// What of a row fits: how many options stay on it, from the left, and whether the others go
@@ -249,6 +316,9 @@ fn width(ui: &mut Ui, item: Item, options: &PaintOptions) -> f32 {
         Item::Softness => field(ui, "Suavidade", PERCENT_FIELD),
         Item::Shape => widgets::segmented_width(ui, &["Redondo", "Quadrado"]),
         Item::FillMode => icons::width(ui, &fill_label(options.fill), true),
+        Item::ShapeKind => widgets::segmented_width(ui, &SHAPE_KINDS.map(|(_, name)| name)),
+        Item::ShapeOutline => widgets::segmented_width(ui, &OUTLINES.map(|(_, name)| name)),
+        Item::Thickness => field(ui, "Espessura", FIELD),
         Item::FaceLock => check_width(ui, FACE_LOCK),
     }
 }
@@ -354,8 +424,28 @@ fn fill_menu(ui: &mut Ui, options: &mut PaintOptions) {
     });
 }
 
+/// The choices of Formas.
+const SHAPE_KINDS: [(ShapeKind, &str); 2] = [
+    (ShapeKind::Rect, "Retângulo"),
+    (ShapeKind::Ellipse, "Elipse"),
+];
+const OUTLINES: [(bool, &str); 2] = [(false, "Cheia"), (true, "Contorno")];
+
+/// The width of the Opções menu.
+const MENU_WIDTH: f32 = 250.;
+
+/// A choice of Formas: side by side on the row, or in equal columns across the menu.
+fn choice<T: PartialEq + Copy>(ui: &mut Ui, menu: bool, current: &mut T, items: &[(T, &str)]) {
+    if menu {
+        let height = theme::CONTROL_HEIGHT - 4.;
+        widgets::segmented_columns_sized(ui, current, items, MENU_WIDTH, height);
+    } else {
+        widgets::segmented_named(ui, current, items, &[], false);
+    }
+}
+
 /// One option, on the row or in a line of the Opções menu.
-fn item(ui: &mut Ui, item: Item, options: &mut PaintOptions) {
+fn item(ui: &mut Ui, item: Item, options: &mut PaintOptions, menu: bool) {
     match item {
         Item::Radius => {
             caption(ui, "Raio");
@@ -397,6 +487,22 @@ fn item(ui: &mut Ui, item: Item, options: &mut PaintOptions) {
                 |ui| fill_menu(ui, options),
             );
         }
+        Item::ShapeKind => choice(ui, menu, &mut options.kept.shape, &SHAPE_KINDS),
+        Item::ShapeOutline => choice(ui, menu, &mut options.kept.outline, &OUTLINES),
+        Item::Thickness => {
+            ui.add_enabled_ui(options.kept.outline, |ui| {
+                caption(ui, "Espessura");
+                ui.add_sized(
+                    [FIELD, theme::CONTROL_HEIGHT],
+                    egui::DragValue::new(&mut options.kept.thickness)
+                        .range(THICKNESS)
+                        .speed(0.1)
+                        .suffix(" px"),
+                )
+                .on_hover_text(THICKNESS_TIP)
+                .on_disabled_hover_text(FILLED_TIP);
+            });
+        }
         Item::FaceLock => {
             check(ui, &mut options.face_lock, FACE_LOCK).on_hover_text(FACE_LOCK_TIP);
         }
@@ -419,7 +525,7 @@ pub(crate) fn row(ui: &mut Ui, tool: PaintTool, options: &mut PaintOptions) {
     let fold = fold(&widths, GROUP_GAP + SPACING, room, named, icon);
     for option in &items[..fold.inline] {
         ui.add_space(GROUP_GAP);
-        item(ui, *option, options);
+        item(ui, *option, options, false);
     }
     if let Some(names) = fold.menu {
         ui.add_space(GROUP_GAP);
@@ -430,9 +536,9 @@ pub(crate) fn row(ui: &mut Ui, tool: PaintTool, options: &mut PaintOptions) {
             "As opções da ferramenta que não cabem na linha.",
             names,
             |ui| {
-                ui.set_min_width(250.);
+                ui.set_min_width(MENU_WIDTH);
                 for option in &items[fold.inline..] {
-                    ui.horizontal(|ui| item(ui, *option, options));
+                    ui.horizontal(|ui| item(ui, *option, options, true));
                 }
             },
         );
@@ -443,10 +549,11 @@ pub(crate) fn row(ui: &mut Ui, tool: PaintTool, options: &mut PaintOptions) {
 mod tests {
     use super::*;
 
-    const TOOLS: [PaintTool; 5] = [
+    const TOOLS: [PaintTool; 6] = [
         PaintTool::Brush,
         PaintTool::Eraser,
         PaintTool::Fill,
+        PaintTool::Shapes,
         PaintTool::Sample,
         PaintTool::Select,
     ];
@@ -459,6 +566,10 @@ mod tests {
         assert_eq!(items(PaintTool::Eraser), brush);
         // The fill mode takes the place of the brush's own options.
         assert_eq!(items(PaintTool::Fill), [FillMode, FaceLock]);
+        assert_eq!(
+            items(PaintTool::Shapes),
+            [ShapeKind, ShapeOutline, Thickness, Opacity, FaceLock]
+        );
         assert!(items(PaintTool::Sample).is_empty());
         assert_eq!(items(PaintTool::Select), [FaceLock]);
     }
@@ -535,6 +646,24 @@ mod tests {
         assert_eq!(
             status(PaintTool::Fill, &options, true),
             "Preencher · face · nas faces selecionadas"
+        );
+        // Formas tells its shape, its outline and, as the brush, an opacity that is not whole.
+        assert_eq!(
+            status(PaintTool::Shapes, &PaintOptions::default(), false),
+            "Formas · retângulo"
+        );
+        options.kept = KeptOptions {
+            shape: ShapeKind::Ellipse,
+            outline: true,
+            thickness: 2,
+        };
+        assert_eq!(
+            status(PaintTool::Shapes, &options, true),
+            "Formas · elipse · contorno 2 px · 60% · nas faces selecionadas"
+        );
+        assert_eq!(
+            dragging_status(&options, [64, 40]),
+            "Formas · elipse · 64 × 40 px"
         );
         // The dropper and the selection change no pixel, so the lock says nothing of them.
         assert_eq!(
@@ -689,7 +818,12 @@ mod tests {
 
     #[test]
     fn the_row_takes_exactly_the_width_it_asks_for() {
-        for tool in [PaintTool::Brush, PaintTool::Fill, PaintTool::Select] {
+        for tool in [
+            PaintTool::Brush,
+            PaintTool::Fill,
+            PaintTool::Shapes,
+            PaintTool::Select,
+        ] {
             let mut options = PaintOptions::default();
             let asked = asked(tool, &options);
             let (right, texts) = drawn(tool, &mut options, asked.ceil());
@@ -729,11 +863,16 @@ mod tests {
                 opacity: percent,
                 softness: percent,
                 tolerance: 255,
+                kept: KeptOptions {
+                    outline: true,
+                    thickness: *THICKNESS.end(),
+                    ..Default::default()
+                },
                 ..Default::default()
             };
             for (mode, _) in FillMode::ALL {
                 options.fill = mode;
-                for tool in [PaintTool::Brush, PaintTool::Fill] {
+                for tool in [PaintTool::Brush, PaintTool::Fill, PaintTool::Shapes] {
                     let asked = asked(tool, &options);
                     let (right, texts) = drawn(tool, &mut options, asked.ceil());
                     assert!(!texts.iter().any(|text| text == "Opções"), "{tool:?}");
@@ -769,6 +908,31 @@ mod tests {
         let (_, fill) = drawn(PaintTool::Fill, &mut options, 900.);
         assert!(fill.iter().any(|found| found == "Preencher: vizinhos"));
         assert!(!fill.iter().any(|found| found == "Raio"));
+        // Formas keeps Retângulo / Elipse in a window of 920 points, whose row has 314 for the
+        // options, and puts the rest in the menu.
+        let (_, wide) = drawn(PaintTool::Shapes, &mut options, 900.);
+        let (_, narrow) = drawn(PaintTool::Shapes, &mut options, 314.);
+        for text in ["Retângulo", "Elipse"] {
+            assert!(
+                wide.iter()
+                    .chain(&narrow)
+                    .filter(|found| *found == text)
+                    .count()
+                    == 2
+            );
+        }
+        for text in [
+            "Cheia",
+            "Contorno",
+            "Espessura",
+            "2 px",
+            "Opacidade",
+            FACE_LOCK,
+        ] {
+            assert!(wide.iter().any(|found| found == text), "{text}: {wide:?}");
+            assert!(!narrow.iter().any(|found| found == text), "{text}");
+        }
+        assert!(narrow.iter().any(|found| found == "Opções"));
         let (right, none) = drawn(PaintTool::Sample, &mut options, 900.);
         assert!(none.is_empty() && right <= 0.5, "{none:?}");
     }

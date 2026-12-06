@@ -1,9 +1,10 @@
 //! PNG painting shared by the texture panel and the native viewport: the tools, what a click or
 //! a drag paints, the second row of the Pintura tab and its status line. The stroke from frame
-//! to frame, the choice of the tool, the options row, the two colours and the palette, the
-//! fills, the texture panel and its zoom, the texture of a piece and its size, and the keys are
-//! each in a module of their own.
+//! to frame, the drag of a shape, the choice of the tool, the options row, the two colours and
+//! the palette, the fills, the texture panel and its zoom, the texture of a piece and its size,
+//! and the keys are each in a module of their own.
 mod colors;
+mod drag;
 mod fill;
 mod options;
 mod panel;
@@ -17,13 +18,14 @@ mod zoom;
 
 use super::PaintTool;
 use crate::app::Editor;
+pub(crate) use drag::PaintDrag;
 use egui::{Color32, Pos2, Rect};
 pub(crate) use fill::FaceLock;
-pub(crate) use options::PaintOptions;
+pub(crate) use options::{KeptOptions, PaintOptions, THICKNESS};
 // What the UV tab shares with this one: the rows that fold into a menu, the box to tick, the
 // image in its panel and where a point of it is on the screen.
 pub(crate) use options::{check, check_width, fold};
-use oxy_core::painting::BrushShape;
+use oxy_core::painting::{BrushShape, ShapeKind};
 use oxy_render::PickHit;
 pub(crate) use panel::{Canvas, primary_press};
 pub(crate) use resize::ResizeDialog;
@@ -65,6 +67,11 @@ pub(crate) struct QaPaint {
     pub(crate) zoom_percent: u32,
     pub(crate) fitted: bool,
     pub(crate) resizing: bool,
+    /// Formas: an ellipse or a rectangle, the thickness of its outline (none when filled), and
+    /// the size in pixels of the one being dragged.
+    pub(crate) ellipse: bool,
+    pub(crate) outline: Option<u32>,
+    pub(crate) dragging: Option<[u32; 2]>,
 }
 
 impl PaintTool {
@@ -106,6 +113,9 @@ impl Editor {
             zoom_percent: self.studio.view.percent(),
             fitted: self.studio.view.fitted(),
             resizing: self.studio.resizing(),
+            ellipse: options.kept.shape == ShapeKind::Ellipse,
+            outline: options.kept.outline.then_some(options.kept.thickness),
+            dragging: self.studio.drag.as_ref().and_then(PaintDrag::extent),
         }
     }
     /// The pixels the selected faces show on the texture of the selected piece, as the lock
@@ -206,6 +216,10 @@ impl Editor {
             if let Some(image) = self.state.images.get(&id) {
                 self.studio.color = image.sample_uv(point.uv);
             }
+            return;
+        }
+        // Drawn only in the texture panel, from one point to another (see `drag`).
+        if tool.drags() {
             return;
         }
         let painted = if tool.strokes() {
@@ -462,7 +476,11 @@ impl Editor {
         };
         let tool = self.studio.tool;
         let locked = self.studio.locks_to(self.mesh_components());
-        let title = options::status(tool, &self.studio.options, locked);
+        let dragged = self.studio.drag.as_ref().and_then(PaintDrag::extent);
+        let title = match dragged {
+            Some(size) => options::dragging_status(&self.studio.options, size),
+            None => options::status(tool, &self.studio.options, locked),
+        };
         let Some(id) = self.texture_id() else {
             return (
                 crate::theme::TEXT_MUTED,
@@ -487,6 +505,18 @@ impl Editor {
                 "arraste para apagar · Ctrl+Z desfaz o traço",
             ),
             PaintTool::Fill => (brush, self.studio.options.fill.hint()),
+            PaintTool::Shapes => {
+                let hint = if dragged.is_some() {
+                    "solte para desenhar · Esc desiste"
+                } else if self.studio.hover_uv.is_some() {
+                    ON_PIECE
+                } else if self.studio.options.kept.shape == ShapeKind::Rect {
+                    "arraste na textura · Shift faz um quadrado"
+                } else {
+                    "arraste na textura · Shift faz um círculo"
+                };
+                (brush, hint)
+            }
             PaintTool::Sample => (
                 crate::theme::ACCENT_BRIGHT,
                 "clique num pixel para copiar a cor",
@@ -499,6 +529,10 @@ impl Editor {
         (dot, title, hint)
     }
 }
+
+/// What the status line tells a tool that draws only on the texture with the pointer on the
+/// piece.
+const ON_PIECE: &str = "desenhe na textura, à esquerda";
 
 /// The outline of the brush reads over any texture: light, on a dark edge.
 const RING: egui::Stroke = egui::Stroke {
@@ -556,8 +590,14 @@ mod tests {
     #[test]
     fn only_the_brush_and_the_eraser_draw_strokes() {
         assert!(PaintTool::Brush.strokes() && PaintTool::Eraser.strokes());
-        for tool in [PaintTool::Fill, PaintTool::Sample, PaintTool::Select] {
+        for tool in [
+            PaintTool::Fill,
+            PaintTool::Shapes,
+            PaintTool::Sample,
+            PaintTool::Select,
+        ] {
             assert!(!tool.strokes());
+            assert_eq!(tool.drags(), tool == PaintTool::Shapes);
         }
     }
 
