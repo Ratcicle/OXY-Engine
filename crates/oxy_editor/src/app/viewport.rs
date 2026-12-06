@@ -251,7 +251,8 @@ impl Editor {
                 StudioTab::Model => self.model_status(),
                 StudioTab::Uv => self.uv_status(),
                 StudioTab::Paint => {
-                    let (dot, title, hint) = self.paint_status();
+                    let fits = |title: &str| crate::widgets::viewport_chip_fits(ui, rect, title);
+                    let (dot, title, hint) = self.paint_status(fits);
                     (dot, title, hint.into())
                 }
                 StudioTab::Animation => {

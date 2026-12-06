@@ -356,7 +356,7 @@ impl Editor {
                 self.agent_export(ctx, &request.params, request.reply);
                 continue;
             }
-            let result = self.agent_request(ctx, &request.method, &request.params);
+            let result = self.agent_answer(ctx, &request.method, &request.params);
             let _ = request.reply.send(result);
         }
     }
@@ -416,6 +416,18 @@ impl Editor {
             add_script_errors(&mut play, runtime);
         }
         play
+    }
+    /// [`Self::agent_request`], and the area of the Pintura follows what it did: the next
+    /// request, in the same frame, may put back the piece or the size this one changed.
+    pub(super) fn agent_answer(
+        &mut self,
+        ctx: &egui::Context,
+        method: &str,
+        params: &Json,
+    ) -> Result<Json, String> {
+        let answer = self.agent_request(ctx, method, params);
+        self.follow_paint_area();
+        answer
     }
     fn agent_request(
         &mut self,

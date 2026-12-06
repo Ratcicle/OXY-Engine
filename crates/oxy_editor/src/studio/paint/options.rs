@@ -226,10 +226,44 @@ pub(crate) fn status(tool: PaintTool, options: &PaintOptions, locked: bool) -> S
         PaintTool::Select => "Seleção de faces".to_owned(),
     };
     // The dropper and the selection change no pixel: the lock says nothing of them.
-    if locked && !matches!(tool, PaintTool::Sample | PaintTool::Select) {
-        text.push_str(" · nas faces selecionadas");
+    if locked && tool.paints() {
+        text.push_str(IN_FACES);
     }
     text
+}
+
+/// What the title of the status line says of each of the two things that hold the painting.
+const IN_FACES: &str = " · nas faces selecionadas";
+const IN_AREA: &str = " · na área";
+
+/// [`status`] with an area marked on the texture. In a line too short for it the title gives way
+/// in turn: the opacity, then the radius or the mode (both are on the options row), and last the
+/// note of the area, so a line with room for [`status`] always shows a title.
+pub(crate) fn status_in_area(
+    tool: PaintTool,
+    options: &PaintOptions,
+    locked: bool,
+    fits: impl Fn(&str) -> bool,
+) -> String {
+    let whole = status(tool, options, locked);
+    if !tool.paints() {
+        return whole;
+    }
+    let opaque = PaintOptions {
+        opacity: 1.,
+        ..*options
+    };
+    let plain = status(tool, &opaque, locked);
+    let name = plain.split(" · ").next().unwrap_or_default();
+    let faces = if locked { IN_FACES } else { "" };
+    [
+        format!("{whole}{IN_AREA}"),
+        format!("{plain}{IN_AREA}"),
+        format!("{name}{faces}{IN_AREA}"),
+    ]
+    .into_iter()
+    .find(|title| fits(title))
+    .unwrap_or(whole)
 }
 
 /// The title of the status line while a gradient, or a shape `size` pixels across and down, is

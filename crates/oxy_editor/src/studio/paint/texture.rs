@@ -23,7 +23,7 @@ impl Editor {
     pub(in crate::studio) fn texture_uses(&self, id: &str) -> usize {
         texture::texture_uses(&self.state.project, id)
     }
-    fn create_texture(&mut self, size: u32) {
+    pub(in crate::studio) fn create_texture(&mut self, size: u32) {
         let Some(entity_id) = self.selected.clone() else {
             return;
         };
@@ -40,6 +40,7 @@ impl Editor {
             texture::BLANK,
         ) {
             Ok(id) => {
+                self.drop_paint_area();
                 self.refresh_texture(&id);
                 self.studio.shared_edit = Some(id);
             }
@@ -58,6 +59,7 @@ impl Editor {
         let Snapshot { project, images } = &mut self.state;
         match texture::copy_texture(project, images, root.as_deref(), &scene, &entity_id, id) {
             Ok(copy) => {
+                self.drop_paint_area();
                 self.refresh_texture(&copy);
                 self.studio.shared_edit = Some(copy);
             }

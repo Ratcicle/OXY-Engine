@@ -8,33 +8,33 @@ const DRAGGING: &str = "solte para pintar · Esc desiste";
 
 impl Bench {
     /// Gradiente is the tool, from one opaque colour to another.
-    fn gradient() -> Self {
+    pub(super) fn gradient() -> Self {
         Self::gradient_with(|_| {})
     }
-    fn gradient_with(change: impl FnOnce(&mut Project)) -> Self {
+    pub(super) fn gradient_with(change: impl FnOnce(&mut Project)) -> Self {
         Self::with(change).with_gradient()
     }
-    fn with_gradient(mut self) -> Self {
+    pub(super) fn with_gradient(mut self) -> Self {
         let bench = &mut self;
         bench.h.editor.studio.tool = PaintTool::Gradient;
         bench.h.editor.studio.second = SECOND;
         bench.rest(2);
         self
     }
-    fn kept_mut(&mut self) -> &mut KeptOptions {
+    pub(super) fn kept_mut(&mut self) -> &mut KeptOptions {
         &mut self.h.editor.studio.options.kept
     }
-    fn faces(&mut self) -> Vec<ComponentId> {
+    pub(super) fn faces(&mut self) -> Vec<ComponentId> {
         let mesh = self.h.editor.model_source().unwrap();
         mesh.data().faces.iter().map(|face| face.id).collect()
     }
     /// The pixels of the image `faces` show, as Preencher fills them.
-    fn mask(&mut self, faces: &[ComponentId]) -> PixelMask {
+    pub(super) fn mask(&mut self, faces: &[ComponentId]) -> PixelMask {
         let mesh = self.h.editor.model_source().unwrap();
         faces_mask(&mesh, faces, SIZE, self.h.editor.paints_nearest()).unwrap()
     }
     /// `on` with the gradient of these colours between two pixels, as the core lays it.
-    fn laid(
+    pub(super) fn laid(
         &self,
         on: &PaintImage,
         ends: [[i64; 2]; 2],
@@ -53,7 +53,7 @@ impl Bench {
         assert_eq!(image.gradient(&gradient, Some(mask)), Ok(true));
         image
     }
-    fn click(&mut self, name: &str) {
+    pub(super) fn click(&mut self, name: &str) {
         let at = self.h.control(name).expect(name).center();
         self.press_at(at);
         self.release_at(at);
@@ -63,7 +63,7 @@ impl Bench {
 }
 
 /// The pixel in the middle of `mask`.
-fn middle(mask: &PixelMask) -> [i64; 2] {
+pub(super) fn middle(mask: &PixelMask) -> [i64; 2] {
     let [left, top, right, bottom] = mask.bounds().unwrap();
     [(left + right) / 2, (top + bottom) / 2].map(i64::from)
 }
@@ -168,7 +168,7 @@ fn the_whole_piece_and_the_selected_faces() {
 
 /// Gives the cube `name` a mesh whose islands take the columns of the image from `left` to
 /// `left` plus a half, and the texture "um".
-fn half(project: &mut Project, name: &str, left: f32, nearest: bool) {
+pub(super) fn half(project: &mut Project, name: &str, left: f32, nearest: bool) {
     let piece = project.scenes[0].entity_mut(name).unwrap();
     oxy_core::geometry::primitives::convert(piece).unwrap();
     let mut data = piece.mesh.as_ref().unwrap().data().clone();

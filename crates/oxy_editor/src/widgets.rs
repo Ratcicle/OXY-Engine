@@ -701,6 +701,19 @@ pub fn menu_item(ui: &mut Ui, label: &str, shortcut: &str) -> Response {
     ui.add(egui::Button::new(label).shortcut_text(shortcut))
 }
 
+/// What the status line of a viewport takes around its title, and leaves free in the view.
+const CHIP_AROUND: f32 = 10. + 7. + 8. + 10.;
+const CHIP_MARGIN: f32 = 24.;
+
+/// Whether the status line over `area` has room for `title` alone.
+pub fn viewport_chip_fits(ui: &Ui, area: Rect, title: &str) -> bool {
+    let font = egui::FontId::proportional(12.);
+    let title = ui
+        .painter()
+        .layout_no_wrap(title.to_owned(), font, theme::TEXT);
+    CHIP_AROUND + title.size().x <= area.width() - CHIP_MARGIN
+}
+
 /// Status line over a viewport's lower-left corner: what is selected and the next step.
 /// Painted only; it never takes input from the view below.
 pub fn viewport_chip(ui: &Ui, area: Rect, dot: Color32, title: &str, hint: &str) {
@@ -708,8 +721,8 @@ pub fn viewport_chip(ui: &Ui, area: Rect, dot: Color32, title: &str, hint: &str)
     let font = egui::FontId::proportional(12.);
     let title = painter.layout_no_wrap(title.to_owned(), font.clone(), theme::TEXT);
     let hint = painter.layout_no_wrap(hint.to_owned(), font, theme::TEXT_MUTED);
-    let base = 10. + 7. + 8. + title.size().x + 10.;
-    let room = area.width() - 24.;
+    let base = CHIP_AROUND + title.size().x;
+    let room = area.width() - CHIP_MARGIN;
     let show_hint = !hint.is_empty() && base + 14. + hint.size().x <= room;
     let width = if show_hint {
         base + 14. + hint.size().x

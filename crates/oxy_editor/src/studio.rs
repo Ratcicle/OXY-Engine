@@ -84,6 +84,8 @@ pub struct Studio {
     line_anchor: Option<paint::LineAnchor>,
     /// The pixels of the selected faces, while painting is locked to them.
     face_lock: paint::FaceLock,
+    /// The area of the texture painting is held to, while one is marked.
+    area: paint::AreaClip,
     /// Tamanho da textura, while it is open.
     resize: Option<paint::ResizeDialog>,
     texture: Option<egui::TextureHandle>,
@@ -124,6 +126,7 @@ impl Default for Studio {
             undo_held: false,
             line_anchor: None,
             face_lock: paint::FaceLock::default(),
+            area: paint::AreaClip::default(),
             resize: None,
             texture: None,
             texture_key: None,

@@ -458,19 +458,20 @@ impl Editor {
         if self.shared_texture_waits(&place.texture) {
             return;
         }
+        // Made once, here: the frames of the drag only read it.
         let clip = if place.tool == PaintTool::Gradient {
-            // Made once, here: the frames of the drag only read it.
             match self.gradient_pixels(&place, zoom::uv_at(canvas.rect, at)) {
-                Ok(Some(pixels)) => Some(pixels),
+                // Faces the area does not reach are as no face: it paints nothing there.
+                Ok(Some(pixels)) => self
+                    .hold_to_area(Some(pixels))
+                    .filter(|clip| clip.as_ref().is_some_and(|clip| !clip.is_empty())),
                 Ok(None) => return,
                 Err(why) => return self.log_once(why),
             }
         } else {
-            match self.locked_pixels(&place.texture) {
-                Some(clip) => clip,
-                None => return,
-            }
+            self.painting_clip(&place.texture)
         };
+        let Some(clip) = clip else { return };
         // The right and bottom edges of the image are still on it.
         let from = on_image(pixel_at(canvas.rect, canvas.size, at), canvas.size);
         match PaintDrag::begin(&self.state.images, place, from, clip) {

@@ -1,8 +1,9 @@
 //! PNG painting shared by the texture panel and the native viewport: the tools, what a click or
 //! a drag paints, the second row of the Pintura tab and its status line. The stroke from frame
-//! to frame, the drag of a shape or a gradient, the choice of the tool, the options row, the two
-//! colours and the palette, the fills, the texture panel and its zoom, the texture of a piece and
-//! its size, and the keys are each in a module of their own.
+//! to frame, the area painting is held to, the drag of a shape or a gradient, the choice of the
+//! tool, the options row, the two colours and the palette, the fills, the texture panel and its
+//! zoom, the texture of a piece and its size, and the keys are each in a module of their own.
+mod area;
 mod colors;
 mod drag;
 mod fill;
@@ -18,6 +19,7 @@ mod zoom;
 
 use super::PaintTool;
 use crate::app::Editor;
+pub(crate) use area::AreaClip;
 pub(crate) use drag::PaintDrag;
 use egui::{Color32, Pos2, Rect};
 pub(crate) use fill::FaceLock;
@@ -83,6 +85,10 @@ impl PaintTool {
     /// Whether the tool draws strokes with the footprint of the brush, round or square.
     fn strokes(self) -> bool {
         matches!(self, Self::Brush | Self::Eraser)
+    }
+    /// Whether the tool changes pixels, so that what holds the painting holds it.
+    fn paints(self) -> bool {
+        !matches!(self, Self::Sample | Self::Select)
     }
     /// The colour its stroke lays down. The Eraser carries its own, so the brush keeps its colour.
     fn stroke_color(self, brush: [u8; 4]) -> [u8; 4] {
@@ -202,6 +208,13 @@ impl Editor {
         }
         self.studio.face_lock.mask().map(Some)
     }
+    /// The pixels every tool that paints is held to on the texture `id`: those of the selected
+    /// faces, when painting is locked to them, that are in the area, when one is marked. Answers
+    /// as [`Self::locked_pixels`]. A gradient has faces of its own (see `drag`).
+    fn painting_clip(&mut self, id: &str) -> Option<Option<LockedPixels>> {
+        let lock = self.locked_pixels(id)?;
+        self.hold_to_area(lock)
+    }
     /// Tells the Console of a refusal, once while it repeats frame after frame.
     fn log_once(&mut self, message: String) {
         if self.console.messages.last() != Some(&message) {
@@ -243,7 +256,7 @@ impl Editor {
     }
     /// One part of a stroke of the brush or the eraser, up to `point`.
     fn paint_stroke(&mut self, id: &str, point: &PaintPoint) -> Result<bool, String> {
-        let Some(lock) = self.locked_pixels(id) else {
+        let Some(clip) = self.painting_clip(id) else {
             return Ok(false);
         };
         let color = self.studio.tool.stroke_color(self.studio.color);
@@ -263,7 +276,7 @@ impl Editor {
             return Ok(false);
         }
         let (start, mask) = self.studio.stroke_part_start(id, image, at, point.surface);
-        let painted = image.stroke_part_with(mask, start, at, &brush, color, lock.as_deref());
+        let painted = image.stroke_part_with(mask, start, at, &brush, color, clip.as_deref());
         self.studio.line_anchor = Some(LineAnchor {
             texture: id.to_owned(),
             size,
@@ -278,7 +291,7 @@ impl Editor {
         if std::mem::replace(&mut self.studio.gesture.filled, true) {
             return Ok(false);
         }
-        let Some(lock) = self.locked_pixels(id) else {
+        let Some(clip) = self.painting_clip(id) else {
             return Ok(false);
         };
         let options = self.studio.options;
@@ -314,7 +327,7 @@ impl Editor {
             tolerance: options.tolerance,
             nearest,
             mesh: mesh.as_ref(),
-            lock: lock.as_deref(),
+            lock: clip.as_deref(),
         }
         .apply(image)
     }
@@ -480,8 +493,12 @@ impl Editor {
         painter.circle_stroke(pointer, 8., RING_SHADOW);
         painter.circle_stroke(pointer, 8., RING);
     }
-    /// Tool, colour and next step for the viewport status line.
-    pub(crate) fn paint_status(&self) -> (Color32, String, &'static str) {
+    /// Tool, colour and next step for the viewport status line. `fits` tells whether the line
+    /// has room for a title: one too wide would take the whole line away.
+    pub(crate) fn paint_status(
+        &self,
+        fits: impl Fn(&str) -> bool,
+    ) -> (Color32, String, &'static str) {
         let [r, g, b, a] = self.studio.color;
         let brush = if a == 0 {
             crate::theme::TEXT_MUTED
@@ -496,6 +513,9 @@ impl Editor {
             // Short too: where to draw is all there is to say there, and it has to fit.
             None if tool.drags() && self.studio.hover_uv.is_some() => {
                 options::drag_name(tool, &self.studio.options.kept)
+            }
+            None if self.studio.area.pixels().is_some() => {
+                options::status_in_area(tool, &self.studio.options, locked, fits)
             }
             None => options::status(tool, &self.studio.options, locked),
         };

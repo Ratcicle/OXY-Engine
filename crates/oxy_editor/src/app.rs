@@ -1820,6 +1820,7 @@ impl Editor {
                 .asset(&id)
                 .is_some_and(|a| a.kind == AssetKind::Texture)
         {
+            self.drop_paint_area();
             let ratio = self
                 .state
                 .images
@@ -2052,6 +2053,8 @@ impl eframe::App for Editor {
         if (ctx.zoom_factor() - self.scale).abs() > 0.0001 {
             ctx.set_zoom_factor(self.scale);
         }
+        // Whatever tab shows, a test included: what the last frame changed under the area.
+        self.follow_paint_area();
         self.agent_frame(ctx);
         // Between two steps: the scripts saved since the last frame reach the test.
         self.reload_test_scripts();

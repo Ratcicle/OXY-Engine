@@ -122,7 +122,7 @@ impl PixelMask {
         })
     }
     /// The pixels of a row from `first` to `last`, both of the image.
-    fn insert_row(&mut self, y: u32, first: u32, last: u32) {
+    pub(super) fn insert_row(&mut self, y: u32, first: u32, last: u32) {
         let (Some((start, low)), Some((end, high))) = (self.place(first, y), self.place(last, y))
         else {
             return;

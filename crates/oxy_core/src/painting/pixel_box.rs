@@ -126,9 +126,7 @@ impl PixelBox {
         let mut mask = PixelMask::new(size)?;
         if let Some(cut) = self.cut(size) {
             for y in cut.min[1]..=cut.max[1] {
-                for x in cut.min[0]..=cut.max[0] {
-                    mask.insert(x, y);
-                }
+                mask.insert_row(y, cut.min[0], cut.max[0]);
             }
         }
         Ok(mask)

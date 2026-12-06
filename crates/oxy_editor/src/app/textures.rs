@@ -118,9 +118,9 @@ impl Editor {
                     next=Some(updated);
                     if !interface && let Some(updated)=self.scene().entity(&entity.id) { entity.dimensions=updated.dimensions; }
             }
-            if ui.button("Remover textura").on_hover_text("Remove somente o vínculo deste objeto. O recurso continua na biblioteca.").clicked() { next=None; }
+            if ui.button("Remover textura").on_hover_text("Remove somente o vínculo deste objeto. O recurso continua na biblioteca.").clicked() { next=None; self.drop_paint_area(); }
             if editing::asset_references(&self.state.project,&id).len()>1 && ui.button("Criar cópia independente").clicked() {
-                match self.copy_texture_asset(&id) { Ok(copy)=>next=Some(copy),Err(e)=>self.log(e) }
+                match self.copy_texture_asset(&id) { Ok(copy)=>{ next=Some(copy); self.drop_paint_area(); },Err(e)=>self.log(e) }
             }
             if ui.button("Localizar na biblioteca").clicked() {
                 // The Library opens the folder of the image and selects its row.

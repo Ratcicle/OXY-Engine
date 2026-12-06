@@ -240,7 +240,7 @@ impl Editor {
 
     /// Religar: the missing item `key` takes the file `path` of the project's tree, as its own
     /// undo step.
-    pub(super) fn relink(&mut self, key: &Key, path: &str) {
+    pub(in crate::app) fn relink(&mut self, key: &Key, path: &str) {
         let Some(root) = self.project_root() else {
             return;
         };
@@ -277,6 +277,8 @@ impl Editor {
                     Key::Asset(id) => {
                         self.library.near.remove(id);
                         self.library.report.remove(id);
+                        // Another file is another image, though the texture is the same.
+                        self.drop_paint_area_of(id);
                         self.state.images.remove(id);
                         self.state.images.configure(&root, &self.state.project);
                         if self.state.images.is_registered(id) {

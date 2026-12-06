@@ -1,5 +1,5 @@
 //! The drag of Formas in the whole editor, frame by frame, with no window. The one of Gradiente
-//! is in `gradient.rs`, over the same bench.
+//! is in `gradient.rs`, and the area every tool is held to in `area.rs`, over the same bench.
 use super::super::{ON_PIECE, panel};
 use super::*;
 use crate::{
@@ -35,7 +35,8 @@ macro_rules! assert_image {
     };
 }
 
-// After the macro, which it uses.
+// After the macro, which they use.
+mod area;
 mod gradient;
 
 /// An image with no two neighbours alike, so a pixel out of place shows.

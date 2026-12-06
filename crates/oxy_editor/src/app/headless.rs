@@ -141,6 +141,14 @@ impl Headless {
             modifiers: self.modifiers,
         }
     }
+    /// The answer to a request of an agent, as the channel gives it.
+    pub(crate) fn agent(
+        &mut self,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        self.editor.agent_answer(&self.ctx, method, &params)
+    }
     /// Where the last frame drew the control with this name.
     pub(crate) fn control(&self, name: &str) -> Option<Rect> {
         let mut drawn = self.controls.iter().rev();
@@ -166,6 +174,10 @@ impl Headless {
     /// Whether the editor let the window close without asking.
     pub(crate) fn closes(&self) -> bool {
         self.editor.allow_close
+    }
+    /// Religar: the asset `id` takes the file `path` of the project, as the Library does.
+    pub(crate) fn relink(&mut self, id: &str, path: &str) {
+        self.editor.relink(&library::Key::Asset(id.into()), path);
     }
     /// The name of the step Ctrl+Z undoes.
     pub(crate) fn undo_label(&self) -> Option<&str> {
