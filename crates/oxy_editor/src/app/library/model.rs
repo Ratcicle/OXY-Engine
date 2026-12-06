@@ -558,6 +558,12 @@ struct Uses {
     scripts: BTreeMap<String, usize>,
 }
 
+/// How many times each model is placed, as the Library's "N colocados" says it.
+#[cfg(test)]
+pub(crate) fn placed_counts(project: &Project) -> BTreeMap<Id, usize> {
+    Uses::of(project).placed
+}
+
 impl Uses {
     fn of(project: &Project) -> Self {
         let mut uses = Self::default();
@@ -568,10 +574,11 @@ impl Uses {
             .map(|scene| scene.entities.as_slice())
             .chain(models);
         for entities in groups {
-            let placed: BTreeSet<&str> = entities
+            // A placement's root is the piece whose parent is no piece of the same model, as
+            // `editing::asset_uses` counts them and Atualizar modelo… tells.
+            let placed: BTreeMap<&str, &str> = entities
                 .iter()
-                .filter(|e| e.model_source.is_some())
-                .map(|e| e.id.as_str())
+                .filter_map(|e| Some((e.id.as_str(), e.model_source.as_deref()?)))
                 .collect();
             for entity in entities {
                 for texture in entity
@@ -589,7 +596,7 @@ impl Uses {
                     && entity
                         .parent
                         .as_deref()
-                        .is_none_or(|parent| !placed.contains(parent))
+                        .is_none_or(|parent| placed.get(parent) != Some(&model.as_str()))
                 {
                     *uses.placed.entry(model.clone()).or_default() += 1;
                 }

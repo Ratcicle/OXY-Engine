@@ -255,6 +255,118 @@ impl NativeQa {
                 }
                 self.created = Some(e.id.clone());
             }
+            "f7_update_menu" => {
+                // Atualizar modelo… comes right under Salvar hierarquia como modelo, on a copy.
+                let row = |text: &str| {
+                    self.surface
+                        .texts
+                        .iter()
+                        .find(|t| t.text == text)
+                        .map(|t| t.rect.center().y)
+                        .ok_or(format!("{text} ausente do menu do objeto"))
+                };
+                let [save, update, pivot] = [
+                    row("Salvar hierarquia como modelo")?,
+                    row(crate::app::model_update::ITEM)?,
+                    row("Editar pivô (P)")?,
+                ];
+                if !(save < update && update < pivot) {
+                    return Err(format!(
+                        "Atualizar modelo… fora do lugar: {save} {update} {pivot}"
+                    ));
+                }
+                self.base = Some(self.editor.state.clone());
+            }
+            "f7_update_dialog" => {
+                let id = self.created.as_deref().ok_or("Instância ausente")?;
+                let dialog = crate::app::model_update::read(
+                    &self.editor.state.project,
+                    &self.editor.scene_id,
+                    id,
+                )
+                .ok_or("A instância não é cópia de modelo")?;
+                let crate::app::model_update::Body::Lines(lines) = &dialog.body else {
+                    return Err(format!("Atualizar modelo recusado: {:?}", dialog.body));
+                };
+                let shown: Vec<&str> = self.surface.texts.iter().map(|t| t.text.as_str()).collect();
+                let mut wanted = vec![
+                    "Atualizar o modelo “Tubo criado”?",
+                    "O modelo passa a ser igual a esta cópia, Instância articulada, com tudo o \
+                     que está dentro dela.",
+                    crate::app::model_update::HINT,
+                    crate::app::model_update::CONFIRM,
+                    "Cancelar",
+                ];
+                wanted.extend(lines.iter().map(String::as_str));
+                if let Some(missing) = wanted.iter().find(|text| !shown.contains(text)) {
+                    return Err(format!("Diálogo Atualizar modelo sem: {missing}"));
+                }
+                if !lines[1].starts_with("Esta é a única cópia colocada")
+                    || !lines[2].starts_with("O modelo continua reto e com o mesmo nome")
+                {
+                    return Err(format!("Linhas do diálogo: {lines:?}"));
+                }
+            }
+            "f7_model_updated" => {
+                if self.editor.qa_undo_label() != Some(crate::app::model_update::STEP) {
+                    return Err(format!(
+                        "Atualizar modelo não virou um passo: {:?}",
+                        self.editor.qa_undo_label()
+                    ));
+                }
+                let asset = self
+                    .editor
+                    .state
+                    .project
+                    .assets
+                    .iter()
+                    .find(|a| a.kind == AssetKind::Model)
+                    .ok_or("Modelo ausente")?;
+                let root_of = |asset: &Asset| {
+                    asset
+                        .model
+                        .iter()
+                        .flatten()
+                        .find(|e| e.parent.is_none())
+                        .cloned()
+                };
+                let root = root_of(asset).ok_or("Modelo sem raiz")?;
+                let before = self
+                    .base
+                    .as_ref()
+                    .and_then(|base| base.project.asset(&asset.id).and_then(root_of))
+                    .ok_or("Modelo anterior ausente")?;
+                // Renamed, the copy leaves the model with its name, turn and size.
+                if asset.name != "Tubo criado"
+                    || root.name != "Tubo criado"
+                    || root.transform.rotation != before.transform.rotation
+                    || root.transform.scale != before.transform.scale
+                {
+                    return Err(format!(
+                        "Modelo mudou de nome ou de giro: {} / {} {:?}",
+                        asset.name, root.name, root.transform
+                    ));
+                }
+                if self
+                    .surface
+                    .texts
+                    .iter()
+                    .any(|t| t.text == crate::app::model_update::HINT)
+                    || self.editor.console.messages.last().is_none_or(|m| {
+                        !m.starts_with(
+                            "Modelo Tubo criado atualizado a partir de Instância articulada.",
+                        )
+                    })
+                {
+                    return Err("O diálogo não fechou ou o Console não contou".into());
+                }
+            }
+            "f7_model_update_undone" => {
+                let base = self.base.as_ref().ok_or("Estado anterior ausente")?;
+                if self.editor.state.project.assets != base.project.assets {
+                    return Err("Ctrl+Z não devolveu o modelo".into());
+                }
+            }
             "f7_spatial_base" => {
                 self.base = Some(self.editor.state.clone());
             }
@@ -456,6 +568,20 @@ fn native_final_creation_workflow() {
                 Action::Text("Instância articulada"),
                 Action::Key(Key::Enter, false),
                 Action::Check("f7_instance"),
+                // Atualizar modelo… from the renamed copy: the dialog, the update as one
+                // step that keeps the model's name, and Ctrl+Z bringing the model back.
+                Action::ContextEntity("Instância articulada"),
+                Action::Check("f7_update_menu"),
+                Action::Click("Atualizar modelo…"),
+                Action::Wait(2),
+                Action::Check("f7_update_dialog"),
+                Action::Screenshot("model-update.png"),
+                Action::Click("Atualizar modelo"),
+                Action::Wait(2),
+                Action::Check("f7_model_updated"),
+                Action::Key(Key::Z, true),
+                Action::Check("f7_model_update_undone"),
+                Action::SelectEntity("Instância articulada"),
                 Action::Key(Key::W, false),
                 Action::GizmoDelta(440.),
                 Action::OptionalClick("Ferramentas"),

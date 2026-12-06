@@ -561,6 +561,56 @@ pub fn asset_uses(project: &Project, asset: &str) -> Vec<crate::input_actions::U
     found
 }
 
+/// The placement of a model that the object `id` is a piece of: its root, up from `id` while
+/// the parent is a piece of the same model, and the model. None when `id` came from no model.
+/// The root is the one [`asset_uses`] counts; a placement put right under a piece of another
+/// placement of the same model reads as part of that one.
+pub fn placement_root(scene: &Scene, id: &str) -> Option<(Id, Id)> {
+    let mut entity = scene.entity(id)?;
+    let model = entity.model_source.clone()?;
+    while let Some(parent) = entity
+        .parent
+        .as_deref()
+        .and_then(|parent| scene.entity(parent))
+        .filter(|parent| parent.model_source.as_ref() == Some(&model))
+    {
+        entity = parent;
+    }
+    Some((entity.id.clone(), model))
+}
+
+/// Whether the placement whose root is `root` ([`placement_root`]) sits inside another
+/// placement of the same model, with objects of their own between them.
+pub fn placement_nested(scene: &Scene, root: &str) -> bool {
+    let Some(model) = scene.entity(root).and_then(|e| e.model_source.as_ref()) else {
+        return false;
+    };
+    let mut parent = scene.entity(root).and_then(|e| e.parent.clone());
+    let mut seen = HashSet::new();
+    while let Some(id) = parent {
+        if !seen.insert(id.clone()) {
+            return false;
+        }
+        let Some(entity) = scene.entity(&id) else {
+            return false;
+        };
+        if entity.model_source.as_ref() == Some(model) {
+            return true;
+        }
+        parent = entity.parent.clone();
+    }
+    false
+}
+
+/// How many placements of the model `asset` the project has, in its scenes and inside other
+/// models: the `model` uses of [`asset_uses`], which the Library shows as "N colocados".
+pub fn placements(project: &Project, asset: &str) -> usize {
+    asset_uses(project, asset)
+        .iter()
+        .filter(|found| found.role == "model")
+        .count()
+}
+
 /// [`asset_uses`] as the editor lists them: "Scope → Object: use".
 pub fn asset_references(project: &Project, asset: &str) -> Vec<String> {
     let definitions = crate::graph::registry();

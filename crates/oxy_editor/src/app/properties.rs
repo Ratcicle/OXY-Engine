@@ -362,16 +362,18 @@ impl Editor {
         });
         ui.horizontal(|ui| {
             ui.add_space(34.);
-            let muted = |text: &str| {
-                egui::RichText::new(text)
-                    .size(12.)
-                    .color(theme::TEXT_MUTED)
-            };
+            let muted = |text: &str| egui::RichText::new(text).size(12.).color(theme::TEXT_MUTED);
             ui.label(muted(Self::entity_kind_label(entity)));
-            if entity.model_source.is_some() {
-                ui.label(muted("· cópia de modelo")).on_hover_text(
-                    "Cópia editável de um modelo. Salvar como modelo cria um recurso independente na biblioteca.",
-                );
+            if let Some(model) = &entity.model_source {
+                let model = self
+                    .state
+                    .project
+                    .asset(model)
+                    .map_or("de um modelo".to_owned(), |a| {
+                        format!("do modelo {}", a.name)
+                    });
+                ui.label(muted("· cópia de modelo"))
+                    .on_hover_text(copy_of_model_hint(&model));
             }
             if self.scene().kind == SceneKind::TwoD {
                 ui.label(muted("· Camada"))
@@ -900,6 +902,16 @@ impl Editor {
 /// Fundo of the Cena aberta card, within its width: Céu da OXY (3D scenes only) or Cor and, for
 /// a color, the color, picked as the image shows it (sRGB) with no ready-made swatches, and
 /// Padrão, the background of a new scene of `kind`. Answers the background chosen, if any.
+/// The hint of "· cópia de modelo", for a copy `of` ("do modelo Cadeira").
+fn copy_of_model_hint(of: &str) -> String {
+    format!(
+        "Cópia editável {of}. Mudar esta cópia não muda o modelo nem as outras cópias. Para \
+         levar as mudanças ao modelo: botão direito no objeto, {}. Salvar hierarquia como \
+         modelo cria outro modelo.",
+        super::model_update::ITEM
+    )
+}
+
 fn background_rows(
     ui: &mut egui::Ui,
     kind: SceneKind,
@@ -1085,6 +1097,18 @@ fn short_project_path(path: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// The hint of a copy names its model and points to Atualizar modelo…, not only to saving
+    /// another model.
+    #[test]
+    fn the_copy_of_a_model_points_to_atualizar_modelo() {
+        assert_eq!(
+            super::copy_of_model_hint("do modelo Cadeira"),
+            "Cópia editável do modelo Cadeira. Mudar esta cópia não muda o modelo nem as outras \
+             cópias. Para levar as mudanças ao modelo: botão direito no objeto, Atualizar \
+             modelo…. Salvar hierarquia como modelo cria outro modelo."
+        );
+    }
+
     #[test]
     fn text_rows_keep_to_the_width_of_the_card() {
         use egui::{Pos2, Rect, Shape, vec2};

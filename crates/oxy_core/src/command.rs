@@ -5612,15 +5612,63 @@ pub(crate) fn check_kind(entities: &[Entity], kind: SceneKind, scene: &str) -> R
     Ok(())
 }
 
-/// Refuses to take `pieces` out of `scene`, into a model or another scene, while they point to
-/// objects or animations left behind, which would not exist where they go. `what` completes
-/// "fora": "do modelo", "da cópia".
-fn refuse_outside(scene: &Scene, pieces: &HashSet<Id>, what: &str) -> Result<(), String> {
-    let named = |id: &str| {
-        scene
-            .entity(id)
-            .map_or_else(|| id.to_owned(), |e| format!("{} ({id})", e.name))
-    };
+/// What a piece points to outside the pieces taken ([`outside_references`]): an object of the
+/// scene, or an animation of another object, which a node plays.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OutsideTarget {
+    Object(Id),
+    Clip(Id),
+}
+
+/// A reference from one of the pieces taken out of a scene to something left behind.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutsideReference {
+    /// The name of the piece that points.
+    pub object: String,
+    /// Where it points from, as agents read it: "atributo Alvo", "nó action.play (clip)".
+    pub link: String,
+    /// The same for the person, with the node's and the parameter's labels.
+    pub shown: String,
+    pub target: OutsideTarget,
+}
+
+impl OutsideReference {
+    fn new(object: &Entity, link: String, shown: String, target: OutsideTarget) -> Self {
+        Self {
+            object: object.name.clone(),
+            link,
+            shown,
+            target,
+        }
+    }
+    /// For agents, with the ID of the object pointed at: "Porta → atributo Alvo → Chave (id)".
+    pub fn agent_line(&self, scene: &Scene) -> String {
+        let target = match &self.target {
+            OutsideTarget::Object(id) => scene
+                .entity(id)
+                .map_or_else(|| id.clone(), |e| format!("{} ({id})", e.name)),
+            OutsideTarget::Clip(clip) => format!("animação de outro objeto ({clip})"),
+        };
+        format!("{} → {} → {target}", self.object, self.link)
+    }
+    /// For the person, names only and without the piece: "atributo Alvo → Chave".
+    pub fn detail(&self, scene: &Scene) -> String {
+        let target = match &self.target {
+            OutsideTarget::Object(id) => scene.entity(id).map_or_else(
+                || "um objeto que não está na cena".to_owned(),
+                |e| e.name.clone(),
+            ),
+            OutsideTarget::Clip(_) => "animação de outro objeto".to_owned(),
+        };
+        format!("{} → {target}", self.shown)
+    }
+}
+
+/// What `pieces` of `scene` point to that is not among them: objects (attributes, interface
+/// bindings, camera targets and hidden pieces, node parameters, animation tracks) and
+/// animations of other objects that nodes play. Taking the pieces into a model or another
+/// scene would leave these pointing to nothing.
+pub fn outside_references(scene: &Scene, pieces: &HashSet<Id>) -> Vec<OutsideReference> {
     let taken: Vec<&Entity> = scene
         .entities
         .iter()
@@ -5632,51 +5680,81 @@ fn refuse_outside(scene: &Scene, pieces: &HashSet<Id>, what: &str) -> Result<(),
         .collect();
     let mut found = Vec::new();
     for e in taken {
-        // What the object points to: (where, target).
-        let mut links: Vec<(String, &str)> = Vec::new();
+        // What the object points to: (where, where for the person, target).
+        let mut links: Vec<(String, String, &str)> = Vec::new();
+        fn same<'a>(links: &mut Vec<(String, String, &'a str)>, link: String, target: &'a str) {
+            links.push((link.clone(), link, target));
+        }
         for (key, value) in &e.attributes {
             if let Some(target) = value.object() {
-                links.push((format!("atributo {key}"), target));
+                same(&mut links, format!("atributo {key}"), target);
             }
         }
         if let Some(target) = e.ui.as_ref().and_then(|ui| ui.binding_object.as_deref()) {
-            links.push(("vínculo da interface".into(), target));
+            same(&mut links, "vínculo da interface".into(), target);
         }
         if let Some(rig) = &e.camera_rig {
             if let Some(target) = rig.target.as_deref() {
-                links.push(("alvo da câmera".into(), target));
+                same(&mut links, "alvo da câmera".into(), target);
             }
             for hidden in &rig.hidden {
-                links.push(("peça oculta pela câmera".into(), hidden));
+                same(&mut links, "peça oculta pela câmera".into(), hidden);
             }
         }
         for node in &e.graph.nodes {
+            let def = graph::definition(&node.operation);
+            let title = def.map_or(node.operation.as_str(), |def| def.label);
             for (key, value) in &node.params {
                 if let Some(target) = value.object() {
-                    links.push((format!("nó {} ({key})", node.operation), target));
+                    let label = def
+                        .and_then(|def| def.params.iter().find(|p| p.id == key.as_str()))
+                        .map_or(key.as_str(), |param| param.label);
+                    links.push((
+                        format!("nó {} ({key})", node.operation),
+                        format!("nó {title} ({label})"),
+                        target,
+                    ));
                 }
             }
             for (param, reference, _) in graph::node_references(node) {
                 let clip = node.text(param.id);
                 if reference == Reference::Clip && !clip.is_empty() && !clips.contains(clip) {
-                    found.push(format!(
-                        "{} → nó {} → animação de outro objeto ({clip})",
-                        e.name, node.operation
+                    found.push(OutsideReference::new(
+                        e,
+                        format!("nó {}", node.operation),
+                        format!("nó {title}"),
+                        OutsideTarget::Clip(clip.to_owned()),
                     ));
                 }
             }
         }
         for clip in &e.clips {
             for track in &clip.tracks {
-                links.push((format!("animação {}", clip.name), &track.target));
+                same(&mut links, format!("animação {}", clip.name), &track.target);
             }
         }
-        for (link, target) in links {
+        for (link, shown, target) in links {
             if !pieces.contains(target) {
-                found.push(format!("{} → {link} → {}", e.name, named(target)));
+                found.push(OutsideReference::new(
+                    e,
+                    link,
+                    shown,
+                    OutsideTarget::Object(target.to_owned()),
+                ));
             }
         }
     }
+    found
+}
+
+/// Refuses to take `pieces` out of `scene`, into a model or another scene, while they point to
+/// objects or animations left behind, which would not exist where they go. `what` completes
+/// "fora": "do modelo", "da cópia".
+fn refuse_outside(scene: &Scene, pieces: &HashSet<Id>, what: &str) -> Result<(), String> {
+    let mut found: Vec<String> = outside_references(scene, pieces)
+        .iter()
+        .map(|reference| reference.agent_line(scene))
+        .collect();
     if found.is_empty() {
         return Ok(());
     }

@@ -580,6 +580,7 @@ impl Editor {
             }
             ui.close();
         }
+        self.model_update_item(ui, id);
         if ui.button("Editar pivô (P)").clicked() {
             self.set_spatial_tool(Tool::Pivot);
             ui.close();

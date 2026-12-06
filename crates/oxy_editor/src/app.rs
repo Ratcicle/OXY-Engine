@@ -12,6 +12,7 @@ pub(crate) use hierarchy::entity_icon;
 mod home;
 mod library;
 mod logic;
+pub(crate) mod model_update;
 mod modeling;
 #[cfg(test)]
 pub(crate) use modeling::QaCurve;
@@ -475,6 +476,8 @@ pub struct Editor {
     console_show: console_panel::Show,
     /// The script errors the test told, which the Console keeps after the runtime forgets them.
     console_errors: console_panel::ScriptErrors,
+    /// The dialog of Atualizar modelo…, when open.
+    model_update: Option<model_update::ModelUpdate>,
 }
 
 impl Editor {
@@ -639,6 +642,7 @@ impl Editor {
             code_view: None,
             console_show: Default::default(),
             console_errors: Default::default(),
+            model_update: None,
         };
         if let Some(error) = preference_error {
             this.warn(error);
@@ -2317,6 +2321,7 @@ impl eframe::App for Editor {
         self.script_drop_end(ctx);
         self.camera_preview_window(ctx);
         self.library_dialogs(ctx);
+        self.model_update_dialog(ctx);
         self.script_drop_dialog(ctx);
         self.fit_dialog(ctx);
         self.diagnostics_ui(ctx);
