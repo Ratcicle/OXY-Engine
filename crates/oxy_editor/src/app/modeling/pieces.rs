@@ -92,6 +92,7 @@ impl Editor {
             Place::Beside
         };
         self.cancel_mesh_operation();
+        self.land_paint_piece();
         self.finish_history(true);
         self.history.begin(
             "Separar em nova peça",
@@ -153,6 +154,8 @@ impl Editor {
         self.cancel_box_selection();
         self.cancel_mesh_operation();
         self.forget_last_mesh_operation();
+        // The pieces may go to one image, made of the pixels of each.
+        self.land_paint_piece();
         self.finish_history(true);
         self.history
             .begin(JOIN_LABEL, &self.state.project, &self.state.images);

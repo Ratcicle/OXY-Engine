@@ -597,6 +597,8 @@ impl Editor {
     /// Projeto → Exportar jogo…: a project never saved is saved first, as Importar does.
     pub(super) fn open_export(&mut self) {
         self.pause();
+        // The game goes with the image the person sees, as a test does.
+        self.land_paint_piece();
         if self.path.is_none() && !self.save() {
             return;
         }

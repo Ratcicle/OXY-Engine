@@ -138,6 +138,13 @@ impl PaintImage {
     pub fn size(&self) -> [u32; 2] {
         [self.width, self.height]
     }
+    /// Whether some pixel of `area` is not wholly transparent.
+    pub fn shows_any(&self, area: PixelBox) -> bool {
+        area.cut(self.size()).is_some_and(|area| {
+            (area.min[1]..=area.max[1])
+                .any(|y| (area.min[0]..=area.max[0]).any(|x| self.pixel(x, y)[3] > 0))
+        })
+    }
 }
 
 #[cfg(test)]

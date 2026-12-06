@@ -116,7 +116,7 @@ impl GesturePreview {
 
 impl PaintImage {
     /// Puts back the pixels of `area` from `from`, an image of the same size.
-    fn put_back(&mut self, from: &PaintImage, area: PixelBox) {
+    pub fn put_back(&mut self, from: &PaintImage, area: PixelBox) {
         let Some(area) = area.cut(self.size()) else {
             return;
         };

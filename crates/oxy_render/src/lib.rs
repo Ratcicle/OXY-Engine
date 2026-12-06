@@ -380,6 +380,12 @@ impl Renderer {
         released
     }
 
+    /// The pixels last sent for the texture `id` in place of its file's, until a save lets go
+    /// of them.
+    pub fn texture_override(&self, id: &str) -> Option<&[u8]> {
+        self.overrides.get(id).map(|entry| &entry.pixels[..])
+    }
+
     /// CPU RGBA allocations retained for unsaved painting, excluding GPU resources.
     pub fn texture_override_bytes(&self) -> usize {
         self.overrides

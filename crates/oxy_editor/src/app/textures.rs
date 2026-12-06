@@ -53,6 +53,8 @@ impl Editor {
         texture
     }
     pub(crate) fn copy_texture_asset(&mut self, id: &str) -> Result<Id, String> {
+        // The copy is of what the person sees.
+        self.land_paint_piece();
         if !self.ensure_texture(id) {
             return Err("Não foi possível copiar os pixels.".into());
         }
@@ -118,7 +120,7 @@ impl Editor {
                     next=Some(updated);
                     if !interface && let Some(updated)=self.scene().entity(&entity.id) { entity.dimensions=updated.dimensions; }
             }
-            if ui.button("Remover textura").on_hover_text("Remove somente o vínculo deste objeto. O recurso continua na biblioteca.").clicked() { next=None; self.drop_paint_area(); }
+            if ui.button("Remover textura").on_hover_text("Remove somente o vínculo deste objeto. O recurso continua na biblioteca.").clicked() { self.land_paint_piece(); next=None; self.drop_paint_area(); }
             if editing::asset_references(&self.state.project,&id).len()>1 && ui.button("Criar cópia independente").clicked() {
                 match self.copy_texture_asset(&id) { Ok(copy)=>{ next=Some(copy); self.drop_paint_area(); },Err(e)=>self.log(e) }
             }

@@ -4,6 +4,7 @@
 use super::*;
 use eframe::egui_wgpu::{RenderState, RendererOptions, WgpuConfiguration, WgpuSetup};
 use egui::{Event, Key, Modifiers};
+use std::{collections::HashMap, sync::Arc};
 
 /// The size of the window the tests start with, in points: the one the editor opens with.
 pub(crate) const WINDOW: Vec2 = Vec2::new(1440., 900.);
@@ -24,6 +25,8 @@ pub(crate) struct Headless {
     /// How long after the last frame the editor asked for the next one.
     pub(crate) repaint: std::time::Duration,
     controls: Vec<(String, Rect)>,
+    /// The pixels last sent to the screen for each texture of the interface.
+    uploads: HashMap<egui::TextureId, Arc<egui::ColorImage>>,
 }
 
 /// A device that does nothing.
@@ -79,6 +82,7 @@ impl Headless {
             shapes: Vec::new(),
             repaint: Default::default(),
             controls: Vec::new(),
+            uploads: HashMap::new(),
         }
     }
     /// One frame with these events.
@@ -118,6 +122,12 @@ impl Headless {
         self.texts.clear();
         for shape in &output.shapes {
             read(&shape.shape, &mut self.texts);
+        }
+        for (id, delta) in output.textures_delta.set {
+            let egui::ImageData::Color(pixels) = delta.image;
+            if delta.pos.is_none() {
+                self.uploads.insert(id, pixels);
+            }
         }
         self.shapes = output.shapes;
         let window = output.viewport_output.get(&egui::ViewportId::ROOT);
@@ -184,6 +194,10 @@ impl Headless {
     pub(crate) fn go_home(&mut self) {
         self.editor.transition(Transition::Home);
     }
+    /// Projeto → Exportar jogo…
+    pub(crate) fn open_export(&mut self) {
+        self.editor.open_export();
+    }
     /// Whether the editor let the window close without asking.
     pub(crate) fn closes(&self) -> bool {
         self.editor.allow_close
@@ -192,6 +206,11 @@ impl Headless {
     pub(crate) fn relink(&mut self, id: &str, path: &str) {
         self.editor.relink(&library::Key::Asset(id.into()), path);
     }
+    /// Aplicar, in the Library: the selected object takes the texture `id`.
+    pub(crate) fn apply_texture(&mut self, id: &str) {
+        let asset = self.editor.state.project.asset(id).unwrap().clone();
+        self.editor.apply_texture_asset(&asset);
+    }
     /// The name of the step Ctrl+Z undoes.
     pub(crate) fn undo_label(&self) -> Option<&str> {
         self.editor.history.undo_label()
@@ -199,6 +218,18 @@ impl Headless {
     /// Whether the Hierarchy is asking for a name.
     pub(crate) fn renames(&self) -> bool {
         self.editor.hierarchy_ui.rename.is_some()
+    }
+    /// The pixels the screen has of a texture of the interface.
+    pub(crate) fn uploaded(&self, id: egui::TextureId) -> Option<&egui::ColorImage> {
+        self.uploads.get(&id).map(|pixels| &**pixels)
+    }
+    /// Whether the editor has something to save.
+    pub(crate) fn unsaved(&self) -> bool {
+        self.editor.dirty()
+    }
+    /// The question of what was not saved is on the screen.
+    pub(crate) fn asks_to_save(&self) -> bool {
+        self.editor.pending.is_some()
     }
     /// How many steps Ctrl+Z has, and whether one is open.
     pub(crate) fn steps(&self) -> (usize, bool) {

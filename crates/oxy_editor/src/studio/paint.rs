@@ -1,14 +1,15 @@
 //! PNG painting shared by the texture panel and the native viewport: the tools, what a click or
 //! a drag paints, the second row of the Pintura tab and its status line. The stroke from frame
-//! to frame, the area painting is held to and its ants, the drag of a shape, a gradient or an
-//! area, the choice of the tool, the options row, the two colours and the palette, the fills, the
-//! texture panel and its zoom, the texture of a piece and its size, and the keys are each in a
-//! module of their own.
+//! to frame, the area painting is held to and its ants, the piece of the image that floats over
+//! it, the drag of a shape, a gradient or an area, the choice of the tool, the options row, the
+//! two colours and the palette, the fills, the texture panel and its zoom, the texture of a piece
+//! and its size, and the keys are each in a module of their own.
 mod ants;
 mod area;
 mod colors;
 mod drag;
 mod fill;
+mod floating;
 mod options;
 mod panel;
 mod resize;
@@ -25,6 +26,7 @@ pub(crate) use area::AreaClip;
 pub(crate) use drag::PaintDrag;
 use egui::{Color32, Pos2, Rect};
 pub(crate) use fill::FaceLock;
+pub(crate) use floating::{AGENT_CHANGED, FILE_CHANGED, FloatingPiece};
 pub(crate) use options::{BANDS, KeptOptions, PaintOptions, THICKNESS};
 // What the UV tab shares with this one: the rows that fold into a menu, the box to tick, the
 // image in its panel and where a point of it is on the screen.
@@ -239,8 +241,9 @@ impl Editor {
             return;
         }
         if tool == PaintTool::Sample || self.studio.gesture.sample {
-            if let Some(image) = self.state.images.get(&id) {
-                self.studio.color = image.sample_uv(point.uv);
+            // The colour the person sees, a floating piece with it.
+            if let Some(color) = self.shown_image(&id).map(|image| image.sample_uv(point.uv)) {
+                self.studio.color = color;
             }
             return;
         }

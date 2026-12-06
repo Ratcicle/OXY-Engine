@@ -6,6 +6,7 @@
 //! "Descartar alterações" also brings the files back to the last save.
 use super::library::Key;
 use super::*;
+use crate::studio::FILE_CHANGED;
 use oxy_core::{journal, project_tree};
 
 impl Editor {
@@ -129,6 +130,8 @@ impl Editor {
             self.state.images.configure(&root, &self.state.project);
             self.renderer.clear_texture_override(&id);
             self.play.game_ui.clear_texture_override(&id);
+            // A piece floating over the old pixels never lands on the new ones.
+            self.check_paint_piece(FILE_CHANGED);
             if self.ensure_texture(&id) {
                 self.refresh_texture(&id);
                 self.log(format!(

@@ -31,11 +31,11 @@ pub(super) const ERASE_STEP: &str = "Apagar a área";
 
 /// The rectangle, and the image it is of.
 #[derive(Clone, Debug, PartialEq)]
-struct PaintArea {
-    texture: Id,
+pub(crate) struct PaintArea {
+    pub(super) texture: Id,
     /// The size of the image: on another one the rectangle is another place.
-    size: [u32; 2],
-    pixels: PixelBox,
+    pub(super) size: [u32; 2],
+    pub(super) pixels: PixelBox,
 }
 
 /// A clip made for an area.
@@ -62,6 +62,14 @@ impl AreaClip {
     /// The rectangle, when there is an area.
     pub(crate) fn pixels(&self) -> Option<PixelBox> {
         self.marked.as_ref().map(|area| area.pixels)
+    }
+    /// The area, when there is one.
+    pub(super) fn marked(&self) -> Option<&PaintArea> {
+        self.marked.as_ref()
+    }
+    /// Takes `area` for the area, or none: around a floating piece, or as it was before it.
+    pub(super) fn mark(&mut self, area: Option<PaintArea>) {
+        self.marked = area;
     }
     /// The pixels of `lock`, or of the image without one, that are in the area; `lock` as it is
     /// when there is no area.
@@ -100,8 +108,9 @@ impl AreaClip {
 
 impl Editor {
     /// Marks `pixels` of the texture of the selected piece in place of the area there was; the
-    /// part past the image is left out.
+    /// part past the image is left out. A floating piece lands first.
     pub(crate) fn mark_paint_area(&mut self, pixels: PixelBox) {
+        self.land_paint_piece();
         let Some(texture) = self.texture_id() else {
             return;
         };
@@ -120,9 +129,10 @@ impl Editor {
         drawn.or_else(|| self.studio.area.pixels())
     }
     /// What the view of the Pintura tab shows of it on the selected piece, with any tool: the
-    /// piece is darker past the area. An image of the interface is not drawn there.
+    /// piece is darker past the area. An image of the interface is not drawn there. Under
+    /// floating pixels nothing is darker: the person is looking at how they fit.
     pub(crate) fn area_on_piece(&self) -> Option<oxy_render::MarkedArea> {
-        if !self.painting_shown() {
+        if !self.painting_shown() || self.paint_piece_floats() {
             return None;
         }
         Some(oxy_render::MarkedArea {
@@ -132,10 +142,14 @@ impl Editor {
     }
     /// Makes the pixels of the area transparent, in one step of the undo: what Delete and the
     /// Apagar button do. The whole rectangle, whatever faces are selected. Nothing while a
-    /// shared texture waits for the person, nor when every pixel is transparent already.
+    /// shared texture waits for the person, nor when every pixel is transparent already. With
+    /// floating pixels, they are what goes.
     pub(super) fn erase_paint_area(&mut self) {
         // Something earlier in this frame may have changed the image.
         self.follow_paint_area();
+        if self.paint_piece_floats() {
+            return self.drop_paint_piece(ERASE_STEP);
+        }
         let Some(area) = self.studio.area.marked.clone() else {
             return;
         };
@@ -143,12 +157,8 @@ impl Editor {
         if !self.ensure_texture(&id) || self.shared_texture_waits(&id) {
             return;
         }
-        let [left, top] = area.pixels.min();
-        let [right, bottom] = area.pixels.max();
-        let shows = self.state.images.get(&id).is_some_and(|image| {
-            (top..=bottom).any(|y| (left..=right).any(|x| image.pixel(x, y)[3] > 0))
-        });
-        if !shows {
+        let image = self.state.images.get(&id);
+        if !image.is_some_and(|image| image.shows_any(area.pixels)) {
             return;
         }
         let erased = self.own_step(ERASE_STEP, |editor| {
@@ -228,8 +238,10 @@ impl Editor {
     }
     /// Drops the area once the selected piece shows another texture, or none, or the image is of
     /// another size. An image out of the memory for now, as with Lógica on screen, is still the
-    /// same one: its size counts when it is read again.
+    /// same one: its size counts when it is read again. Floating pixels are followed first: they
+    /// land on the texture they were over.
     pub(crate) fn follow_paint_area(&mut self) {
+        self.follow_paint_piece();
         let Some(area) = &self.studio.area.marked else {
             return;
         };

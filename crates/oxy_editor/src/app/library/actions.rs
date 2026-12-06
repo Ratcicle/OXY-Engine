@@ -217,7 +217,8 @@ impl Editor {
         }
     }
 
-    pub(super) fn apply_texture_asset(&mut self, asset: &Asset) {
+    pub(in crate::app) fn apply_texture_asset(&mut self, asset: &Asset) {
+        self.land_paint_piece();
         self.ensure_texture(&asset.id);
         if self.selected.is_none() {
             self.add_entity(Some(Primitive::Sprite), &asset.name);
@@ -278,6 +279,7 @@ impl Editor {
                         self.library.near.remove(id);
                         self.library.report.remove(id);
                         // Another file is another image, though the texture is the same.
+                        self.give_up_paint_piece_of(id);
                         self.drop_paint_area_of(id);
                         self.state.images.remove(id);
                         self.state.images.configure(&root, &self.state.project);

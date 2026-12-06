@@ -701,6 +701,7 @@ impl Editor {
                         self.renderer.clear_texture_override(&id);
                         self.play.game_ui.clear_texture_override(&id);
                     }
+                    self.check_paint_piece(crate::studio::FILE_CHANGED);
                     self.asset_ui.thumbnails.clear();
                     self.library.selection.clear();
                 }

@@ -44,6 +44,12 @@ impl GameUi {
         released
     }
 
+    /// The pixels last sent for the image `id` in place of its file's, until a save lets go of
+    /// them.
+    pub fn texture_override(&self, id: &str) -> Option<&[u8]> {
+        self.overrides.get(id).map(|(_, _, pixels, _)| &pixels[..])
+    }
+
     pub fn texture_override_bytes(&self) -> usize {
         self.overrides
             .values()

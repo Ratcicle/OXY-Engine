@@ -201,7 +201,8 @@ impl Editor {
             });
         }
         ui.add_space(4.);
-        ui.add_enabled_ui(self.history.can_undo(), |ui| {
+        let undoes = self.history.can_undo() || self.paint_piece_floats();
+        ui.add_enabled_ui(undoes, |ui| {
             if icons::small(ui, Icon::Undo, "Desfazer", 28.).clicked() {
                 self.undo(false);
             }

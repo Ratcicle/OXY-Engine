@@ -2,7 +2,7 @@
 //! pointer paints on it.
 use super::drag::box_on_screen;
 use super::zoom::{self, HeaderFit, TextureView};
-use super::{RING, RING_SHADOW, ants};
+use super::{FloatingPiece, RING, RING_SHADOW, ants};
 use crate::app::Editor;
 use crate::studio::PaintTool;
 use crate::{icons, theme};
@@ -288,7 +288,9 @@ impl Editor {
         key: Option<(Id, usize)>,
         islands_switch: bool,
     ) -> Option<Canvas> {
-        let Some(image) = self.state.images.get(id) else {
+        let Some(image) =
+            FloatingPiece::shown(self.studio.floating.as_ref(), &self.state.images, id)
+        else {
             ui.colored_label(
                 theme::ERROR,
                 "Não foi possível carregar os pixels desta textura.",

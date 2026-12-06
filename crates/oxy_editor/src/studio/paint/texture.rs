@@ -3,7 +3,7 @@
 use super::resize;
 use crate::app::{Editor, Snapshot};
 use egui::{Color32, Rect};
-use oxy_core::{document::*, studio::texture};
+use oxy_core::{document::*, painting::PaintImage, studio::texture};
 
 impl Editor {
     /// The texture of the selected piece, or of the selected image of the interface.
@@ -24,6 +24,7 @@ impl Editor {
         texture::texture_uses(&self.state.project, id)
     }
     pub(in crate::studio) fn create_texture(&mut self, size: u32) {
+        self.land_paint_piece();
         let Some(entity_id) = self.selected.clone() else {
             return;
         };
@@ -48,6 +49,8 @@ impl Editor {
         }
     }
     pub(in crate::studio) fn copy_texture(&mut self, id: &str) {
+        // The copy is of what the person sees.
+        self.land_paint_piece();
         if !self.ensure_texture(id) {
             return;
         }
@@ -117,16 +120,8 @@ impl Editor {
             .on_disabled_hover_text("Aplique ou crie uma textura primeiro.")
             .clicked()
             && let Some(id) = id
-            && let Some(image) = self.state.images.get(&id)
-            && let Some(path) = rfd::FileDialog::new()
-                .add_filter("PNG", &["png"])
-                .set_file_name("pintura.png")
-                .save_file()
         {
-            match image.save(&path) {
-                Ok(_) => self.log("PNG exportado com pixels reais."),
-                Err(error) => self.log(error),
-            }
+            self.export_texture(&id);
         }
         if ui
             .add_enabled_ui(self.texture_id().is_some(), |ui| {
@@ -295,8 +290,13 @@ impl Editor {
             }
         });
     }
+    /// The image Exportar PNG writes: as the screen shows it, with the floating piece landed.
+    pub(super) fn image_to_export(&mut self, id: &str) -> Option<&PaintImage> {
+        self.land_paint_piece();
+        self.state.images.get(id)
+    }
     fn export_texture(&mut self, id: &str) {
-        if let Some(image) = self.state.images.get(id)
+        if let Some(image) = self.image_to_export(id)
             && let Some(path) = rfd::FileDialog::new()
                 .add_filter("PNG", &["png"])
                 .set_file_name("pintura.png")

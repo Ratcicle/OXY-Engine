@@ -19,6 +19,10 @@ pub enum PasteMode {
     /// In place of what is there, alpha too: a transparent pixel of the piece makes the pixel
     /// below transparent.
     Replace,
+    /// [`Self::Over`], for a piece lifted off this image and laid down again: where it falls on
+    /// the hole it left there is nothing below, and its pixels go back byte for byte, with the
+    /// colour a transparent one hides.
+    Moved,
 }
 
 /// Which way a piece is mirrored.
@@ -188,6 +192,11 @@ impl PixelPiece {
         }
         Ok(changed)
     }
+    /// Whether the pixel `x`, `y` of the image it was taken from is one of the hole.
+    fn left_hole(&self, x: u32, y: u32) -> bool {
+        let [left, top] = self.origin.min();
+        self.origin.contains(x, y) && self.origin_shape.contains(x - left, y - top)
+    }
     /// Pastes it with its top-left pixel at `at`, in `mode`, only on the pixels of `clip` when
     /// there is one. The part of it past the edges of the image is left out.
     pub fn paste(
@@ -204,6 +213,7 @@ impl PixelPiece {
             return Ok(false);
         };
         let mut changed = false;
+        let own_hole = mode == PasteMode::Moved && image.size() == self.source_size;
         for y in area.min()[1]..=area.max()[1] {
             for x in area.min()[0]..=area.max()[0] {
                 if clip.is_some_and(|clip| !clip.contains(x, y)) {
@@ -215,8 +225,11 @@ impl PixelPiece {
                 };
                 let pixel = match mode {
                     PasteMode::Replace => pixel,
-                    PasteMode::Over if pixel[3] == 0 => continue,
-                    PasteMode::Over => over(pixel, f32::from(pixel[3]) / 255., image.pixel(x, y)),
+                    // What `over` answers for it, without the sums.
+                    _ if pixel[3] == 255 => pixel,
+                    _ if own_hole && self.left_hole(x, y) => pixel,
+                    _ if pixel[3] == 0 => continue,
+                    _ => over(pixel, f32::from(pixel[3]) / 255., image.pixel(x, y)),
                 };
                 changed |= image.set_pixel(x, y, pixel);
             }
@@ -284,6 +297,46 @@ mod tests {
                     cell(x, y)
                 };
                 assert_eq!(image.pixel(x, y), expected, "{x}, {y}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_moved_piece_goes_back_to_its_hole_byte_for_byte_and_over_the_rest() {
+        let mut start = numbered();
+        // Half transparent, and transparent with a colour hidden in it.
+        start.set_pixel(1, 1, [200, 100, 50, 77]);
+        start.set_pixel(2, 1, [9, 8, 7, 0]);
+        start.set_pixel(4, 1, [1, 2, 3, 200]);
+        let piece = PixelPiece::take(&start, PixelBox::new([1, 1], [2, 1]), None).unwrap();
+        let moved = |at| {
+            let mut image = start.clone();
+            piece.clear_origin(&mut image, None).unwrap();
+            piece.paste(&mut image, at, PasteMode::Moved, None).unwrap();
+            image
+        };
+        assert_eq!(moved([1, 1]), start);
+        // One to the right: on the hole as it is, past it over what is there.
+        let right = moved([2, 1]);
+        assert_eq!(right.pixel(1, 1), [0; 4]);
+        assert_eq!(right.pixel(2, 1), [200, 100, 50, 77]);
+        assert_eq!(right.pixel(3, 1), cell(3, 1));
+        let far = moved([4, 1]);
+        let laid = over([200, 100, 50, 77], 77. / 255., [1, 2, 3, 200]);
+        assert_eq!((far.pixel(4, 1), far.pixel(2, 1)), (laid, [0; 4]));
+        // On another image there is no hole of its own.
+        let mut other = PaintImage::new(5, 5, [4, 4, 4, 0]).unwrap();
+        piece
+            .paste(&mut other, [1, 1], PasteMode::Moved, None)
+            .unwrap();
+        assert_eq!(other.pixel(2, 1), [4, 4, 4, 0]);
+    }
+
+    #[test]
+    fn an_opaque_pixel_over_anything_is_itself() {
+        for below in [[0; 4], [9, 8, 7, 0], [250, 3, 90, 41], [1, 2, 3, 255]] {
+            for colour in [[0, 0, 0, 255], [13, 200, 77, 255], [255; 4]] {
+                assert_eq!(over(colour, 1., below), colour);
             }
         }
     }

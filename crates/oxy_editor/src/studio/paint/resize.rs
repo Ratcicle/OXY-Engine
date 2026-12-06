@@ -354,6 +354,8 @@ impl Editor {
         if !self.ensure_texture(&id) {
             return;
         }
+        // The size is changed of the image the person sees.
+        self.land_paint_piece();
         if let Some(image) = self.state.images.get(&id) {
             self.studio.resize = Some(ResizeDialog::new(id, [image.width, image.height]));
         }

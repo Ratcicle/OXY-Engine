@@ -41,7 +41,7 @@ pub(crate) use viewport::frame_camera;
 
 use crate::{
     graph_ui::{GraphView, object_picker, value_editor},
-    studio::{Studio, StudioTab},
+    studio::{AGENT_CHANGED, FloatingPiece, Studio, StudioTab},
 };
 use egui::{Color32, Pos2, Rect, Sense, Vec2};
 use glam::Vec3;
@@ -922,6 +922,8 @@ impl Editor {
     /// The person's save; the first one of a project of the old layout asks how to organize it
     /// in folders first, and answers false while it asks.
     pub fn save(&mut self) -> bool {
+        // Organizing the project in folders asks which images are painted.
+        self.land_paint_piece();
         if self.organize_first() {
             return false;
         }
@@ -932,6 +934,8 @@ impl Editor {
         // What the person chose in "Organizar o projeto em pastas", for this save only.
         let elsewhere = std::mem::take(&mut self.library.save_elsewhere);
         let including = std::mem::take(&mut self.library.save_including);
+        // The files hold what the screen shows.
+        self.land_paint_piece();
         if self.mesh_operation_active() {
             self.warn("Termine o gesto de modelagem ou pressione Esc antes de salvar.");
             return false;
@@ -1154,7 +1158,11 @@ impl Editor {
         if self.export.running() {
             // The export finishes, and answers, in the project that started it.
             self.warn("Espere a exportação do jogo terminar para trocar de projeto.");
-        } else if self.dirty() || !self.studio.animation.drafts.is_empty() {
+            return;
+        }
+        // Floating pixels are nothing to save: they would go without a question.
+        self.land_paint_piece();
+        if self.dirty() || !self.studio.animation.drafts.is_empty() {
             self.pending = Some(transition)
         } else {
             self.apply_transition(transition);
@@ -1252,8 +1260,19 @@ impl Editor {
             }
         }
     }
+    /// The pixels of the texture `id` changed in the document: its thumbnail is made again and
+    /// the screen gets them ([`Self::show_texture`]).
     pub fn refresh_texture(&mut self, id: &str) {
+        self.asset_ui.thumbnails.forget(id);
+        self.show_texture(id);
+    }
+    /// Sends the texture `id` to everything that draws it, the texture panel, the renderer and
+    /// the game interface, with the piece that floats over it when one does.
+    pub(crate) fn show_texture(&mut self, id: &str) {
         self.camera_tools.invalidate_image();
+        if let Some(floating) = &mut self.studio.floating {
+            floating.holds(&self.state.images);
+        }
         if self
             .studio
             .texture_key
@@ -1262,8 +1281,8 @@ impl Editor {
         {
             self.studio.texture_key = None;
         }
-        self.asset_ui.thumbnails.forget(id);
-        if let Some(p) = self.state.images.get(id) {
+        if let Some(p) = FloatingPiece::shown(self.studio.floating.as_ref(), &self.state.images, id)
+        {
             if let Err(e) = self.renderer.set_texture_pixels(
                 &self.render_state,
                 id,
@@ -1346,6 +1365,21 @@ impl Editor {
             }
         }
     }
+    /// [`Self::own_step`] in the middle of a click or of a key that goes on to edit the project:
+    /// what comes after it in that press still has a step to go into.
+    pub(crate) fn own_step_between<R>(
+        &mut self,
+        label: &str,
+        edit: impl FnOnce(&mut Self) -> Result<R, String>,
+    ) -> Result<R, String> {
+        let open = self.history.is_pending();
+        let done = self.own_step(label, edit);
+        if open {
+            self.history
+                .begin("Editar projeto", &self.state.project, &self.state.images);
+        }
+        done
+    }
     /// Starts a step of the undo named `label` for a gesture that edits the document while the
     /// button is held: what was pending before it is committed first, and the step ends by
     /// itself once the button goes up.
@@ -1355,7 +1389,12 @@ impl Editor {
         self.history
             .begin(label, &self.state.project, &self.state.images);
     }
+    /// The person's Ctrl+Z and Ctrl+Y, by key or by button. A floating piece takes them, and no
+    /// step is undone; an agent's undo never asks the piece.
     fn undo(&mut self, redo: bool) {
+        if self.undo_paint_piece(redo) {
+            return;
+        }
         let _ = self.undo_step(redo);
     }
     /// [`Self::undo`], answering why nothing was undone (told in the Console too).
@@ -1468,6 +1507,8 @@ impl Editor {
         self.state
             .images
             .configure(&self.root(), &self.state.project);
+        // Only an agent gets here with a piece floating: the person's undo is the piece's.
+        self.check_paint_piece(AGENT_CHANGED);
         let changed = self.history.last_texture_changes().to_vec();
         for id in changed {
             self.renderer.clear_texture_override(&id);
@@ -1501,6 +1542,7 @@ impl Editor {
         }
         self.cancel_mesh_operation();
         self.cancel_paint_drag();
+        self.land_paint_piece();
         self.set_spatial_tool(Tool::Object);
         self.finish_history(true);
         // A new test starts in silence, the Library's Ouvir included.
@@ -1713,6 +1755,8 @@ impl Editor {
         }
         self.pause();
         self.scene_id = id;
+        // On its texture, whatever the scene.
+        self.land_paint_piece();
         self.select(None);
         self.camera = CameraState::for_scene(self.scene());
         self.studio = Studio::with(self.preferences.paint);
@@ -1724,6 +1768,9 @@ impl Editor {
     }
     pub(crate) fn import_selected(&mut self, kind: AssetKind) -> Option<Id> {
         self.pause();
+        if kind == AssetKind::Texture {
+            self.land_paint_piece();
+        }
         if self.path.is_none() && !self.save() {
             return None;
         }
@@ -1753,6 +1800,9 @@ impl Editor {
     ) -> Vec<Id> {
         if sources.is_empty() {
             return Vec::new();
+        }
+        if apply {
+            self.land_paint_piece();
         }
         let tree = self.state.project.layout == Layout::Tree;
         let label = match sources.len() {
@@ -2110,8 +2160,9 @@ impl eframe::App for Editor {
                 .begin("Editar projeto", &self.state.project, &self.state.images);
         }
         if close_requested {
-            // A shape halfway is nothing to save.
+            // A shape halfway is nothing to save; floating pixels are.
             self.end_paint_drag();
+            self.land_paint_piece();
             if self.dirty() || !self.studio.animation.drafts.is_empty() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.pending = Some(Transition::Close);
@@ -2392,6 +2443,9 @@ impl eframe::App for Editor {
             self.pause();
             self.unsaved_dialog(ctx);
         }
+        // What this frame changed under a floating piece: it lands before its image can leave
+        // the memory, below.
+        self.follow_paint_area();
         self.keep_paint_options(ctx);
         if self.save_requested {
             self.save_requested = false;

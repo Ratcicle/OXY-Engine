@@ -386,9 +386,7 @@ impl Editor {
                 .texture_id()
                 .ok_or("Aplique ou crie uma textura primeiro.")?;
             let image = self
-                .state
-                .images
-                .get(&id)
+                .shown_image(&id)
                 .ok_or("Não foi possível ler os pixels desta textura.")?;
             palette::from_image(image, GENERATED)
         };

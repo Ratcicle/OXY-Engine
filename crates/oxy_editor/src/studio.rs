@@ -4,7 +4,7 @@ mod uv;
 mod uv_editor;
 use crate::app::{Editor, Tab};
 pub use animation::AnimationState;
-pub(crate) use paint::{BANDS, KeptOptions, THICKNESS};
+pub(crate) use paint::{AGENT_CHANGED, BANDS, FILE_CHANGED, FloatingPiece, KeptOptions, THICKNESS};
 #[cfg(test)]
 pub(crate) use uv_editor::UvMode;
 
@@ -88,6 +88,8 @@ pub struct Studio {
     face_lock: paint::FaceLock,
     /// The area of the texture painting is held to, while one is marked.
     area: paint::AreaClip,
+    /// The piece of the texture lifted or pasted, while it floats.
+    pub(crate) floating: Option<paint::FloatingPiece>,
     /// Tamanho da textura, while it is open.
     resize: Option<paint::ResizeDialog>,
     texture: Option<egui::TextureHandle>,
@@ -129,6 +131,7 @@ impl Default for Studio {
             line_anchor: None,
             face_lock: paint::FaceLock::default(),
             area: paint::AreaClip::default(),
+            floating: None,
             resize: None,
             texture: None,
             texture_key: None,
@@ -292,6 +295,8 @@ impl Editor {
         if tab == self.tab {
             return;
         }
+        // Before its image can leave the memory.
+        self.land_paint_piece();
         if (tab == Tab::Studio) != (self.tab == Tab::Studio) {
             self.studio.swap_camera(&mut self.camera);
         }
@@ -315,6 +320,8 @@ impl Editor {
             ui.available_width() < 850. || ui.available_height() - context_row_height < 450.;
         self.studio_context_row(ui, compact_animation);
         if previous != self.studio.tab {
+            // The other tabs work on the image itself.
+            self.land_paint_piece();
             self.set_spatial_tool(crate::app::Tool::Object);
         }
         if self.studio.tab != StudioTab::Uv {
