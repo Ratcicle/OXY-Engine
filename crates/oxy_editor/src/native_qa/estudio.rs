@@ -1275,6 +1275,15 @@ impl NativeQa {
                         &format!("A aba Pintura deveria mostrar: {text}"),
                     )?;
                 }
+                // Every tool on the first row, and the name of the one in use alone.
+                let (tools, chosen) = self.editor.qa_paint_tools();
+                for name in tools {
+                    ensure(
+                        self.editor.qa_icon_rect(name).is_some()
+                            && self.studio_shown(name) == (name == chosen),
+                        &format!("O seletor deveria ter {name}, com o nome só em {chosen}"),
+                    )?;
+                }
                 ensure(
                     self.editor.qa_icon_rect("Cor do pincel").is_some()
                         && self.editor.qa_icon_rect("Imagem da textura").is_some()
@@ -1786,8 +1795,13 @@ impl NativeQa {
                         &format!("A aba UV deveria mostrar: {text}"),
                     )?;
                 }
+                // Only the paint tool in use shows its name: the others answer to theirs.
+                let (tools, _) = self.editor.qa_paint_tools();
                 ensure(
-                    !self.studio_shown("Ilhas UV") && !self.studio_shown("Pincel"),
+                    !self.studio_shown("Ilhas UV")
+                        && tools
+                            .iter()
+                            .all(|name| self.editor.qa_icon_rect(name).is_none()),
                     "A aba UV não tem a chave das ilhas nem as ferramentas de pintura",
                 )?;
                 for control in [

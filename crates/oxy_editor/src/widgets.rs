@@ -347,6 +347,15 @@ pub fn bracket_step(input: &egui::InputState) -> Option<bool> {
     .map(|(_, larger)| larger)
 }
 
+/// Which buttons of a segmented choice of icons show their name beside the icon.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Named {
+    None,
+    /// Only the chosen one.
+    Active,
+    All,
+}
+
 /// Segmented choice whose items carry an icon. Without `names` only icons are shown; the
 /// label stays the accessible name and the tooltip carries the full description.
 pub fn segmented_icons<T: PartialEq + Copy>(
@@ -355,7 +364,27 @@ pub fn segmented_icons<T: PartialEq + Copy>(
     items: &[(T, Icon, &str, &str)],
     names: bool,
 ) -> bool {
-    segmented_icons_in(ui, current, items, names, None, 2)
+    let named = if names { Named::All } else { Named::None };
+    segmented_icons_in(ui, current, items, named, None, 2)
+}
+
+/// [`segmented_icons`] where only the chosen item shows its name: the others are their icons,
+/// each still with its label as the accessible name.
+pub fn segmented_icons_active<T: PartialEq + Copy>(
+    ui: &mut Ui,
+    current: &mut T,
+    items: &[(T, Icon, &str, &str)],
+) -> bool {
+    segmented_icons_in(ui, current, items, Named::Active, None, 2)
+}
+
+/// The most a [`segmented_icons_active`] control takes, whichever of its items is chosen.
+pub fn segmented_icons_active_width(ui: &Ui, labels: &[&str]) -> f32 {
+    let longest = labels
+        .iter()
+        .map(|label| icon_item_width(ui, label, true))
+        .fold(0., f32::max);
+    segmented_icons_width(ui, labels, false) + (longest - icon_item_width(ui, "", false)).max(0.)
 }
 
 /// Icon-only [`segmented_icons`] with 1 point of padding inside its border: two buttons make a
@@ -365,7 +394,7 @@ pub fn segmented_icons_tight<T: PartialEq + Copy>(
     current: &mut T,
     items: &[(T, Icon, &str, &str)],
 ) -> bool {
-    segmented_icons_in(ui, current, items, false, None, 1)
+    segmented_icons_in(ui, current, items, Named::None, None, 1)
 }
 
 /// The width of a [`segmented_icons_tight`] control of `count` buttons.
@@ -382,7 +411,7 @@ pub fn segmented_glyphs<T: PartialEq + Copy>(
     width: f32,
     glyph: Vec2,
 ) -> bool {
-    segmented_icons_in(ui, current, items, false, Some((width, glyph)), 2)
+    segmented_icons_in(ui, current, items, Named::None, Some((width, glyph)), 2)
 }
 
 /// The width of a [`segmented_glyphs`] control of `count` buttons `width` wide.
@@ -390,11 +419,23 @@ pub fn segmented_glyphs_width(count: usize, width: f32) -> f32 {
     count as f32 * width + 2. * (count.max(1) as f32 - 1.) + 6.
 }
 
+/// The width of one button of a segmented choice of icons: the icon alone, or with its name.
+fn icon_item_width(ui: &Ui, label: &str, named: bool) -> f32 {
+    if !named {
+        return theme::CONTROL_HEIGHT + 2.;
+    }
+    let font = egui::FontId::proportional(theme::LABEL_SIZE);
+    let text = ui
+        .painter()
+        .layout_no_wrap(label.into(), font, Color32::WHITE);
+    8. + 14. + 6. + text.size().x + 10.
+}
+
 fn segmented_icons_in<T: PartialEq + Copy>(
     ui: &mut Ui,
     current: &mut T,
     items: &[(T, Icon, &str, &str)],
-    names: bool,
+    names: Named,
     glyphs: Option<(f32, Vec2)>,
     padding: i8,
 ) -> bool {
@@ -409,22 +450,9 @@ fn segmented_icons_in<T: PartialEq + Copy>(
             ui.horizontal(|ui| {
                 for (value, icon, label, tooltip) in items {
                     let active = *current == *value;
-                    let font = egui::FontId::proportional(theme::LABEL_SIZE);
-                    let text_width = if names {
-                        ui.painter()
-                            .layout_no_wrap((*label).into(), font.clone(), Color32::WHITE)
-                            .size()
-                            .x
-                    } else {
-                        0.
-                    };
-                    let width = if let Some((width, _)) = glyphs {
-                        width
-                    } else if names {
-                        8. + 14. + 6. + text_width + 10.
-                    } else {
-                        theme::CONTROL_HEIGHT + 2.
-                    };
+                    let named = names == Named::All || names == Named::Active && active;
+                    let width = glyphs
+                        .map_or_else(|| icon_item_width(ui, label, named), |(width, _)| width);
                     let (rect, response) = ui.allocate_exact_size(
                         Vec2::new(width, theme::CONTROL_HEIGHT),
                         Sense::click(),
@@ -450,19 +478,19 @@ fn segmented_icons_in<T: PartialEq + Copy>(
                     } else if response.hovered() && ui.is_enabled() {
                         ui.painter().rect_filled(rect, 5., theme::BG_RAISED);
                     }
-                    let icon_center = if names {
+                    let icon_center = if named {
                         egui::pos2(rect.left() + 15., rect.center().y)
                     } else {
                         rect.center()
                     };
                     let glyph = glyphs.map_or(Vec2::splat(14.), |(_, glyph)| glyph);
                     icons::paint(ui, Rect::from_center_size(icon_center, glyph), *icon, color);
-                    if names {
+                    if named {
                         ui.painter().text(
                             egui::pos2(rect.left() + 28., rect.center().y),
                             egui::Align2::LEFT_CENTER,
                             *label,
-                            font,
+                            egui::FontId::proportional(theme::LABEL_SIZE),
                             color,
                         );
                     }
@@ -480,23 +508,7 @@ fn segmented_icons_in<T: PartialEq + Copy>(
 pub fn segmented_icons_width(ui: &Ui, labels: &[&str], names: bool) -> f32 {
     let items: f32 = labels
         .iter()
-        .map(|label| {
-            if names {
-                8. + 14.
-                    + 6.
-                    + ui.painter()
-                        .layout_no_wrap(
-                            (*label).into(),
-                            egui::FontId::proportional(theme::LABEL_SIZE),
-                            Color32::WHITE,
-                        )
-                        .size()
-                        .x
-                    + 10.
-            } else {
-                theme::CONTROL_HEIGHT + 2.
-            }
-        })
+        .map(|label| icon_item_width(ui, label, names))
         .sum();
     items + 2. * (labels.len().max(1) as f32 - 1.) + 6.
 }

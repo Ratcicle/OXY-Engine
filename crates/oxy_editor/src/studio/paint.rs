@@ -1,7 +1,8 @@
 //! PNG painting shared by the texture panel and the native viewport: the tools, what a click or
 //! a drag paints, the second row of the Pintura tab and its status line. The stroke from frame
-//! to frame, the options row, the two colours and the palette, the fills, the texture panel and
-//! its zoom, the texture of a piece and its size, and the keys are each in a module of their own.
+//! to frame, the choice of the tool, the options row, the two colours and the palette, the
+//! fills, the texture panel and its zoom, the texture of a piece and its size, and the keys are
+//! each in a module of their own.
 mod colors;
 mod fill;
 mod options;
@@ -11,11 +12,11 @@ mod shortcuts;
 mod stroke;
 mod swatch;
 mod texture;
+mod tools;
 mod zoom;
 
 use super::PaintTool;
 use crate::app::Editor;
-use crate::icons::Icon;
 use egui::{Color32, Pos2, Rect};
 pub(crate) use fill::FaceLock;
 pub(crate) use options::PaintOptions;
@@ -31,51 +32,6 @@ pub(crate) use stroke::{Gesture, LineAnchor};
 use stroke::{SurfaceStep, stroke_is_over};
 use swatch::paint_swatch;
 pub(crate) use zoom::{TextureView, position_of, uv_at};
-
-/// The paint tools, in the order of the Studio's first row: tool, icon, name and what it does.
-/// The hover text starts with the name and the key of the tool (see [`tool_tips`]).
-const PAINT_TOOLS: [(PaintTool, Icon, &str, &str); 5] = [
-    (
-        PaintTool::Brush,
-        Icon::Brush,
-        "Pincel",
-        "Pinta pixels reais; arraste para fazer uma pincelada e Ctrl+Z desfaz o traço inteiro. \
-         Shift+clique traça uma linha reta desde o último ponto pintado.",
-    ),
-    (
-        PaintTool::Eraser,
-        Icon::Eraser,
-        "Borracha",
-        "Apaga pixels até ficarem transparentes; arraste para fazer um traço e Ctrl+Z desfaz o \
-         traço inteiro.",
-    ),
-    (
-        PaintTool::Fill,
-        Icon::Fill,
-        "Preencher",
-        "Preenche com a cor escolhida os pixels vizinhos da mesma cor, uma face, a peça inteira \
-         ou toda a cor clicada.",
-    ),
-    (
-        PaintTool::Sample,
-        Icon::Sample,
-        "Conta-gotas",
-        "Copia a cor do pixel apontado para o pincel, sem alterar a imagem. Com outra \
-         ferramenta, Alt+clique faz o mesmo.",
-    ),
-    (
-        PaintTool::Select,
-        Icon::PaintSelect,
-        "Selecionar faces",
-        "Escolha uma face na peça ou em sua ilha de textura. Ctrl alterna a seleção sem pintar.",
-    ),
-];
-
-/// The hover text of each tool, in the order of [`PAINT_TOOLS`]: "Pincel (B). Pinta…".
-fn tool_tips() -> [String; 5] {
-    PAINT_TOOLS
-        .map(|(tool, _, label, tip)| format!("{label} ({}). {tip}", shortcuts::tool_key(tool)))
-}
 
 /// The pixels of the selected faces, shared with the cache that keeps them between frames.
 type LockedPixels = std::sync::Arc<oxy_core::painting::PixelMask>;
@@ -340,51 +296,6 @@ impl Editor {
         }
         .apply(image)
     }
-    /// Paint tools in the Studio's first row.
-    pub(crate) fn paint_tool_choice(&mut self, ui: &mut egui::Ui) {
-        let tips = tool_tips();
-        let tools: [(PaintTool, Icon, &str, &str); 5] = std::array::from_fn(|index| {
-            let (tool, icon, label, _) = PAINT_TOOLS[index];
-            (tool, icon, label, tips[index].as_str())
-        });
-        let labels = tools.map(|(_, _, label, _)| label);
-        let names =
-            ui.available_width() >= crate::widgets::segmented_icons_width(ui, &labels, true);
-        if names
-            || ui.available_width() >= crate::widgets::segmented_icons_width(ui, &labels, false)
-        {
-            crate::widgets::segmented_icons(ui, &mut self.studio.tool, &tools, names);
-        } else {
-            let (_, icon, label, _) = tools
-                .into_iter()
-                .find(|(tool, ..)| *tool == self.studio.tool)
-                .unwrap_or(tools[0]);
-            crate::icons::menu_button(
-                ui,
-                icon,
-                "Pintar",
-                &format!("Ferramenta: {label}. Abra para escolher outra ferramenta de pintura."),
-                false,
-                |ui| {
-                    for (tool, icon, label, tip) in tools {
-                        if crate::icons::button(
-                            ui,
-                            icon,
-                            label,
-                            tip,
-                            self.studio.tool == tool,
-                            true,
-                        )
-                        .clicked()
-                        {
-                            self.studio.tool = tool;
-                            ui.close();
-                        }
-                    }
-                },
-            );
-        }
-    }
     /// Second Pintura row: the two colours and the options of the tool at the left, the texture
     /// actions at the right.
     fn paint_toolbar(&mut self, ui: &mut egui::Ui) {
@@ -625,34 +536,6 @@ mod tests {
     fn the_eraser_lays_down_transparency_whatever_the_brush_colour() {
         assert_eq!(PaintTool::Eraser.stroke_color(BRUSH), [0; 4]);
         assert_eq!(PaintTool::Brush.stroke_color(BRUSH), BRUSH);
-    }
-
-    #[test]
-    fn the_eraser_comes_right_after_the_brush() {
-        assert_eq!(
-            PAINT_TOOLS.map(|(_, _, label, _)| label),
-            [
-                "Pincel",
-                "Borracha",
-                "Preencher",
-                "Conta-gotas",
-                "Selecionar faces"
-            ]
-        );
-    }
-
-    #[test]
-    fn the_hover_text_of_a_tool_starts_with_its_name_and_its_key() {
-        let tips = tool_tips();
-        for (tip, start) in tips.iter().zip([
-            "Pincel (B). Pinta",
-            "Borracha (E). Apaga",
-            "Preencher (G). Preenche",
-            "Conta-gotas (I). Copia",
-            "Selecionar faces (F). Escolha",
-        ]) {
-            assert!(tip.starts_with(start), "{tip}");
-        }
     }
 
     #[test]

@@ -423,7 +423,7 @@ pub(crate) fn row(ui: &mut Ui, tool: PaintTool, options: &mut PaintOptions) {
     }
     if let Some(names) = fold.menu {
         ui.add_space(GROUP_GAP);
-        icons::menu_button(
+        icons::lit_menu_button(
             ui,
             icons::Icon::More,
             "Opções",

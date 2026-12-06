@@ -128,6 +128,28 @@ pub fn menu_button(
     names: bool,
     contents: impl FnOnce(&mut Ui),
 ) {
+    menu_button_in(ui, icon, label, tooltip, names, false, contents);
+}
+/// [`menu_button`] lit while its menu is open.
+pub fn lit_menu_button(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    tooltip: &str,
+    names: bool,
+    contents: impl FnOnce(&mut Ui),
+) {
+    menu_button_in(ui, icon, label, tooltip, names, true, contents);
+}
+fn menu_button_in(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    tooltip: &str,
+    names: bool,
+    lit: bool,
+    contents: impl FnOnce(&mut Ui),
+) {
     if egui::containers::menu::is_in_menu(ui) {
         // A nested root popup would close its parent. Use egui's real submenu state.
         let response = button(ui, icon, label, tooltip, false, true);
@@ -139,7 +161,11 @@ pub fn menu_button(
         });
         return;
     }
-    let response = button(ui, icon, label, tooltip, false, names);
+    let open = |response: &Response| {
+        let popup = egui::Popup::default_response_id(response);
+        lit && egui::Popup::is_id_open(&response.ctx, popup)
+    };
+    let response = button_in(ui, icon, label, tooltip, names, open);
     // A fixed side keeps the menu from jumping between alignments near the window edge:
     // buttons on the right half open towards the left.
     let align = if response.rect.center().x > ui.ctx().content_rect().center().x {
@@ -175,9 +201,21 @@ pub fn button(
     selected: bool,
     names: bool,
 ) -> Response {
+    button_in(ui, icon, label, tooltip, names, |_| selected)
+}
+/// [`button`] that tells whether it is `selected` from its own response.
+fn button_in(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    tooltip: &str,
+    names: bool,
+    selected: impl FnOnce(&Response) -> bool,
+) -> Response {
     let width = width(ui, label, names);
     let (rect, response) =
         ui.allocate_exact_size(Vec2::new(width, theme::CONTROL_HEIGHT), Sense::click());
+    let selected = selected(&response);
     register_qa(ui, label, rect);
     response.widget_info(|| {
         egui::WidgetInfo::selected(

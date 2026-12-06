@@ -27,6 +27,60 @@ impl NativeQa {
                     return Err(format!("Viewport pequeno demais para manipulação: {r:?}"));
                 }
             }
+            "l7_paint_chosen" => {
+                let (_, chosen) = self.editor.qa_paint_tools();
+                if chosen != "Borracha" {
+                    return Err(format!(
+                        "O menu Pintar deveria escolher a Borracha, não {chosen}"
+                    ));
+                }
+            }
+            // The choice of the paint tool in one of its three forms, inside the first row: in
+            // the window of 1440 at 100% or less, every tool and the name of the one in use.
+            "l7_paint_tools" => {
+                let (tools, chosen) = self.editor.qa_paint_tools();
+                let view = self
+                    .editor
+                    .qa_icon_rect("Visualização")
+                    .ok_or("Visualização não está na primeira linha")?;
+                let buttons: Vec<_> = tools
+                    .iter()
+                    .filter_map(|name| self.editor.qa_icon_rect(name))
+                    .collect();
+                let named = self.surface.texts.iter().any(|t| t.text == chosen);
+                let form = if let Some(menu) = self.editor.qa_icon_rect("Pintar") {
+                    if !buttons.is_empty() || named || menu.right() > view.left() {
+                        return Err(format!(
+                            "O menu Pintar deveria estar fechado e sozinho: {menu:?}, {buttons:?}"
+                        ));
+                    }
+                    "menu Pintar"
+                } else {
+                    if buttons.len() != tools.len()
+                        || buttons.iter().any(|rect| rect.right() > view.left())
+                    {
+                        return Err(format!(
+                            "As ferramentas deveriam caber antes de {view:?}: {buttons:?}"
+                        ));
+                    }
+                    if named {
+                        "ícones e o nome da escolhida"
+                    } else {
+                        "só ícones"
+                    }
+                };
+                let window = self.surface.screen.ok_or("Janela ausente")?.width();
+                if window >= 1439. && !named {
+                    return Err(format!(
+                        "Em {window:.0} pontos, {chosen} deveria mostrar o nome: {form}"
+                    ));
+                }
+                self.report
+                    .lock()
+                    .unwrap()
+                    .steps
+                    .push(format!("Ferramentas em {window:.0} pontos: {form}"));
+            }
             "l7_selection" => {
                 if self.editor.qa_mesh_info().1 != 1 {
                     return Err(
@@ -335,6 +389,8 @@ fn native_layout_matrix_workflow() {
                         Action::Check("ux_unchanged"),
                         Action::OptionalClick("Dispensar"),
                         Action::Click("Pintura"),
+                        Action::Wait(3),
+                        Action::Check("l7_paint_tools"),
                         Action::OptionalClick("Ferramentas"),
                         Action::OptionalClick("Pintar"),
                         Action::Click("Visualização"),
@@ -359,7 +415,14 @@ fn native_layout_matrix_workflow() {
             qa.actions.extend([
                 Action::Click("Estúdio"),
                 Action::Click("Pintura"),
-                Action::OptionalClick("Pintar"),
+                // The tools of the narrow window: one per line, with its key.
+                Action::ClickControl("Pintar"),
+                Action::Wait(3),
+                Action::Screenshot("920-160-paint-menu.png"),
+                Action::Click("Borracha"),
+                Action::Wait(3),
+                Action::Check("l7_paint_chosen"),
+                Action::Check("l7_paint_tools"),
                 Action::Click("Visualização"),
                 Action::Screenshot("920-160-view-menu.png"),
                 Action::Click("Enquadrar seleção"),
