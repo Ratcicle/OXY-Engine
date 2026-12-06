@@ -108,7 +108,7 @@ impl Editor {
                 self.state
                     .images
                     .configure(&self.root(), &self.state.project);
-                self.asset_ui.thumbnail = None;
+                self.asset_ui.thumbnails.clear();
                 // A sound or model a script names goes all the same: the Console says where,
                 // with a notice.
                 for line in &told {
@@ -286,7 +286,7 @@ impl Editor {
                                 self.refresh_texture(id);
                             }
                         }
-                        self.asset_ui.thumbnail = None;
+                        self.asset_ui.thumbnails.clear();
                     }
                     _ => {
                         let path = oxy_core::names::disk_case(&root, path)

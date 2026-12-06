@@ -137,7 +137,7 @@ impl Editor {
                 ));
             }
         }
-        self.asset_ui.thumbnail = None;
+        self.asset_ui.thumbnails.clear();
     }
 
     /// Takes the tree as it is now as the last walk, after OXY's own operations: they are no

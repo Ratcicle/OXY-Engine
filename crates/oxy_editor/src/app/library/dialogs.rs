@@ -701,7 +701,7 @@ impl Editor {
                         self.renderer.clear_texture_override(&id);
                         self.play.game_ui.clear_texture_override(&id);
                     }
-                    self.asset_ui.thumbnail = None;
+                    self.asset_ui.thumbnails.clear();
                     self.library.selection.clear();
                 }
                 Err(error) => {

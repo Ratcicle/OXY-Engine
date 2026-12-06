@@ -322,7 +322,8 @@ pub(crate) struct HierarchyUi {
 }
 #[derive(Default)]
 pub(crate) struct AssetUi {
-    pub(crate) thumbnail: Option<(Id, egui::TextureHandle)>,
+    /// The images' thumbnails, for the Properties and the Library's icons.
+    pub(crate) thumbnails: library::grid::Thumbnails,
     pub(crate) locate: Option<Id>,
 }
 /// Active gizmo and the multi-selection rotation/scale fields.
@@ -704,7 +705,7 @@ impl Editor {
         self.camera = CameraState::for_scene(self.scene());
         self.history.clear();
         self.history.mark_saved();
-        self.asset_ui.thumbnail = None;
+        self.asset_ui.thumbnails.clear();
         self.library = Default::default();
         self.script_status = Default::default();
         self.script_drop = Default::default();
@@ -1245,14 +1246,7 @@ impl Editor {
         {
             self.studio.texture_key = None;
         }
-        if self
-            .asset_ui
-            .thumbnail
-            .as_ref()
-            .is_some_and(|(key, _)| key == id)
-        {
-            self.asset_ui.thumbnail = None;
-        }
+        self.asset_ui.thumbnails.forget(id);
         if let Some(p) = self.state.images.get(id) {
             if let Err(e) = self.renderer.set_texture_pixels(
                 &self.render_state,
@@ -1408,7 +1402,7 @@ impl Editor {
                 self.state
                     .images
                     .configure(&self.root(), &self.state.project);
-                self.asset_ui.thumbnail = None;
+                self.asset_ui.thumbnails.clear();
             }
             self.log(error.clone());
             self.notice_last(false);
@@ -1449,7 +1443,7 @@ impl Editor {
                 self.refresh_texture(&id);
             }
         }
-        self.asset_ui.thumbnail = None;
+        self.asset_ui.thumbnails.clear();
     }
     /// Jogar: the person tests the open scene.
     fn start(&mut self) {

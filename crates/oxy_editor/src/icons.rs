@@ -86,6 +86,8 @@ pub enum Icon {
     Folder,
     Search,
     Examples,
+    /// Three lines, each with a dot: the Library shown as a list.
+    List,
     Track,
     Console,
     // The test an agent plays.
@@ -371,6 +373,52 @@ pub fn braces(painter: &egui::Painter, rect: Rect, color: Color32) {
             egui::pos2(end, c.y + 5.5),
         ];
         painter.add(egui::Shape::line(points, stroke));
+    }
+}
+/// What [`paint_scaled`] draws: an icon, or the braces of a script.
+#[derive(Clone, Copy)]
+pub enum Glyph {
+    Icon(Icon),
+    Braces,
+}
+/// Paints `glyph` `side` points wide around `center`, as its 14-point drawing grown: the lines
+/// grow with it, but thinner than a plain scale would make them (one point of the 14-point
+/// drawing for each 1.3 of its usual line), so a big icon keeps the weight of a small one.
+pub fn paint_scaled(ui: &Ui, center: Pos2, side: f32, glyph: Glyph, color: Color32) {
+    let layer = ui.layer_id();
+    let start = ui.ctx().graphics_mut(|g| g.entry(layer).next_idx());
+    let rect = Rect::from_center_size(center, Vec2::splat(14.));
+    match glyph {
+        Glyph::Icon(icon) => draw(ui, rect, icon, color),
+        Glyph::Braces => braces(ui.painter(), rect, color),
+    }
+    let end = ui.ctx().graphics_mut(|g| g.entry(layer).next_idx());
+    let scale = side / 14.;
+    // About the center; each shape keeps the clip of the Ui that drew it.
+    let transform = egui::emath::TSTransform::new(center.to_vec2() * (1. - scale), scale);
+    let thin = 1. / 1.3;
+    ui.ctx().graphics_mut(|g| {
+        let list = g.entry(layer);
+        for index in start.0..end.0 {
+            list.mutate_shape(egui::layers::ShapeIdx(index), |clipped| {
+                clipped.shape.transform(transform);
+                thin_lines(&mut clipped.shape, thin);
+            });
+        }
+    });
+}
+/// Every line of `shape` `factor` times as wide.
+fn thin_lines(shape: &mut egui::Shape, factor: f32) {
+    match shape {
+        egui::Shape::Vec(shapes) => shapes.iter_mut().for_each(|s| thin_lines(s, factor)),
+        egui::Shape::Circle(circle) => circle.stroke.width *= factor,
+        egui::Shape::Ellipse(ellipse) => ellipse.stroke.width *= factor,
+        egui::Shape::LineSegment { stroke, .. } => stroke.width *= factor,
+        egui::Shape::Path(path) => path.stroke.width *= factor,
+        egui::Shape::Rect(rect) => rect.stroke.width *= factor,
+        egui::Shape::QuadraticBezier(bezier) => bezier.stroke.width *= factor,
+        egui::Shape::CubicBezier(bezier) => bezier.stroke.width *= factor,
+        _ => {}
     }
 }
 /// Icon-only button of `size` points with an accessible name and tooltip.
@@ -1155,6 +1203,12 @@ fn draw(ui: &Ui, r: Rect, icon: Icon, color: Color32) {
                     Stroke::new(1.3, color),
                     egui::StrokeKind::Inside,
                 );
+            }
+        }
+        Icon::List => {
+            for y in [3.5, 7., 10.5] {
+                p.circle_filled(at(2. / 14., y / 14.), r.width() * 0.9 / 14., color);
+                line(at(5. / 14., y / 14.), at(12.5 / 14., y / 14.));
             }
         }
         Icon::Track => {

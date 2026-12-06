@@ -77,6 +77,12 @@ enum Action {
     /// The control registered for QA under this label, whatever text is painted with the same
     /// words elsewhere.
     ClickControl(&'static str),
+    /// The control registered for QA under this label, clicked this far across its width (0
+    /// is its left, 1 its right), at its middle height: a slider set by a click.
+    ClickAt(&'static str, f32),
+    /// The control registered for QA under this label, clicked this many times with these
+    /// keys held: a Ctrl+click, or a double click.
+    ClickControlWith(&'static str, Modifiers, usize),
     WorldClick([f32; 3]),
     ComponentBox,
     Hold(Key, usize),
@@ -908,7 +914,7 @@ impl NativeQa {
         if label.starts_with("lib8") {
             return self.check_library_dialogs(label);
         }
-        if label.starts_with("lib7_") {
+        if label.starts_with("lib7_") || label.starts_with("lib12_") {
             return self.check_library(label);
         }
         if label.starts_with("sc7_") {
@@ -2843,6 +2849,26 @@ impl NativeQa {
                     .center();
                 self.click(position);
                 description = format!("Clique no controle {label} em {position:?}");
+            }
+            Action::ClickAt(label, across) => {
+                let rect = self
+                    .editor
+                    .qa_icon_rect(label)
+                    .ok_or_else(|| format!("Controle registrado não encontrado: {label}"))?;
+                let position = egui::pos2(rect.left() + across * rect.width(), rect.center().y);
+                self.click(position);
+                description = format!("Clique no controle {label} a {across} da largura");
+            }
+            Action::ClickControlWith(label, modifiers, clicks) => {
+                let position = self
+                    .editor
+                    .qa_icon_rect(label)
+                    .ok_or_else(|| format!("Controle registrado não encontrado: {label}"))?
+                    .center();
+                for _ in 0..clicks {
+                    self.click_with(position, PointerButton::Primary, modifiers);
+                }
+                description = format!("{clicks} clique(s) no controle {label} com {modifiers:?}");
             }
             Action::WorldClick(world) => {
                 let rect = self.surface.native_viewport.ok_or("Viewport ausente")?;

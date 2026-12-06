@@ -26,6 +26,10 @@ pub(super) struct Preferences {
     /// Espelhar ao vivo, in the Animação tab's Pose menu: a move of a piece that has a partner
     /// gives the partner the same pose, mirrored. Off by default.
     pub mirror_live: bool,
+    /// How the Library lists what the open place holds: in rows or as icons, and the side of
+    /// the icons' squares. A list of 72-point squares by default.
+    pub library_view: super::library::View,
+    pub library_icon_size: u8,
     /// Edição proporcional, in Modelagem: the radius the person chose, in world metres. It
     /// counts only with `proportional_radius_set`; until then the radius is automatic, from the
     /// size of the piece being edited. Whether the switch is on is never kept: a switch
@@ -49,6 +53,8 @@ impl Default for Preferences {
             export_folder: None,
             record_on_move: false,
             mirror_live: false,
+            library_view: super::library::View::List,
+            library_icon_size: super::library::grid::DEFAULT,
             proportional_radius: DEFAULT_RADIUS,
             proportional_radius_set: false,
             proportional_falloff: Falloff::Smooth,
@@ -56,6 +62,9 @@ impl Default for Preferences {
         }
     }
 }
+/// How the file names the Library's two views.
+const LIBRARY_LIST: &str = "lista";
+const LIBRARY_ICONS: &str = "icones";
 /// The radius kept before the person sets one; only used once it is set.
 const DEFAULT_RADIUS: f32 = 0.5;
 /// How the file names each shape of the edição proporcional.
@@ -147,6 +156,17 @@ impl Preferences {
                 .get("mirror_live")
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false),
+            // Optional too: a file without them, or with a value of another kind, keeps the
+            // list; a size between the slider's steps takes the nearest step.
+            library_view: match json.get("library_view").and_then(serde_json::Value::as_str) {
+                Some(LIBRARY_ICONS) => super::library::View::Icons,
+                _ => super::library::View::List,
+            },
+            library_icon_size: json
+                .get("library_icon_size")
+                .and_then(serde_json::Value::as_f64)
+                .filter(|v| v.is_finite())
+                .map_or(super::library::grid::DEFAULT, super::library::grid::snap),
             proportional_radius: proportional_radius.unwrap_or(DEFAULT_RADIUS),
             // A flag whose radius is missing or broken leaves the radius automatic.
             proportional_radius_set: proportional_radius.is_some()
@@ -200,6 +220,11 @@ impl Preferences {
             "allow_agents":self.allow_agents,"allow_agent_save":self.allow_agent_save,
             "record_on_move":self.record_on_move,
             "mirror_live":self.mirror_live,
+            "library_view":match self.library_view {
+                super::library::View::List => LIBRARY_LIST,
+                super::library::View::Icons => LIBRARY_ICONS,
+            },
+            "library_icon_size":self.library_icon_size,
             "proportional_radius_set":self.proportional_radius_set,
             "proportional_connected":self.proportional_connected});
         if let Some(folder) = &self.export_folder {
@@ -270,6 +295,42 @@ impl Editor {
         if let Some(pending) = &mut self.pending_preferences {
             pending.mirror_live = on;
         }
+        if let Err(error) = self.preferences.save() {
+            self.warn(format!("Não foi possível guardar a preferência: {error}"));
+        }
+    }
+    /// How the Library lists what the open place holds, and the side of its icons.
+    pub(crate) fn library_view(&self) -> (super::library::View, u8) {
+        (
+            self.preferences.library_view,
+            self.preferences.library_icon_size,
+        )
+    }
+    /// Shows the Library as `view` and keeps it for the next session, as
+    /// [`Self::set_record_on_move`] does.
+    pub(crate) fn set_library_view(&mut self, view: super::library::View) {
+        if self.preferences.library_view == view {
+            return;
+        }
+        self.preferences.library_view = view;
+        if let Some(pending) = &mut self.pending_preferences {
+            pending.library_view = view;
+        }
+        self.keep_preferences();
+    }
+    /// Gives the Library's icons squares `size` points wide; `keep` writes it for the next
+    /// session (once the slider is let go, not at every step of a drag).
+    pub(crate) fn set_library_icon_size(&mut self, size: u8, keep: bool) {
+        let size = super::library::grid::snap(f64::from(size));
+        self.preferences.library_icon_size = size;
+        if let Some(pending) = &mut self.pending_preferences {
+            pending.library_icon_size = size;
+        }
+        if keep {
+            self.keep_preferences();
+        }
+    }
+    fn keep_preferences(&mut self) {
         if let Err(error) = self.preferences.save() {
             self.warn(format!("Não foi possível guardar a preferência: {error}"));
         }
@@ -603,6 +664,61 @@ mod tests {
             !Preferences::decode(&std::fs::read(&path).unwrap())
                 .unwrap()
                 .mirror_live
+        );
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_dir(&folder).unwrap();
+    }
+    #[test]
+    fn the_library_view_and_its_icon_size_are_remembered() {
+        use super::super::library::{View, grid};
+        let default = Preferences::default();
+        assert_eq!(default.library_view, View::List, "a list by default");
+        assert_eq!(default.library_icon_size, grid::DEFAULT);
+        // A file from before them, or with values of another kind, keeps the rest.
+        let old = Preferences::decode(br#"{"scale_percent":125,"mirror_live":true}"#).unwrap();
+        assert_eq!(
+            (old.library_view, old.library_icon_size, old.mirror_live),
+            (View::List, 72, true)
+        );
+        let odd = Preferences::decode(
+            br#"{"scale_percent":150,"library_view":true,"library_icon_size":"grande"}"#,
+        )
+        .unwrap();
+        assert_eq!((odd.library_view, odd.library_icon_size), (View::List, 72));
+        assert_eq!(odd.scale_percent, 150);
+        // A size off the slider's steps, or beyond its ends, takes the nearest step.
+        for (written, read) in [(77., 80), (10., 48), (500., 112), (104., 104)] {
+            let json = format!(r#"{{"scale_percent":100,"library_icon_size":{written}}}"#);
+            assert_eq!(
+                Preferences::decode(json.as_bytes())
+                    .unwrap()
+                    .library_icon_size,
+                read
+            );
+        }
+        // Icons and their size go to the file and come back; so does the list again.
+        let folder = std::env::temp_dir().join(format!("oxy-preferences-{}", new_id()));
+        let path = folder.join("interface.json");
+        let mut icons = Preferences {
+            library_view: View::Icons,
+            library_icon_size: 112,
+            ..Preferences::default()
+        };
+        icons.save_to(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains(r#""library_view": "icones""#), "{text}");
+        let read = Preferences::decode(text.as_bytes()).unwrap();
+        assert_eq!(
+            (read.library_view, read.library_icon_size),
+            (View::Icons, 112)
+        );
+        assert!(!read.mirror_live && !read.record_on_move);
+        icons.library_view = View::List;
+        icons.save_to(&path).unwrap();
+        let read = Preferences::decode(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            (read.library_view, read.library_icon_size),
+            (View::List, 112)
         );
         std::fs::remove_file(&path).unwrap();
         std::fs::remove_dir(&folder).unwrap();

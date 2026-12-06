@@ -9,10 +9,12 @@
 mod actions;
 mod dialogs;
 mod drag;
+pub(crate) mod grid;
 pub(super) mod model;
 mod project;
 
 pub(crate) use drag::LibraryDrag;
+pub(crate) use grid::View;
 pub(crate) use model::{Key, Kind, ScriptFacts};
 pub(crate) use project::agent_note_line;
 
@@ -42,8 +44,21 @@ const NARROW: f32 = 560.;
 const WARN_FILL: Color32 = Color32::from_rgb(58, 51, 34);
 const WARN_NAME: Color32 = Color32::from_rgb(240, 224, 184);
 const WARN_TYPE: Color32 = Color32::from_rgb(201, 185, 143);
-/// The count of the open folder.
+/// The count of the open folder, and the text of the "novo" badge on a cell.
 const OPEN_COUNT: Color32 = Color32::from_rgb(185, 211, 243);
+/// The icons of the kinds, a subfolder's name and a folder's icon on a cell.
+const ICON_INK: Color32 = Color32::from_rgb(180, 180, 182);
+/// The rail and the knob of the icons' slider.
+const SLIDER_FILL: Color32 = Color32::from_rgb(52, 52, 56);
+/// Height of the row of the place, the chips and the view's controls.
+const HEADER_ROW: f32 = 28.;
+/// The view's selector: its buttons, names and tooltips.
+const VIEWS: [(View, Icon, &str, &str); 2] = [
+    (View::List, Icon::List, "Lista", "Mostrar em lista"),
+    (View::Icons, Icon::Examples, "Ícones", "Mostrar em ícones"),
+];
+/// The slider's name and tooltip.
+const ICON_SIZE: &str = "Tamanho dos ícones";
 /// Why organizing waits: the test, a project never saved, the old layout.
 pub(crate) const PLAYING: &str = "Pare o teste para organizar os arquivos do projeto.";
 const UNSAVED: &str = "Salve o projeto para organizar pastas.";
@@ -177,6 +192,100 @@ fn plain(message: &str) -> String {
 /// How the menus and the dialogs name an item: "Bipe (som)".
 fn labelled(item: &Item) -> String {
     format!("{} ({})", item.name, item.kind.label().to_lowercase())
+}
+
+/// The name native QA knows an item by, as a row and as a cell.
+fn item_qa(name: &str) -> String {
+    format!("Recurso: {name}")
+}
+
+/// The name native QA knows a subfolder of the list by, as a row and as a cell.
+fn subfolder_qa(name: &str) -> String {
+    format!("Subpasta: {name}")
+}
+
+/// What the list or the grid shows, in its order: the open folder's subfolders, then the
+/// items; each with the name native QA knows it by, the same in both views.
+enum Entry<'a> {
+    Folder(&'a model::Folder),
+    Item(&'a Item),
+}
+
+fn entries<'a>(subfolders: &[&'a model::Folder], items: &[&'a Item]) -> Vec<(Entry<'a>, String)> {
+    subfolders
+        .iter()
+        .map(|folder| (Entry::Folder(folder), subfolder_qa(&folder.name)))
+        .chain(
+            items
+                .iter()
+                .map(|item| (Entry::Item(item), item_qa(&item.name))),
+        )
+        .collect()
+}
+
+/// The tooltip of an item's cell, three lines: its whole name; its kind and how it is used,
+/// or its state; where its file is.
+fn cell_tooltip(item: &Item) -> String {
+    // A script that fails says so in its use ("2 objetos · 1 erro"), as its row does.
+    let told = match model::state_line(item) {
+        Some(line) if !(item.kind == Kind::Script && matches!(item.state, State::Error(_))) => line,
+        _ => item.usage.clone(),
+    };
+    let path = if item.path.is_empty() {
+        "Guardado no arquivo do projeto"
+    } else {
+        &item.path
+    };
+    format!("{}\n{} · {told}\n{path}", item.name, item.kind.label())
+}
+
+/// The tooltip of a subfolder's cell: "pasta · 3 itens", as its row says.
+fn folder_tooltip(folder: &model::Folder) -> String {
+    format!("pasta · {}", model::count(folder.total, "item", "itens"))
+}
+
+/// How much room the open dock keeps under what the Library draws above its list: two rows,
+/// or one row of cells as big as the slider says.
+fn list_room(view: View, size: u8) -> f32 {
+    match view {
+        View::List => 2. * ROW_HEIGHT + 1.,
+        View::Icons => grid::cell_size(f32::from(size)).y,
+    }
+}
+
+/// The slider of the icons' size, 72 × 12: the size the pointer gives it, and whether to keep
+/// it for the next session (the pointer let go).
+fn size_slider(ui: &mut egui::Ui, size: u8) -> Option<(u8, bool)> {
+    // Taller than it is drawn, so the pointer finds it.
+    let (area, response) =
+        ui.allocate_exact_size(Vec2::new(grid::SLIDER.x, 20.), Sense::click_and_drag());
+    let rect = Rect::from_center_size(area.center(), grid::SLIDER);
+    icons::register_qa(ui, ICON_SIZE, rect);
+    response.widget_info(|| egui::WidgetInfo::slider(ui.is_enabled(), f64::from(size), ICON_SIZE));
+    let rail = Rect::from_center_size(rect.center(), Vec2::new(rect.width(), 4.));
+    ui.painter().rect_filled(rail, 2., SLIDER_FILL);
+    let knob = egui::pos2(
+        rect.left() + grid::knob_left(size) + grid::KNOB / 2.,
+        rect.center().y,
+    );
+    let ring = if response.hovered() || response.dragged() {
+        Color32::WHITE
+    } else {
+        theme::TEXT
+    };
+    ui.painter().circle(
+        knob,
+        grid::KNOB / 2. - 0.5,
+        SLIDER_FILL,
+        egui::Stroke::new(1., ring),
+    );
+    let response = response.on_hover_text(ICON_SIZE);
+    let keep = response.drag_stopped() || response.clicked();
+    let chosen = response
+        .interact_pointer_pos()
+        .filter(|_| response.dragged() || keep || response.is_pointer_button_down_on())
+        .map_or(size, |pointer| grid::size_at(pointer.x - rect.left()));
+    (chosen != size || keep).then_some((chosen, keep))
 }
 
 /// The item's icon, or "{ }" for a script.
@@ -415,7 +524,8 @@ impl Editor {
         }
         let area = Rect::from_min_max(egui::pos2(area.left(), top), area.max);
         let tree = !lib.folders.is_empty() || self.path.is_none();
-        let column = tree && area.width() >= NARROW;
+        let wide = area.width() >= NARROW;
+        let column = tree && wide;
         self.library.column = column;
         let list_area = if column {
             let rect = Rect::from_min_size(area.min, Vec2::new(FOLDER_COLUMN, area.height()));
@@ -439,7 +549,7 @@ impl Editor {
                 .max_rect(list_area)
                 .layout(egui::Layout::top_down(Align::Min)),
         );
-        self.library_list(&mut list_ui, &lib, column);
+        self.library_list(&mut list_ui, &lib, column, wide);
         ui.advance_cursor_after_rect(area);
         self.drag_label(ui.ctx(), &lib);
     }
@@ -783,8 +893,8 @@ impl Editor {
     }
 
     /// The list side: where it is (the breadcrumb, or a menu of the folders in a narrow dock),
-    /// the chips, then the rows.
-    fn library_list(&mut self, ui: &mut egui::Ui, lib: &Library, column: bool) {
+    /// the chips and the view's controls, then the rows or the cells.
+    fn library_list(&mut self, ui: &mut egui::Ui, lib: &Library, column: bool, wide: bool) {
         let shown = self.visible(lib);
         let searching = !self.library.search.trim().is_empty();
         let tree = !lib.folders.is_empty();
@@ -797,38 +907,7 @@ impl Editor {
             Some(folder) => lib.shown(Some(folder), "", None),
             None => lib.shown(None, &self.library.search, None),
         };
-        ui.horizontal_wrapped(|ui| {
-            ui.set_min_height(24.);
-            ui.spacing_mut().item_spacing.x = 4.;
-            if tree && !column {
-                self.folders_menu(ui, lib);
-            }
-            if searching {
-                ui.label(
-                    RichText::new(format!(
-                        "Busca no projeto: “{}”",
-                        self.library.search.trim()
-                    ))
-                    .size(12.5)
-                    .color(theme::TEXT_MUTED),
-                );
-            } else if self.library.place == Place::All || !tree {
-                ui.label(
-                    RichText::new("Todos os recursos")
-                        .size(12.5)
-                        .color(theme::TEXT_MUTED),
-                );
-            } else if let Some(folder) = &folder {
-                self.breadcrumb(ui, folder);
-            }
-            ui.add_space(8.);
-            for (kind, count) in Library::chips(&counted) {
-                let label = format!("{} {count}", kind.map_or("Tudo", Kind::chip));
-                if chip(ui, &label, self.library.filter == kind).clicked() {
-                    self.library.filter = kind;
-                }
-            }
-        });
+        self.list_header(ui, lib, column, wide, folder.as_deref(), &counted);
         ui.add_space(4.);
         // Without the PASTAS column, the list says why there are no folders.
         if self.path.is_none() && !column {
@@ -850,6 +929,8 @@ impl Editor {
             Some(folder) if self.library.filter.is_none() => lib.subfolders(folder),
             _ => Vec::new(),
         };
+        let entries = entries(&subfolders, &shown);
+        let (view, size) = self.library_view();
         self.library.rows_top = Some(ui.cursor().top());
         egui::ScrollArea::vertical()
             .id_salt("library_items")
@@ -865,11 +946,20 @@ impl Editor {
                 {
                     self.new_folder_row(ui, 0);
                 }
-                for sub in &subfolders {
-                    self.subfolder_row(ui, lib, sub, widths[0]);
-                }
-                for item in &shown {
-                    self.item_row(ui, lib, item, &order, flat, widths);
+                match view {
+                    View::List => {
+                        for (entry, qa) in &entries {
+                            match entry {
+                                Entry::Folder(sub) => {
+                                    self.subfolder_row(ui, lib, sub, widths[0], qa);
+                                }
+                                Entry::Item(item) => {
+                                    self.item_row(ui, lib, item, &order, flat, widths, qa);
+                                }
+                            }
+                        }
+                    }
+                    View::Icons => self.library_grid(ui, lib, &entries, &order, size),
                 }
                 if shown.is_empty() && subfolders.is_empty() {
                     ui.add_space(10.);
@@ -892,9 +982,499 @@ impl Editor {
                 if let Some(folder) = &folder
                     && let Some(others) = lib.others.get(folder)
                 {
-                    self.others_row(ui, folder, others);
+                    // Under the names of the rows; under the cells, at their left.
+                    let indent = if view == View::List { 38. } else { 8. };
+                    self.others_row(ui, folder, others, indent);
                 }
             });
+    }
+
+    /// The row above the list: the folders' menu in a narrow dock, where the list is (the
+    /// breadcrumb), the chips, and at the right the view's selector, with the icons' slider in
+    /// the icons view. The chips go to a row of their own in a narrow dock, or when they do
+    /// not fit beside the breadcrumb.
+    fn list_header(
+        &mut self,
+        ui: &mut egui::Ui,
+        lib: &Library,
+        column: bool,
+        wide: bool,
+        folder: Option<&str>,
+        counted: &[&Item],
+    ) {
+        let searching = !self.library.search.trim().is_empty();
+        let tree = !lib.folders.is_empty();
+        let row = Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), HEADER_ROW));
+        let mut right = ui.new_child(
+            UiBuilder::new()
+                .max_rect(row)
+                .layout(egui::Layout::right_to_left(Align::Center)),
+        );
+        self.view_controls(&mut right);
+        let left_rect = Rect::from_min_max(
+            row.min,
+            egui::pos2(
+                (row.right() - right.min_rect().width() - 8.).max(row.left()),
+                row.bottom(),
+            ),
+        );
+        let mut left = ui.new_child(
+            UiBuilder::new()
+                .max_rect(left_rect)
+                .layout(egui::Layout::left_to_right(Align::Center)),
+        );
+        left.set_clip_rect(left_rect.intersect(ui.clip_rect()));
+        left.spacing_mut().item_spacing.x = 4.;
+        if tree && !column {
+            self.folders_menu(&mut left, lib);
+        }
+        if searching {
+            left.label(
+                RichText::new(format!(
+                    "Busca no projeto: “{}”",
+                    self.library.search.trim()
+                ))
+                .size(12.5)
+                .color(theme::TEXT_MUTED),
+            );
+        } else if self.library.place == Place::All || !tree {
+            left.label(
+                RichText::new("Todos os recursos")
+                    .size(12.5)
+                    .color(theme::TEXT_MUTED),
+            );
+        } else if let Some(folder) = folder {
+            self.breadcrumb(&mut left, folder);
+        }
+        left.add_space(8.);
+        let chips: Vec<(Option<Kind>, String)> = Library::chips(counted)
+            .into_iter()
+            .map(|(kind, count)| (kind, format!("{} {count}", kind.map_or("Tudo", Kind::chip))))
+            .collect();
+        let needed = chips
+            .iter()
+            .map(|(_, label)| chip_width(ui, label))
+            .sum::<f32>()
+            + 4. * (chips.len() as f32 - 1.);
+        let mut bottom = row.bottom();
+        if wide && left.available_width() >= needed {
+            self.chips(&mut left, &chips);
+        } else {
+            let below = Rect::from_min_max(
+                egui::pos2(row.left(), row.bottom() + 4.),
+                egui::pos2(row.right(), ui.max_rect().bottom().max(row.bottom() + 4.)),
+            );
+            let mut below = ui.new_child(
+                UiBuilder::new()
+                    .max_rect(below)
+                    .layout(egui::Layout::left_to_right(Align::Center).with_main_wrap(true)),
+            );
+            below.spacing_mut().item_spacing = Vec2::splat(4.);
+            self.chips(&mut below, &chips);
+            bottom = below.min_rect().bottom();
+        }
+        ui.advance_cursor_after_rect(Rect::from_min_max(row.min, egui::pos2(row.right(), bottom)));
+    }
+
+    /// The chips of the kinds; clicking one shows that kind alone, "Tudo" every kind.
+    fn chips(&mut self, ui: &mut egui::Ui, chips: &[(Option<Kind>, String)]) {
+        for (kind, label) in chips {
+            if chip(ui, label, self.library.filter == *kind).clicked() {
+                self.library.filter = *kind;
+            }
+        }
+    }
+
+    /// Lista / Ícones, and the icons' slider left of them while the Library shows icons; added
+    /// from the right. Both are kept in the editor's preferences, never in the project.
+    fn view_controls(&mut self, ui: &mut egui::Ui) {
+        let (view, size) = self.library_view();
+        let mut chosen = view;
+        let labels = VIEWS.map(|(_, _, label, _)| label);
+        let width = crate::widgets::segmented_icons_width(ui, &labels, false);
+        let changed = ui
+            .allocate_ui_with_layout(
+                Vec2::new(width, HEADER_ROW),
+                egui::Layout::left_to_right(Align::Center),
+                |ui| crate::widgets::segmented_icons(ui, &mut chosen, &VIEWS, false),
+            )
+            .inner;
+        if changed {
+            self.set_library_view(chosen);
+        }
+        if chosen == View::Icons {
+            ui.add_space(8.);
+            if let Some((size, keep)) = size_slider(ui, size) {
+                self.set_library_icon_size(size, keep);
+            }
+        }
+    }
+
+    /// The cells of what the list shows, row by row in its order: subfolders first, then the
+    /// items, as the slider sizes them.
+    fn library_grid(
+        &mut self,
+        ui: &mut egui::Ui,
+        lib: &Library,
+        entries: &[(Entry<'_>, String)],
+        order: &[Key],
+        size: u8,
+    ) {
+        if entries.is_empty() {
+            return;
+        }
+        let side = f32::from(size);
+        let width = ui.available_width();
+        let laid = grid::Grid::new(ui.cursor().min, width, side);
+        let (area, _) =
+            ui.allocate_exact_size(Vec2::new(width, laid.height(entries.len())), Sense::hover());
+        let laid = grid::Grid {
+            origin: area.min,
+            ..laid
+        };
+        // A few images become thumbnails each frame; the others come in the next ones.
+        let mut loads = 0;
+        for (index, (entry, qa)) in entries.iter().enumerate() {
+            let cell = laid.cell(index);
+            match entry {
+                Entry::Folder(folder) => self.subfolder_cell(ui, lib, folder, cell, side, qa),
+                Entry::Item(item) => {
+                    self.item_cell(ui, lib, item, order, cell, side, qa, &mut loads);
+                }
+            }
+        }
+    }
+
+    /// A child of `ui` over `cell`, faded while what it shows is dragged.
+    fn cell_ui(ui: &mut egui::Ui, cell: Rect, dragged: bool) -> egui::Ui {
+        let mut cell_ui = ui.new_child(
+            UiBuilder::new()
+                .max_rect(cell)
+                .layout(egui::Layout::top_down(Align::Center)),
+        );
+        if dragged {
+            cell_ui.multiply_opacity(0.4);
+        }
+        cell_ui
+    }
+
+    /// A cell's name, on one line under its square, cut with an ellipsis when it is longer.
+    fn cell_name(ui: &mut egui::Ui, cell: Rect, side: f32, name: RichText) {
+        let mut line = ui.new_child(
+            UiBuilder::new()
+                .max_rect(grid::name_rect(cell, side))
+                .layout(egui::Layout::top_down(Align::Center)),
+        );
+        line.add(
+            egui::Label::new(name)
+                .truncate()
+                .show_tooltip_when_elided(false)
+                .selectable(false),
+        );
+    }
+
+    /// The field of a name being typed, in place of a cell's name; why it is refused floats
+    /// under the cell, over its neighbours, without moving the grid.
+    fn cell_rename(&mut self, ui: &mut egui::Ui, cell: Rect, side: f32) {
+        let field = grid::field_rect(cell, side);
+        let mut field_ui = ui.new_child(
+            UiBuilder::new()
+                .max_rect(field)
+                .layout(egui::Layout::left_to_right(Align::Center)),
+        );
+        // The field's own margins come on top of the width it is given.
+        self.rename_field(&mut field_ui, field.width() - 8.);
+        let Some(error) = self.library.rename.as_ref().and_then(|r| r.error.clone()) else {
+            return;
+        };
+        egui::Area::new(egui::Id::new("library_rename_error"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(cell.left_bottom() + Vec2::new(0., 2.))
+            .interactable(false)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::new()
+                    .fill(theme::BG_WINDOW)
+                    .stroke(egui::Stroke::new(1., theme::ERROR))
+                    .corner_radius(4)
+                    .inner_margin(egui::Margin::symmetric(8, 4))
+                    .show(ui, |ui| {
+                        ui.set_max_width(320.);
+                        ui.add(
+                            egui::Label::new(RichText::new(error).size(11.5).color(theme::ERROR))
+                                .wrap(),
+                        );
+                    });
+            });
+    }
+
+    /// A subfolder as a cell: the folder's icon without a square, and its name. Clicks,
+    /// dragging, dropping and its menu are the row's.
+    fn subfolder_cell(
+        &mut self,
+        ui: &mut egui::Ui,
+        lib: &Library,
+        folder: &model::Folder,
+        cell: Rect,
+        side: f32,
+        qa: &str,
+    ) {
+        let key = Key::Folder(folder.path.clone());
+        let response = ui.interact(
+            cell,
+            ui.id().with(("library_cell", &folder.path)),
+            Sense::click_and_drag(),
+        );
+        icons::register_qa(ui, qa, cell);
+        let landing = self.hovered_landing(&response, &folder.path);
+        let renaming = matches!(&self.library.rename, Some(Rename { target: Target::Folder(path), in_list, .. }) if *path == folder.path && (*in_list || !self.library.column));
+        if ui.is_rect_visible(cell) {
+            let selected = self.library.selection.contains(&key);
+            let mut cell_ui = Self::cell_ui(ui, cell, dragged_now(ui.ctx(), &key));
+            let fill = if selected {
+                theme::ACCENT_SOFT
+            } else if response.hovered() {
+                theme::BG_WINDOW
+            } else {
+                Color32::TRANSPARENT
+            };
+            cell_ui.painter().rect_filled(cell, 4., fill);
+            Self::paint_landing(&cell_ui, cell, landing.as_ref());
+            let square = grid::square(cell, side);
+            icons::paint_scaled(
+                &cell_ui,
+                square.center(),
+                grid::folder_side(side),
+                icons::Glyph::Icon(Icon::Folder),
+                ICON_INK,
+            );
+            if renaming {
+                self.cell_rename(&mut cell_ui, cell, side);
+            } else {
+                let color = landing
+                    .as_ref()
+                    .and_then(drag::Landing::colors)
+                    .map_or(ICON_INK, |(_, _, text)| text);
+                Self::cell_name(
+                    &mut cell_ui,
+                    cell,
+                    side,
+                    RichText::new(&folder.name).size(12.5).color(color),
+                );
+            }
+        }
+        let response = if renaming {
+            response
+        } else {
+            response.on_hover_text(folder_tooltip(folder))
+        };
+        self.subfolder_clicks(&response, false, lib, folder);
+    }
+
+    /// An item as a cell: its image, or the icon of its kind, in a dark square, and its name.
+    /// Clicks, dragging and its menu are the row's; the double click also opens Localizar
+    /// arquivo… for an item whose file is missing, which has no row to show it.
+    #[allow(clippy::too_many_arguments)]
+    fn item_cell(
+        &mut self,
+        ui: &mut egui::Ui,
+        lib: &Library,
+        item: &Item,
+        order: &[Key],
+        cell: Rect,
+        side: f32,
+        qa: &str,
+        loads: &mut usize,
+    ) {
+        let selected = self.library.selection.contains(&item.key);
+        let response = ui.interact(
+            cell,
+            ui.id().with(("library_cell", &item.key)),
+            Sense::click_and_drag(),
+        );
+        icons::register_qa(ui, qa, cell);
+        if self.library.reveal.as_ref() == Some(&item.key) {
+            response.scroll_to_me(Some(Align::Center));
+            self.library.reveal = None;
+        }
+        let renaming = matches!(&self.library.rename, Some(Rename { target: Target::Item(key, ..), .. }) if *key == item.key);
+        if ui.is_rect_visible(cell) {
+            let warns = item.state.warns();
+            let mut cell_ui = Self::cell_ui(ui, cell, dragged_now(ui.ctx(), &item.key));
+            let fill = if selected {
+                theme::ACCENT_SOFT
+            } else if warns {
+                WARN_FILL
+            } else if response.hovered() {
+                theme::BG_WINDOW
+            } else {
+                Color32::TRANSPARENT
+            };
+            cell_ui.painter().rect_filled(cell, 4., fill);
+            let square = grid::square(cell, side);
+            cell_ui.painter().rect(
+                square,
+                4.,
+                theme::BG_BASE,
+                egui::Stroke::new(1., theme::CARD_BORDER),
+                egui::StrokeKind::Inside,
+            );
+            let image = match (&item.key, item.kind) {
+                (Key::Asset(id), Kind::Image) if !warns => match self.asset_ui.thumbnails.get(id) {
+                    Some(kept) => kept.cloned(),
+                    None if *loads < grid::THUMB_LOADS => {
+                        *loads += 1;
+                        self.image_thumbnail(ui.ctx(), id)
+                    }
+                    None => {
+                        ui.ctx().request_repaint();
+                        None
+                    }
+                },
+                _ => None,
+            };
+            if let Some(texture) = image {
+                cell_ui.painter().image(
+                    texture.id(),
+                    grid::image_rect(square, texture.size()),
+                    Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
+                    Color32::WHITE,
+                );
+            } else {
+                let color = if warns {
+                    theme::WARNING
+                } else if matches!(item.state, State::Error(_)) {
+                    theme::ERROR
+                } else if item.kind == Kind::Script {
+                    theme::ACCENT_BRIGHT
+                } else {
+                    ICON_INK
+                };
+                let glyph = match item.kind {
+                    Kind::Image => icons::Glyph::Icon(Icon::Sprite),
+                    Kind::Sound => icons::Glyph::Icon(Icon::Sound),
+                    Kind::Model => icons::Glyph::Icon(Icon::Cube),
+                    Kind::Script => icons::Glyph::Braces,
+                };
+                icons::paint_scaled(
+                    &cell_ui,
+                    square.center(),
+                    grid::icon_side(side),
+                    glyph,
+                    color,
+                );
+            }
+            if item.new {
+                let text = cell_ui.painter().layout_no_wrap(
+                    "novo".into(),
+                    egui::FontId::proportional(10.5),
+                    OPEN_COUNT,
+                );
+                let size = text.size() + Vec2::new(10., 4.);
+                let corner = grid::badge_corner(square);
+                let pill = Rect::from_min_size(egui::pos2(corner.x - size.x, corner.y), size);
+                cell_ui.painter().rect_filled(pill, 7., theme::ACCENT_SOFT);
+                cell_ui.painter().galley(
+                    pill.center() - text.size() / 2.,
+                    text,
+                    Color32::PLACEHOLDER,
+                );
+            }
+            if renaming {
+                self.cell_rename(&mut cell_ui, cell, side);
+            } else {
+                let color = if warns { WARN_NAME } else { theme::TEXT };
+                let name = if item.kind == Kind::Script {
+                    RichText::new(&item.name).monospace().size(12.)
+                } else {
+                    RichText::new(&item.name).size(12.5)
+                };
+                Self::cell_name(&mut cell_ui, cell, side, name.color(color));
+            }
+        }
+        let response = if renaming {
+            response
+        } else {
+            response.on_hover_text(cell_tooltip(item))
+        };
+        self.item_clicks(&response, lib, item, order, selected);
+        if item.state == State::Missing {
+            let open = response
+                .double_clicked()
+                .then_some(egui::SetOpenCommand::Bool(true));
+            egui::Popup::from_response(&response)
+                .id(response.id.with("locate"))
+                .open_memory(open)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .show(|ui| self.locate_popover(ui, lib, item));
+        }
+    }
+
+    /// What clicks do on a subfolder, as a row or as a cell: `open` (its arrow) or a double
+    /// click opens it, a click selects it; it is dragged and takes what is dropped; the right
+    /// button opens its menu.
+    fn subfolder_clicks(
+        &mut self,
+        response: &egui::Response,
+        open: bool,
+        lib: &Library,
+        folder: &model::Folder,
+    ) {
+        let key = Key::Folder(folder.path.clone());
+        if open || response.double_clicked() {
+            self.open_place(Place::Folder(folder.path.clone()));
+            self.library.selection.clear();
+        } else if response.clicked() || response.secondary_clicked() {
+            self.library.selection = vec![key.clone()];
+            self.library.anchor = None;
+            self.library.picked_in_list = true;
+        }
+        self.begin_drag(response, &key);
+        self.take_drop(response, &folder.path);
+        response.context_menu(|ui| self.folder_menu(ui, lib, &folder.path, true));
+    }
+
+    /// What clicks do on an item, as a row or as a cell: a click selects (Ctrl adds or takes
+    /// away, Shift selects from the last one in the list's order), a double click opens a
+    /// script's code or plays a sound, the right button selects it when it was not and opens
+    /// its menu; dragging carries it.
+    fn item_clicks(
+        &mut self,
+        response: &egui::Response,
+        lib: &Library,
+        item: &Item,
+        order: &[Key],
+        selected: bool,
+    ) {
+        let modifiers = response.ctx.input(|i| i.modifiers);
+        if response.clicked() {
+            let (selection, anchor) = model::click(
+                &self.library.selection,
+                self.library.anchor.as_ref(),
+                order,
+                &item.key,
+                modifiers.ctrl || modifiers.command,
+                modifiers.shift,
+            );
+            self.library.selection = selection;
+            self.library.anchor = Some(anchor);
+        }
+        if response.double_clicked() {
+            match (&item.key, item.kind) {
+                (Key::Script(path), _) if item.state != State::Missing => {
+                    self.open_code(path, item.error_line.filter(|l| *l > 0).unwrap_or(1));
+                }
+                (Key::Asset(id), Kind::Sound) if item.state != State::Missing => {
+                    self.hear_asset(id);
+                }
+                _ => {}
+            }
+        }
+        if response.secondary_clicked() && !selected {
+            self.library.selection = vec![item.key.clone()];
+            self.library.anchor = Some(item.key.clone());
+        }
+        self.begin_drag(response, &item.key);
+        response.context_menu(|ui| self.item_menu(ui, lib, item));
     }
 
     /// The breadcrumb of `folder`, each part opening its folder and taking what is dragged in
@@ -990,6 +1570,7 @@ impl Editor {
         lib: &Library,
         folder: &model::Folder,
         name_width: f32,
+        qa: &str,
     ) {
         let key = Key::Folder(folder.path.clone());
         let selected = self.library.selection.contains(&key);
@@ -997,7 +1578,7 @@ impl Editor {
             Vec2::new(ui.available_width(), ROW_HEIGHT),
             Sense::click_and_drag(),
         );
-        icons::register_qa(ui, &format!("Subpasta: {}", folder.name), rect);
+        icons::register_qa(ui, qa, rect);
         let landing = self.hovered_landing(&response, &folder.path);
         let fill = if selected {
             theme::ACCENT_SOFT
@@ -1038,32 +1619,20 @@ impl Editor {
                 );
             });
             row.label(
-                RichText::new(format!(
-                    "pasta · {}",
-                    model::count(folder.total, "item", "itens")
-                ))
-                .size(12.)
-                .color(theme::TEXT_MUTED),
+                RichText::new(folder_tooltip(folder))
+                    .size(12.)
+                    .color(theme::TEXT_MUTED),
             );
         }
         if renaming {
             self.rename_error(ui, 38.);
         }
-        if opener.clicked() || response.double_clicked() {
-            self.open_place(Place::Folder(folder.path.clone()));
-            self.library.selection.clear();
-        } else if response.clicked() || response.secondary_clicked() {
-            self.library.selection = vec![key.clone()];
-            self.library.anchor = None;
-            self.library.picked_in_list = true;
-        }
-        self.begin_drag(&response, &key);
-        self.take_drop(&response, &folder.path);
-        response.context_menu(|ui| self.folder_menu(ui, lib, &folder.path, true));
+        self.subfolder_clicks(&response, opener.clicked(), lib, folder);
     }
 
     /// An item of the list: its icon, name (its path in the tooltip), [folder,] type, use or
     /// state, and the action of its kind; clicks select, the right button opens its menu.
+    #[allow(clippy::too_many_arguments)]
     fn item_row(
         &mut self,
         ui: &mut egui::Ui,
@@ -1072,16 +1641,16 @@ impl Editor {
         order: &[Key],
         flat: bool,
         widths: [f32; 2],
+        qa: &str,
     ) {
         let selected = self.library.selection.contains(&item.key);
         let (rect, response) = ui.allocate_exact_size(
             Vec2::new(ui.available_width(), ROW_HEIGHT),
             Sense::click_and_drag(),
         );
-        icons::register_qa(ui, &format!("Recurso: {}", item.name), rect);
+        icons::register_qa(ui, qa, rect);
         // Dragged, the row stays where it is, faded.
-        let dragged = egui::DragAndDrop::payload::<LibraryDrag>(ui.ctx())
-            .is_some_and(|drag| drag.items.contains(&item.key));
+        let dragged = dragged_now(ui.ctx(), &item.key);
         let warns = item.state.warns();
         let fill = if selected {
             theme::ACCENT_SOFT
@@ -1169,34 +1738,7 @@ impl Editor {
         if renaming {
             self.rename_error(ui, 38.);
         }
-        let modifiers = ui.input(|i| i.modifiers);
-        if response.clicked() {
-            let (selection, anchor) = model::click(
-                &self.library.selection,
-                self.library.anchor.as_ref(),
-                order,
-                &item.key,
-                modifiers.ctrl || modifiers.command,
-                modifiers.shift,
-            );
-            self.library.selection = selection;
-            self.library.anchor = Some(anchor);
-        }
-        if response.double_clicked() {
-            match (&item.key, item.kind) {
-                (Key::Script(path), _) if item.state != State::Missing => {
-                    self.open_code(path, item.error_line.filter(|l| *l > 0).unwrap_or(1));
-                }
-                (Key::Asset(id), Kind::Sound) => self.hear_asset(id),
-                _ => {}
-            }
-        }
-        if response.secondary_clicked() && !selected {
-            self.library.selection = vec![item.key.clone()];
-            self.library.anchor = Some(item.key.clone());
-        }
-        self.begin_drag(&response, &item.key);
-        response.context_menu(|ui| self.item_menu(ui, lib, item));
+        self.item_clicks(&response, lib, item, order, selected);
     }
 
     /// What the row of `item` says of it: how it is used, or its state when it is not fine;
@@ -1567,10 +2109,10 @@ impl Editor {
     }
 
     /// "N outros arquivos (…) · Mostrar no Explorer" at the end of a folder's list.
-    fn others_row(&mut self, ui: &mut egui::Ui, folder: &str, others: &[String]) {
+    fn others_row(&mut self, ui: &mut egui::Ui, folder: &str, others: &[String], indent: f32) {
         ui.add_space(4.);
         ui.horizontal(|ui| {
-            ui.add_space(38.);
+            ui.add_space(indent);
             ui.spacing_mut().item_spacing.x = 0.;
             ui.label(
                 RichText::new(format!("{} · ", model::others_line(others)))
@@ -1831,9 +2373,13 @@ impl Editor {
         }
         let open = self.dock_open();
         let library = open && self.dock.tab == DockTab::Library;
+        let (view, size) = self.library_view();
         let heights = dock_heights(
             ctx.content_rect().height(),
-            self.library.chrome.filter(|_| library),
+            self.library
+                .chrome
+                .filter(|_| library)
+                .map(|chrome| (chrome, list_room(view, size))),
         );
         let panel = dock_panel(open, heights, &ctx.style());
         if !library {
@@ -1844,7 +2390,7 @@ impl Editor {
             if self.mesh_operation_active() {
                 ui.disable();
             }
-            ui.horizontal(|ui| {
+            let tabs = ui.horizontal(|ui| {
                 ui.set_height(theme::PANEL_HEADER_HEIGHT);
                 let items = [
                     (DockTab::Library, "Biblioteca", Some(self.library_count())),
@@ -1897,9 +2443,11 @@ impl Editor {
                 });
             });
             if open {
+                // Under the tabs, across the whole dock. The panel's least height already
+                // counts in its Ui's min rect, which put this line that far below the top.
                 ui.painter().hline(
-                    ui.max_rect().x_range(),
-                    ui.min_rect().bottom(),
+                    ui.max_rect().x_range().expand(8.),
+                    tabs.response.rect.bottom(),
                     egui::Stroke::new(1., theme::BORDER),
                 );
                 ui.add_space(8.);
@@ -1923,14 +2471,13 @@ impl Editor {
     }
 }
 
-/// The heights of the open dock in a window `content` tall: at least two of the Library's rows
-/// under what it draws above them (`library_chrome`, from the dock's top, while the Library
-/// shows), which the old layout's banner and the chips make taller than the other tabs need,
-/// and no more than 45% of the window.
-fn dock_heights(content: f32, library_chrome: Option<f32>) -> std::ops::RangeInclusive<f32> {
+/// The heights of the open dock in a window `content` tall: while the Library shows, at least
+/// the room of its list (two rows, or one row of cells, [`list_room`]) under what it draws
+/// above it (the chrome, from the dock's top), which the old layout's banner and the chips
+/// make taller than the other tabs need; and no more than 45% of the window.
+fn dock_heights(content: f32, library: Option<(f32, f32)>) -> std::ops::RangeInclusive<f32> {
     let max = (content * 0.45).max(120.);
-    // Two rows and the point between them.
-    let min = library_chrome.map_or(DOCK_MIN, |chrome| chrome + 2. * ROW_HEIGHT + 1.);
+    let min = library.map_or(DOCK_MIN, |(chrome, room)| chrome + room);
     min.clamp(DOCK_MIN, max)..=max
 }
 
@@ -1998,6 +2545,46 @@ impl Editor {
     pub(crate) fn qa_library_chrome(&self) -> Option<f32> {
         self.library.chrome
     }
+    /// Whether the Library shows icons, and their side.
+    pub(crate) fn qa_library_icons(&self) -> (bool, u8) {
+        let (view, size) = self.library_view();
+        (view == View::Icons, size)
+    }
+    /// Whether the thumbnail of the image named `name` was made and kept.
+    pub(crate) fn qa_library_thumbnail(&mut self, name: &str) -> bool {
+        let Some(id) = self
+            .state
+            .project
+            .assets
+            .iter()
+            .find(|a| a.name == name)
+            .map(|a| a.id.clone())
+        else {
+            return false;
+        };
+        self.asset_ui
+            .thumbnails
+            .get(&id)
+            .is_some_and(|kept| kept.is_some())
+    }
+}
+
+/// Whether `key` is among what is dragged in the Library now: its row or cell stays, faded.
+fn dragged_now(ctx: &egui::Context, key: &Key) -> bool {
+    egui::DragAndDrop::payload::<LibraryDrag>(ctx).is_some_and(|drag| drag.items.contains(key))
+}
+
+/// How wide [`chip`] draws `label`.
+fn chip_width(ui: &egui::Ui, label: &str) -> f32 {
+    ui.painter()
+        .layout_no_wrap(
+            label.to_owned(),
+            egui::FontId::proportional(12.),
+            theme::TEXT,
+        )
+        .size()
+        .x
+        + 18.
 }
 
 /// A chip of the Library's kinds: "Tudo 5", "Sons 2".
@@ -2041,9 +2628,20 @@ fn chip(ui: &mut egui::Ui, label: &str, on: bool) -> egui::Response {
 
 #[cfg(test)]
 mod tests {
-    use super::{DOCK_DEFAULT, DOCK_MIN, ROW_HEIGHT, dock_heights, dock_panel, plain};
+    use super::{
+        DOCK_DEFAULT, DOCK_MIN, ROW_HEIGHT, View, cell_tooltip, dock_heights, dock_panel, entries,
+        folder_tooltip, grid, list_room, model, plain,
+    };
     use crate::theme;
     use egui::{Pos2, Rect, Vec2};
+
+    /// The heights of the open dock with the Library listing rows below `chrome`.
+    fn rows_below(content: f32, chrome: Option<f32>) -> std::ops::RangeInclusive<f32> {
+        dock_heights(
+            content,
+            chrome.map(|c| (c, list_room(View::List, grid::DEFAULT))),
+        )
+    }
 
     /// The dock's height after one frame of a 1440 × 900 window, open or collapsed.
     fn dock_height(ctx: &egui::Context, open: bool, chrome: Option<f32>) -> f32 {
@@ -2053,7 +2651,7 @@ mod tests {
         };
         let mut height = 0.;
         let _ = ctx.run(input, |ctx| {
-            let panel = dock_panel(open, dock_heights(900., chrome), &ctx.style());
+            let panel = dock_panel(open, rows_below(900., chrome), &ctx.style());
             // As each tab's body does, it fills the dock.
             height = panel
                 .show(ctx, |ui| ui.allocate_space(ui.available_size()))
@@ -2083,12 +2681,12 @@ mod tests {
     #[test]
     fn the_library_keeps_room_for_two_rows() {
         let chrome = 124.;
-        let heights = dock_heights(900., Some(chrome));
+        let heights = rows_below(900., Some(chrome));
         assert!(*heights.start() - chrome >= 2. * ROW_HEIGHT);
         assert_eq!(*heights.end(), 405.);
-        assert_eq!(*dock_heights(900., None).start(), DOCK_MIN);
-        assert_eq!(*dock_heights(900., Some(20.)).start(), DOCK_MIN);
-        let short = dock_heights(300., Some(chrome));
+        assert_eq!(*rows_below(900., None).start(), DOCK_MIN);
+        assert_eq!(*rows_below(900., Some(20.)).start(), DOCK_MIN);
+        let short = rows_below(300., Some(chrome));
         assert_eq!(short, 135.0..=135.0);
         // A dock lower than that, as it was on another tab, grows to it on the Library.
         let ctx = egui::Context::default();
@@ -2099,6 +2697,105 @@ mod tests {
             dock_height(&ctx, true, Some(tall)),
             tall + 2. * ROW_HEIGHT + 1.
         );
+    }
+
+    /// In icons the open dock keeps one row of cells, as big as the slider says, under what
+    /// the Library draws above them: the dock that opens at 176 points grows for the medium
+    /// and the big cells, never past 45% of the window.
+    #[test]
+    fn in_icons_the_library_keeps_room_for_a_row_of_cells() {
+        assert_eq!(list_room(View::List, 112), 2. * ROW_HEIGHT + 1.);
+        assert_eq!(list_room(View::Icons, 48), 80.);
+        assert_eq!(list_room(View::Icons, 72), 104.);
+        assert_eq!(list_room(View::Icons, 112), 144.);
+        // About the chrome of the 1440 captures: the tabs, the line, the breadcrumb's row.
+        let chrome = 84.;
+        for size in [48, 72, 112] {
+            let heights = dock_heights(900., Some((chrome, list_room(View::Icons, size))));
+            assert_eq!(
+                *heights.start(),
+                (chrome + grid::cell_size(f32::from(size)).y).max(DOCK_MIN)
+            );
+        }
+        let medium = dock_heights(900., Some((chrome, list_room(View::Icons, 72))));
+        assert!(*medium.start() > DOCK_DEFAULT);
+        assert_eq!(
+            dock_heights(400., Some((chrome, list_room(View::Icons, 112)))),
+            180.0..=180.0
+        );
+    }
+
+    /// Both views take what they show, and the name native QA knows each by, from one list:
+    /// the subfolders first, then the items, "Subpasta: nome" and "Recurso: nome".
+    #[test]
+    fn rows_and_cells_are_known_by_the_same_names() {
+        let folder = |path: &str, total: usize| model::Folder {
+            path: path.into(),
+            name: model::file_name(path).into(),
+            depth: 1,
+            direct: total,
+            total,
+            children: false,
+        };
+        let item = |name: &str, kind: model::Kind, path: &str, usage: &str| model::Item {
+            key: model::Key::Asset(name.into()),
+            kind,
+            name: name.into(),
+            path: path.into(),
+            folder: "Pista".into(),
+            state: model::State::Ok,
+            new: false,
+            usage: usage.into(),
+            error_line: None,
+        };
+        let cenario = folder("Pista/Cenário", 3);
+        let checkpoints = folder("Pista/Checkpoints", 1);
+        let bipe = item(
+            "Bipe",
+            model::Kind::Sound,
+            "Pista/Bipe.wav",
+            "tocado por checkpoint.luau",
+        );
+        let ladrilho = item(
+            "Ladrilho que cai da ponte",
+            model::Kind::Model,
+            "Pista/Ladrilho que cai da ponte.modelo.json",
+            "12 colocados",
+        );
+        let names: Vec<String> = entries(&[&cenario, &checkpoints], &[&bipe, &ladrilho])
+            .into_iter()
+            .map(|(_, qa)| qa)
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "Subpasta: Cenário",
+                "Subpasta: Checkpoints",
+                "Recurso: Bipe",
+                "Recurso: Ladrilho que cai da ponte"
+            ]
+        );
+        // The cells' tooltips, as the board 19 writes them.
+        assert_eq!(
+            cell_tooltip(&ladrilho),
+            "Ladrilho que cai da ponte\nModelo · 12 colocados\n\
+             Pista/Ladrilho que cai da ponte.modelo.json"
+        );
+        assert_eq!(folder_tooltip(&cenario), "pasta · 3 itens");
+        assert_eq!(folder_tooltip(&checkpoints), "pasta · 1 item");
+        let mut largada = item(
+            "Largada",
+            model::Kind::Sound,
+            "Pista/Largada.wav",
+            "não usado",
+        );
+        largada.state = model::State::Missing;
+        assert_eq!(
+            cell_tooltip(&largada),
+            "Largada\nSom · ausente: Pista/Largada.wav não está na pasta\nPista/Largada.wav"
+        );
+        let memory = item("Pedra", model::Kind::Image, "", "não usada");
+        assert!(cell_tooltip(&memory).ends_with("\nGuardado no arquivo do projeto"));
     }
 
     #[test]
