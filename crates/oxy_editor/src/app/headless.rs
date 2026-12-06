@@ -5,13 +5,15 @@ use super::*;
 use eframe::egui_wgpu::{RenderState, RendererOptions, WgpuConfiguration, WgpuSetup};
 use egui::{Event, Key, Modifiers};
 
-/// The size of the window the tests draw in, in points: the one the editor opens with.
+/// The size of the window the tests start with, in points: the one the editor opens with.
 pub(crate) const WINDOW: Vec2 = Vec2::new(1440., 900.);
 
 pub(crate) struct Headless {
     pub(crate) editor: Editor,
     ctx: egui::Context,
     time: f64,
+    /// The size of the window, in points: [`WINDOW`] unless a test changes it.
+    pub(crate) window: Vec2,
     pub(crate) focused: bool,
     /// The person asks the window to close in the next frames.
     pub(crate) close: bool,
@@ -67,6 +69,7 @@ impl Headless {
             editor,
             ctx,
             time: 0.,
+            window: WINDOW,
             focused: true,
             close: false,
             modifiers: Modifiers::NONE,
@@ -79,7 +82,7 @@ impl Headless {
     pub(crate) fn frame(&mut self, events: Vec<Event>) {
         self.time += 1. / 60.;
         let mut input = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, WINDOW)),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.window)),
             time: Some(self.time),
             focused: self.focused,
             modifiers: self.modifiers,

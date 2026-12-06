@@ -1,8 +1,8 @@
 //! PNG painting shared by the texture panel and the native viewport: the tools, what a click or
 //! a drag paints, the second row of the Pintura tab and its status line. The stroke from frame
-//! to frame, the drag of a shape, the choice of the tool, the options row, the two colours and
-//! the palette, the fills, the texture panel and its zoom, the texture of a piece and its size,
-//! and the keys are each in a module of their own.
+//! to frame, the drag of a shape or a gradient, the choice of the tool, the options row, the two
+//! colours and the palette, the fills, the texture panel and its zoom, the texture of a piece and
+//! its size, and the keys are each in a module of their own.
 mod colors;
 mod drag;
 mod fill;
@@ -21,7 +21,7 @@ use crate::app::Editor;
 pub(crate) use drag::PaintDrag;
 use egui::{Color32, Pos2, Rect};
 pub(crate) use fill::FaceLock;
-pub(crate) use options::{KeptOptions, PaintOptions, THICKNESS};
+pub(crate) use options::{BANDS, KeptOptions, PaintOptions, THICKNESS};
 // What the UV tab shares with this one: the rows that fold into a menu, the box to tick, the
 // image in its panel and where a point of it is on the screen.
 pub(crate) use options::{check, check_width, fold};
@@ -68,10 +68,15 @@ pub(crate) struct QaPaint {
     pub(crate) fitted: bool,
     pub(crate) resizing: bool,
     /// Formas: an ellipse or a rectangle, the thickness of its outline (none when filled), and
-    /// the size in pixels of the one being dragged.
+    /// the size in pixels of the one being dragged, or of the gradient.
     pub(crate) ellipse: bool,
     pub(crate) outline: Option<u32>,
     pub(crate) dragging: Option<[u32; 2]>,
+    /// Gradiente: to transparent or to the second colour, its bands (none when smooth), and the
+    /// whole piece or one face.
+    pub(crate) fade: bool,
+    pub(crate) bands: Option<u32>,
+    pub(crate) whole_piece: bool,
 }
 
 impl PaintTool {
@@ -116,6 +121,9 @@ impl Editor {
             ellipse: options.kept.shape == ShapeKind::Ellipse,
             outline: options.kept.outline.then_some(options.kept.thickness),
             dragging: self.studio.drag.as_ref().and_then(PaintDrag::extent),
+            fade: options.kept.fade,
+            bands: options.kept.banded.then_some(options.kept.bands),
+            whole_piece: options.kept.whole_piece,
         }
     }
     /// The pixels the selected faces show on the texture of the selected piece, as the lock
@@ -478,7 +486,7 @@ impl Editor {
         let locked = self.studio.locks_to(self.mesh_components());
         let dragged = self.studio.drag.as_ref().and_then(PaintDrag::extent);
         let title = match dragged {
-            Some(size) => options::dragging_status(&self.studio.options, size),
+            Some(size) => options::dragging_status(tool, &self.studio.options, size),
             None => options::status(tool, &self.studio.options, locked),
         };
         let Some(id) = self.texture_id() else {
@@ -505,6 +513,16 @@ impl Editor {
                 "arraste para apagar · Ctrl+Z desfaz o traço",
             ),
             PaintTool::Fill => (brush, self.studio.options.fill.hint()),
+            PaintTool::Gradient => {
+                let hint = if dragged.is_some() {
+                    "solte para pintar · Esc desiste"
+                } else if self.studio.hover_uv.is_some() {
+                    ON_PIECE
+                } else {
+                    "arraste do começo ao fim, na textura"
+                };
+                (brush, hint)
+            }
             PaintTool::Shapes => {
                 let hint = if dragged.is_some() {
                     "solte para desenhar · Esc desiste"
@@ -592,12 +610,14 @@ mod tests {
         assert!(PaintTool::Brush.strokes() && PaintTool::Eraser.strokes());
         for tool in [
             PaintTool::Fill,
+            PaintTool::Gradient,
             PaintTool::Shapes,
             PaintTool::Sample,
             PaintTool::Select,
         ] {
             assert!(!tool.strokes());
-            assert_eq!(tool.drags(), tool == PaintTool::Shapes);
+            let drags = [PaintTool::Gradient, PaintTool::Shapes].contains(&tool);
+            assert_eq!(tool.drags(), drags);
         }
     }
 

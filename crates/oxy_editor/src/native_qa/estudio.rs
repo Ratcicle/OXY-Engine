@@ -1203,6 +1203,41 @@ impl NativeQa {
             &format!("Esperados {steps} passos de desfazer pela forma"),
         )
     }
+    /// The texture is the one `est_paint_mark` kept with the gradient of the flow over the near
+    /// face, pixel by pixel, the other faces as they were, and `steps` steps of the undo more.
+    fn gradient_drawn(&self, bands: Option<u32>, steps: usize) -> Result<(), String> {
+        let (_, near) = self.paint_faces.ok_or("Faces de teste ausentes")?;
+        let mesh = self.studio_mesh()?;
+        let [from, to] = gradient_ends(mesh.face(near).ok_or("Face ausente")?);
+        let (before, now) = self.paint_images()?;
+        let mask = oxy_core::painting::mask::face_mask(mesh, &[near], [now.width, now.height])?;
+        let paint = self.editor.qa_paint();
+        let gradient = oxy_core::painting::Gradient {
+            from,
+            to,
+            colors: [paint.color, paint.second],
+            opacity: 1.,
+            bands,
+        };
+        let mut expected = before.clone();
+        expected.gradient(&gradient, Some(&mask))?;
+        ensure(
+            expected == *now,
+            "A face deveria ter o gradiente, pixel a pixel, e as outras nada dele",
+        )?;
+        self.paint_changed(steps, Some(&mask), None)?;
+        let mut colors: Vec<[u8; 4]> = mask.pixels().map(|[x, y]| now.pixel(x, y)).collect();
+        colors.sort_unstable();
+        colors.dedup();
+        let right = match bands {
+            Some(bands) => colors.len() == bands as usize,
+            None => colors.len() > 16,
+        };
+        ensure(
+            right,
+            &format!("Cores na face com {bands:?} faixas: {}", colors.len()),
+        )
+    }
     /// One step of the undo since `est_paint_mark` changed pixels of the texture, all of them
     /// inside `mask` when there is one; `whole` asks that every pixel of the mask is `color` now.
     fn paint_changed(
@@ -1567,13 +1602,77 @@ impl NativeQa {
                 let (before, now) = self.paint_images()?;
                 ensure(
                     paint.dragging.is_none() && before == now && undo == self.undo_mark,
-                    "A forma desistida ou desfeita deveria deixar a imagem e o desfazer como antes",
+                    "O que foi desistido ou desfeito deveria deixar a imagem e o desfazer como antes",
                 )
             }
             // Shift: a circle from the same corner, as wide as the longer side of the drag.
             "est_shape_circle" => {
                 ensure(paint.dragging.is_none(), "Soltar deveria terminar a forma")?;
                 self.shape_drawn([103, 103], 1)
+            }
+            "est_tool_gradient" => {
+                tool(PaintTool::Gradient)?;
+                for text in GRADIENT_OPTIONS {
+                    ensure(
+                        self.studio_shown(text),
+                        &format!("A linha de opções do Gradiente deveria mostrar: {text}"),
+                    )?;
+                }
+                ensure(
+                    !self.studio_shown("Opções"),
+                    "Em 1440, as opções do Gradiente deveriam caber todas na linha",
+                )?;
+                ensure(
+                    !paint.fade && paint.bands.is_none() && !paint.whole_piece,
+                    "O Gradiente deveria começar até a segunda cor, sem faixas e na face",
+                )?;
+                ensure(
+                    self.studio_shows("Gradiente · até a segunda cor"),
+                    "A linha de status deveria dizer Gradiente · até a segunda cor",
+                )
+            }
+            // The image already shows it, and no step of the undo has it yet.
+            "est_gradient_held" => {
+                ensure(
+                    paint.dragging.is_some(),
+                    "O gradiente deveria estar em curso",
+                )?;
+                ensure(
+                    self.studio_shows("solte para pintar"),
+                    "Durante o arraste, a linha de status deveria dizer: solte para pintar",
+                )?;
+                self.gradient_drawn(None, 0)
+            }
+            "est_gradient_face" => {
+                ensure(
+                    paint.dragging.is_none(),
+                    "Soltar deveria terminar o gradiente",
+                )?;
+                self.gradient_drawn(None, 1)
+            }
+            "est_gradient_bands" => {
+                ensure(
+                    self.studio_shows("Gradiente · até a segunda cor · 4 faixas"),
+                    "A linha de status deveria dizer as 4 faixas",
+                )?;
+                self.gradient_drawn(Some(4), 1)
+            }
+            "est_gradient_narrow" => {
+                tool(PaintTool::Gradient)?;
+                ensure(
+                    self.studio_shown("Opções") && !self.studio_shown("Só nas faces selecionadas"),
+                    "Em 920, as opções que não cabem deveriam ir para o menu Opções",
+                )
+            }
+            // On the row or in the open menu, every option is at hand.
+            "est_gradient_menu" => {
+                for text in GRADIENT_OPTIONS {
+                    ensure(
+                        self.studio_shown(text),
+                        &format!("Com o menu Opções aberto, deveria aparecer: {text}"),
+                    )?;
+                }
+                Ok(())
             }
             "est_tool_sample" => tool(PaintTool::Sample),
             "est_tool_select" => tool(PaintTool::Select),
@@ -2947,6 +3046,32 @@ fn native_estudio_modeling_workflow() {
     assert!(r.done && r.error.is_none(), "{text}");
 }
 
+/// What the options row of Gradiente shows, when all of it fits.
+const GRADIENT_OPTIONS: [&str; 6] = [
+    "Segunda cor",
+    "Transparente",
+    "Faixas",
+    "Onde: face",
+    "Opacidade",
+    "Só nas faces selecionadas",
+];
+
+/// Two pixels of a 256 pixel image on the island of `face`, a quarter and three quarters of the
+/// way across it.
+fn gradient_ends(face: &geometry::Face) -> [[i64; 2]; 2] {
+    let corners = || {
+        face.corners
+            .iter()
+            .map(|corner| glam::Vec2::from(corner.uv))
+    };
+    let low = corners().reduce(glam::Vec2::min).unwrap();
+    let high = corners().reduce(glam::Vec2::max).unwrap();
+    [0.25, 0.75].map(|across| {
+        let at = (low + (high - low) * glam::Vec2::new(across, 0.5)) * 256.;
+        [at.x as i64, at.y as i64]
+    })
+}
+
 #[test]
 #[ignore = "Native WGPU window: brush options, two colours and palette, line, fill modes, face lock, texture zoom and size"]
 #[cfg(target_os = "windows")]
@@ -2987,6 +3112,9 @@ fn native_estudio_painting_workflow() {
         |a: &&geometry::Face, b: &&geometry::Face| from_middle(a).total_cmp(&from_middle(b));
     let near = cube.data().faces.iter().min_by(by_distance).unwrap().id;
     let far = cube.data().faces.iter().max_by(by_distance).unwrap().id;
+    // The middles of the pixels the gradient starts and ends at.
+    let [gradient_from, gradient_to] = gradient_ends(cube.face(near).unwrap())
+        .map(|end| end.map(|pixel| (pixel as f32 + 0.5) / 256.));
     let mut piece = Entity::new("Peça", None);
     piece.mesh = Some(cube);
     piece.material.texture = Some(texture);
@@ -3156,6 +3284,33 @@ fn native_estudio_painting_workflow() {
                 Action::Key(Key::Z, true),
                 Action::Wait(3),
                 Action::Check("est_shape_none"),
+                // Gradiente inside one face: smooth, then in bands, each undone with Ctrl+Z.
+                Action::Key(Key::D, false),
+                Action::Wait(3),
+                Action::Check("est_tool_gradient"),
+                Action::Screenshot("pintura-gradiente.png"),
+                Action::Check("est_paint_mark"),
+                Action::ImageHold(gradient_from, gradient_to, Modifiers::NONE),
+                Action::Wait(3),
+                Action::Check("est_gradient_held"),
+                Action::Screenshot("pintura-gradiente-arraste.png"),
+                Action::Release,
+                Action::Wait(3),
+                Action::Check("est_gradient_face"),
+                Action::Key(Key::Z, true),
+                Action::Wait(3),
+                Action::Check("est_shape_none"),
+                Action::ClickControl("Faixas"),
+                Action::Wait(2),
+                Action::ImageHold(gradient_from, gradient_to, Modifiers::NONE),
+                Action::Wait(3),
+                Action::Release,
+                Action::Wait(3),
+                Action::Check("est_gradient_bands"),
+                Action::Screenshot("pintura-gradiente-faixas.png"),
+                Action::Key(Key::Z, true),
+                Action::Wait(3),
+                Action::Check("est_shape_none"),
                 Action::Key(Key::B, false),
                 Action::Wait(2),
                 Action::Check("est_tool_brush"),
@@ -3284,6 +3439,15 @@ fn native_estudio_painting_workflow() {
                 Action::Click("Cancelar"),
                 Action::Wait(3),
                 Action::Check("est_resize_closed"),
+                // Last, the options of Gradiente in a narrow window.
+                Action::Key(Key::D, false),
+                Action::Resize(Vec2::new(920., 600.)),
+                Action::Check("est_gradient_narrow"),
+                Action::Screenshot("pintura-gradiente-920.png"),
+                Action::Click("Opções"),
+                Action::Wait(3),
+                Action::Check("est_gradient_menu"),
+                Action::Screenshot("pintura-gradiente-920-opcoes.png"),
             ]);
             Ok(Box::new(qa))
         }),

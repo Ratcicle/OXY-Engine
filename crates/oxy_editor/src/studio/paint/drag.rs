@@ -1,7 +1,8 @@
-//! The drag of the tools that draw from one point of the texture to another (Formas): a preview
-//! redrawn every frame on the image itself, so the panel and the piece show it by the path a
-//! stroke takes, and kept as one step of the undo when the button goes up. The core draws
-//! ([`GesturePreview`] and `PaintImage::shape`); this module follows the pointer and the history.
+//! The drag of the tools that draw from one point of the texture to another (Formas and
+//! Gradiente): a preview redrawn every frame on the image itself, so the panel and the piece show
+//! it by the path a stroke takes, and kept as one step of the undo when the button goes up. The
+//! core draws ([`GesturePreview`], `PaintImage::shape` and `PaintImage::gradient`); this module
+//! follows the pointer and the history.
 //!
 //! The rule of the history: no step ever holds a drag halfway. What the drag draws on is its
 //! [`Place`] (the tool, the scene, the piece and the texture); on any other, or when something
@@ -10,23 +11,33 @@
 //! ([`Editor::cancel_paint_drag`]). Only a save lets it go on: closing a step takes the preview
 //! away ([`Editor::hide_paint_drag`]) and the next frame draws it again. A button still held
 //! after a drag was given up does nothing until it goes up.
-use super::{Canvas, LockedPixels, RING, RING_SHADOW, zoom};
+use super::{Canvas, LockedPixels, RING, RING_SHADOW, fill, zoom};
 use crate::app::Editor;
 use crate::studio::PaintTool;
 use egui::{Key, Modifiers, Pos2, Rect, Ui};
 use oxy_core::{
     document::Id,
-    painting::{GesturePreview, PaintImage, PixelBox, PixelMask, Shape},
+    painting::{
+        GesturePreview, Gradient, PaintImage, PixelBox, PixelMask, Shape, mask::piece_mask,
+    },
     texture_cache::TextureCache,
 };
 
-/// The name of the step a shape leaves in the undo.
-const SHAPE_STEP: &str = "Desenhar forma";
+/// The radius of the ring where a gradient starts, in points of the screen.
+const START_RING: f32 = 4.;
 
 impl PaintTool {
     /// Whether the tool draws from one point of the texture to another, only in its panel.
     pub(super) fn drags(self) -> bool {
-        self == Self::Shapes
+        matches!(self, Self::Gradient | Self::Shapes)
+    }
+    /// The name of the step its drag leaves in the undo.
+    fn drag_step(self) -> &'static str {
+        if self == Self::Gradient {
+            "Pintar gradiente"
+        } else {
+            "Desenhar forma"
+        }
     }
 }
 
@@ -49,13 +60,16 @@ enum Mark {
         color: [u8; 4],
         opacity: f32,
     },
+    /// `reach` is the box of the pixels it paints.
+    Gradient { gradient: Gradient, reach: PixelBox },
 }
 
 impl Mark {
-    /// The box it draws in.
-    fn area(&self) -> PixelBox {
+    /// The box it draws in; none for a gradient that ends where it starts, which paints nothing.
+    fn area(&self) -> Option<PixelBox> {
         match self {
-            Self::Shape { shape, .. } => shape.area,
+            Self::Shape { shape, .. } => Some(shape.area),
+            Self::Gradient { gradient, reach } => (gradient.from != gradient.to).then_some(*reach),
         }
     }
     fn draw(&self, image: &mut PaintImage, clip: Option<&PixelMask>) -> Result<bool, String> {
@@ -65,6 +79,7 @@ impl Mark {
                 color,
                 opacity,
             } => image.shape(shape, *color, *opacity, clip),
+            Self::Gradient { gradient, .. } => image.gradient(gradient, clip),
         }
     }
 }
@@ -73,8 +88,10 @@ impl Mark {
 pub(crate) struct PaintDrag {
     place: Place,
     preview: GesturePreview,
-    /// The pixels painting is held to, as the press found them.
+    /// The pixels painting is held to, as the press found them, and the box around them: the
+    /// whole image when it is not held.
     clip: Option<LockedPixels>,
+    reach: PixelBox,
     /// The pixel of the press, on the image, and the one under the pointer, which may be past
     /// it. Pixels and not points of the screen: the zoom and the pan may change under the drag.
     from: [i64; 2],
@@ -92,8 +109,12 @@ impl PaintDrag {
         from: [i64; 2],
         clip: Option<LockedPixels>,
     ) -> Result<Self, String> {
+        let bounds = clip.as_deref().and_then(PixelMask::bounds);
         Ok(Self {
             preview: GesturePreview::begin(images, &place.texture)?,
+            reach: bounds.map_or(PixelBox::image(place.size), |[left, top, right, bottom]| {
+                PixelBox::new([left, top], [right, bottom])
+            }),
             place,
             clip,
             from,
@@ -111,7 +132,7 @@ impl PaintDrag {
         self.mark = None;
         let clip = self.clip.as_deref();
         self.preview
-            .show(images, Some(mark.area()), |image| mark.draw(image, clip))?;
+            .show(images, mark.area(), |image| mark.draw(image, clip))?;
         self.mark = Some(mark);
         Ok(true)
     }
@@ -128,19 +149,40 @@ impl PaintDrag {
         !std::mem::take(&mut self.hidden)
             || images.get(&self.place.texture) == Some(self.preview.start())
     }
-    /// How many pixels across and down what it draws is.
+    /// How many pixels across and down it goes: the box of a shape, or from the first pixel of
+    /// a gradient to the last.
     pub(super) fn extent(&self) -> Option<[u32; 2]> {
-        let area = self.mark?.area();
-        Some([area.width(), area.height()])
+        Some(match self.mark? {
+            Mark::Shape { shape, .. } => [shape.area.width(), shape.area.height()],
+            Mark::Gradient { gradient, .. } => [0, 1].map(|axis: usize| {
+                let by = gradient.to[axis].abs_diff(gradient.from[axis]);
+                u32::try_from(by).unwrap_or(u32::MAX).saturating_add(1)
+            }),
+        })
     }
-    /// The guide line over the image drawn in `rect`: around the box of a shape.
+    /// The guide line over the image drawn in `rect`: around the box of a shape, or from the
+    /// middle of the first pixel of a gradient, in a ring, to the middle of the last.
     pub(super) fn draw_guide(&self, painter: &egui::Painter, rect: Rect) {
-        let Some(Mark::Shape { shape, .. }) = self.mark else {
-            return;
-        };
-        let around = box_on_screen(rect, shape.area, self.place.size);
-        for stroke in [RING_SHADOW, RING] {
-            painter.rect_stroke(around, 0., stroke, egui::StrokeKind::Middle);
+        let size = self.place.size;
+        match self.mark {
+            Some(Mark::Shape { shape, .. }) => {
+                let around = box_on_screen(rect, shape.area, size);
+                for stroke in [RING_SHADOW, RING] {
+                    painter.rect_stroke(around, 0., stroke, egui::StrokeKind::Middle);
+                }
+            }
+            Some(Mark::Gradient { gradient, .. }) => {
+                let [from, to] = [gradient.from, gradient.to].map(|pixel| {
+                    let uv =
+                        [0, 1].map(|axis| (pixel[axis] as f32 + 0.5) / size[axis].max(1) as f32);
+                    zoom::position_of(rect, uv)
+                });
+                for stroke in [RING_SHADOW, RING] {
+                    painter.line_segment([from, to], stroke);
+                    painter.circle_stroke(from, START_RING, stroke);
+                }
+            }
+            None => {}
         }
     }
 }
@@ -161,7 +203,8 @@ fn box_on_screen(rect: Rect, area: PixelBox, size: [u32; 2]) -> Rect {
 /// the image when the point is.
 fn pixel_at(rect: Rect, size: [u32; 2], at: Pos2) -> [i64; 2] {
     let uv = zoom::uv_at(rect, at);
-    [0, 1].map(|axis| (uv[axis] * size[axis] as f32).floor() as i64)
+    // Through i32, so that the distance between two pixels never overflows.
+    [0, 1].map(|axis| i64::from((uv[axis] * size[axis] as f32).floor() as i32))
 }
 
 /// The pixel of an image of `size` nearest to `pixel`.
@@ -193,6 +236,23 @@ fn shape_box(from: [i64; 2], to: [i64; 2], size: [u32; 2], square: bool) -> Pixe
     PixelBox::new(from.map(|at| at as u32), end.map(|at| at as u32))
 }
 
+/// The end of a gradient from the pixel `from` to `to`, at the nearest angle of 45°: along the
+/// row, the column or the exact diagonal of `from`, where `to` falls on it.
+fn snapped(from: [i64; 2], to: [i64; 2]) -> [i64; 2] {
+    let by = [to[0] - from[0], to[1] - from[1]];
+    let [across, down] = by.map(i64::abs);
+    // Each angle takes half of 45° at both of its sides.
+    let half = std::f64::consts::FRAC_PI_8.tan();
+    if (down as f64) < across as f64 * half {
+        [to[0], from[1]]
+    } else if (across as f64) < down as f64 * half {
+        [from[0], to[1]]
+    } else {
+        let side = (across + down + 1) / 2;
+        [0, 1].map(|axis: usize| from[axis] + by[axis].signum() * side)
+    }
+}
+
 /// Takes Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y from this frame's keys; true when one was pressed.
 fn take_undo_keys(input: &mut egui::InputState) -> bool {
     input.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)
@@ -217,7 +277,7 @@ fn drop_undo_repeats(input: &mut egui::InputState) -> bool {
 }
 
 impl Editor {
-    /// Gives up the drag of a shape in progress: its pixels go back as they were and nothing
+    /// Gives up the drag in progress: its pixels go back as they were and nothing
     /// reaches the undo. True when there was one.
     pub(crate) fn cancel_paint_drag(&mut self) -> bool {
         let Some(drag) = self.studio.drag.take() else {
@@ -313,7 +373,7 @@ impl Editor {
         if drag.mark.is_none() {
             // Nothing of it is on the image: it begins, or goes on after a save closed its
             // step. What it draws is in a step of its own either way.
-            self.begin_gesture_step(SHAPE_STEP);
+            self.begin_gesture_step(drag.place.tool.drag_step());
         }
         match drag.show(&mut self.state.images, mark) {
             Ok(true) => self.refresh_texture(&drag.place.texture),
@@ -338,8 +398,18 @@ impl Editor {
         if self.shared_texture_waits(&place.texture) {
             return;
         }
-        let Some(clip) = self.locked_pixels(&place.texture) else {
-            return;
+        let clip = if place.tool == PaintTool::Gradient {
+            // Made once, here: the frames of the drag only read it.
+            match self.gradient_pixels(&place, zoom::uv_at(canvas.rect, at)) {
+                Ok(Some(pixels)) => Some(pixels),
+                Ok(None) => return,
+                Err(why) => return self.log_once(why),
+            }
+        } else {
+            match self.locked_pixels(&place.texture) {
+                Some(clip) => clip,
+                None => return,
+            }
         };
         // The right and bottom edges of the image are still on it.
         let from = on_image(pixel_at(canvas.rect, canvas.size, at), canvas.size);
@@ -348,10 +418,79 @@ impl Editor {
             Err(why) => self.log_once(why),
         }
     }
+    /// The pixels a gradient that starts at the point `uv` of the image paints: the selected
+    /// faces, when painting is locked to them; else the whole piece, or the face under `uv`, the
+    /// one Preencher would fill. None beside every face: it paints nothing there, as Preencher.
+    /// An image of the interface has no faces and shows every pixel.
+    fn gradient_pixels(
+        &mut self,
+        place: &Place,
+        uv: [f32; 2],
+    ) -> Result<Option<LockedPixels>, String> {
+        let piece = self.scene().entity(&place.piece);
+        if piece.is_some_and(|piece| !piece.has_geometry()) {
+            let whole = PixelBox::image(place.size).mask(place.size)?;
+            return Ok(Some(whole.into()));
+        }
+        let Some(lock) = self.locked_pixels(&place.texture) else {
+            return Ok(None);
+        };
+        let Ok(mesh) = self.model_source() else {
+            return Ok(None);
+        };
+        let nearest = self.paints_nearest();
+        let selected = self.mesh_components().ids.clone();
+        let (mut mask, faces): (LockedPixels, _) = if let Some(lock) = lock {
+            (lock, selected)
+        } else if self.studio.options.kept.whole_piece {
+            let mask = piece_mask(&mesh, place.size)?;
+            return Ok((!mask.is_empty()).then(|| mask.into()));
+        } else {
+            let Some(face) = oxy_core::geometry::uv::pick(&mesh, uv.into(), &selected) else {
+                return Ok(None);
+            };
+            let mask = fill::faces_mask(&mesh, &[face], place.size, nearest)?;
+            (mask.into(), vec![face])
+        };
+        // The border a smooth filter adds around the faces may be of another piece.
+        if !nearest && self.texture_uses(&place.texture) > 1 {
+            fill::spare_other_pieces(
+                std::sync::Arc::make_mut(&mut mask),
+                &mesh,
+                &faces,
+                &self.state.project,
+                &place.texture,
+            )?;
+        }
+        Ok((!mask.is_empty()).then_some(mask))
+    }
     /// What `drag` lays on the image where it is, with Shift held or not.
     fn paint_mark(&self, drag: &PaintDrag, shift: bool) -> Mark {
         let options = &self.studio.options;
         let kept = options.kept;
+        if drag.place.tool == PaintTool::Gradient {
+            let color = self.studio.color;
+            let end = if kept.fade {
+                // The same colour down to nothing: the core leaves there what there was.
+                [color[0], color[1], color[2], 0]
+            } else {
+                self.studio.second
+            };
+            return Mark::Gradient {
+                gradient: Gradient {
+                    from: drag.from,
+                    to: if shift {
+                        snapped(drag.from, drag.to)
+                    } else {
+                        drag.to
+                    },
+                    colors: [color, end],
+                    opacity: options.opacity.clamp(0., 1.),
+                    bands: kept.banded.then_some(kept.bands),
+                },
+                reach: drag.reach,
+            };
+        }
         Mark::Shape {
             shape: Shape {
                 kind: kept.shape,

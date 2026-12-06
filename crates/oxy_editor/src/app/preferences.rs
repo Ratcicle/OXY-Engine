@@ -33,7 +33,8 @@ pub(super) struct Preferences {
     /// the icons' squares. A list of 72-point squares by default.
     pub library_view: super::library::View,
     pub library_icon_size: u8,
-    /// The options of the paint tools the Pintura tab remembers: what Formas draws.
+    /// The options of the paint tools the Pintura tab remembers: what Formas draws, and how
+    /// and where Gradiente paints.
     pub paint: crate::studio::KeptOptions,
     /// Edição proporcional, in Modelagem: the radius the person chose, in world metres. It
     /// counts only with `proportional_radius_set`; until then the radius is automatic, from the
@@ -239,6 +240,10 @@ impl Preferences {
             "library_icon_size":self.library_icon_size,
             "paint_shape_outline":self.paint.outline,
             "paint_shape_thickness":self.paint.thickness,
+            "paint_gradient_transparent":self.paint.fade,
+            "paint_gradient_banded":self.paint.banded,
+            "paint_gradient_bands":self.paint.bands,
+            "paint_gradient_whole_piece":self.paint.whole_piece,
             "proportional_radius_set":self.proportional_radius_set,
             "proportional_connected":self.proportional_connected});
         if let Some(folder) = &self.export_folder {
@@ -265,27 +270,35 @@ impl Preferences {
     }
 }
 /// The options of the paint tools in the file. Each is optional, as Gravar ao mover: a missing
-/// key or a value of another kind keeps the default, and a thickness out of range the nearest.
+/// key or a value of another kind keeps the default, and a number out of range the nearest.
 fn paint_options(json: &serde_json::Value) -> crate::studio::KeptOptions {
     let default = crate::studio::KeptOptions::default();
-    let thickness = crate::studio::THICKNESS;
+    let flag = |key: &str, default: bool| {
+        let value = json.get(key).and_then(serde_json::Value::as_bool);
+        value.unwrap_or(default)
+    };
+    let whole = |key: &str, range: std::ops::RangeInclusive<u32>, default: u32| {
+        let value = json.get(key).and_then(serde_json::Value::as_f64);
+        value.filter(|v| v.is_finite()).map_or(default, |v| {
+            (v.round() as u32).clamp(*range.start(), *range.end())
+        })
+    };
     crate::studio::KeptOptions {
         shape: json
             .get("paint_shape")
             .and_then(serde_json::Value::as_str)
             .and_then(|key| SHAPE_KEYS.iter().find(|(_, name)| *name == key))
             .map_or(default.shape, |(kind, _)| *kind),
-        outline: json
-            .get("paint_shape_outline")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(default.outline),
-        thickness: json
-            .get("paint_shape_thickness")
-            .and_then(serde_json::Value::as_f64)
-            .filter(|v| v.is_finite())
-            .map_or(default.thickness, |v| {
-                (v.round() as u32).clamp(*thickness.start(), *thickness.end())
-            }),
+        outline: flag("paint_shape_outline", default.outline),
+        thickness: whole(
+            "paint_shape_thickness",
+            crate::studio::THICKNESS,
+            default.thickness,
+        ),
+        fade: flag("paint_gradient_transparent", default.fade),
+        banded: flag("paint_gradient_banded", default.banded),
+        bands: whole("paint_gradient_bands", crate::studio::BANDS, default.bands),
+        whole_piece: flag("paint_gradient_whole_piece", default.whole_piece),
     }
 }
 fn local_number(
@@ -781,8 +794,8 @@ mod tests {
         std::fs::remove_dir(&folder).unwrap();
     }
     #[test]
-    fn the_options_of_formas_are_remembered() {
-        use crate::studio::{KeptOptions, THICKNESS};
+    fn the_options_of_formas_and_gradiente_are_remembered() {
+        use crate::studio::{BANDS, KeptOptions, THICKNESS};
         use oxy_core::painting::ShapeKind;
         // A file from before them, or with values of another kind, keeps the rest.
         let default = KeptOptions::default();
@@ -792,9 +805,16 @@ mod tests {
             (default.shape, default.outline, default.thickness),
             (ShapeKind::Rect, false, 2)
         );
+        assert_eq!(
+            (default.fade, default.banded, default.bands),
+            (false, false, 4)
+        );
+        assert!(!default.whole_piece);
         for odd in [
             r#""paint_shape":"estrela","paint_shape_outline":1,"paint_shape_thickness":"grossa""#,
             r#""paint_shape":7,"paint_shape_outline":null,"paint_shape_thickness":[3]"#,
+            r#""paint_gradient_transparent":"sim","paint_gradient_banded":1,"paint_gradient_bands":"8""#,
+            r#""paint_gradient_whole_piece":null,"paint_gradient_bands":{}"#,
         ] {
             let json = format!(r#"{{"scale_percent":150,{odd}}}"#);
             let read = Preferences::decode(json.as_bytes()).unwrap();
@@ -807,6 +827,13 @@ mod tests {
             assert_eq!(paint.thickness, read, "{written}");
             assert!(THICKNESS.contains(&paint.thickness));
         }
+        // And so does the number of bands.
+        for (written, read) in [("0", 2), ("-9", 2), ("5.4", 5), ("256", 256), ("1e30", 256)] {
+            let json = format!(r#"{{"scale_percent":100,"paint_gradient_bands":{written}}}"#);
+            let paint = Preferences::decode(json.as_bytes()).unwrap().paint;
+            assert_eq!(paint.bands, read, "{written}");
+            assert!(BANDS.contains(&paint.bands));
+        }
         let folder = std::env::temp_dir().join(format!("oxy-preferences-{}", new_id()));
         let path = folder.join("interface.json");
         for shape in [ShapeKind::Ellipse, ShapeKind::Rect] {
@@ -814,6 +841,10 @@ mod tests {
                 shape,
                 outline: shape == ShapeKind::Ellipse,
                 thickness: 5,
+                fade: shape == ShapeKind::Rect,
+                banded: shape == ShapeKind::Ellipse,
+                bands: 17,
+                whole_piece: shape == ShapeKind::Rect,
             };
             let preferences = Preferences {
                 paint,

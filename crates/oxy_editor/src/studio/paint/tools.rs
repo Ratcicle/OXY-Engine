@@ -31,6 +31,13 @@ const PAINT_TOOLS: &[(PaintTool, Icon, &str, &str)] = &[
          ou toda a cor clicada.",
     ),
     (
+        PaintTool::Gradient,
+        Icon::Gradient,
+        "Gradiente",
+        "Passa de uma cor a outra ao longo do arrasto, na textura. Shift encaixa o ângulo; Esc \
+         desiste.",
+    ),
+    (
         PaintTool::Shapes,
         Icon::Shapes,
         "Formas",
@@ -403,6 +410,7 @@ mod tests {
                 "Pincel",
                 "Borracha",
                 "Preencher",
+                "Gradiente",
                 "Formas",
                 "Conta-gotas",
                 "Selecionar faces"
@@ -425,6 +433,7 @@ mod tests {
             "Pincel (B). Pinta",
             "Borracha (E). Apaga",
             "Preencher (G). Preenche",
+            "Gradiente (D). Passa de uma cor a outra ao longo do arrasto, na textura. Shift",
             "Formas (U). Desenha um retângulo ou uma elipse na textura: arraste",
             "Conta-gotas (I). Copia",
             "Selecionar faces (F). Escolha",

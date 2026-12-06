@@ -30,6 +30,8 @@ pub enum Icon {
     Brush,
     Eraser,
     Fill,
+    /// A frame filled at one side and fading to the other: the Gradiente tool.
+    Gradient,
     /// A square and a circle over its corner: the Formas tool.
     Shapes,
     Sample,
@@ -42,6 +44,8 @@ pub enum Icon {
     Camera,
     Group,
     Cube,
+    /// A cube with one face filled: what Gradiente paints.
+    CubeFace,
     Sphere,
     Plane,
     Sprite,
@@ -132,7 +136,8 @@ pub fn menu_button(
 ) {
     menu_button_in(ui, icon, label, tooltip, names, false, contents);
 }
-/// [`menu_button`] lit while its menu is open.
+/// [`menu_button`] lit while its menu is open. The menu stays open under clicks on what is in
+/// it, such as a box to tick and the field beside it, until one of them closes it.
 pub fn lit_menu_button(
     ui: &mut Ui,
     icon: Icon,
@@ -179,7 +184,13 @@ fn menu_button_in(
     // has to be pushed back inside the window and stays where it first opened.
     let below =
         ui.ctx().content_rect().bottom() - response.rect.bottom() - theme::STATUS_HEIGHT - 16.;
+    let close = if lit {
+        egui::PopupCloseBehavior::CloseOnClickOutside
+    } else {
+        egui::PopupCloseBehavior::CloseOnClick
+    };
     egui::Popup::menu(&response)
+        .close_behavior(close)
         .align(align)
         .align_alternatives(&[])
         .show(|ui| {
@@ -615,6 +626,43 @@ fn draw(ui: &Ui, r: Rect, icon: Icon, color: Color32) {
                 color,
                 Stroke::NONE,
             ));
+        }
+        Icon::Gradient => {
+            // A 14-unit grid, as the other tools.
+            let unit = |x: f32, y: f32| at(x / 14., y / 14.);
+            p.rect_stroke(
+                Rect::from_min_max(unit(1.2, 2.2), unit(12.8, 11.8)),
+                1.,
+                Stroke::new(1.3, color),
+                egui::StrokeKind::Middle,
+            );
+            let filled = Rect::from_min_max(unit(1.2, 2.2), unit(5.2, 11.8));
+            p.rect_filled(filled, 0., color);
+            for (x, width) in [(7.4, 1.7), (10.2, 0.8)] {
+                p.line_segment([unit(x, 2.8), unit(x, 11.2)], Stroke::new(width, color));
+            }
+        }
+        Icon::CubeFace => {
+            let unit = |x: f32, y: f32| at(x / 14., y / 14.);
+            let outline = [
+                unit(7., 0.8),
+                unit(12.9, 3.9),
+                unit(12.9, 10.1),
+                unit(7., 13.2),
+                unit(1.1, 10.1),
+                unit(1.1, 3.9),
+            ];
+            let middle = unit(7., 7.);
+            p.add(egui::Shape::convex_polygon(
+                vec![middle, outline[1], outline[2], outline[3]],
+                color,
+                Stroke::NONE,
+            ));
+            p.add(egui::Shape::closed_line(
+                outline.to_vec(),
+                Stroke::new(1.3, color),
+            ));
+            p.line_segment([middle, outline[5]], Stroke::new(1.3, color));
         }
         Icon::Shapes => {
             // A 14-unit grid, as the other tools.

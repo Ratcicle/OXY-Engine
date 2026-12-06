@@ -424,7 +424,7 @@ impl Editor {
     }
     /// The outline of the brush on the image: under the pointer, and where the pointer is on
     /// the piece. With Shift held, also the line a click would draw. The guide line of a shape
-    /// being dragged, with the pixels the last frame drew of it.
+    /// or a gradient being dragged, with the pixels the last frame drew of it.
     fn draw_panel_brush(
         &self,
         ui: &Ui,

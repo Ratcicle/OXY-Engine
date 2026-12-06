@@ -1194,6 +1194,59 @@ mod tests {
             [250, 0, 0, 255]
         );
     }
+    /// What the guide says of the undo's memory: 8 bytes a changed pixel, before and after.
+    #[test]
+    fn gradients_over_a_large_texture_push_the_older_steps_out() {
+        use crate::painting::Gradient;
+        // The side of the texture, and how many steps stay after ten others and each gradient.
+        for (side, left) in [
+            (1024, &[11, 12, 13, 14, 15, 16, 17, 7, 7][..]),
+            (2048, &[11, 1, 1]),
+        ] {
+            let (mut project, mut cache, id) = setup();
+            let texture = new_id();
+            project.assets.push(Asset {
+                id: texture.clone(),
+                name: "Grande".into(),
+                path: "large.png".into(),
+                kind: AssetKind::Texture,
+                model: None,
+            });
+            let blank = PaintImage::new(side, side, [255; 4]).unwrap();
+            cache.insert(texture.clone(), blank);
+            let mut history = CommandHistory::new();
+            for n in 1..=10 {
+                history.begin("Mover", &project, &cache);
+                let entity = project.scenes[0].entity_mut(&id).unwrap();
+                entity.transform.position[0] = n as f32;
+                history.commit(&project, &mut cache).unwrap();
+            }
+            let mut steps = Vec::new();
+            for n in 0..left.len() {
+                // Each one leaves no pixel as the one before it.
+                let blue = n as u8 * 20;
+                let gradient = Gradient {
+                    from: [0, 0],
+                    to: [i64::from(side) - 1, 0],
+                    colors: [[200, 30, blue, 255], [10, 220, blue, 255]],
+                    opacity: 1.,
+                    bands: None,
+                };
+                history.begin("Pintar gradiente", &project, &cache);
+                let image = cache.get_mut(&texture).unwrap();
+                assert_eq!(image.gradient(&gradient, None), Ok(true));
+                history.commit(&project, &mut cache).unwrap();
+                if n == 0 {
+                    let (bytes, pixels) = (history.paint_delta_bytes(), side as usize);
+                    eprintln!("gradient over {side}²: {bytes} B");
+                    let payload = pixels * pixels * 8;
+                    assert!((payload..payload + 1024).contains(&bytes), "{bytes}");
+                }
+                steps.push(history.undo_len());
+            }
+            assert_eq!(steps, left, "{side}");
+        }
+    }
     #[test]
     fn creation_deletion_graph_and_array_order_roundtrip() {
         let (mut project, mut cache, id) = setup();

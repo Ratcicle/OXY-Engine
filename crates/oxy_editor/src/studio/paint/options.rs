@@ -3,12 +3,14 @@
 use crate::studio::PaintTool;
 use crate::{icons, theme, widgets};
 use egui::{Color32, Rect, RichText, Sense, Ui, Vec2};
-use oxy_core::painting::{Brush, BrushShape, ShapeKind};
+use oxy_core::painting::{Brush, BrushShape, ShapeKind, gradient::MAX_BANDS};
 
 /// The radius of the brush the interface gives, in pixels of the texture.
 pub(crate) const RADIUS: std::ops::RangeInclusive<f32> = 0.5..=64.;
 /// The thickness of the outline of a shape the interface gives, in pixels of the texture.
 pub(crate) const THICKNESS: std::ops::RangeInclusive<u32> = 1..=64;
+/// How many bands a gradient in bands has.
+pub(crate) const BANDS: std::ops::RangeInclusive<u32> = 2..=MAX_BANDS;
 /// Width of the field of the radius, and of a field that shows a percentage.
 /// Each as wide as its longest text asks for: "12.5 px" and "100%".
 const FIELD: f32 = 58.;
@@ -23,12 +25,18 @@ const CHECK_GAP: f32 = 6.;
 
 pub(crate) const FACE_LOCK: &str = "Só nas faces selecionadas";
 const FACE_LOCK_TIP: &str = "Com faces selecionadas, o pincel, a borracha, a linha, o \
-                             preencher e as formas só mudam os pixels dessas faces.";
+                             preencher, o gradiente e as formas só mudam os pixels dessas \
+                             faces.";
 const RADIUS_TIP: &str = "Raio em pixels da textura, independente do zoom ([ e ]).";
-const OPACITY_TIP: &str = "Força da tinta: uma só demão por traço ou forma, por cima da \
-                           transparência da cor.";
+const OPACITY_TIP: &str = "Força da tinta: uma só demão por traço, forma ou gradiente, por \
+                           cima da transparência da cor.";
 const THICKNESS_TIP: &str = "Espessura do contorno em pixels da textura, para dentro da forma.";
 const FILLED_TIP: &str = "Vale com Contorno.";
+const END_TIP: &str = "Até onde o gradiente vai: até a segunda cor, ou até sumir.";
+const BANDS_TIP: &str = "Faixas de cor lisa, de 2 a 256, em vez da passagem contínua.";
+const NO_BANDS_TIP: &str = "Vale com Faixas.";
+const WHERE_TIP: &str = "O que o gradiente pinta: a face onde o arraste começa ou a peça inteira. \
+                         Com Só nas faces selecionadas, pinta as faces selecionadas.";
 const SOFTNESS_TIP: &str = "Quanto do pincel desbota até a borda: 0% é inteiro, 100% desbota \
                             desde o centro.";
 
@@ -42,6 +50,13 @@ pub(crate) struct KeptOptions {
     pub(crate) shape: ShapeKind,
     pub(crate) outline: bool,
     pub(crate) thickness: u32,
+    /// Gradiente goes to transparent, or to the second colour.
+    pub(crate) fade: bool,
+    /// Gradiente in flat bands, and how many.
+    pub(crate) banded: bool,
+    pub(crate) bands: u32,
+    /// Gradiente paints the whole piece, or only the face where the drag starts.
+    pub(crate) whole_piece: bool,
 }
 impl Default for KeptOptions {
     fn default() -> Self {
@@ -49,6 +64,10 @@ impl Default for KeptOptions {
             shape: ShapeKind::Rect,
             outline: false,
             thickness: 2,
+            fade: false,
+            banded: false,
+            bands: 4,
+            whole_piece: false,
         }
     }
 }
@@ -137,6 +156,10 @@ pub(crate) enum Item {
     ShapeKind,
     ShapeOutline,
     Thickness,
+    /// Gradiente: Segunda cor or Transparente, the bands, and what it paints.
+    GradientEnd,
+    Bands,
+    Where,
     FaceLock,
 }
 
@@ -152,6 +175,13 @@ pub(crate) fn items(tool: PaintTool) -> &'static [Item] {
         ],
         // The core's fills put the colour in place of what was there: they have no opacity.
         PaintTool::Fill => &[Item::FillMode, Item::FaceLock],
+        PaintTool::Gradient => &[
+            Item::GradientEnd,
+            Item::Bands,
+            Item::Where,
+            Item::Opacity,
+            Item::FaceLock,
+        ],
         PaintTool::Shapes => &[
             Item::ShapeKind,
             Item::ShapeOutline,
@@ -189,6 +219,7 @@ pub(crate) fn status(tool: PaintTool, options: &PaintOptions, locked: bool) -> S
             text
         }
         PaintTool::Fill => format!("Preencher · {}", options.fill.short()),
+        PaintTool::Gradient => gradient_name(&options.kept) + &opacity_note(options),
         PaintTool::Shapes => {
             let kept = options.kept;
             let mut text = format!("Formas · {}", shape_name(kept.shape));
@@ -208,12 +239,29 @@ pub(crate) fn status(tool: PaintTool, options: &PaintOptions, locked: bool) -> S
     text
 }
 
-/// The title of the status line while a shape `size` pixels across and down is dragged. Short,
-/// so that what to do next fits after it.
-pub(crate) fn dragging_status(options: &PaintOptions, size: [u32; 2]) -> String {
+/// The title of the status line while a gradient, or a shape `size` pixels across and down, is
+/// dragged. Short, so that what to do next fits after it.
+pub(crate) fn dragging_status(tool: PaintTool, options: &PaintOptions, size: [u32; 2]) -> String {
+    if tool == PaintTool::Gradient {
+        return gradient_name(&options.kept);
+    }
     let [width, height] = size;
     let name = shape_name(options.kept.shape);
     format!("Formas · {name} · {width} × {height} px")
+}
+
+/// What the status line calls the gradient: where it goes, and its bands.
+fn gradient_name(kept: &KeptOptions) -> String {
+    let end = if kept.fade {
+        "transparente"
+    } else {
+        "a segunda cor"
+    };
+    if kept.banded {
+        format!("Gradiente · até {end} · {} faixas", kept.bands)
+    } else {
+        format!("Gradiente · até {end}")
+    }
 }
 
 /// What the status line says of the opacity: nothing when it is whole.
@@ -306,6 +354,15 @@ pub(crate) fn fill_label(mode: FillMode) -> String {
     format!("Preencher: {}", mode.short())
 }
 
+/// The label of the button that chooses what Gradiente paints.
+fn where_label(whole_piece: bool) -> &'static str {
+    if whole_piece {
+        "Onde: peça"
+    } else {
+        "Onde: face"
+    }
+}
+
 /// How wide `item` is on the row.
 fn width(ui: &mut Ui, item: Item, options: &PaintOptions) -> f32 {
     let field =
@@ -319,6 +376,9 @@ fn width(ui: &mut Ui, item: Item, options: &PaintOptions) -> f32 {
         Item::ShapeKind => widgets::segmented_width(ui, &SHAPE_KINDS.map(|(_, name)| name)),
         Item::ShapeOutline => widgets::segmented_width(ui, &OUTLINES.map(|(_, name)| name)),
         Item::Thickness => field(ui, "Espessura", FIELD),
+        Item::GradientEnd => widgets::segmented_width(ui, &GRADIENT_ENDS.map(|(_, name)| name)),
+        Item::Bands => check_width(ui, "Faixas") + SPACING + PERCENT_FIELD,
+        Item::Where => icons::width(ui, where_label(options.kept.whole_piece), true),
         Item::FaceLock => check_width(ui, FACE_LOCK),
     }
 }
@@ -430,17 +490,27 @@ const SHAPE_KINDS: [(ShapeKind, &str); 2] = [
     (ShapeKind::Ellipse, "Elipse"),
 ];
 const OUTLINES: [(bool, &str); 2] = [(false, "Cheia"), (true, "Contorno")];
+/// The choices of Gradiente.
+const GRADIENT_ENDS: [(bool, &str); 2] = [(false, "Segunda cor"), (true, "Transparente")];
+const WHERE: [(bool, &str); 2] = [(false, "Face"), (true, "Peça inteira")];
 
 /// The width of the Opções menu.
 const MENU_WIDTH: f32 = 250.;
 
-/// A choice of Formas: side by side on the row, or in equal columns across the menu.
-fn choice<T: PartialEq + Copy>(ui: &mut Ui, menu: bool, current: &mut T, items: &[(T, &str)]) {
+/// A choice of Formas or Gradiente: side by side on the row, each with its hover text when there
+/// are `tips`, or in equal columns across the menu.
+fn choice<T: PartialEq + Copy>(
+    ui: &mut Ui,
+    menu: bool,
+    current: &mut T,
+    items: &[(T, &str)],
+    tips: &[&str],
+) {
     if menu {
         let height = theme::CONTROL_HEIGHT - 4.;
         widgets::segmented_columns_sized(ui, current, items, MENU_WIDTH, height);
     } else {
-        widgets::segmented_named(ui, current, items, &[], false);
+        widgets::segmented_named(ui, current, items, tips, false);
     }
 }
 
@@ -487,8 +557,8 @@ fn item(ui: &mut Ui, item: Item, options: &mut PaintOptions, menu: bool) {
                 |ui| fill_menu(ui, options),
             );
         }
-        Item::ShapeKind => choice(ui, menu, &mut options.kept.shape, &SHAPE_KINDS),
-        Item::ShapeOutline => choice(ui, menu, &mut options.kept.outline, &OUTLINES),
+        Item::ShapeKind => choice(ui, menu, &mut options.kept.shape, &SHAPE_KINDS, &[]),
+        Item::ShapeOutline => choice(ui, menu, &mut options.kept.outline, &OUTLINES, &[]),
         Item::Thickness => {
             ui.add_enabled_ui(options.kept.outline, |ui| {
                 caption(ui, "Espessura");
@@ -501,6 +571,38 @@ fn item(ui: &mut Ui, item: Item, options: &mut PaintOptions, menu: bool) {
                 )
                 .on_hover_text(THICKNESS_TIP)
                 .on_disabled_hover_text(FILLED_TIP);
+            });
+        }
+        Item::GradientEnd => {
+            let fade = &mut options.kept.fade;
+            choice(ui, menu, fade, &GRADIENT_ENDS, &[END_TIP; 2]);
+        }
+        Item::Bands => {
+            check(ui, &mut options.kept.banded, "Faixas").on_hover_text(BANDS_TIP);
+            ui.add_enabled_ui(options.kept.banded, |ui| {
+                ui.add_sized(
+                    [PERCENT_FIELD, theme::CONTROL_HEIGHT],
+                    egui::DragValue::new(&mut options.kept.bands)
+                        .range(BANDS)
+                        .speed(0.1),
+                )
+                .on_hover_text(BANDS_TIP)
+                .on_disabled_hover_text(NO_BANDS_TIP);
+            });
+        }
+        Item::Where => {
+            let whole_piece = &mut options.kept.whole_piece;
+            let label = where_label(*whole_piece);
+            icons::menu_button(ui, icons::Icon::CubeFace, label, WHERE_TIP, true, |ui| {
+                ui.set_min_width(140.);
+                for (whole, name) in WHERE {
+                    let response = ui.selectable_label(*whole_piece == whole, name);
+                    icons::register_qa(ui, name, response.rect);
+                    if response.clicked() {
+                        *whole_piece = whole;
+                        ui.close();
+                    }
+                }
             });
         }
         Item::FaceLock => {
@@ -549,10 +651,11 @@ pub(crate) fn row(ui: &mut Ui, tool: PaintTool, options: &mut PaintOptions) {
 mod tests {
     use super::*;
 
-    const TOOLS: [PaintTool; 6] = [
+    const TOOLS: [PaintTool; 7] = [
         PaintTool::Brush,
         PaintTool::Eraser,
         PaintTool::Fill,
+        PaintTool::Gradient,
         PaintTool::Shapes,
         PaintTool::Sample,
         PaintTool::Select,
@@ -566,6 +669,10 @@ mod tests {
         assert_eq!(items(PaintTool::Eraser), brush);
         // The fill mode takes the place of the brush's own options.
         assert_eq!(items(PaintTool::Fill), [FillMode, FaceLock]);
+        assert_eq!(
+            items(PaintTool::Gradient),
+            [GradientEnd, Bands, Where, Opacity, FaceLock]
+        );
         assert_eq!(
             items(PaintTool::Shapes),
             [ShapeKind, ShapeOutline, Thickness, Opacity, FaceLock]
@@ -656,14 +763,30 @@ mod tests {
             shape: ShapeKind::Ellipse,
             outline: true,
             thickness: 2,
+            ..Default::default()
         };
         assert_eq!(
             status(PaintTool::Shapes, &options, true),
             "Formas · elipse · contorno 2 px · 60% · nas faces selecionadas"
         );
         assert_eq!(
-            dragging_status(&options, [64, 40]),
+            dragging_status(PaintTool::Shapes, &options, [64, 40]),
             "Formas · elipse · 64 × 40 px"
+        );
+        // Gradiente tells where it goes and its bands.
+        assert_eq!(
+            status(PaintTool::Gradient, &PaintOptions::default(), false),
+            "Gradiente · até a segunda cor"
+        );
+        options.kept.fade = true;
+        options.kept.banded = true;
+        assert_eq!(
+            status(PaintTool::Gradient, &options, true),
+            "Gradiente · até transparente · 4 faixas · 60% · nas faces selecionadas"
+        );
+        assert_eq!(
+            dragging_status(PaintTool::Gradient, &options, [64, 40]),
+            "Gradiente · até transparente · 4 faixas"
         );
         // The dropper and the selection change no pixel, so the lock says nothing of them.
         assert_eq!(
@@ -821,6 +944,7 @@ mod tests {
         for tool in [
             PaintTool::Brush,
             PaintTool::Fill,
+            PaintTool::Gradient,
             PaintTool::Shapes,
             PaintTool::Select,
         ] {
@@ -866,13 +990,21 @@ mod tests {
                 kept: KeptOptions {
                     outline: true,
                     thickness: *THICKNESS.end(),
+                    banded: true,
+                    bands: *BANDS.end(),
+                    whole_piece: percent < 1.,
                     ..Default::default()
                 },
                 ..Default::default()
             };
             for (mode, _) in FillMode::ALL {
                 options.fill = mode;
-                for tool in [PaintTool::Brush, PaintTool::Fill, PaintTool::Shapes] {
+                for tool in [
+                    PaintTool::Brush,
+                    PaintTool::Fill,
+                    PaintTool::Gradient,
+                    PaintTool::Shapes,
+                ] {
                     let asked = asked(tool, &options);
                     let (right, texts) = drawn(tool, &mut options, asked.ceil());
                     assert!(!texts.iter().any(|text| text == "Opções"), "{tool:?}");
@@ -929,6 +1061,18 @@ mod tests {
             "Opacidade",
             FACE_LOCK,
         ] {
+            assert!(wide.iter().any(|found| found == text), "{text}: {wide:?}");
+            assert!(!narrow.iter().any(|found| found == text), "{text}");
+        }
+        assert!(narrow.iter().any(|found| found == "Opções"));
+        // Gradiente keeps Segunda cor / Transparente there.
+        let (_, wide) = drawn(PaintTool::Gradient, &mut options, 900.);
+        let (_, narrow) = drawn(PaintTool::Gradient, &mut options, 314.);
+        for text in ["Segunda cor", "Transparente"] {
+            assert!(wide.iter().any(|found| found == text), "{text}: {wide:?}");
+            assert!(narrow.iter().any(|found| found == text), "{text}");
+        }
+        for text in ["Faixas", "4", "Onde: face", "Opacidade", FACE_LOCK] {
             assert!(wide.iter().any(|found| found == text), "{text}: {wide:?}");
             assert!(!narrow.iter().any(|found| found == text), "{text}");
         }

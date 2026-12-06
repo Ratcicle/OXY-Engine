@@ -2,7 +2,8 @@
 //! pixels the selected faces may change (the lock to them), one click of Preencher, and the
 //! steps an agent names as data ([`PaintStep`]), each one the core call a tool of the tab makes.
 use crate::{
-    geometry::{ComponentId, EditableMesh, uv::UvRect},
+    document::Project,
+    geometry::{ComponentId, EditableMesh, primitives::Parameters, uv::UvRect},
     painting::{
         self, Brush, BrushShape, Flip, Gradient, PaintImage, PasteMode, PixelBox, PixelMask,
         PixelPiece, Shape, ShapeKind, StrokeMask, StrokeSource,
@@ -40,6 +41,47 @@ pub fn faces_mask(
     } else {
         padded_face_mask(mesh, faces, size)
     }
+}
+
+/// Takes from `mask`, what [`faces_mask`] gave `faces` of `mesh` under a smooth filter, the
+/// pixels of the border around them that another piece of `project` shows of the texture
+/// `texture`. What the faces themselves show stays, shown by others or not.
+pub fn spare_other_pieces(
+    mask: &mut PixelMask,
+    mesh: &EditableMesh,
+    faces: &[ComponentId],
+    project: &Project,
+    texture: &str,
+) -> Result<(), String> {
+    let size = mask.size();
+    let shown = face_mask(mesh, faces, size)?;
+    let border: Vec<[u32; 2]> = mask
+        .pixels()
+        .filter(|[x, y]| !shown.contains(*x, *y))
+        .collect();
+    // The copies of a piece show the same pixels: each mesh and ready-made shape counts once.
+    let mut seen = Vec::new();
+    for piece in super::texture::showing(project)
+        .filter(|piece| piece.material.texture.as_deref() == Some(texture))
+    {
+        let shape = piece.primitive.filter(|_| piece.mesh.is_none());
+        let key = (
+            piece.mesh.as_ref().map(EditableMesh::revision),
+            shape.map(|shape| (shape, piece.segments, Parameters::for_entity(piece).bits())),
+        );
+        if seen.contains(&key) {
+            continue;
+        }
+        seen.push(key);
+        // An object with no mesh shows no part of the image by its faces.
+        if let Ok(other) = super::mesh::source(piece) {
+            let other = piece_mask(&other, size)?;
+            for [x, y] in border.iter().filter(|[x, y]| other.contains(*x, *y)) {
+                mask.remove(*x, *y);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// What Preencher changes with a click.
@@ -1202,10 +1244,7 @@ fn paint_step(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        document::Primitive,
-        geometry::primitives::{self, Parameters},
-    };
+    use crate::{document::Primitive, geometry::primitives};
 
     const BASE: [u8; 4] = [235, 231, 218, 255];
     const RED: [u8; 4] = [198, 82, 63, 255];
@@ -1243,6 +1282,50 @@ mod tests {
             mesh: Some(mesh),
             lock: None,
         }
+    }
+
+    #[test]
+    fn the_border_of_a_smooth_filter_spares_the_other_pieces() {
+        use crate::document::{Entity, Scene, SceneKind};
+        // Two squares side by side on the image, with no room between them.
+        let square = |left: f32, right: f32| {
+            let mut data = primitives::generate(Primitive::Plane, 8, Parameters::default())
+                .unwrap()
+                .data()
+                .clone();
+            for corner in data.faces.iter_mut().flat_map(|face| &mut face.corners) {
+                corner.uv[0] = if corner.uv[0] < 0.5 { left } else { right };
+                corner.uv[1] = if corner.uv[1] < 0.5 { 0.25 } else { 0.5 };
+            }
+            let mut piece = Entity::new("Peça", None);
+            piece.mesh = Some(EditableMesh::new(data).unwrap());
+            piece.material.texture = Some("atlas".into());
+            piece
+        };
+        let (one, two) = (square(0.25, 0.5), square(0.5, 0.75));
+        let mesh = one.mesh.clone().unwrap();
+        let ids = faces(&mesh);
+        let padded = faces_mask(&mesh, &ids, SIZE, false).unwrap();
+        // From the pixel 16, 16 to 31, 31, and a pixel more around it.
+        assert_eq!(padded.bounds(), Some([15, 15, 32, 32]));
+        let mut project = Project::new("Borda");
+        let mut scene = Scene::new("Cena", SceneKind::ThreeD);
+        // A copy of the piece shows what it shows; only its neighbour holds the border.
+        scene.entities = vec![one.clone(), one];
+        project.scenes.push(scene);
+        let mut mask = padded.clone();
+        spare_other_pieces(&mut mask, &mesh, &ids, &project, "atlas").unwrap();
+        assert_eq!(mask, padded);
+        project.scenes[0].entities.push(two);
+        spare_other_pieces(&mut mask, &mesh, &ids, &project, "outra").unwrap();
+        assert_eq!(mask, padded);
+        spare_other_pieces(&mut mask, &mesh, &ids, &project, "atlas").unwrap();
+        // The neighbour shows the column 32 from the row 16 to the 31; the corners are nobody's.
+        let mut expected = padded;
+        for y in 16..32 {
+            assert!(expected.remove(32, y));
+        }
+        assert_eq!(mask, expected);
     }
 
     #[test]

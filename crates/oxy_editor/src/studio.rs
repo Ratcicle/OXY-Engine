@@ -4,7 +4,7 @@ mod uv;
 mod uv_editor;
 use crate::app::{Editor, Tab};
 pub use animation::AnimationState;
-pub(crate) use paint::{KeptOptions, THICKNESS};
+pub(crate) use paint::{BANDS, KeptOptions, THICKNESS};
 #[cfg(test)]
 pub(crate) use uv_editor::UvMode;
 
@@ -26,6 +26,7 @@ pub(crate) enum PaintTool {
     Brush,
     Eraser,
     Fill,
+    Gradient,
     Shapes,
     Sample,
     Select,
@@ -75,7 +76,7 @@ pub struct Studio {
     stroke_mask: Option<(Id, StrokeMask)>,
     /// What the keys held at the press ask of the gesture in progress.
     gesture: paint::Gesture,
-    /// The shape being dragged over the texture.
+    /// The shape or the gradient being dragged over the texture.
     drag: Option<paint::PaintDrag>,
     /// Ctrl+Z or Ctrl+Y gave a drag up and is still held: its repeats undo nothing.
     undo_held: bool,

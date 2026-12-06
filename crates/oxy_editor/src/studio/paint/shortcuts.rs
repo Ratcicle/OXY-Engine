@@ -8,10 +8,11 @@ use egui::{Key, RichText};
 pub(crate) const HELP: &str = "Atalhos da pintura";
 
 /// What the keys and the mouse do in the Pintura tab, as the list tells it.
-pub(crate) const SHORTCUTS: [(&str, &str); 12] = [
+pub(crate) const SHORTCUTS: [(&str, &str); 13] = [
     ("Pincel", "B"),
     ("Borracha", "E"),
     ("Preencher", "G"),
+    ("Gradiente", "D"),
     ("Formas", "U"),
     ("Conta-gotas", "I"),
     ("Selecionar faces", "F"),
@@ -24,10 +25,11 @@ pub(crate) const SHORTCUTS: [(&str, &str); 12] = [
 ];
 
 /// The key that chooses each tool.
-const TOOL_KEYS: [(Key, PaintTool); 6] = [
+const TOOL_KEYS: [(Key, PaintTool); 7] = [
     (Key::B, PaintTool::Brush),
     (Key::E, PaintTool::Eraser),
     (Key::G, PaintTool::Fill),
+    (Key::D, PaintTool::Gradient),
     (Key::U, PaintTool::Shapes),
     (Key::I, PaintTool::Sample),
     (Key::F, PaintTool::Select),
@@ -146,6 +148,7 @@ mod tests {
             (Key::B, PaintTool::Brush),
             (Key::E, PaintTool::Eraser),
             (Key::G, PaintTool::Fill),
+            (Key::D, PaintTool::Gradient),
             (Key::U, PaintTool::Shapes),
             (Key::I, PaintTool::Sample),
             (Key::F, PaintTool::Select),
@@ -209,6 +212,7 @@ mod tests {
             ("Pincel", PaintTool::Brush),
             ("Borracha", PaintTool::Eraser),
             ("Preencher", PaintTool::Fill),
+            ("Gradiente", PaintTool::Gradient),
             ("Formas", PaintTool::Shapes),
             ("Conta-gotas", PaintTool::Sample),
             ("Selecionar faces", PaintTool::Select),

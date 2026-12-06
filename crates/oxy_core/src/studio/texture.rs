@@ -20,7 +20,7 @@ pub const BLANK: [u8; 4] = [235, 231, 218, 255];
 pub const MAX_NEW_SIDE: u32 = 4096;
 
 /// Every object that shows a texture, in the scenes and in the models.
-fn showing(project: &Project) -> impl Iterator<Item = &Entity> {
+pub(super) fn showing(project: &Project) -> impl Iterator<Item = &Entity> {
     project.scenes.iter().flat_map(|s| &s.entities).chain(
         project
             .assets

@@ -1,4 +1,5 @@
-//! The drag of Formas in the whole editor, frame by frame, with no window.
+//! The drag of Formas in the whole editor, frame by frame, with no window. The one of Gradiente
+//! is in `gradient.rs`, over the same bench.
 use super::super::{ON_PIECE, panel};
 use super::*;
 use crate::{
@@ -8,7 +9,7 @@ use crate::{
     },
     studio::{KeptOptions, StudioTab},
 };
-use egui::{Event, pos2, vec2};
+use egui::{Event, Vec2, pos2, vec2};
 use oxy_core::{
     command::Command,
     document::{Asset, AssetKind, Entity, Layout, Primitive, Project, SceneKind, new_id},
@@ -31,6 +32,9 @@ macro_rules! assert_image {
         assert!($found == $expected, $($why)+)
     };
 }
+
+// After the macro, which it uses.
+mod gradient;
 
 /// An image with no two neighbours alike, so a pixel out of place shows.
 fn pattern() -> PaintImage {
@@ -64,6 +68,10 @@ impl Bench {
         Self::with(|_| {})
     }
     fn with(change: impl FnOnce(&mut Project)) -> Self {
+        Self::sized(WINDOW, change)
+    }
+    /// In a window that opens with this size.
+    fn sized(window: Vec2, change: impl FnOnce(&mut Project)) -> Self {
         let root = std::env::temp_dir().join(format!("oxy-formas-{}", new_id()));
         std::fs::create_dir_all(&root).unwrap();
         let mut project = oxy_core::editing::blank_project("Formas", SceneKind::ThreeD).unwrap();
@@ -94,6 +102,7 @@ impl Bench {
         let path = root.join(persistence::PROJECT_FILE);
         persistence::save_project(&path, &project).unwrap();
         let mut h = Headless::new(Project::new("Vazio"), TextureCache::default(), None);
+        h.window = window;
         h.editor.open(path);
         assert!(h.editor.lock.is_some(), "{:?}", h.editor.console.messages);
         h.editor.select(Some("Caixa".into()));
@@ -199,6 +208,20 @@ impl Bench {
         assert_eq!(self.h.steps(), (0, false), "{why}");
         assert!(!self.h.editor.state.images.has_dirty(), "{why}");
     }
+    /// Puts the pointer over the piece, somewhere in the view right of the texture.
+    fn on_piece(&mut self) -> Pos2 {
+        let from = self.h.control(panel::CANVAS).unwrap().right() as i32 + 20;
+        for y in (200..700).step_by(40) {
+            for x in (from..WINDOW.x as i32).step_by(40) {
+                let at = pos2(x as f32, y as f32);
+                self.move_at(at);
+                if self.h.editor.studio.hover_uv.is_some() {
+                    return at;
+                }
+            }
+        }
+        panic!("the piece is not on screen");
+    }
     /// The next press draws again.
     fn draws_again(&mut self) {
         self.drag([4, 4], [9, 9]);
@@ -216,6 +239,7 @@ fn a_shape_is_the_one_the_core_draws_and_one_step_of_the_undo() {
                 shape,
                 outline,
                 thickness: 3,
+                ..Default::default()
             };
             bench.h.editor.studio.options.opacity = 0.6;
             let area = PixelBox::new([10, 6], [41, 25]);
@@ -789,20 +813,7 @@ fn a_shared_texture_waits_for_the_choice() {
 #[test]
 fn over_the_piece_the_line_says_where_to_draw_and_a_drag_does_nothing() {
     let mut bench = Bench::new();
-    // The piece is somewhere in the view, right of the texture.
-    let from = bench.h.control(panel::CANVAS).unwrap().right() as i32 + 20;
-    let mut on_piece = None;
-    'search: for y in (200..700).step_by(40) {
-        for x in (from..WINDOW.x as i32).step_by(40) {
-            let at = pos2(x as f32, y as f32);
-            bench.move_at(at);
-            if bench.h.editor.studio.hover_uv.is_some() {
-                on_piece = Some(at);
-                break 'search;
-            }
-        }
-    }
-    let at = on_piece.expect("the piece is on screen");
+    let at = bench.on_piece();
     bench.rest(1);
     assert!(bench.says(ON_PIECE), "{:?}", bench.h.texts);
     bench.press_at(at);
@@ -825,6 +836,7 @@ fn the_status_line_tells_the_shape_and_its_size() {
         shape: ShapeKind::Ellipse,
         outline: true,
         thickness: 2,
+        ..Default::default()
     };
     bench.rest(1);
     assert!(bench.says("Formas · elipse · contorno 2 px"));
@@ -909,6 +921,7 @@ fn u_chooses_formas_and_the_preferences_keep_its_options() {
         shape: ShapeKind::Ellipse,
         outline: true,
         thickness: 5,
+        ..Default::default()
     };
     bench.h.editor.studio.options.kept = kept;
     bench.rest(1);
