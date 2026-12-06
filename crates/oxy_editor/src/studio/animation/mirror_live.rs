@@ -94,6 +94,42 @@ pub(crate) fn partner_of<'a>(pairing: &'a Pairing, owner: &str, id: &'a str) -> 
     (id != owner && partner != id && partner != owner).then_some(partner)
 }
 
+/// What the status line knows of a piece's other side with Espelhar ao vivo on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Partner<T> {
+    /// It has none: the owner, a centre piece, one left alone.
+    Alone,
+    /// Its other side is selected too: the gizmo moves it itself, and the line says what it
+    /// says without the switch.
+    Selected,
+    /// Its other side, which the next move mirrors onto.
+    Side(T),
+}
+
+impl Partner<String> {
+    pub(crate) fn as_deref(&self) -> Partner<&str> {
+        match self {
+            Self::Alone => Partner::Alone,
+            Self::Selected => Partner::Selected,
+            Self::Side(name) => Partner::Side(name),
+        }
+    }
+}
+
+/// The other side of `id` as the status line tells it, with `selected` the pieces selected.
+pub(crate) fn seen_partner<'a>(
+    pairing: &'a Pairing,
+    owner: &str,
+    id: &'a str,
+    selected: &[Id],
+) -> Partner<&'a str> {
+    match partner_of(pairing, owner, id) {
+        None => Partner::Alone,
+        Some(partner) if selected.iter().any(|s| s == partner) => Partner::Selected,
+        Some(partner) => Partner::Side(partner),
+    }
+}
+
 /// The pose `transform` of `source` mirrored onto `partner`, as Espelhar pose mirrors it; None
 /// when it would need shear.
 pub(crate) fn mirror_onto(
@@ -177,33 +213,35 @@ impl LiveMirror {
     }
 }
 
-/// What the status line says of `piece` with Espelhar ao vivo on, `partner` being its other
-/// side when the next move mirrors onto it. None where it says what it says without the switch.
+/// What the status line says of `piece` with Espelhar ao vivo on, by what it knows of its
+/// other side. None where it says what it says without the switch: with its other side selected
+/// too, and while not recording a piece with no other side.
 pub(crate) fn status(
     recording: bool,
     piece: &str,
-    partner: Option<&str>,
+    partner: Partner<&str>,
 ) -> Option<(String, String)> {
     match (recording, partner) {
-        (true, Some(partner)) => Some((
+        (_, Partner::Selected) => None,
+        (true, Partner::Side(partner)) => Some((
             format!("Gravando ao mover · {piece} e {partner}"),
             "o par recebe a pose espelhada no cursor".into(),
         )),
-        (true, None) => Some((
+        (true, Partner::Alone) => Some((
             format!("Gravando ao mover · {piece}"),
             "sem par para espelhar; o quadro vai para o cursor".into(),
         )),
-        (false, Some(partner)) => Some((
-            format!("{piece} e {partner} prontas para posar"),
+        (false, Partner::Side(partner)) => Some((
+            format!("Peças {piece} e {partner} prontas para posar"),
             "mover uma cria a pose provisória das duas".into(),
         )),
-        (false, None) => None,
+        (false, Partner::Alone) => None,
     }
 }
 
 /// The warning, once a gesture, for a partner the mirror would shear.
 pub(crate) fn sheared(partner: &str) -> String {
-    format!("{partner} ficou como estava: ficaria deformada ao espelhar.")
+    format!("A peça {partner} ficou como estava: ficaria deformada ao espelhar.")
 }
 
 #[cfg(test)]
@@ -425,6 +463,26 @@ mod tests {
         assert_eq!(rig.project, base);
     }
 
+    /// The partner's new track keeps at 0 s the pose it showed, even when that is not the
+    /// mirror of where the source started: the clip does not jump at its start.
+    #[test]
+    fn a_new_track_of_the_partner_keeps_its_own_pose_at_0() {
+        let mut rig = rig();
+        let (left, right) = (rig.left.clone(), rig.right.clone());
+        let mut clip = Clip::new("Acenar");
+        // The left arm holds 0.3 rad the whole clip; the right one has no track, at rest.
+        key(&mut clip, &left, 0., turned(&rig.rest(&left), 0.3));
+        key(&mut clip, &left, 1., turned(&rig.rest(&left), 0.3));
+        rig.project.scenes[0].entities[0].clips.push(clip);
+        let _ = record(&mut rig, 0.5, &[&[(&left, 0.4)], &[(&left, 0.5)]]);
+        assert_eq!(rig.keys(&left), vec![(0., 0.3), (0.5, 0.5), (1., 0.3)]);
+        let keys = rig.keys(&right);
+        assert_eq!(keys.len(), 2, "{keys:?}");
+        // Its own rest at 0, not the mirror of the left arm's start (-0.3).
+        assert!(near(keys[0].0, 0.) && near(keys[0].1, 0.), "{keys:?}");
+        assert!(near(keys[1].0, 0.5) && near(keys[1].1, -0.5), "{keys:?}");
+    }
+
     #[test]
     fn the_partner_turns_on_past_half_a_turn_and_keeps_its_own_winding() {
         let mut rig = rig();
@@ -580,7 +638,7 @@ mod tests {
         assert!(clip.tracks.iter().all(|t| t.target != right));
         assert_eq!(
             sheared("Braço Dir"),
-            "Braço Dir ficou como estava: ficaria deformada ao espelhar."
+            "A peça Braço Dir ficou como estava: ficaria deformada ao espelhar."
         );
     }
 
@@ -610,26 +668,47 @@ mod tests {
     #[test]
     fn the_status_line_names_the_pieces_a_move_writes() {
         assert_eq!(
-            status(true, "Braço Esq", Some("Braço Dir")),
+            status(true, "Braço Esq", Partner::Side("Braço Dir")),
             Some((
                 "Gravando ao mover · Braço Esq e Braço Dir".into(),
                 "o par recebe a pose espelhada no cursor".into()
             ))
         );
         assert_eq!(
-            status(true, "Corpo", None),
+            status(true, "Corpo", Partner::Alone),
             Some((
                 "Gravando ao mover · Corpo".into(),
                 "sem par para espelhar; o quadro vai para o cursor".into()
             ))
         );
         assert_eq!(
-            status(false, "Braço Esq", Some("Braço Dir")),
+            status(false, "Braço Esq", Partner::Side("Braço Dir")),
             Some((
-                "Braço Esq e Braço Dir prontas para posar".into(),
+                "Peças Braço Esq e Braço Dir prontas para posar".into(),
                 "mover uma cria a pose provisória das duas".into()
             ))
         );
-        assert_eq!(status(false, "Corpo", None), None, "as without the switch");
+        assert_eq!(
+            status(false, "Corpo", Partner::Alone),
+            None,
+            "as without the switch"
+        );
+        // Both arms selected: the line says what it says without the switch, recording or
+        // not, and never that the arm has no other side.
+        let rig = rig();
+        let pairing = rig.pairing();
+        let both = [rig.left.clone(), rig.right.clone()];
+        let seen = seen_partner(&pairing, &rig.owner, &rig.left, &both);
+        assert_eq!(seen, Partner::Selected);
+        assert_eq!(status(true, "Braço Esq", seen), None);
+        assert_eq!(status(false, "Braço Esq", seen), None);
+        assert_eq!(
+            seen_partner(&pairing, &rig.owner, &rig.left, &both[..1]),
+            Partner::Side(rig.right.as_str())
+        );
+        assert_eq!(
+            seen_partner(&pairing, &rig.owner, &rig.body, &both),
+            Partner::Alone
+        );
     }
 }

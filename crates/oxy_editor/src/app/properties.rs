@@ -899,9 +899,6 @@ impl Editor {
     }
 }
 
-/// Fundo of the Cena aberta card, within its width: Céu da OXY (3D scenes only) or Cor and, for
-/// a color, the color, picked as the image shows it (sRGB) with no ready-made swatches, and
-/// Padrão, the background of a new scene of `kind`. Answers the background chosen, if any.
 /// The hint of "· cópia de modelo", for a copy `of` ("do modelo Cadeira").
 fn copy_of_model_hint(of: &str) -> String {
     format!(
@@ -912,6 +909,9 @@ fn copy_of_model_hint(of: &str) -> String {
     )
 }
 
+/// Fundo of the Cena aberta card, within its width: Céu da OXY (3D scenes only) or Cor and, for
+/// a color, the color, picked as the image shows it (sRGB) with no ready-made swatches, and
+/// Padrão, the background of a new scene of `kind`. Answers the background chosen, if any.
 fn background_rows(
     ui: &mut egui::Ui,
     kind: SceneKind,

@@ -355,7 +355,22 @@ pub fn segmented_icons<T: PartialEq + Copy>(
     items: &[(T, Icon, &str, &str)],
     names: bool,
 ) -> bool {
-    segmented_icons_in(ui, current, items, names, None)
+    segmented_icons_in(ui, current, items, names, None, 2)
+}
+
+/// Icon-only [`segmented_icons`] with 1 point of padding inside its border: two buttons make a
+/// 58×28 control, which sits whole in a row 28 points tall (the Library's Lista / Ícones).
+pub fn segmented_icons_tight<T: PartialEq + Copy>(
+    ui: &mut Ui,
+    current: &mut T,
+    items: &[(T, Icon, &str, &str)],
+) -> bool {
+    segmented_icons_in(ui, current, items, false, None, 1)
+}
+
+/// The width of a [`segmented_icons_tight`] control of `count` buttons.
+pub fn segmented_icons_tight_width(count: usize) -> f32 {
+    count as f32 * (theme::CONTROL_HEIGHT + 2.) + 2. * (count.max(1) as f32 - 1.) + 4.
 }
 
 /// Icon-only [`segmented_icons`] whose glyphs are `glyph` big, each in a button `width` wide:
@@ -367,7 +382,7 @@ pub fn segmented_glyphs<T: PartialEq + Copy>(
     width: f32,
     glyph: Vec2,
 ) -> bool {
-    segmented_icons_in(ui, current, items, false, Some((width, glyph)))
+    segmented_icons_in(ui, current, items, false, Some((width, glyph)), 2)
 }
 
 /// The width of a [`segmented_glyphs`] control of `count` buttons `width` wide.
@@ -381,13 +396,14 @@ fn segmented_icons_in<T: PartialEq + Copy>(
     items: &[(T, Icon, &str, &str)],
     names: bool,
     glyphs: Option<(f32, Vec2)>,
+    padding: i8,
 ) -> bool {
     let mut changed = false;
     egui::Frame::new()
         .fill(theme::BG_BASE)
         .stroke(Stroke::new(1., theme::BORDER))
         .corner_radius(7)
-        .inner_margin(2)
+        .inner_margin(padding)
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 2.;
             ui.horizontal(|ui| {

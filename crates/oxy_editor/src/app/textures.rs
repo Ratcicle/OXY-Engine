@@ -34,6 +34,9 @@ impl Editor {
         ctx: &egui::Context,
         id: &str,
     ) -> Option<egui::TextureHandle> {
+        self.asset_ui
+            .thumbnails
+            .begin_pass(ctx.cumulative_pass_nr());
         if let Some(kept) = self.asset_ui.thumbnails.get(id) {
             return kept.cloned();
         }

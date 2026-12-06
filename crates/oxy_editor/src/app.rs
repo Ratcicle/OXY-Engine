@@ -1443,11 +1443,17 @@ impl Editor {
         for id in changed {
             self.renderer.clear_texture_override(&id);
             self.play.game_ui.clear_texture_override(&id);
+            // Only the thumbnails of what changed are made again: the Library's other icons
+            // stay as they are.
+            self.asset_ui.thumbnails.forget(&id);
             if self.state.images.is_registered(&id) && self.ensure_texture(&id) {
                 self.refresh_texture(&id);
             }
         }
-        self.asset_ui.thumbnails.clear();
+        let images = &self.state.images;
+        self.asset_ui
+            .thumbnails
+            .retain(|id| images.is_registered(id));
     }
     /// Jogar: the person tests the open scene.
     fn start(&mut self) {

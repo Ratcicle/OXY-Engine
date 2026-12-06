@@ -190,31 +190,42 @@ pub(crate) fn thumbnail_pixels(image: &PaintImage) -> egui::ColorImage {
 struct Thumb {
     texture: Option<egui::TextureHandle>,
     used: u64,
+    /// The editor pass that last used it: one used in this pass or the one before never goes.
+    pass: u64,
 }
 
 /// The textures of the images' thumbnails, one per image, the Library's grid and the
-/// Properties' thumbnail sharing them. A painted image drops its own; at most `THUMB_LIMIT`
-/// are kept.
+/// Properties' thumbnail sharing them. A painted image drops its own; about `THUMB_LIMIT` are
+/// kept: more only while the grid shows more of them at once (many small icons on a big screen),
+/// so what is on screen is never dropped and made again in a loop.
 #[derive(Default)]
 pub(crate) struct Thumbnails {
     kept: HashMap<String, Thumb>,
     clock: u64,
+    pass: u64,
 }
 
 impl Thumbnails {
+    /// Tells the store which editor pass uses it now (`Context::cumulative_pass_nr`).
+    pub(crate) fn begin_pass(&mut self, pass: u64) {
+        self.pass = self.pass.max(pass);
+    }
+
     /// The thumbnail of `id`: `None` when it was never made, `Some(None)` when its image could
     /// not be read.
     pub(crate) fn get(&mut self, id: &str) -> Option<Option<&egui::TextureHandle>> {
         self.clock += 1;
-        let clock = self.clock;
+        let (clock, pass) = (self.clock, self.pass);
         self.kept.get_mut(id).map(|thumb| {
             thumb.used = clock;
+            thumb.pass = pass;
             thumb.texture.as_ref()
         })
     }
 
     /// Keeps `texture` as the thumbnail of `id` (none when its image could not be read),
-    /// letting the one used longest ago go when there are too many.
+    /// letting the ones used longest ago go when there are too many, but never one used in this
+    /// pass or the one before (what the grid shows keeps its thumbnail while it is drawn).
     pub(crate) fn keep(&mut self, id: &str, texture: Option<egui::TextureHandle>) {
         self.clock += 1;
         self.kept.insert(
@@ -222,12 +233,15 @@ impl Thumbnails {
             Thumb {
                 texture,
                 used: self.clock,
+                pass: self.pass,
             },
         );
         while self.kept.len() > THUMB_LIMIT {
+            let pass = self.pass;
             let Some(oldest) = self
                 .kept
                 .iter()
+                .filter(|(_, thumb)| thumb.pass + 1 < pass)
                 .min_by_key(|(_, thumb)| thumb.used)
                 .map(|(id, _)| id.clone())
             else {
@@ -240,6 +254,11 @@ impl Thumbnails {
     /// Drops the thumbnail of `id`: its pixels changed.
     pub(crate) fn forget(&mut self, id: &str) {
         self.kept.remove(id);
+    }
+
+    /// Drops the thumbnails of the images that are no longer in the project.
+    pub(crate) fn retain(&mut self, mut stays: impl FnMut(&str) -> bool) {
+        self.kept.retain(|id, _| stays(id));
     }
 
     /// Drops every thumbnail: another project, or files that moved.
@@ -417,6 +436,8 @@ mod tests {
         assert!(thumbs.get("a").is_none());
         thumbs.keep("first", texture("first"));
         for index in 0..THUMB_LIMIT {
+            // One image a pass, as the Properties' thumbnail of the selected one.
+            thumbs.begin_pass(index as u64 + 1);
             let id = format!("img{index}");
             thumbs.keep(&id, texture(&id));
             // "first" stays the one most used.
@@ -425,7 +446,52 @@ mod tests {
         assert_eq!(thumbs.len(), THUMB_LIMIT);
         assert!(thumbs.get("first").is_some());
         assert!(thumbs.get("broken").is_none(), "used longest ago, it went");
+        thumbs.retain(|id| id != "first");
+        assert!(thumbs.get("first").is_none());
         thumbs.clear();
         assert_eq!(thumbs.len(), 0);
+    }
+
+    /// A grid showing more images than the limit, frame after frame, as `library_grid` does:
+    /// each pass touches every visible cell in order and makes at most `THUMB_LOADS` missing
+    /// ones. The store settles: after the first passes nothing is missing and nothing is made
+    /// again. Leaving the grid lets the store shrink back to its limit.
+    #[test]
+    fn a_grid_bigger_than_the_limit_settles() {
+        let ctx = egui::Context::default();
+        let visible: Vec<String> = (0..100).map(|index| format!("img{index}")).collect();
+        let mut thumbs = Thumbnails::default();
+        let mut misses_per_pass = Vec::new();
+        for pass in 1..=40u64 {
+            thumbs.begin_pass(pass);
+            let (mut loads, mut misses) = (0, 0);
+            for id in &visible {
+                if thumbs.get(id).is_some() {
+                    continue;
+                }
+                misses += 1;
+                if loads < THUMB_LOADS {
+                    loads += 1;
+                    let texture = ctx.load_texture(
+                        id,
+                        egui::ColorImage::filled([1, 1], egui::Color32::WHITE),
+                        egui::TextureOptions::NEAREST,
+                    );
+                    thumbs.keep(id, Some(texture));
+                }
+            }
+            misses_per_pass.push(misses);
+        }
+        // 100 images at 4 a pass: all made by the 25th pass, then never again.
+        assert_eq!(misses_per_pass[0], 100);
+        assert!(misses_per_pass[25..].iter().all(|&misses| misses == 0));
+        assert_eq!(thumbs.len(), visible.len());
+        // Another folder, two passes on: its few images push out the ones no pass uses now.
+        thumbs.begin_pass(42);
+        for index in 0..4 {
+            thumbs.keep(&format!("other{index}"), None);
+        }
+        assert_eq!(thumbs.len(), THUMB_LIMIT);
+        assert!(thumbs.get("other0").is_some());
     }
 }

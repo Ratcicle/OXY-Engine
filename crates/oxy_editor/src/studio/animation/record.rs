@@ -242,24 +242,28 @@ impl Editor {
         self.studio.animation.mirror = Some(live);
         partner
     }
-    /// The partner the status line names beside `id`: the one the next move mirrors onto,
-    /// unless it is selected too (the gizmo would move it itself).
-    pub(crate) fn live_partner_name(&self, id: &str) -> Option<String> {
-        if !self.mirror_live() {
-            return None;
+    /// What the status line tells of `id`'s other side, with Espelhar ao vivo on: the one the
+    /// next move mirrors onto, named, or that it is selected too (the gizmo moves it itself),
+    /// or that there is none.
+    pub(crate) fn live_partner_seen(&self, id: &str) -> mirror_live::Partner<String> {
+        use mirror_live::Partner;
+        let Some((owner, pairing)) = self
+            .studio
+            .owner
+            .as_deref()
+            .filter(|_| self.mirror_live())
+            .and_then(|owner| Some((owner, self.studio.animation.pairing.last(owner)?)))
+        else {
+            return Partner::Alone;
+        };
+        match mirror_live::seen_partner(pairing, owner, id, &self.selection.ids) {
+            Partner::Alone => Partner::Alone,
+            Partner::Selected => Partner::Selected,
+            Partner::Side(partner) => match self.scene().entity(partner) {
+                Some(e) => Partner::Side(e.name.clone()),
+                None => Partner::Alone,
+            },
         }
-        let owner = self.studio.owner.as_deref()?;
-        let pairing = self.studio.animation.pairing.last(owner)?;
-        let partner = mirror_live::partner_of(pairing, owner, id)?;
-        if self
-            .selection
-            .ids
-            .iter()
-            .any(|selected| selected == partner)
-        {
-            return None;
-        }
-        self.scene().entity(partner).map(|e| e.name.clone())
     }
     /// Keeps the pairing of the model being animated up to date for the status line, with
     /// Espelhar ao vivo on.

@@ -1090,13 +1090,13 @@ impl Editor {
     fn view_controls(&mut self, ui: &mut egui::Ui) {
         let (view, size) = self.library_view();
         let mut chosen = view;
-        let labels = VIEWS.map(|(_, _, label, _)| label);
-        let width = crate::widgets::segmented_icons_width(ui, &labels, false);
+        // 58×28, as the prototype draws it: whole within the row.
+        let width = crate::widgets::segmented_icons_tight_width(VIEWS.len());
         let changed = ui
             .allocate_ui_with_layout(
                 Vec2::new(width, HEADER_ROW),
                 egui::Layout::left_to_right(Align::Center),
-                |ui| crate::widgets::segmented_icons(ui, &mut chosen, &VIEWS, false),
+                |ui| crate::widgets::segmented_icons_tight(ui, &mut chosen, &VIEWS),
             )
             .inner;
         if changed {
@@ -1132,7 +1132,11 @@ impl Editor {
             origin: area.min,
             ..laid
         };
-        // A few images become thumbnails each frame; the others come in the next ones.
+        // A few images become thumbnails each frame; the others come in the next ones. The
+        // store never drops a thumbnail this pass or the one before drew.
+        self.asset_ui
+            .thumbnails
+            .begin_pass(ui.ctx().cumulative_pass_nr());
         let mut loads = 0;
         for (index, (entry, qa)) in entries.iter().enumerate() {
             let cell = laid.cell(index);

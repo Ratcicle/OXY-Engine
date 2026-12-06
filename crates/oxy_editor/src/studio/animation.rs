@@ -798,7 +798,7 @@ impl Editor {
             .and_then(|id| self.scene().entity(id));
         let live = |recording: bool| {
             let entity = piece.filter(|_| self.mirror_live())?;
-            let partner = self.live_partner_name(&entity.id);
+            let partner = self.live_partner_seen(&entity.id);
             mirror_live::status(recording, &entity.name, partner.as_deref())
         };
         if self.recording() {

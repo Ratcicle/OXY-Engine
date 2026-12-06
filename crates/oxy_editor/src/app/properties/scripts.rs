@@ -71,6 +71,33 @@ pub(crate) fn attach_commands(path: &str, targets: &[Id]) -> Vec<Command> {
         .collect()
 }
 
+/// The undo step of the card's buttons that create the attributes an object lacks.
+const CREATE_MISSING: &str = "Criar atributos que faltam";
+
+/// The commands that create what `targets`, as (scene, object), lack: without `path`, what
+/// every script of each object declares (create_missing_attributes); with it, only what that
+/// script declares, by attaching it again where it is, which keeps its place and creates only
+/// the attributes still missing. The card's "Criar nos N objetos" never gives an object the
+/// attributes of another of its scripts.
+fn create_missing_commands(targets: &[(Id, Id)], path: Option<&str>) -> Vec<Command> {
+    targets
+        .iter()
+        .map(|(scene, entity)| match path {
+            Some(path) => Command::AttachScript {
+                scene: Some(scene.clone()),
+                entity: entity.clone(),
+                path: path.to_owned(),
+                index: None,
+            },
+            None => Command::CreateMissingAttributes {
+                scene: Some(scene.clone()),
+                entity: Some(entity.clone()),
+                all: false,
+            },
+        })
+        .collect()
+}
+
 /// One block of the Properties about scripts and attributes.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Block {
@@ -297,9 +324,10 @@ impl Editor {
     }
 
     /// Creates the attributes that objects lack of what their scripts declare, through the
-    /// agents' create_missing_attributes, as one undo step: on the object `entity` (all of its
-    /// scripts) or, with `everywhere`, on every object of the scenes that attaches that script
-    /// and lacks an attribute it declares. The card opens on what was created, and a short toast
+    /// agents' commands (see [`create_missing_commands`]), as one undo step: on the object
+    /// `entity` (all of its scripts) or, with `everywhere`, on every object of the scenes that
+    /// attaches that script and lacks an attribute it declares, only what that script declares.
+    /// The card opens on what was created, and a short toast
     /// tells it; pieces of models that still lack them are warned about.
     pub(super) fn create_missing_attributes(&mut self, entity: &Id, everywhere: Option<&str>) {
         let targets = match everywhere {
@@ -325,19 +353,11 @@ impl Editor {
             .entity(entity)
             .map(|e| e.attributes.keys().cloned().collect())
             .unwrap_or_default();
-        let commands = targets
-            .iter()
-            .map(|(scene, id)| Command::CreateMissingAttributes {
-                scene: Some(scene.clone()),
-                entity: Some(id.clone()),
-                all: false,
-            })
-            .collect::<Vec<_>>();
+        let commands = create_missing_commands(&targets, everywhere);
         if commands.is_empty() {
             return;
         }
-        let label = commands[0].label();
-        let Some((warnings, scripts)) = self.apply_script_commands(label, commands) else {
+        let Some((warnings, scripts)) = self.apply_script_commands(CREATE_MISSING, commands) else {
             return;
         };
         // A script of the object that was not read already says in red why; the agents' advice
@@ -851,6 +871,60 @@ mod tests {
             missing_line(&["Tranca".to_owned()]),
             "Falta 1 atributo: Tranca"
         );
+    }
+
+    /// "Criar nos N objetos que usam o script" creates only what the card's script declares:
+    /// an object that also attaches another script lacking attributes keeps lacking those, and
+    /// its scripts stay in their order. This object's button creates what all its scripts lack.
+    #[test]
+    fn creating_on_every_object_gives_only_what_the_cards_script_declares() {
+        use oxy_core::document::{Entity, Project, Scene, SceneKind, Value};
+        use oxy_core::script::{ScriptRef, ScriptSources};
+        const DOOR: &str = "Pista/porta.luau";
+        const LIFE: &str = "Comum/vida.luau";
+        let sources = ScriptSources::from_texts([
+            (
+                DOOR,
+                "local M = {}\nM.attributes = { Tranca = true }\nreturn M\n",
+            ),
+            (
+                LIFE,
+                "local M = {}\nM.attributes = { Escudo = 2 }\nreturn M\n",
+            ),
+        ]);
+        let mut scene = Scene::new("Pista", SceneKind::ThreeD);
+        let mut a = Entity::new("Porta A", None);
+        a.scripts = vec![ScriptRef::new(DOOR)];
+        let mut b = Entity::new("Porta B", None);
+        b.scripts = vec![ScriptRef::new(LIFE), ScriptRef::new(DOOR)];
+        let ids = [a.id.clone(), b.id.clone()];
+        scene.entities.extend([a, b]);
+        let scene_id = scene.id.clone();
+        let mut project = Project::new("Criar");
+        project.scenes = vec![scene];
+        project.start_scene = scene_id.clone();
+        let targets: Vec<(Id, Id)> = ids
+            .iter()
+            .map(|id| (scene_id.clone(), id.clone()))
+            .collect();
+        let before = project.clone();
+        let everywhere = create_missing_commands(&targets, Some(DOOR));
+        command::apply_with_scripts(&mut project, &scene_id, &everywhere, &sources).unwrap();
+        let entity = |project: &Project, index: usize| {
+            project.scenes[0].entity(&ids[index]).unwrap().clone()
+        };
+        for index in 0..2 {
+            let e = entity(&project, index);
+            assert_eq!(e.attributes.get("Tranca"), Some(&Value::Bool(true)));
+            assert_eq!(e.scripts, entity(&before, index).scripts);
+        }
+        assert!(!entity(&project, 1).attributes.contains_key("Escudo"));
+        // This object's button: every script of it.
+        let mut here = before.clone();
+        let commands = create_missing_commands(&targets[1..], None);
+        command::apply_with_scripts(&mut here, &scene_id, &commands, &sources).unwrap();
+        let e = entity(&here, 1);
+        assert!(e.attributes.contains_key("Tranca") && e.attributes.contains_key("Escudo"));
     }
 
     #[test]
