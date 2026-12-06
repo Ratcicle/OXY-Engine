@@ -30,6 +30,8 @@ pub(crate) enum PaintTool {
     Shapes,
     Sample,
     Select,
+    /// Selecionar área: a rectangle of pixels the others are held to.
+    Area,
 }
 pub struct Studio {
     #[cfg(test)]
@@ -76,7 +78,7 @@ pub struct Studio {
     stroke_mask: Option<(Id, StrokeMask)>,
     /// What the keys held at the press ask of the gesture in progress.
     gesture: paint::Gesture,
-    /// The shape or the gradient being dragged over the texture.
+    /// The shape, the gradient or the area being dragged over the texture.
     drag: Option<paint::PaintDrag>,
     /// Ctrl+Z or Ctrl+Y gave a drag up and is still held: its repeats undo nothing.
     undo_held: bool,

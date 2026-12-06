@@ -163,7 +163,7 @@ impl Editor {
         );
     }
     pub(super) fn hierarchy(&mut self, ctx: &egui::Context) {
-        egui::SidePanel::left("hierarchy")
+        let panel = egui::SidePanel::left("hierarchy")
             .default_width((ctx.content_rect().width() * 0.17).clamp(120., 220.))
             .width_range(115.0..=(ctx.content_rect().width() * 0.3).clamp(120., 370.))
             .resizable(true)
@@ -219,6 +219,7 @@ impl Editor {
                     self.root_drop_zone(ui, !studio);
                 });
             });
+        self.hierarchy_ui.rect = Some(panel.response.rect);
     }
     /// Path to the isolated object and the way back to the full scene.
     fn studio_hierarchy_header(&mut self, ui: &mut egui::Ui) {

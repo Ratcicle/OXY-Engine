@@ -418,7 +418,7 @@ fn the_pixels_it_paints_are_found_once_for_the_whole_drag() {
     let [left, top, right, bottom] = first.bounds().unwrap();
     let drag = bench.h.editor.studio.drag.as_ref().unwrap();
     let face = PixelBox::new([left, top], [right, bottom]);
-    assert_eq!(drag.preview.shown(), Some(face));
+    assert_eq!(drag.preview.as_ref().unwrap().shown(), Some(face));
 }
 
 #[test]

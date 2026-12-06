@@ -19,7 +19,7 @@ mod modeling;
 #[cfg(test)]
 pub(crate) use modeling::QaCurve;
 mod navigation;
-mod notices;
+pub(crate) mod notices;
 mod physics;
 mod preferences;
 mod properties;
@@ -318,6 +318,9 @@ pub(crate) struct HierarchyUi {
     pub(crate) search: String,
     pub(crate) rename: Option<Rename>,
     pub(crate) focus: bool,
+    /// The last click was in the panel, anywhere in it, and where it was drawn.
+    pub(crate) pressed: bool,
+    pub(crate) rect: Option<Rect>,
     pub(crate) last_object_click: Option<Id>,
     pub(crate) collapsed: std::collections::HashSet<Id>,
     pub(crate) reveal_scroll: Option<Id>,
@@ -468,6 +471,8 @@ pub struct Editor {
     scan_forced: bool,
     /// Whether the window had the focus in the last frame.
     was_focused: bool,
+    /// A text field had the keyboard when the last frame ended.
+    pub(crate) was_typing: bool,
     /// What the Properties and the Hierarchy show of the attached scripts.
     script_status: script_status::ScriptStatus,
     /// A script dragged to an object, from the Library or from outside the engine.
@@ -640,6 +645,7 @@ impl Editor {
             scan_requested: false,
             scan_forced: false,
             was_focused: true,
+            was_typing: false,
             script_status: Default::default(),
             script_drop: Default::default(),
             code_view: None,
@@ -2231,14 +2237,16 @@ impl eframe::App for Editor {
             if painting && ctx.memory(|m| m.top_modal_layer().is_none()) {
                 self.paint_shortcuts(ctx);
             }
+            // With an area marked there, Delete is never the piece's.
+            self.paint_area_keys(ctx, painting);
             // The keys of the UV tab, in the same way. There R turns the selection a quarter
             // and Ctrl+A selects on the image; both keep their meaning everywhere else.
             let mapping = self.uv_shown() && !self.library_focused();
             if mapping && ctx.memory(|m| m.top_modal_layer().is_none()) {
                 self.uv_shortcuts(ctx);
             }
-            // With a shape or a gradient being dragged no key edits the project, nor changes
-            // the tool of the view: the edit would go into the step of the drag.
+            // With a shape, a gradient or an area being dragged no key edits the project, nor
+            // changes the tool of the view: the edit would go into the step of the drag.
             let dragging = self.paint_dragging();
             if self.library_focused() && !dragging {
                 // The last click was in the Library: its items take the keys.
@@ -2271,7 +2279,8 @@ impl eframe::App for Editor {
                     self.selected = self.selection.ids.last().cloned();
                 }
             }
-            if matches!(self.tab, Tab::Scene | Tab::Studio)
+            if !self.paint_area_escape(ctx)
+                && matches!(self.tab, Tab::Scene | Tab::Studio)
                 && ctx.input(|i| i.key_pressed(egui::Key::Escape))
                 && !self.cancel_spatial_drag()
             {
@@ -2388,9 +2397,10 @@ impl eframe::App for Editor {
             self.save_requested = false;
             self.save();
         }
-        if !ctx.input(|i| i.pointer.any_down()) && !crate::graph_ui::text_input_active(ctx) {
+        self.was_typing = crate::graph_ui::text_input_active(ctx);
+        if !ctx.input(|i| i.pointer.any_down()) && !self.was_typing {
             self.finish_history(true);
-        } else if crate::graph_ui::text_input_active(ctx) && !self.history.is_pending() {
+        } else if self.was_typing && !self.history.is_pending() {
             self.history
                 .begin("Editar valores", &self.state.project, &self.state.images);
         }

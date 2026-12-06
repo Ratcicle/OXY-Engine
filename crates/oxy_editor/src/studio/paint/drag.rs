@@ -1,8 +1,8 @@
-//! The drag of the tools that draw from one point of the texture to another (Formas and
-//! Gradiente): a preview redrawn every frame on the image itself, so the panel and the piece show
-//! it by the path a stroke takes, and kept as one step of the undo when the button goes up. The
-//! core draws ([`GesturePreview`], `PaintImage::shape` and `PaintImage::gradient`); this module
-//! follows the pointer and the history.
+//! The drag of the tools that go from one point of the texture to another: Formas, Gradiente
+//! and Selecionar área. The first two draw a preview, redrawn every frame on the image itself, so
+//! the panel and the piece show it by the path a stroke takes, and kept as one step of the undo
+//! when the button goes up. The core draws ([`GesturePreview`], `PaintImage::shape` and
+//! `PaintImage::gradient`); this module follows the pointer and the history.
 //!
 //! The rule of the history: no step ever holds a drag halfway. What the drag draws on is its
 //! [`Place`] (the tool, the scene, the piece and the texture); on any other, or when something
@@ -12,6 +12,10 @@
 //! away ([`Editor::hide_paint_drag`]) and the next frame draws it again. A save that has to ask
 //! for a folder gives it up, for the window of the system takes the button. A button still held
 //! after a drag was given up does nothing until it goes up.
+//!
+//! The rectangle of Selecionar área is no pixel of the image: its drag has no preview and no
+//! step, and begins and is given up as the others. The area of before stays until the button
+//! goes up; a click, with no drag, outside that area lets go of it.
 use super::{Canvas, LockedPixels, RING, RING_SHADOW, fill, zoom};
 use crate::app::Editor;
 use crate::studio::PaintTool;
@@ -28,9 +32,9 @@ use oxy_core::{
 const START_RING: f32 = 4.;
 
 impl PaintTool {
-    /// Whether the tool draws from one point of the texture to another, only in its panel.
+    /// Whether the tool goes from one point of the texture to another, only in its panel.
     pub(super) fn drags(self) -> bool {
-        matches!(self, Self::Gradient | Self::Shapes)
+        matches!(self, Self::Gradient | Self::Shapes | Self::Area)
     }
     /// The name of the step its drag leaves in the undo.
     fn drag_step(self) -> &'static str {
@@ -63,6 +67,8 @@ enum Mark {
     },
     /// `reach` is the box of the pixels it paints.
     Gradient { gradient: Gradient, reach: PixelBox },
+    /// The rectangle of Selecionar área, which lays nothing.
+    Area(PixelBox),
 }
 
 impl Mark {
@@ -71,6 +77,7 @@ impl Mark {
         match self {
             Self::Shape { shape, .. } => Some(shape.area),
             Self::Gradient { gradient, reach } => (gradient.from != gradient.to).then_some(*reach),
+            Self::Area(_) => None,
         }
     }
     fn draw(&self, image: &mut PaintImage, clip: Option<&PixelMask>) -> Result<bool, String> {
@@ -81,6 +88,7 @@ impl Mark {
                 opacity,
             } => image.shape(shape, *color, *opacity, clip),
             Self::Gradient { gradient, .. } => image.gradient(gradient, clip),
+            Self::Area(_) => Ok(false),
         }
     }
 }
@@ -88,15 +96,21 @@ impl Mark {
 /// A drag in progress.
 pub(crate) struct PaintDrag {
     place: Place,
-    preview: GesturePreview,
+    /// None for Selecionar área, which changes no pixel.
+    preview: Option<GesturePreview>,
     /// The pixels painting is held to, as the press found them, and the box around them: the
     /// whole image when it is not held.
     clip: Option<LockedPixels>,
     reach: PixelBox,
     /// The pixel of the press, on the image, and the one under the pointer, which may be past
     /// it. Pixels and not points of the screen: the zoom and the pan may change under the drag.
+    /// Selecionar área may begin past the image too.
     from: [i64; 2],
     to: [i64; 2],
+    /// The point of the screen of the press, and whether the pointer went far enough from it
+    /// for a drag and not a click.
+    pressed: Pos2,
+    moved: bool,
     /// What the image shows of the drag.
     mark: Option<Mark>,
     /// A step of the history closed under the drag and took its preview away.
@@ -108,11 +122,15 @@ impl PaintDrag {
         images: &TextureCache,
         place: Place,
         from: [i64; 2],
+        pressed: Pos2,
         clip: Option<LockedPixels>,
     ) -> Result<Self, String> {
         let bounds = clip.as_deref().and_then(PixelMask::bounds);
+        let paints = place.tool != PaintTool::Area;
         Ok(Self {
-            preview: GesturePreview::begin(images, &place.texture)?,
+            preview: paints
+                .then(|| GesturePreview::begin(images, &place.texture))
+                .transpose()?,
             reach: bounds.map_or(PixelBox::image(place.size), |[left, top, right, bottom]| {
                 PixelBox::new([left, top], [right, bottom])
             }),
@@ -120,6 +138,8 @@ impl PaintDrag {
             clip,
             from,
             to: from,
+            pressed,
+            moved: false,
             mark: None,
             hidden: false,
         })
@@ -132,29 +152,43 @@ impl PaintDrag {
         }
         self.mark = None;
         let clip = self.clip.as_deref();
-        self.preview
-            .show(images, mark.area(), |image| mark.draw(image, clip))?;
+        if let Some(preview) = &mut self.preview {
+            preview.show(images, mark.area(), |image| mark.draw(image, clip))?;
+        }
         self.mark = Some(mark);
-        Ok(true)
+        Ok(self.preview.is_some())
     }
     /// Takes the preview away while a step of the history closes.
     fn hide(&mut self, images: &mut TextureCache) -> Result<(), String> {
+        let Some(preview) = &mut self.preview else {
+            return Ok(());
+        };
         self.mark = None;
         self.hidden = true;
-        self.preview.hide(images)
+        preview.hide(images)
     }
     /// Whether the image is still the one the drag began on. Only a step that closed under the
     /// drag lets anything else in (a save reads the files changed outside OXY), so the pixels
     /// are compared once after each.
     fn holds(&mut self, images: &TextureCache) -> bool {
-        !std::mem::take(&mut self.hidden)
-            || images.get(&self.place.texture) == Some(self.preview.start())
+        let hidden = std::mem::take(&mut self.hidden);
+        self.preview.as_ref().is_none_or(|preview| {
+            !hidden || images.get(&self.place.texture) == Some(preview.start())
+        })
     }
-    /// How many pixels across and down it goes: the box of a shape, or from the first pixel of
-    /// a gradient to the last.
+    /// The rectangle Selecionar área is drawing, once it is a drag and not a click.
+    pub(super) fn marking(&self) -> Option<PixelBox> {
+        match self.mark {
+            Some(Mark::Area(pixels)) => Some(pixels),
+            _ => None,
+        }
+    }
+    /// How many pixels across and down it goes: the box of a shape or of an area, or from the
+    /// first pixel of a gradient to the last.
     pub(super) fn extent(&self) -> Option<[u32; 2]> {
         Some(match self.mark? {
             Mark::Shape { shape, .. } => [shape.area.width(), shape.area.height()],
+            Mark::Area(pixels) => [pixels.width(), pixels.height()],
             Mark::Gradient { gradient, .. } => [0, 1].map(|axis: usize| {
                 let by = gradient.to[axis].abs_diff(gradient.from[axis]);
                 u32::try_from(by).unwrap_or(u32::MAX).saturating_add(1)
@@ -183,13 +217,14 @@ impl PaintDrag {
                     painter.circle_stroke(from, START_RING, stroke);
                 }
             }
-            None => {}
+            // The ants go around an area.
+            Some(Mark::Area(_)) | None => {}
         }
     }
 }
 
 /// Where the pixels of `area` are on the screen, for an image of `size` drawn in `rect`.
-fn box_on_screen(rect: Rect, area: PixelBox, size: [u32; 2]) -> Rect {
+pub(super) fn box_on_screen(rect: Rect, area: PixelBox, size: [u32; 2]) -> Rect {
     let corner = |pixel: [u32; 2]| {
         zoom::position_of(
             rect,
@@ -213,11 +248,18 @@ fn on_image(pixel: [i64; 2], size: [u32; 2]) -> [i64; 2] {
     [0, 1].map(|axis| pixel[axis].clamp(0, i64::from(size[axis].max(1)) - 1))
 }
 
-/// The box of a shape dragged from the pixel `from` to `to` on an image of `size`: both corners
-/// included, kept inside the image. With `square`, as wide as it is tall: it grows from the
-/// first corner with the longer side of the drag, as far as the image goes. A drag straight
-/// along a row or a column grows right or down, or to the side with more room when it does not
-/// fit there.
+/// Whether the box from the pixel `from` to `to` has any pixel of an image of `size`.
+fn touches(from: [i64; 2], to: [i64; 2], size: [u32; 2]) -> bool {
+    [0, 1].into_iter().all(|axis: usize| {
+        from[axis].max(to[axis]) >= 0 && from[axis].min(to[axis]) < i64::from(size[axis])
+    })
+}
+
+/// The box of a shape, or of an area, dragged from the pixel `from` to `to` on an image of
+/// `size`: both corners included, kept inside the image. With `square`, as wide as it is tall:
+/// it grows from the first corner with the longer side of the drag, as far as the image goes. A
+/// drag straight along a row or a column grows right or down, or to the side with more room when
+/// it does not fit there.
 fn shape_box(from: [i64; 2], to: [i64; 2], size: [u32; 2], square: bool) -> PixelBox {
     let from = on_image(from, size);
     let mut end = on_image(to, size);
@@ -321,14 +363,17 @@ impl Editor {
         let Some(drag) = self.studio.drag.take() else {
             return false;
         };
-        // Refused only when the image is gone or of another size: there is nothing to put back.
-        let _ = drag.preview.give_up(&mut self.state.images);
         // The button still held does nothing, with this tool or another.
         self.studio.stroke_blocked = true;
-        self.refresh_texture(&drag.place.texture);
+        if let Some(preview) = drag.preview {
+            // Refused only when the image is gone or of another size: there is nothing to put
+            // back.
+            let _ = preview.give_up(&mut self.state.images);
+            self.refresh_texture(&drag.place.texture);
+        }
         true
     }
-    /// Whether a shape or a gradient is being dragged.
+    /// Whether a shape, a gradient or an area is being dragged.
     pub(crate) fn paint_dragging(&self) -> bool {
         self.studio.drag.is_some()
     }
@@ -399,7 +444,7 @@ impl Editor {
         let end = ui.input(|i| release(&i.events));
         self.draw_paint_drag(ui, canvas, end);
     }
-    /// The button went down at `at`, on the image, with a tool that drags.
+    /// The button went down at `at`, on the panel, with a tool that drags.
     pub(super) fn press_paint_drag(&mut self, ui: &Ui, canvas: &Canvas, at: Pos2) {
         self.begin_paint_drag(canvas, at);
         // A click may end in the same frame. A release of before the press is of another drag.
@@ -428,6 +473,17 @@ impl Editor {
         };
         if let Some(at) = pointer {
             drag.to = pixel_at(canvas.rect, canvas.size, at);
+            // As far as egui lets the pointer go in a click.
+            let click = ui.ctx().options(|o| o.input_options.max_click_dist);
+            drag.moved |= at.distance(drag.pressed) >= click;
+        }
+        if drag.place.tool == PaintTool::Area {
+            let over = end.is_some();
+            if over {
+                // The ants of this frame are already drawn.
+                ui.ctx().request_repaint();
+            }
+            return self.move_area_drag(drag, shift, over);
         }
         let mark = self.paint_mark(&drag, shift);
         if drag.mark.is_none() {
@@ -450,7 +506,29 @@ impl Editor {
             self.studio.drag = Some(drag);
         }
     }
-    /// The button went down at `at`, on the image: the drag begins.
+    /// A frame of the drag of Selecionar área. With the button up (`over`) its rectangle is the
+    /// area, or the click is outside the one there is and lets go of it.
+    fn move_area_drag(&mut self, mut drag: PaintDrag, shift: bool, over: bool) {
+        let (from, to, size) = (drag.from, drag.to, drag.place.size);
+        // 14b: a drag that starts inside the area moves its pixels, and draws no rectangle.
+        drag.mark = (drag.moved && touches(from, to, size))
+            .then(|| Mark::Area(shape_box(from, to, size, shift)));
+        if !over {
+            self.studio.drag = Some(drag);
+        } else if let Some(pixels) = drag.marking() {
+            self.mark_paint_area(pixels);
+        } else if !drag.moved {
+            let inside = self.studio.area.pixels().is_some_and(|area| {
+                let pixel = from.map(u32::try_from);
+                matches!(pixel, [Ok(x), Ok(y)] if area.contains(x, y))
+            });
+            if !inside {
+                self.drop_paint_area();
+            }
+        }
+    }
+    /// The button went down at `at`, on the image, or beside it with Selecionar área: the drag
+    /// begins.
     fn begin_paint_drag(&mut self, canvas: &Canvas, at: Pos2) {
         let Some(place) = self.paint_place() else {
             return;
@@ -459,7 +537,9 @@ impl Editor {
             return;
         }
         // Made once, here: the frames of the drag only read it.
-        let clip = if place.tool == PaintTool::Gradient {
+        let clip = if place.tool == PaintTool::Area {
+            Some(None)
+        } else if place.tool == PaintTool::Gradient {
             match self.gradient_pixels(&place, zoom::uv_at(canvas.rect, at)) {
                 // Faces the area does not reach are as no face: it paints nothing there.
                 Ok(Some(pixels)) => self
@@ -472,9 +552,12 @@ impl Editor {
             self.painting_clip(&place.texture)
         };
         let Some(clip) = clip else { return };
-        // The right and bottom edges of the image are still on it.
-        let from = on_image(pixel_at(canvas.rect, canvas.size, at), canvas.size);
-        match PaintDrag::begin(&self.state.images, place, from, clip) {
+        let mut from = pixel_at(canvas.rect, canvas.size, at);
+        if canvas.rect.contains(at) {
+            // The right and bottom edges of the image are still on it.
+            from = on_image(from, canvas.size);
+        }
+        match PaintDrag::begin(&self.state.images, place, from, at, clip) {
             Ok(drag) => self.studio.drag = Some(drag),
             Err(why) => self.log_once(why),
         }

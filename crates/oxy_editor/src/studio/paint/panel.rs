@@ -1,8 +1,10 @@
 //! The texture panel of the Pintura tab: its header, the image under zoom and pan, and what the
 //! pointer paints on it.
+use super::drag::box_on_screen;
 use super::zoom::{self, HeaderFit, TextureView};
-use super::{RING, RING_SHADOW};
+use super::{RING, RING_SHADOW, ants};
 use crate::app::Editor;
+use crate::studio::PaintTool;
 use crate::{icons, theme};
 use egui::{Color32, Pos2, Rect, RichText, Sense, Ui, Vec2};
 use oxy_core::{document::Id, geometry::EditableMesh, painting::BrushShape};
@@ -389,8 +391,10 @@ impl Editor {
         // Before a press of the same frame, which begins another.
         self.move_paint_drag(ui, &canvas);
         // Only a press on the image itself starts a stroke, so a click on a popup, or on the
-        // empty part of the panel, leaves no hidden brush origin.
-        let press = primary_press(ui, &canvas, true);
+        // empty part of the panel, leaves no hidden brush origin. Beside the image is outside
+        // the area too, so there Selecionar área takes the press.
+        let marking = self.studio.tool == PaintTool::Area && !ui.input(|i| i.modifiers.alt);
+        let press = primary_press(ui, &canvas, !marking);
         if let Some(at) = press {
             // A press that closes an open menu must not paint under it.
             self.studio.stroke_blocked = egui::Popup::is_any_open(ui.ctx());
@@ -426,9 +430,10 @@ impl Editor {
             }
         }
     }
-    /// The outline of the brush on the image: under the pointer, and where the pointer is on
-    /// the piece. With Shift held, also the line a click would draw. The guide line of a shape
-    /// or a gradient being dragged, with the pixels the last frame drew of it.
+    /// The ants around the area, with any tool, and over them the outline of the brush on the
+    /// image: under the pointer, and where the pointer is on the piece. With Shift held, also
+    /// the line a click would draw. The guide line of a shape or a gradient being dragged, with
+    /// the pixels the last frame drew of it.
     fn draw_panel_brush(
         &self,
         ui: &Ui,
@@ -441,12 +446,17 @@ impl Editor {
         let (shift, alt) = ui.input(|i| (i.modifiers.shift, i.modifiers.alt));
         let strokes = self.studio.tool.strokes() && !alt;
         let mut on_image = pointer.map(|at| zoom::uv_at(rect, at));
+        if let Some(area) = self.shown_paint_area() {
+            ants::draw(ui, painter, box_on_screen(rect, area, size));
+        }
         if let Some(drag) = &self.studio.drag {
             drag.draw_guide(painter, rect);
         }
         // A tool that drags shows the pixel it starts from with the cross of the pointer.
+        // 14b: inside the area, the cursor that moves.
         if self.studio.tool.drags() && !alt {
-            let over = pointer.is_some_and(|at| rect.contains(at));
+            let beside = self.studio.tool == PaintTool::Area;
+            let over = pointer.is_some_and(|at| beside || rect.contains(at));
             if over || self.studio.drag.is_some() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
             }

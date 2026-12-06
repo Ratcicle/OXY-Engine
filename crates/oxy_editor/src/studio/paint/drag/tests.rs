@@ -1,5 +1,6 @@
 //! The drag of Formas in the whole editor, frame by frame, with no window. The one of Gradiente
-//! is in `gradient.rs`, and the area every tool is held to in `area.rs`, over the same bench.
+//! is in `gradient.rs`, the area every tool is held to in `area.rs` and the tool that marks it in
+//! `area/marking.rs`, over the same bench.
 use super::super::{ON_PIECE, panel};
 use super::*;
 use crate::{

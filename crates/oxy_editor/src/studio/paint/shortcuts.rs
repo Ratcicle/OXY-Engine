@@ -8,7 +8,7 @@ use egui::{Key, RichText};
 pub(crate) const HELP: &str = "Atalhos da pintura";
 
 /// What the keys and the mouse do in the Pintura tab, as the list tells it.
-pub(crate) const SHORTCUTS: [(&str, &str); 13] = [
+pub(crate) const SHORTCUTS: [(&str, &str); 16] = [
     ("Pincel", "B"),
     ("Borracha", "E"),
     ("Preencher", "G"),
@@ -16,16 +16,19 @@ pub(crate) const SHORTCUTS: [(&str, &str); 13] = [
     ("Formas", "U"),
     ("Conta-gotas", "I"),
     ("Selecionar faces", "F"),
+    ("Selecionar área", "M"),
     ("Trocar as duas cores", "X"),
     ("Raio menor e maior", "[ e ]"),
     ("Linha reta até o clique", "Shift+clique"),
     ("Conta-gotas rápido", "Alt+clique"),
+    ("Selecionar tudo", "Ctrl+A"),
+    ("Apagar a área", "Delete"),
     ("Zoom na textura", "Roda do mouse"),
     ("Deslocar a textura", "Botão do meio"),
 ];
 
 /// The key that chooses each tool.
-const TOOL_KEYS: [(Key, PaintTool); 7] = [
+const TOOL_KEYS: [(Key, PaintTool); 8] = [
     (Key::B, PaintTool::Brush),
     (Key::E, PaintTool::Eraser),
     (Key::G, PaintTool::Fill),
@@ -33,6 +36,7 @@ const TOOL_KEYS: [(Key, PaintTool); 7] = [
     (Key::U, PaintTool::Shapes),
     (Key::I, PaintTool::Sample),
     (Key::F, PaintTool::Select),
+    (Key::M, PaintTool::Area),
 ];
 
 /// What a key asks of the Pintura tab.
@@ -104,7 +108,7 @@ impl Editor {
     /// navigation of the view.
     pub(crate) fn paint_shortcuts(&mut self, ctx: &egui::Context) {
         // In the middle of a stroke the tool and the brush stay as they are. So they do in the
-        // frame where a shape or a gradient ends: the panel still has to draw it.
+        // frame where a drag ends: the panel still has to take it.
         if ctx.input(|i| i.pointer.any_down()) || self.paint_dragging() {
             return;
         }
@@ -153,6 +157,7 @@ mod tests {
             (Key::U, PaintTool::Shapes),
             (Key::I, PaintTool::Sample),
             (Key::F, PaintTool::Select),
+            (Key::M, PaintTool::Area),
         ] {
             assert_eq!(
                 key(letter, Modifiers::NONE, false),
@@ -217,6 +222,7 @@ mod tests {
             ("Formas", PaintTool::Shapes),
             ("Conta-gotas", PaintTool::Sample),
             ("Selecionar faces", PaintTool::Select),
+            ("Selecionar área", PaintTool::Area),
         ] {
             assert_eq!(keys(name), Some(tool_key(tool)), "{name}");
         }
@@ -225,6 +231,8 @@ mod tests {
         assert_eq!(keys("Raio menor e maior"), Some("[ e ]"));
         assert_eq!(keys("Linha reta até o clique"), Some("Shift+clique"));
         assert_eq!(keys("Conta-gotas rápido"), Some("Alt+clique"));
+        assert_eq!(keys("Selecionar tudo"), Some("Ctrl+A"));
+        assert_eq!(keys("Apagar a área"), Some("Delete"));
     }
 
     #[test]

@@ -1267,7 +1267,7 @@ impl NativeQa {
                     changed += 1;
                     ensure(
                         inside,
-                        &format!("O pixel {x}, {y} mudou fora das faces escolhidas"),
+                        &format!("O pixel {x}, {y} mudou fora do lugar escolhido"),
                     )?;
                 }
                 if let Some(color) = whole
@@ -1275,7 +1275,7 @@ impl NativeQa {
                 {
                     ensure(
                         now.pixel(x, y) == color,
-                        &format!("O pixel {x}, {y} da face não foi preenchido"),
+                        &format!("O pixel {x}, {y} não ficou da cor pedida"),
                     )?;
                 }
             }
@@ -1289,6 +1289,9 @@ impl NativeQa {
         use crate::studio::PaintTool;
         const RED: [u8; 4] = [198, 82, 63, 255];
         const CREAM: [u8; 4] = [233, 228, 212, 255];
+        /// The area of the flow, 64 by 40 pixels.
+        const AREA: [[u32; 2]; 2] = [[40, 40], [103, 79]];
+        let area_mask = || oxy_core::painting::PixelBox::new(AREA[0], AREA[1]).mask([256, 256]);
         let paint = self.editor.qa_paint();
         let undo = self.editor.qa_mesh_info().3;
         let palette = self.editor.state.project.palette.clone();
@@ -1673,6 +1676,67 @@ impl NativeQa {
                     )?;
                 }
                 Ok(())
+            }
+            "est_tool_area" => {
+                tool(PaintTool::Area)?;
+                ensure(
+                    paint.area.is_none()
+                        && self.studio_shown("Apagar")
+                        && self.studio_shows("arraste na textura para marcar um retângulo"),
+                    "Selecionar área deveria começar sem área, com Apagar e a dica do arraste",
+                )
+            }
+            "est_area_held" => {
+                ensure(
+                    paint.area.is_none() && paint.dragging == Some([64, 40]),
+                    &format!("O retângulo deveria ter 64 × 40 px: {:?}", paint.dragging),
+                )?;
+                ensure(
+                    self.studio_shows("solte para marcar"),
+                    "Durante o arraste, a linha de status deveria dizer: solte para marcar",
+                )
+            }
+            // Marked, and nothing to undo nor to save.
+            "est_area_marked" => {
+                ensure(
+                    paint.area == Some(AREA) && paint.dragging.is_none(),
+                    &format!("Área marcada: {:?}", paint.area),
+                )?;
+                let (before, now) = self.paint_images()?;
+                ensure(
+                    before == now && undo == self.undo_mark,
+                    "Marcar uma área não muda a imagem nem o desfazer",
+                )?;
+                let status = ["Seleção de área · 64 × 40 px", "Delete apaga · Esc solta"];
+                ensure(
+                    paint.tool != PaintTool::Area || status.iter().all(|t| self.studio_shows(t)),
+                    "A linha de status deveria dizer o tamanho da área e o que fazer com ela",
+                )
+            }
+            // The stroke came in and went out: only the pixels inside changed.
+            "est_area_stroke" => {
+                tool(PaintTool::Brush)?;
+                ensure(
+                    self.studio_shows("na área"),
+                    "A linha de status deveria dizer que o pincel está preso à área",
+                )?;
+                self.paint_changed(1, Some(&area_mask()?), None)
+            }
+            "est_area_erased" => {
+                self.paint_changed(1, Some(&area_mask()?), Some([0; 4]))?;
+                ensure(
+                    paint.area == Some(AREA) && self.editor.selected.is_some(),
+                    "Delete com uma área não pode apagar a peça nem soltar a área",
+                )?;
+                // The piece itself.
+                self.studio_mesh().map(|_| ())
+            }
+            "est_area_gone" => {
+                let (before, now) = self.paint_images()?;
+                ensure(
+                    paint.area.is_none() && before == now && undo == self.undo_mark,
+                    "Esc deveria só soltar a área",
+                )
             }
             "est_tool_sample" => tool(PaintTool::Sample),
             "est_tool_select" => tool(PaintTool::Select),
@@ -3141,6 +3205,9 @@ fn native_estudio_painting_workflow() {
             // The middles of two pixels of the image, 64 by 40 pixels from corner to corner.
             let [shape_from, shape_to] = [[40., 40.], [103., 79.]]
                 .map(|[x, y]: [f32; 2]| [(x + 0.5) / 256., (y + 0.5) / 256.]);
+            // A stroke that starts and ends outside the rectangle between them.
+            let [across_from, across_to] = [[30., 30.], [115., 90.]]
+                .map(|[x, y]: [f32; 2]| [(x + 0.5) / 256., (y + 0.5) / 256.]);
             // Preencher by face fills the far face; the lock holds painting to the near one.
             qa.paint_faces = Some((far, near));
             qa.actions = VecDeque::from([
@@ -3311,6 +3378,39 @@ fn native_estudio_painting_workflow() {
                 Action::Key(Key::Z, true),
                 Action::Wait(3),
                 Action::Check("est_shape_none"),
+                // Selecionar área: a rectangle, the brush across its border, Delete with the
+                // piece still there, and Esc. The ants ask for few frames.
+                Action::Key(Key::M, false),
+                Action::Wait(3),
+                Action::Check("est_tool_area"),
+                Action::ImageHold(shape_from, shape_to, Modifiers::NONE),
+                Action::Wait(3),
+                Action::Check("est_area_held"),
+                Action::Screenshot("pintura-area-arraste.png"),
+                Action::Release,
+                Action::Wait(3),
+                Action::Check("est_area_marked"),
+                Action::Screenshot("pintura-area.png"),
+                Action::Idle,
+                Action::Key(Key::B, false),
+                Action::Wait(2),
+                Action::ImageDrag(across_from, across_to),
+                Action::Wait(3),
+                Action::Check("est_area_stroke"),
+                Action::Screenshot("pintura-area-pincel.png"),
+                Action::Key(Key::Z, true),
+                Action::Wait(3),
+                Action::Check("est_area_marked"),
+                Action::Key(Key::Delete, false),
+                Action::Wait(3),
+                Action::Check("est_area_erased"),
+                Action::Screenshot("pintura-area-apagada.png"),
+                Action::Key(Key::Z, true),
+                Action::Wait(3),
+                Action::Check("est_area_marked"),
+                Action::Key(Key::Escape, false),
+                Action::Wait(3),
+                Action::Check("est_area_gone"),
                 Action::Key(Key::B, false),
                 Action::Wait(2),
                 Action::Check("est_tool_brush"),

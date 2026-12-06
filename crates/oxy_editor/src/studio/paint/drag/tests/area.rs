@@ -7,6 +7,8 @@ use crate::studio::paint::{LineAnchor, options::FillMode};
 use oxy_core::{command, document::UiElement, studio::paint::Fill};
 use serde_json::json;
 
+mod marking;
+
 /// What most tests mark. It crosses the faces of the cube and leaves out every edge of the image.
 fn area() -> PixelBox {
     PixelBox::new([12, 9], [41, 33])

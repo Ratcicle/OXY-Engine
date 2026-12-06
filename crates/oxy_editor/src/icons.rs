@@ -36,6 +36,8 @@ pub enum Icon {
     Shapes,
     Sample,
     PaintSelect,
+    /// A dashed rectangle: the Selecionar área tool.
+    PaintArea,
     TextureNew,
     Import,
     Export,
@@ -709,6 +711,24 @@ fn draw(ui: &Ui, r: Rect, icon: Icon, color: Color32) {
                 ],
                 color,
                 Stroke::new(1., color),
+            ));
+        }
+        Icon::PaintArea => {
+            // A 14-unit grid, as the other tools. Ten dashes go around it exactly.
+            let unit = |x: f32, y: f32| at(x / 14., y / 14.);
+            let around = [
+                unit(1.7, 2.7),
+                unit(12.3, 2.7),
+                unit(12.3, 11.3),
+                unit(1.7, 11.3),
+                unit(1.7, 2.7),
+            ];
+            let [dash, gap] = [2.2, 1.64].map(|long| long / 14. * r.width());
+            p.extend(egui::Shape::dashed_line(
+                &around,
+                Stroke::new(1.3, color),
+                dash,
+                gap,
             ));
         }
         Icon::TextureNew => {

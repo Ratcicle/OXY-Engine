@@ -202,6 +202,10 @@ impl Editor {
         bounds.max += Vec3::splat(fit.margin);
         Ok(bounds)
     }
+    /// Whether Ajustar caixa is open.
+    pub(crate) fn fitting_box(&self) -> bool {
+        self.spatial.fit.is_some()
+    }
     pub(super) fn fit_dialog(&mut self, ctx: &egui::Context) {
         let Some(mut fit) = self.spatial.fit.take() else {
             return;

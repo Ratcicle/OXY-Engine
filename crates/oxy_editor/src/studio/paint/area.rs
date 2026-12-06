@@ -8,15 +8,26 @@
 //! that image may have the same id and the same size. Another scene and another project start the
 //! Studio over, without it.
 //!
+//! Selecionar área marks it (see `drag`), and Ctrl+A with that tool marks the whole image. With
+//! any tool of the Pintura tab Esc lets go of it and Delete makes its pixels transparent: while
+//! there is an area no Delete there reaches the piece, unless the last click was in the
+//! Hierarchy or in the Library, whose keys stay theirs.
+//!
 //! The clip of a painting tool is made by [`Editor::hold_to_area`] alone: the pixels it would
 //! paint (the selected faces, the face of a gradient, or any) that are in the area too. The mask
 //! is kept while the area and those pixels are the same, so a frame of a stroke copies nothing:
 //! it compares the area and the address of the lock, and the brush looks one bit up for each
 //! pixel under it.
-use super::LockedPixels;
+use super::{LockedPixels, PaintDrag};
 use crate::app::Editor;
+use crate::studio::PaintTool;
+use crate::widgets;
+use egui::{Event, Key, Modifiers};
 use oxy_core::{document::Id, painting::PixelBox};
 use std::sync::Arc;
+
+/// The name of the step Delete and Apagar leave in the undo.
+pub(super) const ERASE_STEP: &str = "Apagar a área";
 
 /// The rectangle, and the image it is of.
 #[derive(Clone, Debug, PartialEq)]
@@ -40,6 +51,8 @@ struct Held {
 pub(crate) struct AreaClip {
     marked: Option<PaintArea>,
     held: Option<Held>,
+    /// The Delete pressed over an area is still down: its repeats delete nothing else.
+    delete_held: bool,
     /// How many clips were made.
     #[cfg(test)]
     pub(crate) builds: u64,
@@ -88,10 +101,6 @@ impl AreaClip {
 impl Editor {
     /// Marks `pixels` of the texture of the selected piece in place of the area there was; the
     /// part past the image is left out.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the Selecionar área tool is the next commit")
-    )]
     pub(crate) fn mark_paint_area(&mut self, pixels: PixelBox) {
         let Some(texture) = self.texture_id() else {
             return;
@@ -104,6 +113,94 @@ impl Editor {
             size,
             pixels,
         });
+    }
+    /// The rectangle the Pintura tab shows: the one being drawn, or else the area.
+    pub(super) fn shown_paint_area(&self) -> Option<PixelBox> {
+        let drawn = self.studio.drag.as_ref().and_then(PaintDrag::marking);
+        drawn.or_else(|| self.studio.area.pixels())
+    }
+    /// Makes the pixels of the area transparent, in one step of the undo: what Delete and the
+    /// Apagar button do. The whole rectangle, whatever faces are selected. Nothing while a
+    /// shared texture waits for the person, nor when every pixel is transparent already.
+    pub(super) fn erase_paint_area(&mut self) {
+        // Something earlier in this frame may have changed the image.
+        self.follow_paint_area();
+        let Some(area) = self.studio.area.marked.clone() else {
+            return;
+        };
+        let id = area.texture;
+        if !self.ensure_texture(&id) || self.shared_texture_waits(&id) {
+            return;
+        }
+        let [left, top] = area.pixels.min();
+        let [right, bottom] = area.pixels.max();
+        let shows = self.state.images.get(&id).is_some_and(|image| {
+            (top..=bottom).any(|y| (left..=right).any(|x| image.pixel(x, y)[3] > 0))
+        });
+        if !shows {
+            return;
+        }
+        let erased = self.own_step(ERASE_STEP, |editor| {
+            let clip = area.pixels.mask(area.size)?;
+            let image = editor.state.images.get_mut(&id).ok_or("Textura ausente.")?;
+            image.fill_mask(&clip, [0; 4])
+        });
+        match erased {
+            Ok(_) => self.refresh_texture(&id),
+            Err(why) => self.log_once(why),
+        }
+    }
+    /// Ctrl+A and Delete, taken from this frame's keys before the scene reads them: with
+    /// Selecionar área and a texture Ctrl+A marks the whole image, and with an area and any tool
+    /// Delete is the area's. `painting` is whether the keys go to the Pintura tab. With a button
+    /// held or a dialog open they do nothing, and are taken all the same.
+    pub(crate) fn paint_area_keys(&mut self, ctx: &egui::Context, painting: bool) {
+        if self.studio.area.delete_held {
+            self.studio.area.delete_held = ctx.input_mut(|i| {
+                take_delete(i, true);
+                i.key_down(Key::Delete)
+            });
+        }
+        if !painting || self.hierarchy_ui.pressed {
+            return;
+        }
+        let free = !self.paint_dragging()
+            && !ctx.input(|i| i.pointer.any_down())
+            && ctx.memory(|m| m.top_modal_layer().is_none());
+        if self.studio.tool == PaintTool::Area
+            && let Some(id) = self.texture_id()
+            && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::A))
+            && free
+            && !self.shared_texture_waits(&id)
+            && let Some(size) = self.state.images.get(&id).map(|image| image.size())
+        {
+            self.mark_paint_area(PixelBox::image(size));
+        }
+        // The first rectangle being drawn counts too: the key may still be down after it.
+        let taken = self.studio.area.marked.is_some() || self.paint_dragging();
+        if taken && ctx.input_mut(|i| take_delete(i, false)) {
+            self.studio.area.delete_held = true;
+            if free {
+                self.erase_paint_area();
+            }
+        }
+    }
+    /// Esc, with no button held, no menu, dialog nor text field open: lets go of the area. True
+    /// when it did, and that press does nothing else.
+    pub(crate) fn paint_area_escape(&mut self, ctx: &egui::Context) -> bool {
+        let lets_go = self.studio.area.marked.is_some()
+            && self.painting_shown()
+            // Held down it repeats: the press that gave a drag up, or closed a menu, is over.
+            && ctx.input(|i| widgets::pressed_once(i, Key::Escape) && !i.pointer.any_down())
+            // egui takes the focus from a field before this frame.
+            && !self.was_typing
+            && !self.fitting_box()
+            && !egui::Popup::is_any_open(ctx)
+            && ctx.memory(|m| m.top_modal_layer().is_none());
+        if lets_go {
+            self.drop_paint_area();
+        }
+        lets_go
     }
     /// The area goes: the person let go of it, or the selected piece is given another image, or
     /// none, and the area was of the one it had.
@@ -151,4 +248,17 @@ impl Editor {
             }
         }
     }
+}
+
+/// Takes the presses of Delete from this frame's events, or only its `repeats`. True when there
+/// was one.
+fn take_delete(input: &mut egui::InputState, repeats: bool) -> bool {
+    let before = input.events.len();
+    input.events.retain(|event| {
+        !matches!(
+            event,
+            Event::Key { key: Key::Delete, pressed: true, repeat, .. } if *repeat || !repeats
+        )
+    });
+    input.events.len() < before
 }

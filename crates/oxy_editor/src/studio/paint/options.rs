@@ -3,7 +3,7 @@
 use crate::studio::PaintTool;
 use crate::{icons, theme, widgets};
 use egui::{Color32, Rect, RichText, Sense, Ui, Vec2};
-use oxy_core::painting::{Brush, BrushShape, ShapeKind, gradient::MAX_BANDS};
+use oxy_core::painting::{Brush, BrushShape, PixelBox, ShapeKind, gradient::MAX_BANDS};
 
 /// The radius of the brush the interface gives, in pixels of the texture.
 pub(crate) const RADIUS: std::ops::RangeInclusive<f32> = 0.5..=64.;
@@ -39,6 +39,11 @@ const WHERE_TIP: &str = "O que o gradiente pinta: a face onde o arraste começa 
                          Com Só nas faces selecionadas, pinta as faces selecionadas.";
 const SOFTNESS_TIP: &str = "Quanto do pincel desbota até a borda: 0% é inteiro, 100% desbota \
                             desde o centro.";
+
+/// The button of Selecionar área, which the Delete key does too.
+pub(crate) const ERASE: &str = "Apagar";
+const ERASE_TIP: &str = "Deixa transparentes os pixels da área (Delete).";
+const NO_AREA_TIP: &str = "Marque uma área primeiro.";
 
 pub(crate) use oxy_core::studio::paint::FillMode;
 
@@ -161,6 +166,14 @@ pub(crate) enum Item {
     Bands,
     Where,
     FaceLock,
+    /// Selecionar área: Apagar.
+    Erase,
+}
+
+/// What a button of the row asks of the area.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AreaAction {
+    Erase,
 }
 
 /// The options `tool` takes, in the order of the row. The two colours are always there.
@@ -192,6 +205,8 @@ pub(crate) fn items(tool: PaintTool) -> &'static [Item] {
         PaintTool::Sample => &[],
         // The faces it selects are the ones the lock holds painting to.
         PaintTool::Select => &[Item::FaceLock],
+        // 14b: the buttons of the floating piece come around this one.
+        PaintTool::Area => &[Item::Erase],
     }
 }
 
@@ -224,6 +239,7 @@ pub(crate) fn status(tool: PaintTool, options: &PaintOptions, locked: bool) -> S
         }
         PaintTool::Sample => "Conta-gotas ativo".to_owned(),
         PaintTool::Select => "Seleção de faces".to_owned(),
+        PaintTool::Area => area_status(None),
     };
     // The dropper and the selection change no pixel: the lock says nothing of them.
     if locked && tool.paints() {
@@ -301,6 +317,15 @@ fn gradient_name(kept: &KeptOptions) -> String {
         format!("Gradiente · até {end} · {} faixas", kept.bands)
     } else {
         format!("Gradiente · até {end}")
+    }
+}
+
+/// The title of the status line with Selecionar área: the size in pixels of `area`, the one
+/// marked or the one being drawn.
+pub(crate) fn area_status(area: Option<PixelBox>) -> String {
+    match area {
+        Some(area) => format!("Seleção de área · {} × {} px", area.width(), area.height()),
+        None => "Seleção de área".to_owned(),
     }
 }
 
@@ -420,7 +445,13 @@ fn width(ui: &mut Ui, item: Item, options: &PaintOptions) -> f32 {
         Item::Bands => check_width(ui, "Faixas") + SPACING + PERCENT_FIELD,
         Item::Where => icons::width(ui, where_label(options.kept.whole_piece), true),
         Item::FaceLock => check_width(ui, FACE_LOCK),
+        Item::Erase => button_width(ui, ERASE),
     }
+}
+
+/// How wide a button that shows only `label` is.
+fn button_width(ui: &Ui, label: &str) -> f32 {
+    (text_width(ui, label, caption_font()) + 2. * ui.spacing().button_padding.x).ceil()
 }
 
 /// How wide [`check`] is with `label`.
@@ -564,8 +595,15 @@ fn choice<T: PartialEq + Copy>(
     }
 }
 
-/// One option, on the row or in a line of the Opções menu.
-fn item(ui: &mut Ui, item: Item, options: &mut PaintOptions, menu: bool) {
+/// One option, on the row or in a line of the Opções menu. `marked` is whether there is an area.
+/// Answers what a click on it asks of the area.
+fn item(
+    ui: &mut Ui,
+    item: Item,
+    options: &mut PaintOptions,
+    marked: bool,
+    menu: bool,
+) -> Option<AreaAction> {
     match item {
         Item::Radius => {
             caption(ui, "Raio");
@@ -658,16 +696,40 @@ fn item(ui: &mut Ui, item: Item, options: &mut PaintOptions, menu: bool) {
         Item::FaceLock => {
             tick(ui, menu, &mut options.face_lock, FACE_LOCK).on_hover_text(FACE_LOCK_TIP);
         }
+        Item::Erase => {
+            let size = Vec2::new(button_width(ui, ERASE), theme::CONTROL_HEIGHT);
+            let button = egui::Button::new(RichText::new(ERASE).font(caption_font()));
+            let response = ui.add_enabled(marked, button.min_size(size));
+            icons::register_qa(ui, ERASE, response.rect);
+            let clicked = response
+                .on_hover_text(ERASE_TIP)
+                .on_disabled_hover_text(NO_AREA_TIP)
+                .clicked();
+            if clicked {
+                if menu {
+                    ui.close();
+                }
+                return Some(AreaAction::Erase);
+            }
+        }
     }
+    None
 }
 
 /// The options of `tool` on what is left of the row in `ui`, a left-to-right layout: as many
-/// as fit, and the others in the Opções menu.
-pub(crate) fn row(ui: &mut Ui, tool: PaintTool, options: &mut PaintOptions) {
+/// as fit, and the others in the Opções menu. `marked` is whether there is an area. Answers what
+/// a click on them asks of it.
+pub(crate) fn row(
+    ui: &mut Ui,
+    tool: PaintTool,
+    options: &mut PaintOptions,
+    marked: bool,
+) -> Option<AreaAction> {
     let items = items(tool);
     if items.is_empty() {
-        return;
+        return None;
     }
+    let mut asked = None;
     ui.spacing_mut().item_spacing.x = SPACING;
     let widths: Vec<f32> = items.iter().map(|item| width(ui, *item, options)).collect();
     let named = icons::width(ui, "Opções", true);
@@ -677,7 +739,7 @@ pub(crate) fn row(ui: &mut Ui, tool: PaintTool, options: &mut PaintOptions) {
     let fold = fold(&widths, GROUP_GAP + SPACING, room, named, icon);
     for option in &items[..fold.inline] {
         ui.add_space(GROUP_GAP);
-        item(ui, *option, options, false);
+        asked = item(ui, *option, options, marked, false).or(asked);
     }
     if let Some(names) = fold.menu {
         ui.add_space(GROUP_GAP);
@@ -690,18 +752,20 @@ pub(crate) fn row(ui: &mut Ui, tool: PaintTool, options: &mut PaintOptions) {
             |ui| {
                 ui.set_min_width(MENU_WIDTH);
                 for option in &items[fold.inline..] {
-                    ui.horizontal(|ui| item(ui, *option, options, true));
+                    let line = ui.horizontal(|ui| item(ui, *option, options, marked, true));
+                    asked = line.inner.or(asked);
                 }
             },
         );
     }
+    asked
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const TOOLS: [PaintTool; 7] = [
+    const TOOLS: [PaintTool; 8] = [
         PaintTool::Brush,
         PaintTool::Eraser,
         PaintTool::Fill,
@@ -709,6 +773,7 @@ mod tests {
         PaintTool::Shapes,
         PaintTool::Sample,
         PaintTool::Select,
+        PaintTool::Area,
     ];
 
     #[test]
@@ -729,6 +794,8 @@ mod tests {
         );
         assert!(items(PaintTool::Sample).is_empty());
         assert_eq!(items(PaintTool::Select), [FaceLock]);
+        // It paints nothing, so the lock has nothing to hold.
+        assert_eq!(items(PaintTool::Area), [Erase]);
     }
 
     #[test]
@@ -847,6 +914,11 @@ mod tests {
             status(PaintTool::Select, &options, true),
             "Seleção de faces"
         );
+        assert_eq!(status(PaintTool::Area, &options, true), "Seleção de área");
+        assert_eq!(
+            area_status(Some(PixelBox::new([120, 140], [167, 171]))),
+            "Seleção de área · 48 × 32 px"
+        );
         assert_eq!(pixels(64.), "64");
         assert_eq!(pixels(0.5), "0.5");
     }
@@ -964,7 +1036,7 @@ mod tests {
                                 .max_rect(rect)
                                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
                         );
-                        row(&mut left, tool, options);
+                        row(&mut left, tool, options, false);
                         right = left.min_rect().right() - rect.left();
                     });
             }));
@@ -997,6 +1069,7 @@ mod tests {
             PaintTool::Gradient,
             PaintTool::Shapes,
             PaintTool::Select,
+            PaintTool::Area,
         ] {
             let mut options = PaintOptions::default();
             let asked = asked(tool, &options);
@@ -1005,7 +1078,12 @@ mod tests {
             assert!((right - asked).abs() < 1., "{tool:?}: {right} of {asked}");
             // A point less, and the last option gives way to the menu.
             let (_, texts) = drawn(tool, &mut options, asked.floor() - 1.);
-            assert!(texts.iter().any(|text| text == "Opções"), "{tool:?}");
+            if tool == PaintTool::Area {
+                // Apagar is narrower than the name of the menu, which shows its icon alone.
+                assert!(texts.is_empty(), "{texts:?}");
+            } else {
+                assert!(texts.iter().any(|text| text == "Opções"), "{tool:?}");
+            }
         }
         // The whole row of the brush fits what the Pintura tab has for it in a window of 1440
         // points with its panels as they open, as the prototype shows it: 868 points, less the

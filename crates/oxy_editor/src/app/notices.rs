@@ -300,7 +300,7 @@ fn raised_at(time: f64, started: Instant) -> f64 {
 /// The wait for the frame that takes away a timed notice `remaining` seconds from its expiry.
 /// egui brings a timed repaint one predicted frame (`frame`) early; asked for the expiry
 /// itself, the last frame before it would be drawn again and again until it passes.
-fn until_expiry(remaining: f64, frame: f32) -> std::time::Duration {
+pub(crate) fn until_expiry(remaining: f64, frame: f32) -> std::time::Duration {
     std::time::Duration::from_secs_f64(remaining.max(0.01) + f64::from(frame.max(0.)))
 }
 #[cfg(test)]

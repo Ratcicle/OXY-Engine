@@ -21,6 +21,8 @@ pub(crate) struct Headless {
     /// The last frame's texts, in the order they were drawn.
     pub(crate) texts: Vec<String>,
     pub(crate) shapes: Vec<egui::epaint::ClippedShape>,
+    /// How long after the last frame the editor asked for the next one.
+    pub(crate) repaint: std::time::Duration,
     controls: Vec<(String, Rect)>,
 }
 
@@ -75,12 +77,17 @@ impl Headless {
             modifiers: Modifiers::NONE,
             texts: Vec::new(),
             shapes: Vec::new(),
+            repaint: Default::default(),
             controls: Vec::new(),
         }
     }
     /// One frame with these events.
     pub(crate) fn frame(&mut self, events: Vec<Event>) {
-        self.time += 1. / 60.;
+        self.frame_after(1. / 60., events);
+    }
+    /// One frame with these events, `seconds` after the last.
+    pub(crate) fn frame_after(&mut self, seconds: f64, events: Vec<Event>) {
+        self.time += seconds;
         let mut input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.window)),
             time: Some(self.time),
@@ -113,6 +120,8 @@ impl Headless {
             read(&shape.shape, &mut self.texts);
         }
         self.shapes = output.shapes;
+        let window = output.viewport_output.get(&egui::ViewportId::ROOT);
+        self.repaint = window.map_or(std::time::Duration::MAX, |window| window.repaint_delay);
     }
     /// A key pressed and released, each in its frame, with these modifiers.
     pub(crate) fn key(&mut self, key: Key, modifiers: Modifiers) {
@@ -140,6 +149,10 @@ impl Headless {
             pressed,
             modifiers: self.modifiers,
         }
+    }
+    /// Whether what the person does now holds the requests of the agents.
+    pub(crate) fn person_editing(&self) -> bool {
+        self.editor.person_editing(&self.ctx)
     }
     /// The answer to a request of an agent, as the channel gives it.
     pub(crate) fn agent(

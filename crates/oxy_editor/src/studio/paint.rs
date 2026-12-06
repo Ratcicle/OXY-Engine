@@ -1,8 +1,10 @@
 //! PNG painting shared by the texture panel and the native viewport: the tools, what a click or
 //! a drag paints, the second row of the Pintura tab and its status line. The stroke from frame
-//! to frame, the area painting is held to, the drag of a shape or a gradient, the choice of the
-//! tool, the options row, the two colours and the palette, the fills, the texture panel and its
-//! zoom, the texture of a piece and its size, and the keys are each in a module of their own.
+//! to frame, the area painting is held to and its ants, the drag of a shape, a gradient or an
+//! area, the choice of the tool, the options row, the two colours and the palette, the fills, the
+//! texture panel and its zoom, the texture of a piece and its size, and the keys are each in a
+//! module of their own.
+mod ants;
 mod area;
 mod colors;
 mod drag;
@@ -79,6 +81,8 @@ pub(crate) struct QaPaint {
     pub(crate) fade: bool,
     pub(crate) bands: Option<u32>,
     pub(crate) whole_piece: bool,
+    /// The area marked on the texture: its first and its last pixel.
+    pub(crate) area: Option<[[u32; 2]; 2]>,
 }
 
 impl PaintTool {
@@ -88,7 +92,7 @@ impl PaintTool {
     }
     /// Whether the tool changes pixels, so that what holds the painting holds it.
     fn paints(self) -> bool {
-        !matches!(self, Self::Sample | Self::Select)
+        !matches!(self, Self::Sample | Self::Select | Self::Area)
     }
     /// The colour its stroke lays down. The Eraser carries its own, so the brush keeps its colour.
     fn stroke_color(self, brush: [u8; 4]) -> [u8; 4] {
@@ -130,6 +134,7 @@ impl Editor {
             fade: options.kept.fade,
             bands: options.kept.banded.then_some(options.kept.bands),
             whole_piece: options.kept.whole_piece,
+            area: self.studio.area.pixels().map(|a| [a.min(), a.max()]),
         }
     }
     /// The pixels the selected faces show on the texture of the selected piece, as the lock
@@ -355,7 +360,11 @@ impl Editor {
         let named = room >= colors::button_width(&left, color, true) + every_option;
         if named || room >= colors::button_width(&left, color, false) {
             self.paint_colors(&mut left, named);
-            options::row(&mut left, tool, &mut self.studio.options);
+            let marked = self.studio.area.pixels().is_some();
+            match options::row(&mut left, tool, &mut self.studio.options, marked) {
+                Some(options::AreaAction::Erase) => self.erase_paint_area(),
+                None => {}
+            }
         }
         #[cfg(test)]
         {
@@ -508,7 +517,9 @@ impl Editor {
         let tool = self.studio.tool;
         let locked = self.studio.locks_to(self.mesh_components());
         let dragged = self.studio.drag.as_ref().and_then(PaintDrag::extent);
+        let area = self.shown_paint_area();
         let title = match dragged {
+            _ if tool == PaintTool::Area => options::area_status(area),
             Some(size) => options::dragging_status(tool, &self.studio.options, size),
             // Short too: where to draw is all there is to say there, and it has to fit.
             None if tool.drags() && self.studio.hover_uv.is_some() => {
@@ -573,6 +584,24 @@ impl Editor {
                 crate::theme::HIGHLIGHT,
                 "clique numa face na peça ou na ilha · Ctrl alterna",
             ),
+            PaintTool::Area => {
+                let hint = if dragged.is_some() {
+                    "solte para marcar · Esc cancela"
+                } else if self.studio.hover_uv.is_some() {
+                    ON_PIECE
+                } else if area.is_some() {
+                    // 14b: "arraste por dentro para mover · Esc solta".
+                    "Delete apaga · Esc solta"
+                } else {
+                    "arraste na textura para marcar um retângulo"
+                };
+                let dot = if area.is_some() {
+                    Color32::WHITE
+                } else {
+                    crate::theme::TEXT_MUTED
+                };
+                (dot, hint)
+            }
         };
         (dot, title, hint)
     }
@@ -644,9 +673,10 @@ mod tests {
             PaintTool::Shapes,
             PaintTool::Sample,
             PaintTool::Select,
+            PaintTool::Area,
         ] {
             assert!(!tool.strokes());
-            let drags = [PaintTool::Gradient, PaintTool::Shapes].contains(&tool);
+            let drags = [PaintTool::Gradient, PaintTool::Shapes, PaintTool::Area].contains(&tool);
             assert_eq!(tool.drags(), drags);
         }
     }

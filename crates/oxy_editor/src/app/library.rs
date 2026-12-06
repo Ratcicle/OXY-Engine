@@ -382,7 +382,8 @@ impl Editor {
     }
 
     /// Follows where the pointer was pressed: in the Library, it takes the keys; elsewhere (a
-    /// floating window too), they go back to the scene. A click in a menu, a popup or a dialog
+    /// floating window too), they go back to the scene. So with the Hierarchy, which keeps
+    /// Delete and Ctrl+A from the area of the Pintura tab. A click in a menu, a popup or a dialog
     /// changes nothing; one that closes a menu by landing on a panel counts where it lands.
     pub(crate) fn follow_library_focus(&mut self, ctx: &egui::Context) {
         let press = ctx.input(|i| {
@@ -395,15 +396,20 @@ impl Editor {
         });
         // Drawn again this frame when the Library shows.
         let rect = self.library.rect.take();
+        let hierarchy = self.hierarchy_ui.rect.take();
+        self.hierarchy_ui.pressed &= hierarchy.is_some();
         let Some(pos) = press else {
             return;
         };
         // Panels have no layer of their own; a dialog open answers for the whole window.
-        self.library.focus = match ctx.layer_id_at(pos).map(|layer| layer.order) {
-            None | Some(egui::Order::Background) => rect.is_some_and(|rect| rect.contains(pos)),
+        let on_panels = match ctx.layer_id_at(pos).map(|layer| layer.order) {
+            None | Some(egui::Order::Background) => true,
             Some(egui::Order::Middle) => false,
             Some(_) => return,
         };
+        let within = |rect: Option<Rect>| on_panels && rect.is_some_and(|rect| rect.contains(pos));
+        self.library.focus = within(rect);
+        self.hierarchy_ui.pressed = within(hierarchy);
     }
 
     /// The folder new things go in: the open one, the root when the Library shows everything,

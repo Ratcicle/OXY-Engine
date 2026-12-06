@@ -57,6 +57,14 @@ const PAINT_TOOLS: &[(PaintTool, Icon, &str, &str)] = &[
         "Selecionar faces",
         "Escolha uma face na peça ou em sua ilha de textura. Ctrl alterna a seleção sem pintar.",
     ),
+    (
+        PaintTool::Area,
+        Icon::PaintArea,
+        "Selecionar área",
+        // 14b: "Arraste por dentro para mover os pixels." goes before the last sentence.
+        "Arraste na textura para marcar um retângulo de pixels: as outras ferramentas só pintam \
+         dentro dele. Esc solta a área.",
+    ),
 ];
 
 /// The name of the button that holds the tools in a short row.
@@ -413,7 +421,8 @@ mod tests {
                 "Gradiente",
                 "Formas",
                 "Conta-gotas",
-                "Selecionar faces"
+                "Selecionar faces",
+                "Selecionar área"
             ]
         );
         // The tools of now are among the nine, in the same order and with the same keys.
@@ -437,6 +446,8 @@ mod tests {
             "Formas (U). Desenha um retângulo ou uma elipse na textura: arraste",
             "Conta-gotas (I). Copia",
             "Selecionar faces (F). Escolha",
+            "Selecionar área (M). Arraste na textura para marcar um retângulo de pixels: as outras \
+             ferramentas só pintam dentro dele. Esc solta a área.",
         ];
         assert_eq!(entries().len(), starts.len());
         for (entry, start) in entries().iter().zip(starts) {
