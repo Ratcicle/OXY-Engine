@@ -403,6 +403,9 @@ impl Editor {
         if let Some(id) = self.texture_id() {
             self.ensure_texture(&id);
         }
+        // A key or a click in another panel may have changed the piece or the image in this
+        // frame: what is drawn from here on is never the area of the one before.
+        self.follow_paint_area();
         self.paint_toolbar(ui);
         if self.selected.is_none() {
             self.viewport(ui, true);
@@ -503,10 +506,11 @@ impl Editor {
         painter.circle_stroke(pointer, 8., RING);
     }
     /// Tool, colour and next step for the viewport status line. `fits` tells whether the line
-    /// has room for a title: one too wide would take the whole line away.
+    /// has room for a title and the hint after it, if any: a title too wide would take the whole
+    /// line away.
     pub(crate) fn paint_status(
         &self,
-        fits: impl Fn(&str) -> bool,
+        fits: impl Fn(&str, &str) -> bool,
     ) -> (Color32, String, &'static str) {
         let [r, g, b, a] = self.studio.color;
         let brush = if a == 0 {
@@ -518,14 +522,16 @@ impl Editor {
         let locked = self.studio.locks_to(self.mesh_components());
         let dragged = self.studio.drag.as_ref().and_then(PaintDrag::extent);
         let area = self.shown_paint_area();
+        let in_area = self.studio.area.pixels().is_some();
         let title = match dragged {
             _ if tool == PaintTool::Area => options::area_status(area),
             Some(size) => options::dragging_status(tool, &self.studio.options, size),
-            // Short too: where to draw is all there is to say there, and it has to fit.
             None if tool.drags() && self.studio.hover_uv.is_some() => {
-                options::drag_name(tool, &self.studio.options.kept)
+                let kept = &self.studio.options.kept;
+                options::status_on_piece(tool, kept, in_area, |title| fits(title, ON_PIECE))
             }
-            None if self.studio.area.pixels().is_some() => {
+            None if in_area => {
+                let fits = |title: &str| fits(title, "");
                 options::status_in_area(tool, &self.studio.options, locked, fits)
             }
             None => options::status(tool, &self.studio.options, locked),

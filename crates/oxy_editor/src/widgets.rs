@@ -705,13 +705,22 @@ pub fn menu_item(ui: &mut Ui, label: &str, shortcut: &str) -> Response {
 const CHIP_AROUND: f32 = 10. + 7. + 8. + 10.;
 const CHIP_MARGIN: f32 = 24.;
 
-/// Whether the status line over `area` has room for `title` alone.
-pub fn viewport_chip_fits(ui: &Ui, area: Rect, title: &str) -> bool {
-    let font = egui::FontId::proportional(12.);
-    let title = ui
-        .painter()
-        .layout_no_wrap(title.to_owned(), font, theme::TEXT);
-    CHIP_AROUND + title.size().x <= area.width() - CHIP_MARGIN
+/// How wide the status line is with a title and a hint this wide; a hint of no width is none.
+fn chip_width(title: f32, hint: f32) -> f32 {
+    let hint = if hint > 0. { 14. + hint } else { 0. };
+    CHIP_AROUND + title + hint
+}
+
+/// Whether the status line over `area` has room for `title` and, unless it is empty, for `hint`
+/// after it.
+pub fn viewport_chip_fits(ui: &Ui, area: Rect, title: &str, hint: &str) -> bool {
+    let [title, hint] = [title, hint].map(|text| {
+        let font = egui::FontId::proportional(12.);
+        let painter = ui.painter();
+        let galley = painter.layout_no_wrap(text.to_owned(), font, theme::TEXT);
+        galley.size().x
+    });
+    chip_width(title, hint) <= area.width() - CHIP_MARGIN
 }
 
 /// Status line over a viewport's lower-left corner: what is selected and the next step.
@@ -721,13 +730,13 @@ pub fn viewport_chip(ui: &Ui, area: Rect, dot: Color32, title: &str, hint: &str)
     let font = egui::FontId::proportional(12.);
     let title = painter.layout_no_wrap(title.to_owned(), font.clone(), theme::TEXT);
     let hint = painter.layout_no_wrap(hint.to_owned(), font, theme::TEXT_MUTED);
-    let base = CHIP_AROUND + title.size().x;
     let room = area.width() - CHIP_MARGIN;
-    let show_hint = !hint.is_empty() && base + 14. + hint.size().x <= room;
+    let whole = chip_width(title.size().x, hint.size().x);
+    let show_hint = !hint.is_empty() && whole <= room;
     let width = if show_hint {
-        base + 14. + hint.size().x
+        whole
     } else {
-        base
+        chip_width(title.size().x, 0.)
     };
     if width > room || area.height() < 60. {
         return;

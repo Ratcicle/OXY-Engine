@@ -282,6 +282,24 @@ pub(crate) fn status_in_area(
     .unwrap_or(whole)
 }
 
+/// The title of Formas and Gradiente with the pointer on the piece, where they draw nothing.
+/// Short, so that where to draw fits after it: the area is told only when both fit, which is what
+/// `fits` answers.
+pub(crate) fn status_on_piece(
+    tool: PaintTool,
+    kept: &KeptOptions,
+    in_area: bool,
+    fits: impl Fn(&str) -> bool,
+) -> String {
+    let name = drag_name(tool, kept);
+    let with_area = format!("{name}{IN_AREA}");
+    if in_area && fits(&with_area) {
+        with_area
+    } else {
+        name
+    }
+}
+
 /// The title of the status line while a gradient, or a shape `size` pixels across and down, is
 /// dragged. Short, so that what to do next fits after it.
 pub(crate) fn dragging_status(tool: PaintTool, options: &PaintOptions, size: [u32; 2]) -> String {

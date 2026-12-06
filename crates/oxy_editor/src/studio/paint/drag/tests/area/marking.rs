@@ -810,6 +810,45 @@ fn the_piece_is_darker_past_the_area_with_every_tool_of_the_pintura_tab_alone() 
 }
 
 #[test]
+fn the_frame_that_changes_the_piece_or_the_size_draws_nothing_of_the_old_area() {
+    let told = |bench: &Bench| {
+        let mut texts = bench.h.texts.iter();
+        texts.any(|text| text.starts_with("Seleção de área · 30 ×"))
+    };
+    let shown = |bench: &Bench| !bench.dashes().is_empty() && told(bench);
+    let nothing = |bench: &Bench, what: &str| {
+        assert_eq!(bench.marked(), None, "{what}");
+        assert!(bench.dashes().is_empty(), "{what}");
+        assert_eq!(bench.h.editor.renderer.stats().marked_draws, 0, "{what}");
+        assert!(!told(bench), "{what}: {:?}", bench.h.texts);
+    };
+    // A click on a piece with another texture, in the panel drawn before the Studio.
+    let mut bench = Bench::with(|project| {
+        // The Hierarchy of the Studio lists the pieces of the model alone.
+        project.scenes[0].entity_mut("Outra").unwrap().parent = Some("Caixa".into());
+    });
+    bench.h.editor.studio.tool = PaintTool::Area;
+    bench.mark(area());
+    let other = bench.h.control("Objeto: Outra").unwrap().center();
+    bench.press_at(other);
+    assert!(shown(&bench), "{:?}", bench.h.texts);
+    let release = bench.h.button(other, false);
+    bench.h.frame(vec![release]);
+    assert_eq!(bench.h.editor.selected.as_deref(), Some("Outra"));
+    nothing(&bench, "another piece");
+    // An undo of the size: the key is read after the area was looked at.
+    let mut bench = Bench::marking();
+    resize(&mut bench);
+    bench.mark(PixelBox::new([1, 1], [30, 20]));
+    assert!(shown(&bench), "{:?}", bench.h.texts);
+    bench.h.modifiers = Modifiers::COMMAND;
+    let undo = bench.h.key_event(Key::Z, true);
+    bench.h.frame(vec![undo]);
+    assert_eq!(bench.image().size(), SIZE);
+    nothing(&bench, "another size");
+}
+
+#[test]
 fn the_piece_follows_the_rectangle_being_drawn() {
     let mut bench = Bench::marking();
     let drawn = PixelBox::new([45, 5], [60, 20]);

@@ -3,7 +3,10 @@
 //! follow the table of states the person approved (board 11 of the 0.7.3 prototype).
 use super::gradient::{half, middle};
 use super::*;
-use crate::studio::paint::{LineAnchor, options::FillMode};
+use crate::studio::paint::{
+    LineAnchor,
+    options::{self, FillMode},
+};
 use oxy_core::{command, document::UiElement, studio::paint::Fill};
 use serde_json::json;
 
@@ -536,14 +539,60 @@ fn the_status_line_says_the_painting_is_held_to_the_area() {
         bench.rest(1);
         assert!(bench.h.shows(title), "{:?}", bench.h.texts);
     }
-    // Where what to do next has to fit, the title stays short.
-    bench.h.editor.studio.tool = PaintTool::Shapes;
+    // On the piece, where Formas and Gradiente do not draw, it is told too.
     bench.on_piece();
-    bench.rest(1);
-    assert!(bench.h.shows("Formas · retângulo") && bench.h.shows(ON_PIECE));
+    for (tool, title) in [
+        (PaintTool::Shapes, "Formas · retângulo"),
+        (PaintTool::Gradient, "Gradiente · até a segunda cor"),
+    ] {
+        bench.h.editor.studio.tool = tool;
+        bench.rest(1);
+        let with_area = format!("{title} · na área");
+        assert!(bench.h.shows(&with_area), "{:?}", bench.h.texts);
+        assert!(bench.h.shows(ON_PIECE), "{:?}", bench.h.texts);
+        bench.h.editor.drop_paint_area();
+        bench.rest(1);
+        assert!(bench.h.shows(title) && bench.h.shows(ON_PIECE));
+        bench.mark(area());
+    }
+    // While dragging the title stays short: what to do next has to fit.
+    bench.h.editor.studio.tool = PaintTool::Shapes;
     bench.hold([15, 15], [20, 20]);
     bench.rest(1);
     assert!(bench.h.shows("Formas · retângulo · 6 × 6 px") && bench.h.shows(DRAGGING));
+}
+
+#[test]
+fn on_the_piece_the_area_is_told_only_where_the_hint_still_fits() {
+    let (mut told, mut left_out) = (0, 0);
+    for width in [1000., 1150., 1300., 1440.] {
+        let mut bench = Bench::sized(vec2(width, 600.), |_| {}).with_gradient();
+        bench.on_piece();
+        for tool in [PaintTool::Shapes, PaintTool::Gradient] {
+            for long in [false, true] {
+                let studio = &mut bench.h.editor.studio;
+                studio.tool = tool;
+                let kept = &mut studio.options.kept;
+                (kept.outline, kept.thickness) = (long, 64);
+                (kept.banded, kept.bands) = (long, 256);
+                let title = options::drag_name(tool, kept);
+                let with_area = format!("{title} · na área");
+                bench.h.editor.drop_paint_area();
+                bench.rest(1);
+                let before = [bench.h.shows(&title), bench.h.shows(ON_PIECE)];
+                bench.mark(area());
+                let what = format!("{width} {title}: {:?}", bench.h.texts);
+                let noted = bench.h.shows(&with_area);
+                // The note costs neither the line nor the hint.
+                let after = [noted || bench.h.shows(&title), bench.h.shows(ON_PIECE)];
+                assert_eq!(after, before, "{what}");
+                assert!(!noted || after[1], "{what}");
+                told += usize::from(noted);
+                left_out += usize::from(after[1] && !noted);
+            }
+        }
+    }
+    assert!(told > 0 && left_out > 0, "{told} told, {left_out} left out");
 }
 
 #[test]
