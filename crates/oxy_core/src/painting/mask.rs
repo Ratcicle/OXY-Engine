@@ -123,8 +123,18 @@ impl PixelMask {
     }
     /// The pixels of a row from `first` to `last`, both of the image.
     fn insert_row(&mut self, y: u32, first: u32, last: u32) {
-        for x in first..=last {
-            self.insert(x, y);
+        let (Some((start, low)), Some((end, high))) = (self.place(first, y), self.place(last, y))
+        else {
+            return;
+        };
+        // From the bit of the first pixel up, and from the bit of the last one down.
+        let (from, to) = (!(low - 1), high | (high - 1));
+        if start == end {
+            self.words[start] |= from & to;
+        } else if start < end {
+            self.words[start] |= from;
+            self.words[start + 1..end].fill(u64::MAX);
+            self.words[end] |= to;
         }
     }
     /// Adds what the faces of `mesh` that `wanted` picks show.
@@ -369,5 +379,29 @@ impl PaintImage {
     pub fn fill_piece(&mut self, mesh: &EditableMesh, color: [u8; 4]) -> Result<bool, String> {
         let mask = piece_mask(mesh, [self.width, self.height])?;
         self.fill_mask(&mask, color)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_row_is_its_pixels_one_by_one() {
+        // Rows that start and end anywhere in a word, inside one and across several.
+        let size = [203, 3];
+        for y in 0..size[1] {
+            for first in 0..size[0] {
+                let mut before = PixelMask::new(size).unwrap();
+                before.insert(5, 1);
+                let mut expected = before.clone();
+                for last in first..size[0] {
+                    expected.insert(last, y);
+                    let mut row = before.clone();
+                    row.insert_row(y, first, last);
+                    assert!(row == expected, "{y}: {first} to {last}");
+                }
+            }
+        }
     }
 }

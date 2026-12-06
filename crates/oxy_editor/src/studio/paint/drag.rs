@@ -9,12 +9,13 @@
 //! else is about to change the document (an undo, an agent's batch, a texture of another size, a
 //! test, another project), the drag is given up and its pixels go back first
 //! ([`Editor::cancel_paint_drag`]). Only a save lets it go on: closing a step takes the preview
-//! away ([`Editor::hide_paint_drag`]) and the next frame draws it again. A button still held
+//! away ([`Editor::hide_paint_drag`]) and the next frame draws it again. A save that has to ask
+//! for a folder gives it up, for the window of the system takes the button. A button still held
 //! after a drag was given up does nothing until it goes up.
 use super::{Canvas, LockedPixels, RING, RING_SHADOW, fill, zoom};
 use crate::app::Editor;
 use crate::studio::PaintTool;
-use egui::{Key, Modifiers, Pos2, Rect, Ui};
+use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, Ui};
 use oxy_core::{
     document::Id,
     painting::{
@@ -213,25 +214,31 @@ fn on_image(pixel: [i64; 2], size: [u32; 2]) -> [i64; 2] {
 }
 
 /// The box of a shape dragged from the pixel `from` to `to` on an image of `size`: both corners
-/// included, cut by the image. With `square`, as wide as it is tall: it grows from the first
-/// corner with the longer side of the drag, as far as the image goes.
+/// included, kept inside the image. With `square`, as wide as it is tall: it grows from the
+/// first corner with the longer side of the drag, as far as the image goes. A drag straight
+/// along a row or a column grows right or down, or to the side with more room when it does not
+/// fit there.
 fn shape_box(from: [i64; 2], to: [i64; 2], size: [u32; 2], square: bool) -> PixelBox {
     let from = on_image(from, size);
     let mut end = on_image(to, size);
     if square {
         let by = [0, 1].map(|axis: usize| to[axis].saturating_sub(from[axis]));
         let last = on_image([i64::MAX; 2], size);
-        // How far the box may go along each side, the way the drag goes.
+        let longer = by[0].saturating_abs().max(by[1].saturating_abs());
+        // Whether the box grows left, or up, and how far it may go that way.
+        let back = [0, 1].map(|axis: usize| {
+            let ahead = last[axis] - from[axis];
+            by[axis] < 0 || by[axis] == 0 && ahead < longer.min(from[axis])
+        });
         let room = [0, 1].map(|axis: usize| {
-            if by[axis] < 0 {
+            if back[axis] {
                 from[axis]
             } else {
                 last[axis] - from[axis]
             }
         });
-        let longer = by[0].saturating_abs().max(by[1].saturating_abs());
         let side = longer.min(room[0]).min(room[1]);
-        end = [0, 1].map(|axis: usize| from[axis] + if by[axis] < 0 { -side } else { side });
+        end = [0, 1].map(|axis: usize| from[axis] + if back[axis] { -side } else { side });
     }
     PixelBox::new(from.map(|at| at as u32), end.map(|at| at as u32))
 }
@@ -251,6 +258,37 @@ fn snapped(from: [i64; 2], to: [i64; 2]) -> [i64; 2] {
         let side = (across + down + 1) / 2;
         [0, 1].map(|axis: usize| from[axis] + by[axis].signum() * side)
     }
+}
+
+/// Where the primary button first goes up in `events`, and whether Shift was held then. A slow
+/// frame may hold what the hand did after it.
+fn release(events: &[Event]) -> Option<(Pos2, bool)> {
+    events.iter().find_map(|event| match event {
+        Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers,
+        } => Some((*pos, modifiers.shift)),
+        _ => None,
+    })
+}
+
+/// Whether a drag of before this frame has no button any more and nobody saw it go up: the
+/// window lost the focus, for the whole frame or only in the middle of it (a window of the
+/// system that came and went), or the button goes down again. What comes after its release
+/// does not count.
+fn button_lost(input: &egui::InputState) -> bool {
+    let first = input.events.iter().find_map(|event| match event {
+        Event::PointerButton {
+            button: PointerButton::Primary,
+            pressed,
+            ..
+        } => Some(*pressed),
+        Event::WindowFocused(false) => Some(true),
+        _ => None,
+    });
+    first.unwrap_or(!input.focused || !input.pointer.primary_down())
 }
 
 /// Takes Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y from this frame's keys; true when one was pressed.
@@ -289,6 +327,10 @@ impl Editor {
         self.studio.stroke_blocked = true;
         self.refresh_texture(&drag.place.texture);
         true
+    }
+    /// Whether a shape or a gradient is being dragged.
+    pub(crate) fn paint_dragging(&self) -> bool {
+        self.studio.drag.is_some()
     }
     /// Takes the preview of a drag off the image before a step of the history closes, so the
     /// step (and the file, when it is a save) holds none of it. The drag goes on: its next
@@ -329,9 +371,10 @@ impl Editor {
         }
     }
     /// What this frame's keys and focus do to a drag, before any of them reaches the rest of the
-    /// editor: Esc, the undo keys and the window losing the focus give it up. The undo keys are
-    /// taken with their repeats, so that press undoes nothing else. `escape` is whether Esc was
-    /// pressed. True when the drag ended by one of them.
+    /// editor: Esc, the undo keys and the window losing the focus give it up. Its empty step
+    /// closes too, so an edit made with the button still held does not take its name. The undo
+    /// keys are taken with their repeats, so that press undoes nothing else. `escape` is whether
+    /// Esc was pressed. True when the drag ended by one of them.
     pub(crate) fn paint_drag_keys(&mut self, ctx: &egui::Context, escape: bool) -> bool {
         if self.studio.undo_held {
             self.studio.undo_held = ctx.input_mut(drop_undo_repeats);
@@ -342,30 +385,47 @@ impl Editor {
         }
         let undo = ctx.input_mut(take_undo_keys);
         self.studio.undo_held |= undo;
-        // The panel takes the release; a drag it did not see end has no button any more.
-        let lost =
-            ctx.input(|i| !i.focused || !i.pointer.primary_down() && !i.pointer.primary_released());
-        (escape || undo || lost) && self.cancel_paint_drag()
-    }
-    /// A frame of a tool that drags, over its image: `press` is where the button went down on
-    /// it.
-    pub(super) fn drag_on_panel(&mut self, ui: &Ui, canvas: &Canvas, press: Option<Pos2>) {
-        self.follow_paint_drag();
-        if let Some(at) = press {
-            // One whose release came in this same frame is done, as it was last drawn.
-            self.studio.drag = None;
-            self.begin_paint_drag(canvas, at);
+        // The panel takes the release.
+        let ended = escape || undo || ctx.input(button_lost);
+        if ended {
+            self.end_paint_drag();
         }
+        ended
+    }
+    /// A frame of the drag in progress, over its image: it follows the pointer, or ends where
+    /// the button went up.
+    pub(super) fn move_paint_drag(&mut self, ui: &Ui, canvas: &Canvas) {
+        self.follow_paint_drag();
+        let end = ui.input(|i| release(&i.events));
+        self.draw_paint_drag(ui, canvas, end);
+    }
+    /// The button went down at `at`, on the image, with a tool that drags.
+    pub(super) fn press_paint_drag(&mut self, ui: &Ui, canvas: &Canvas, at: Pos2) {
+        self.begin_paint_drag(canvas, at);
+        // A click may end in the same frame. A release of before the press is of another drag.
+        let end = ui.input(|i| {
+            let press = i.events.iter().position(|event| {
+                matches!(event, Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    ..
+                } if *pos == at)
+            });
+            release(&i.events[press.unwrap_or(0)..])
+        });
+        self.draw_paint_drag(ui, canvas, end);
+    }
+    /// Draws the drag up to the pointer, or up to its `end`: where the button went up, and
+    /// whether Shift was held then.
+    fn draw_paint_drag(&mut self, ui: &Ui, canvas: &Canvas, end: Option<(Pos2, bool)>) {
         let Some(mut drag) = self.studio.drag.take() else {
             return;
         };
-        let (pointer, down, shift) = ui.input(|i| {
-            (
-                i.pointer.latest_pos(),
-                i.pointer.primary_down(),
-                i.modifiers.shift,
-            )
-        });
+        let (pointer, shift) = match end {
+            Some((at, shift)) => (Some(at), shift),
+            None => ui.input(|i| (i.pointer.latest_pos(), i.modifiers.shift)),
+        };
         if let Some(at) = pointer {
             drag.to = pixel_at(canvas.rect, canvas.size, at);
         }
@@ -385,8 +445,8 @@ impl Editor {
                 return;
             }
         }
-        // With the button up the last frame stays, and the step of the gesture closes with it.
-        if down {
+        // With the button up what it drew stays, and the step of the gesture closes with it.
+        if end.is_none() {
             self.studio.drag = Some(drag);
         }
     }

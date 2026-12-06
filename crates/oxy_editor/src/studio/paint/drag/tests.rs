@@ -11,8 +11,10 @@ use crate::{
 };
 use egui::{Event, Vec2, pos2, vec2};
 use oxy_core::{
+    asset_import::ImportBatch,
     command::Command,
     document::{Asset, AssetKind, Entity, Layout, Primitive, Project, SceneKind, new_id},
+    model_import::ModelImportRequest,
     painting::ShapeKind,
     persistence,
 };
@@ -348,6 +350,21 @@ fn the_box_takes_both_corners_and_stops_at_the_image() {
         square([63, 47], [900, 900]),
         PixelBox::new([63, 47], [63, 47])
     );
+    // Straight along the last row, or the last column, it grows to the side with room; along
+    // the first, down or right, as anywhere it fits.
+    assert_eq!(
+        square([10, 47], [40, 47]),
+        PixelBox::new([10, 17], [40, 47])
+    );
+    assert_eq!(
+        square([63, 10], [63, 30]),
+        PixelBox::new([43, 10], [63, 30])
+    );
+    assert_eq!(square([10, 0], [40, 0]), PixelBox::new([10, 0], [40, 30]));
+    assert_eq!(
+        square([10, 17], [40, 17]),
+        PixelBox::new([10, 17], [40, 47])
+    );
     for to in [[i64::MIN; 2], [i64::MAX; 2], [i64::MIN, i64::MAX]] {
         for square in [false, true] {
             let area = shape_box([30, 20], to, SIZE, square);
@@ -534,14 +551,78 @@ fn giving_up_after_a_save_leaves_the_saved_pixels() {
 
 #[test]
 fn an_image_changed_outside_that_a_save_reads_is_not_drawn_over() {
-    let mut bench = Bench::new();
-    bench.hold([10, 10], [30, 30]);
-    bench.h.editor.hide_paint_drag();
-    let outside = PaintImage::new(SIZE[0], SIZE[1], [9, 9, 9, 255]).unwrap();
-    *bench.h.editor.state.images.get_mut("um").unwrap() = outside.clone();
-    bench.rest(1);
-    assert!(!bench.dragging());
-    assert_image!(bench.image(), &outside);
+    for by_agent in [false, true] {
+        let mut bench = Bench::new();
+        bench.hold([10, 10], [30, 30]);
+        // Another program writes the file, and the save reads it before writing.
+        let file = bench.root.join("Imagens/um.png");
+        let outside = PaintImage::new(SIZE[0], SIZE[1], [9, 9, 9, 255]).unwrap();
+        outside.save(&file).unwrap();
+        if by_agent {
+            assert!(bench.h.editor.save_from("Agente: "));
+        } else {
+            bench.command(Key::S);
+        }
+        bench.rest(1);
+        let messages = &bench.h.editor.console.messages;
+        assert!(
+            messages
+                .iter()
+                .any(|line| line.contains("foi lido de novo")),
+            "{messages:?}"
+        );
+        assert_image!(PaintImage::load(&file).unwrap(), outside);
+        bench.start = outside;
+        bench.given_up("a file changed outside");
+    }
+}
+
+#[test]
+fn an_agents_import_gives_the_drag_up_and_is_its_own_step() {
+    // Another project, with an image and a model.
+    let from = std::env::temp_dir().join(format!("oxy-formas-{}", new_id()));
+    std::fs::create_dir_all(&from).unwrap();
+    let image = from.join("Nova.png");
+    pattern().save(&image).unwrap();
+    let mut other = oxy_core::editing::blank_project("Outro", SceneKind::ThreeD).unwrap();
+    other.layout = Layout::Tree;
+    let piece = Entity::new("Bloco", Some(Primitive::Cube));
+    let (scene, id) = (other.start_scene.clone(), piece.id.clone());
+    other.scene_mut(&scene).unwrap().entities.push(piece);
+    other.save_model(&scene, &id, "Bloco").unwrap();
+    persistence::save_project(&from.join(persistence::PROJECT_FILE), &other).unwrap();
+    let model = from.join("Bloco.modelo.json");
+    assert!(model.is_file());
+
+    for (path, label) in [
+        (image, "Agente: Importar recurso"),
+        (model, "Agente: Importar modelo"),
+    ] {
+        let mut bench = Bench::new();
+        bench.hold([10, 10], [30, 30]);
+        let asked = serde_json::json!({ "path": path });
+        let editor = &mut bench.h.editor;
+        match ModelImportRequest::parse(&asked).unwrap() {
+            Some(request) => editor.import_model_agent(request),
+            None => {
+                let scene = editor.scene_id.clone();
+                editor.import_agent(&ImportBatch::parse(&asked).unwrap(), &scene)
+            }
+        }
+        .unwrap();
+        assert!(!bench.dragging(), "{label}");
+        assert_image!(bench.image(), &bench.start, "{label}");
+        let to = bench.at([40, 40]);
+        bench.move_at(to);
+        bench.release_at(to);
+        assert_image!(bench.image(), &bench.start, "{label}");
+        assert_eq!(bench.h.steps(), (1, false), "{label}");
+        assert_eq!(bench.h.undo_label(), Some(label));
+        bench.command(Key::Z);
+        assert_image!(bench.image(), &bench.start, "{label}");
+        assert_eq!(bench.h.steps(), (0, false), "{label}");
+    }
+    std::fs::remove_dir_all(&from).unwrap();
 }
 
 #[test]
@@ -590,6 +671,146 @@ fn losing_the_focus_gives_the_drag_up() {
     bench.rest(1);
     bench.given_up("the focus");
     bench.draws_again();
+}
+
+#[test]
+fn a_focus_lost_and_back_in_one_frame_gives_the_drag_up() {
+    // A window of the system that came and went: the button went up there, or here too late.
+    for released in [false, true] {
+        let mut bench = Bench::new();
+        bench.hold([4, 4], [30, 30]);
+        let to = bench.at([30, 30]);
+        let mut events = vec![Event::WindowFocused(false), Event::WindowFocused(true)];
+        if released {
+            events.push(bench.h.button(to, false));
+        }
+        bench.h.frame(events);
+        bench.given_up("the focus, for an instant");
+        bench.draws_again();
+    }
+    // One let go before the focus went away is done.
+    let mut bench = Bench::new();
+    bench.hold([4, 4], [30, 30]);
+    let to = bench.at([30, 30]);
+    let events = vec![bench.h.button(to, false), Event::WindowFocused(false)];
+    bench.h.focused = false;
+    bench.h.frame(events);
+    bench.rest(2);
+    let area = PixelBox::new([4, 4], [30, 30]);
+    assert_image!(bench.image(), &bench.drawn(area));
+    assert_eq!(bench.h.steps(), (1, false));
+}
+
+#[test]
+fn a_press_with_no_release_before_it_gives_the_drag_up_and_begins_another() {
+    let mut bench = Bench::new();
+    bench.hold([4, 4], [30, 30]);
+    let at = bench.at([40, 10]);
+    let press = bench.h.button(at, true);
+    bench.h.frame(vec![press]);
+    bench.release_at(at);
+    let area = PixelBox::new([40, 10], [40, 10]);
+    assert_image!(bench.image(), &bench.drawn(area));
+    assert_eq!(bench.h.steps(), (1, false));
+}
+
+#[test]
+fn a_shape_ends_where_the_button_went_up() {
+    // A slow frame holds what the hand did after it.
+    let mut bench = Bench::new();
+    bench.hold([4, 4], [20, 20]);
+    let (end, after) = (bench.at([30, 15]), bench.at([50, 40]));
+    let events = vec![bench.h.button(end, false), Event::PointerMoved(after)];
+    bench.h.frame(events);
+    bench.rest(2);
+    let first = bench.drawn(PixelBox::new([4, 4], [30, 15]));
+    assert_image!(bench.image(), &first);
+    assert_eq!(bench.h.steps(), (1, false));
+    bench.command(Key::Z);
+
+    // Shift counts as it was then too.
+    bench.h.modifiers = Modifiers::SHIFT;
+    bench.hold([4, 4], [30, 15]);
+    let release = bench.h.button(end, false);
+    bench.h.modifiers = Modifiers::NONE;
+    bench.h.frame(vec![release]);
+    bench.rest(2);
+    let square = PixelBox::new([4, 4], [30, 30]);
+    assert_image!(bench.image(), &bench.drawn(square));
+    bench.command(Key::Z);
+
+    // The key of another tool comes after it, and does not take the shape away.
+    bench.hold([4, 4], [20, 20]);
+    let letter = bench.h.key_event(Key::B, true);
+    let events = vec![bench.h.button(end, false), letter];
+    bench.h.frame(events);
+    let letter = bench.h.key_event(Key::B, false);
+    bench.h.frame(vec![letter]);
+    bench.rest(1);
+    assert_image!(bench.image(), &first);
+    bench.command(Key::Z);
+    bench.h.editor.studio.tool = PaintTool::Shapes;
+
+    // So does the press of the next shape, which is a step of its own.
+    bench.hold([4, 4], [20, 20]);
+    let events = vec![
+        Event::PointerMoved(end),
+        bench.h.button(end, false),
+        bench.h.button(after, true),
+    ];
+    bench.h.frame(events);
+    assert!(bench.dragging());
+    let last = bench.at([55, 44]);
+    bench.move_at(last);
+    bench.release_at(last);
+    let second = bench.drawn_on(&first, PixelBox::new([50, 40], [55, 44]));
+    assert_image!(bench.image(), &second);
+    assert_eq!(bench.h.steps(), (2, false));
+    bench.command(Key::Z);
+    assert_image!(bench.image(), &first);
+    bench.command(Key::Z);
+
+    // A press beside the image does not keep the shape going.
+    bench.hold([4, 4], [20, 20]);
+    let beside = pos2(WINDOW.x - 60., 400.);
+    let events = vec![bench.h.button(end, false), bench.h.button(beside, true)];
+    bench.h.frame(events);
+    assert!(!bench.dragging());
+    assert_image!(bench.image(), &first);
+}
+
+#[test]
+fn no_key_edits_the_scene_in_the_step_of_a_drag() {
+    let pieces = |bench: &Bench| bench.h.editor.scene().entities.len();
+    let ctrl = Modifiers::COMMAND | Modifiers::CTRL;
+    for (key, modifiers) in [
+        (Key::Delete, Modifiers::NONE),
+        (Key::D, ctrl),
+        (Key::F2, Modifiers::NONE),
+    ] {
+        let mut bench = Bench::new();
+        let before = pieces(&bench);
+        bench.hold([4, 4], [30, 30]);
+        bench.h.key(key, modifiers);
+        assert!(bench.dragging() && !bench.h.renames(), "{key:?}");
+        let to = bench.at([30, 30]);
+        bench.release_at(to);
+        let area = PixelBox::new([4, 4], [30, 30]);
+        assert_image!(bench.image(), &bench.drawn(area), "{key:?}");
+        assert_eq!(pieces(&bench), before, "{key:?}");
+        assert_eq!(bench.h.steps(), (1, false), "{key:?}");
+        assert_eq!(bench.h.undo_label(), Some("Desenhar forma"), "{key:?}");
+    }
+    // Once it is given up the keys are back, and what they do has not the name of the shape.
+    let mut bench = Bench::new();
+    let before = pieces(&bench);
+    bench.hold([4, 4], [30, 30]);
+    bench.h.key(Key::Escape, Modifiers::NONE);
+    bench.h.key(Key::Delete, Modifiers::NONE);
+    assert_eq!(pieces(&bench), before - 1);
+    bench.release_at(pos2(300., 400.));
+    assert_eq!(bench.h.steps(), (1, false));
+    assert_ne!(bench.h.undo_label(), Some("Desenhar forma"));
 }
 
 type Change = fn(&mut Bench);
@@ -822,6 +1043,50 @@ fn over_the_piece_the_line_says_where_to_draw_and_a_drag_does_nothing() {
     assert!(!bench.dragging());
     assert!(bench.says("Formas · retângulo"));
     bench.given_up("over the piece");
+}
+
+#[test]
+fn over_the_piece_where_to_draw_fits_after_the_widest_title_and_no_ring_is_drawn() {
+    let mut bench = Bench::new();
+    let faces = vec![bench.h.editor.model_source().unwrap().data().faces[0].id];
+    bench.h.editor.select_mesh_faces(faces);
+    bench.h.editor.studio.options.face_lock = true;
+    bench.h.editor.studio.options.opacity = 0.6;
+    bench.h.editor.studio.options.kept = KeptOptions {
+        outline: true,
+        thickness: 64,
+        banded: true,
+        bands: 256,
+        ..Default::default()
+    };
+    let at = bench.on_piece();
+    let rings = |bench: &Bench| {
+        let drawn = bench.h.shapes.iter().map(|clipped| &clipped.shape);
+        drawn
+            .filter(|shape| {
+                matches!(shape, egui::Shape::Circle(ring)
+                    if ring.center == at && [RING, RING_SHADOW].contains(&ring.stroke))
+            })
+            .count()
+    };
+    for (tool, title) in [
+        (PaintTool::Shapes, "Formas · retângulo · contorno 64 px"),
+        (
+            PaintTool::Gradient,
+            "Gradiente · até a segunda cor · 256 faixas",
+        ),
+    ] {
+        bench.h.editor.studio.tool = tool;
+        bench.rest(2);
+        assert!(bench.h.shows(title), "{:?}", bench.h.texts);
+        assert!(bench.h.shows(ON_PIECE), "{title}: {:?}", bench.h.texts);
+        assert_eq!(rings(&bench), 0, "{title}");
+        // With Alt a click there picks a colour.
+        bench.h.modifiers = Modifiers::ALT;
+        bench.rest(1);
+        assert_eq!(rings(&bench), 2, "{title}");
+        bench.h.modifiers = Modifiers::NONE;
+    }
 }
 
 #[test]

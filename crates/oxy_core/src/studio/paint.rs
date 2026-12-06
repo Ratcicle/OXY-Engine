@@ -55,33 +55,56 @@ pub fn spare_other_pieces(
 ) -> Result<(), String> {
     let size = mask.size();
     let shown = face_mask(mesh, faces, size)?;
-    let border: Vec<[u32; 2]> = mask
+    let mut border: Vec<[u32; 2]> = mask
         .pixels()
         .filter(|[x, y]| !shown.contains(*x, *y))
         .collect();
-    // The copies of a piece show the same pixels: each mesh and ready-made shape counts once.
-    let mut seen = Vec::new();
-    for piece in super::texture::showing(project)
-        .filter(|piece| piece.material.texture.as_deref() == Some(texture))
-    {
-        let shape = piece.primitive.filter(|_| piece.mesh.is_none());
-        let key = (
-            piece.mesh.as_ref().map(EditableMesh::revision),
-            shape.map(|shape| (shape, piece.segments, Parameters::for_entity(piece).bits())),
-        );
-        if seen.contains(&key) {
-            continue;
-        }
-        seen.push(key);
-        // An object with no mesh shows no part of the image by its faces.
-        if let Ok(other) = super::mesh::source(piece) {
-            let other = piece_mask(&other, size)?;
-            for [x, y] in border.iter().filter(|[x, y]| other.contains(*x, *y)) {
+    if border.is_empty() {
+        return Ok(());
+    }
+    for other in other_meshes(mesh, project, texture) {
+        let other = piece_mask(&other, size)?;
+        border.retain(|[x, y]| {
+            let taken = other.contains(*x, *y);
+            if taken {
                 mask.remove(*x, *y);
             }
+            !taken
+        });
+        if border.is_empty() {
+            break;
         }
     }
     Ok(())
+}
+
+/// The meshes other than `mesh` that show the texture `texture` in `project`, each once. Copies
+/// are found by what they hold: once the project is opened again, each one has a mesh of its
+/// own. A copy of `mesh` shows what `mesh` does.
+fn other_meshes(mesh: &EditableMesh, project: &Project, texture: &str) -> Vec<EditableMesh> {
+    let mut shapes = Vec::new();
+    let mut meshes = Vec::new();
+    for piece in super::texture::showing(project)
+        .filter(|piece| piece.material.texture.as_deref() == Some(texture))
+    {
+        if piece.mesh.is_none() {
+            // A ready-made shape is made only once.
+            let parameters = Parameters::for_entity(piece).bits();
+            let shape = (piece.primitive, piece.segments, parameters);
+            if shapes.contains(&shape) {
+                continue;
+            }
+            shapes.push(shape);
+        }
+        // An object with no mesh shows no part of the image by its faces.
+        if let Ok(other) = super::mesh::source(piece)
+            && other != *mesh
+            && !meshes.contains(&other)
+        {
+            meshes.push(other);
+        }
+    }
+    meshes
 }
 
 /// What Preencher changes with a click.
@@ -1321,10 +1344,25 @@ mod tests {
         assert_eq!(mask, padded);
         spare_other_pieces(&mut mask, &mesh, &ids, &project, "atlas").unwrap();
         // The neighbour shows the column 32 from the row 16 to the 31; the corners are nobody's.
-        let mut expected = padded;
+        let mut expected = padded.clone();
         for y in 16..32 {
             assert!(expected.remove(32, y));
         }
+        assert_eq!(mask, expected);
+
+        // Opened again, every copy has a mesh of its own, and still counts once.
+        let neighbour = project.scenes[0].entities.last().unwrap().clone();
+        project.scenes[0].entities.extend(vec![neighbour; 5]);
+        let saved = serde_json::to_string(&project).unwrap();
+        let opened: Project = serde_json::from_str(&saved).unwrap();
+        let mesh = opened.scenes[1].entities[0].mesh.clone().unwrap();
+        let pieces = opened.scenes.iter().flat_map(|scene| &scene.entities);
+        let meshes = pieces.filter_map(|piece| piece.mesh.as_ref());
+        let revisions: std::collections::HashSet<_> = meshes.map(EditableMesh::revision).collect();
+        assert_eq!(revisions.len(), 8);
+        assert_eq!(other_meshes(&mesh, &opened, "atlas").len(), 1);
+        let mut mask = padded;
+        spare_other_pieces(&mut mask, &mesh, &ids, &opened, "atlas").unwrap();
         assert_eq!(mask, expected);
     }
 

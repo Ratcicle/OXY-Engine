@@ -219,15 +219,8 @@ pub(crate) fn status(tool: PaintTool, options: &PaintOptions, locked: bool) -> S
             text
         }
         PaintTool::Fill => format!("Preencher · {}", options.fill.short()),
-        PaintTool::Gradient => gradient_name(&options.kept) + &opacity_note(options),
-        PaintTool::Shapes => {
-            let kept = options.kept;
-            let mut text = format!("Formas · {}", shape_name(kept.shape));
-            if kept.outline {
-                text.push_str(&format!(" · contorno {} px", kept.thickness));
-            }
-            text.push_str(&opacity_note(options));
-            text
+        PaintTool::Gradient | PaintTool::Shapes => {
+            drag_name(tool, &options.kept) + &opacity_note(options)
         }
         PaintTool::Sample => "Conta-gotas ativo".to_owned(),
         PaintTool::Select => "Seleção de faces".to_owned(),
@@ -248,6 +241,19 @@ pub(crate) fn dragging_status(tool: PaintTool, options: &PaintOptions, size: [u3
     let [width, height] = size;
     let name = shape_name(options.kept.shape);
     format!("Formas · {name} · {width} × {height} px")
+}
+
+/// What the status line calls what Formas or Gradiente draws.
+pub(crate) fn drag_name(tool: PaintTool, kept: &KeptOptions) -> String {
+    if tool == PaintTool::Gradient {
+        return gradient_name(kept);
+    }
+    let name = shape_name(kept.shape);
+    if kept.outline {
+        format!("Formas · {name} · contorno {} px", kept.thickness)
+    } else {
+        format!("Formas · {name}")
+    }
 }
 
 /// What the status line calls the gradient: where it goes, and its bands.
@@ -494,8 +500,18 @@ const OUTLINES: [(bool, &str); 2] = [(false, "Cheia"), (true, "Contorno")];
 const GRADIENT_ENDS: [(bool, &str); 2] = [(false, "Segunda cor"), (true, "Transparente")];
 const WHERE: [(bool, &str); 2] = [(false, "Face"), (true, "Peça inteira")];
 
-/// The width of the Opções menu.
-const MENU_WIDTH: f32 = 250.;
+/// The width of the lines of the Opções menu, 250 points with its margin and border.
+const MENU_WIDTH: f32 = 240.;
+
+/// A box to tick: [`check`] on the row, and as the other menus draw it in the Opções menu.
+fn tick(ui: &mut Ui, menu: bool, on: &mut bool, label: &str) -> egui::Response {
+    if !menu {
+        return check(ui, on, label);
+    }
+    let response = ui.add(egui::Checkbox::new(on, label));
+    icons::register_qa(ui, label, response.rect);
+    response
+}
 
 /// A choice of Formas or Gradiente: side by side on the row, each with its hover text when there
 /// are `tips`, or in equal columns across the menu.
@@ -578,7 +594,7 @@ fn item(ui: &mut Ui, item: Item, options: &mut PaintOptions, menu: bool) {
             choice(ui, menu, fade, &GRADIENT_ENDS, &[END_TIP; 2]);
         }
         Item::Bands => {
-            check(ui, &mut options.kept.banded, "Faixas").on_hover_text(BANDS_TIP);
+            tick(ui, menu, &mut options.kept.banded, "Faixas").on_hover_text(BANDS_TIP);
             ui.add_enabled_ui(options.kept.banded, |ui| {
                 ui.add_sized(
                     [PERCENT_FIELD, theme::CONTROL_HEIGHT],
@@ -606,7 +622,7 @@ fn item(ui: &mut Ui, item: Item, options: &mut PaintOptions, menu: bool) {
             });
         }
         Item::FaceLock => {
-            check(ui, &mut options.face_lock, FACE_LOCK).on_hover_text(FACE_LOCK_TIP);
+            tick(ui, menu, &mut options.face_lock, FACE_LOCK).on_hover_text(FACE_LOCK_TIP);
         }
     }
 }

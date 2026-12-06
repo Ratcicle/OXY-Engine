@@ -289,12 +289,16 @@ fn serve(
 }
 
 /// Requests that change the project or the editor's state, or take the project as it is
-/// (`save`, `export`), and therefore wait for a person's gesture to end.
-fn edits(method: &str) -> bool {
-    matches!(
-        method,
-        "apply" | "import" | "undo" | "redo" | "select" | "frame" | "play" | "save" | "export"
-    )
+/// (`save`, `export`), and therefore wait for a person's gesture to end. Of the scripts, only
+/// renaming and deleting do, which are the project's commands; the others touch files alone.
+fn edits(method: &str, params: &Json) -> bool {
+    match method {
+        "scripts" => matches!(params["action"].as_str(), Some("rename" | "delete")),
+        "apply" | "import" | "undo" | "redo" | "select" | "frame" | "play" | "save" | "export" => {
+            true
+        }
+        _ => false,
+    }
 }
 
 impl Editor {
@@ -342,7 +346,7 @@ impl Editor {
             let Some(front) = self.agents.as_ref().and_then(|c| c.queue.front()) else {
                 break;
             };
-            if edits(&front.method) && self.person_editing(ctx) {
+            if edits(&front.method, &front.params) && self.person_editing(ctx) {
                 ctx.request_repaint_after(Duration::from_millis(100));
                 break;
             }
@@ -813,6 +817,16 @@ mod tests {
     }
 
     #[test]
+    fn renaming_or_deleting_a_script_waits_for_the_persons_gesture() {
+        let waits = |action: &str| edits("scripts", &json!({"action": action}));
+        assert!(waits("rename") && waits("delete"));
+        for action in ["list", "read", "write", "edit", "check", "vscode"] {
+            assert!(!waits(action), "{action}");
+        }
+        assert!(!edits("scripts", &json!({})));
+    }
+
+    #[test]
     fn the_live_read_of_a_test_object_needs_a_test_and_names_its_object() {
         let door = "local M = {}\nM.state = { passos = 0 }\nfunction M.on_step(self)\n    \
                     self.state.passos += 1\nend\nreturn M\n";
@@ -837,7 +851,7 @@ mod tests {
                 .starts_with("entity precisa ser um texto")
         );
         // The live read never waits for a person's drag; play, an edit, does.
-        assert!(!edits("test_object") && edits("play"));
+        assert!(!edits("test_object", &json!({})) && edits("play", &json!({})));
         // By name: memory, the game time and the script's cost.
         let answer = test_object(Some(&runtime), &asked).unwrap();
         assert_eq!(answer["entity"]["name"], "Porta 1");

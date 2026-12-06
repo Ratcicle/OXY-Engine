@@ -167,6 +167,14 @@ impl Headless {
     pub(crate) fn closes(&self) -> bool {
         self.editor.allow_close
     }
+    /// The name of the step Ctrl+Z undoes.
+    pub(crate) fn undo_label(&self) -> Option<&str> {
+        self.editor.history.undo_label()
+    }
+    /// Whether the Hierarchy is asking for a name.
+    pub(crate) fn renames(&self) -> bool {
+        self.editor.hierarchy_ui.rename.is_some()
+    }
     /// How many steps Ctrl+Z has, and whether one is open.
     pub(crate) fn steps(&self) -> (usize, bool) {
         (

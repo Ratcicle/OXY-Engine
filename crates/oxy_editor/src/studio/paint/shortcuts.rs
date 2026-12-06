@@ -103,8 +103,9 @@ impl Editor {
     /// The keys of the Pintura tab. The caller keeps them from text fields, dialogs and the
     /// navigation of the view.
     pub(crate) fn paint_shortcuts(&mut self, ctx: &egui::Context) {
-        // In the middle of a stroke the tool and the brush stay as they are.
-        if ctx.input(|i| i.pointer.any_down()) {
+        // In the middle of a stroke the tool and the brush stay as they are. So they do in the
+        // frame where a shape or a gradient ends: the panel still has to draw it.
+        if ctx.input(|i| i.pointer.any_down()) || self.paint_dragging() {
             return;
         }
         match ctx.input(paint_key) {

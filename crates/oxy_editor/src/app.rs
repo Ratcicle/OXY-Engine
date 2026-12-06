@@ -971,6 +971,8 @@ impl Editor {
             } else {
                 "Escolha a pasta do novo projeto OXY"
             };
+            // The release goes to the window of the system, and the drag never hears of it.
+            self.cancel_paint_drag();
             let Some(folder) = rfd::FileDialog::new().set_title(title).pick_folder() else {
                 return false;
             };
@@ -2232,10 +2234,14 @@ impl eframe::App for Editor {
             if mapping && ctx.memory(|m| m.top_modal_layer().is_none()) {
                 self.uv_shortcuts(ctx);
             }
-            if self.library_focused() {
+            // With a shape or a gradient being dragged no key edits the project, nor changes
+            // the tool of the view: the edit would go into the step of the drag.
+            let dragging = self.paint_dragging();
+            if self.library_focused() && !dragging {
                 // The last click was in the Library: its items take the keys.
                 self.library_keys(ctx);
             } else if self.tab != Tab::Logic
+                && !dragging
                 && !self.playing()
                 && (!animation || self.hierarchy_ui.focus)
             {
@@ -2268,7 +2274,9 @@ impl eframe::App for Editor {
             {
                 self.set_spatial_tool(Tool::Object);
             }
-            if matches!(self.tab, Tab::Scene | Tab::Studio) && ctx.input(|i| i.modifiers.is_none())
+            if matches!(self.tab, Tab::Scene | Tab::Studio)
+                && !dragging
+                && ctx.input(|i| i.modifiers.is_none())
             {
                 if ctx.input(|i| i.key_pressed(egui::Key::C)) {
                     self.set_spatial_tool(Tool::Collider);

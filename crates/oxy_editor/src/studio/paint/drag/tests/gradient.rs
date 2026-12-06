@@ -422,6 +422,24 @@ fn the_pixels_it_paints_are_found_once_for_the_whole_drag() {
 }
 
 #[test]
+fn a_gradient_ends_where_the_button_went_up() {
+    let mut bench = Bench::gradient();
+    bench.kept_mut().whole_piece = true;
+    let faces = bench.faces();
+    let mask = bench.mask(&faces);
+    bench.h.modifiers = Modifiers::SHIFT;
+    bench.hold([10, 10], [20, 12]);
+    let (end, after) = (bench.at([40, 14]), bench.at([5, 44]));
+    let release = bench.h.button(end, false);
+    bench.h.modifiers = Modifiers::NONE;
+    bench.h.frame(vec![release, Event::PointerMoved(after)]);
+    bench.rest(2);
+    let row = bench.laid(&bench.start, [[10, 10], [40, 10]], [COLOR, SECOND], &mask);
+    assert_image!(bench.image(), &row);
+    assert_eq!(bench.h.steps(), (1, false));
+}
+
+#[test]
 fn every_way_of_giving_up_leaves_the_image_as_it_was() {
     let ways: [(&str, Change); 7] = [
         ("Esc", |b| b.h.key(Key::Escape, Modifiers::NONE)),

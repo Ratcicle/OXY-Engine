@@ -435,7 +435,9 @@ impl Editor {
                 self.viewport(ui, true);
             });
     }
-    /// Outline of the brush where the pointer is on the piece: what a stamp would cover there.
+    /// Outline of the brush where the pointer is on the piece: what a stamp would cover there. A
+    /// ring for a tool whose click does something there, and nothing for one that draws only on
+    /// the texture.
     pub(crate) fn draw_brush_on_surface(
         &self,
         ui: &egui::Ui,
@@ -443,13 +445,17 @@ impl Editor {
         hit: &PickHit,
         pointer: Pos2,
     ) {
+        // With Alt held the click picks a colour with any tool: the brush covers nothing.
+        let alt = ui.input(|i| i.modifiers.alt);
+        if self.studio.tool.drags() && !alt {
+            return;
+        }
         let painter = ui.painter_at(rect);
         let size = self
             .texture_id()
             .and_then(|id| self.state.images.get(&id))
             .map(|image| [image.width, image.height]);
-        // With Alt held the click picks a colour: the brush covers nothing.
-        let strokes = self.studio.tool.strokes() && !ui.input(|i| i.modifiers.alt);
+        let strokes = self.studio.tool.strokes() && !alt;
         if strokes && let (Some([u, v]), Some(size)) = (hit.uv_axes, size) {
             let [width, height] = size.map(|side| side.max(1) as f32);
             let radius = self.studio.options.radius;
@@ -487,6 +493,10 @@ impl Editor {
         let dragged = self.studio.drag.as_ref().and_then(PaintDrag::extent);
         let title = match dragged {
             Some(size) => options::dragging_status(tool, &self.studio.options, size),
+            // Short too: where to draw is all there is to say there, and it has to fit.
+            None if tool.drags() && self.studio.hover_uv.is_some() => {
+                options::drag_name(tool, &self.studio.options.kept)
+            }
             None => options::status(tool, &self.studio.options, locked),
         };
         let Some(id) = self.texture_id() else {

@@ -386,6 +386,8 @@ impl Editor {
         }
         self.draw_panel_brush(ui, &painter, id, rect, size, pointer);
 
+        // Before a press of the same frame, which begins another.
+        self.move_paint_drag(ui, &canvas);
         // Only a press on the image itself starts a stroke, so a click on a popup, or on the
         // empty part of the panel, leaves no hidden brush origin.
         let press = primary_press(ui, &canvas, true);
@@ -402,7 +404,9 @@ impl Editor {
         }
         // With Alt the press picks a colour, as with any tool.
         if self.studio.tool.drags() && !self.studio.gesture.sample {
-            self.drag_on_panel(ui, &canvas, press.filter(|_| !self.studio.stroke_blocked));
+            if let Some(at) = press.filter(|_| !self.studio.stroke_blocked) {
+                self.press_paint_drag(ui, &canvas, at);
+            }
             return;
         }
         if (response.dragged_by(egui::PointerButton::Primary)
