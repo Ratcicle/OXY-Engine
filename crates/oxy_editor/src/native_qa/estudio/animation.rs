@@ -1,7 +1,8 @@
 //! Package 5, Animação fluida: zoom on the timeline, keys selected by box across two pieces,
 //! dragged and stretched together, the right-click menu, Suave, Velocidade, the pose copied,
-//! pasted and mirrored, the whole animation mirrored, Gravar ao mover, Fantasmas and Rastro,
-//! Ctrl+C and Ctrl+V as egui-winit sends them, Delete, and each step undone and redone.
+//! pasted and mirrored, the whole animation mirrored, Gravar ao mover, Espelhar ao vivo (0.7.3),
+//! Fantasmas and Rastro, Ctrl+C and Ctrl+V as egui-winit sends them, Delete, and each step
+//! undone and redone.
 use super::*;
 use crate::studio::StudioTab;
 use oxy_core::animation::{Interpolation, Keyframe, Track, snap};
@@ -135,6 +136,10 @@ impl NativeQa {
                 ensure(
                     !self.editor.record_on_move(),
                     "Gravar ao mover começa desligado",
+                )?;
+                ensure(
+                    !self.editor.mirror_live(),
+                    "Espelhar ao vivo começa desligado",
                 )?;
                 for text in [
                     "Linha do tempo",
@@ -374,6 +379,63 @@ impl NativeQa {
                 )?;
                 self.anim_one_step()
             }
+            "est_anim_mirror_on" => {
+                ensure(
+                    self.editor.mirror_live(),
+                    "Espelhar ao vivo deveria estar ligado",
+                )?;
+                ensure(
+                    self.editor.qa_icon_rect("Pose ▾").is_some()
+                        && self.editor.qa_icon_rect("Espelhar ao vivo").is_none(),
+                    "Espelhar ao vivo fica no menu Pose; a barra continua igual",
+                )
+            }
+            "est_anim_mirror_menu" => {
+                // The switch first, then the pose's entries as they were.
+                let rect = |name: &str| {
+                    self.editor
+                        .qa_icon_rect(name)
+                        .ok_or_else(|| format!("O menu Pose deveria ter: {name}"))
+                };
+                let (switch, copy, mirror) = (
+                    rect("Espelhar ao vivo")?,
+                    rect("Copiar pose")?,
+                    rect("Espelhar pose")?,
+                );
+                ensure(
+                    switch.top() < copy.top() && copy.top() < mirror.top(),
+                    "Espelhar ao vivo vem antes de Copiar pose, e Espelhar pose depois",
+                )
+            }
+            "est_anim_mirrored_live" => {
+                let source = self.anim_key(LEFT, 0.3)?.transform;
+                let partner = self.anim_key(RIGHT, 0.3)?.transform;
+                let mut expected = partner.clone();
+                expected.rotation = [source.rotation[0], -source.rotation[1], -source.rotation[2]];
+                ensure(
+                    partner.quaternion().dot(expected.quaternion()).abs() > 0.9999
+                        && (partner.position[0] + source.position[0]).abs() < 1e-4,
+                    &format!(
+                        "Braço Dir deveria receber a pose espelhada de Braço Esq: {:?} e {:?}",
+                        partner.rotation, source.rotation
+                    ),
+                )?;
+                ensure(
+                    source.rotation.iter().any(|r| r.abs() > 1e-3),
+                    "O gizmo deveria ter girado Braço Esq",
+                )?;
+                self.anim_selected(2, LEFT, &[0.3])?;
+                self.anim_selected(2, RIGHT, &[0.3])?;
+                ensure(
+                    self.studio_shown("Gravando ao mover · Braço Esq e Braço Dir"),
+                    "A linha de status deveria dizer Gravando ao mover · Braço Esq e Braço Dir",
+                )?;
+                self.anim_one_step()
+            }
+            "est_anim_mirror_off" => ensure(
+                !self.editor.mirror_live(),
+                "Espelhar ao vivo deveria desligar",
+            ),
             "est_anim_record_off" => ensure(
                 !self.editor.record_on_move(),
                 "Gravar ao mover deveria desligar",
@@ -482,10 +544,24 @@ impl NativeQa {
             }
             "est_anim_narrow_menu" => {
                 // Folded, the pose comes first in ⋯, above what was always there.
-                for text in ["Gravar ao mover", "Copiar pose", "Colar pose"] {
+                for text in [
+                    "Gravar ao mover",
+                    "Espelhar ao vivo",
+                    "Copiar pose",
+                    "Colar pose",
+                ] {
                     ensure(self.studio_shown(text), &format!("⋯ deveria ter: {text}"))?;
                 }
-                Ok(())
+                let rect = |name: &str| {
+                    self.editor
+                        .qa_icon_rect(name)
+                        .ok_or_else(|| format!("⋯ deveria ter: {name}"))
+                };
+                ensure(
+                    rect("Gravar ao mover")?.top() < rect("Espelhar ao vivo")?.top()
+                        && rect("Espelhar ao vivo")?.top() < rect("Copiar pose")?.top(),
+                    "No ⋯, Espelhar ao vivo vem logo depois de Gravar ao mover",
+                )
             }
             _ => Err(format!("Check desconhecido {label}")),
         }
@@ -507,7 +583,7 @@ fn undo_redo(check: &'static str) -> [Action; 7] {
 }
 
 #[test]
-#[ignore = "Native WGPU window: timeline zoom, box selection, drag, stretch, menus, speed, poses, mirror, record on move, ghosts and trail"]
+#[ignore = "Native WGPU window: timeline zoom, box selection, drag, stretch, menus, speed, poses, mirror, record on move, live mirror, ghosts and trail"]
 #[cfg(target_os = "windows")]
 fn native_estudio_animation_workflow() {
     use winit::platform::windows::EventLoopBuilderExtWindows;
@@ -715,6 +791,31 @@ fn native_estudio_animation_workflow() {
             ]);
             actions.extend(undo_redo("est_anim_recorded"));
             actions.extend([
+                // Espelhar ao vivo, from Pose ▾: the same turn gives Braço Dir the mirrored pose,
+                // in the same step of the undo.
+                Action::ClickControl("Pose ▾"),
+                Action::Wait(3),
+                Action::ClickControl("Espelhar ao vivo"),
+                Action::Wait(3),
+                Action::Check("est_anim_mirror_on"),
+                Action::ClickControl("Pose ▾"),
+                Action::Wait(3),
+                Action::Check("est_anim_mirror_menu"),
+                Action::Screenshot("espelhar-ao-vivo-menu.png"),
+                Action::Key(Key::Escape, false),
+                Action::Wait(3),
+                Action::Check("est_anim_mark"),
+                Action::GizmoDelta(40.),
+                Action::Wait(4),
+                Action::Screenshot("espelhar-ao-vivo.png"),
+            ]);
+            actions.extend(undo_redo("est_anim_mirrored_live"));
+            actions.extend([
+                Action::ClickControl("Pose ▾"),
+                Action::Wait(3),
+                Action::ClickControl("Espelhar ao vivo"),
+                Action::Wait(3),
+                Action::Check("est_anim_mirror_off"),
                 Action::Key(Key::W, false),
                 Action::ClickControl("Gravar ao mover"),
                 Action::Wait(3),

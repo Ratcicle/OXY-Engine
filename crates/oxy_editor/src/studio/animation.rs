@@ -2,10 +2,12 @@
 //!
 //! The timeline lives in [`timeline`] under the zoom of [`view`]; what can be done to the keys
 //! and the poses, each one a step of the undo, in [`keys_menu`]; the Properties cards in
-//! [`cards`]; Gravar ao mover in [`record`]; Fantasmas and Rastro in [`ghosts`] and [`trail`].
+//! [`cards`]; Gravar ao mover in [`record`], Espelhar ao vivo in [`mirror_live`]; Fantasmas and
+//! Rastro in [`ghosts`] and [`trail`].
 mod cards;
 mod ghosts;
 mod keys_menu;
+mod mirror_live;
 mod record;
 mod selection;
 mod shortcuts;
@@ -111,6 +113,9 @@ pub struct AnimationState {
     speed: Option<speed::SpeedDialog>,
     onion: ghosts::Onion,
     record: Option<record::RecordGesture>,
+    /// The gesture of Espelhar ao vivo, recording or not, and the model's pairing.
+    mirror: Option<mirror_live::LiveMirror>,
+    pairing: mirror_live::PairingCache,
     /// A word on what an operation did, until this time.
     flash: Option<(String, f64)>,
     /// The vertical scroll of the tracks, and one asked for by a pan.
@@ -152,6 +157,8 @@ impl Default for AnimationState {
             speed: None,
             onion: ghosts::Onion::default(),
             record: None,
+            mirror: None,
+            pairing: mirror_live::PairingCache::default(),
             flash: None,
             scroll_y: (0., None),
             menu_at: None,
@@ -789,7 +796,15 @@ impl Editor {
             .selected
             .as_deref()
             .and_then(|id| self.scene().entity(id));
+        let live = |recording: bool| {
+            let entity = piece.filter(|_| self.mirror_live())?;
+            let partner = self.live_partner_name(&entity.id);
+            mirror_live::status(recording, &entity.name, partner.as_deref())
+        };
         if self.recording() {
+            if let Some((title, hint)) = live(true) {
+                return (theme::RECORD, title, hint);
+            }
             let title = piece.map_or_else(
                 || "Gravando ao mover".to_owned(),
                 |entity| format!("Gravando ao mover · {}", entity.name),
@@ -807,7 +822,11 @@ impl Editor {
         }
         match piece {
             Some(entity) => {
-                let hint = keys_menu::long_turn_warning(clip, self.scene(), &entity.id)
+                let long_turn = keys_menu::long_turn_warning(clip, self.scene(), &entity.id);
+                if let Some((title, hint)) = live(false) {
+                    return (theme::ACCENT_BRIGHT, title, long_turn.unwrap_or(hint));
+                }
+                let hint = long_turn
                     .unwrap_or_else(|| "mova ou gire a peça para criar uma pose provisória".into());
                 (
                     theme::ACCENT_BRIGHT,
@@ -917,6 +936,7 @@ impl Editor {
         self.run_animation_queue();
         self.follow_timeline_focus(&ctx);
         self.end_record_gesture(&ctx);
+        self.refresh_live_pairing();
         if self.studio.animation.drafts.is_empty() {
             self.studio.animation.draft_time = None;
         } else if let Some(time) = self.studio.animation.draft_time {
@@ -1100,6 +1120,7 @@ impl Editor {
             duration: clip.duration,
             piece: self.selected.as_ref().is_some_and(|id| scope.contains(id)),
             record: self.record_on_move(),
+            mirror: self.mirror_live(),
             copied_keys: state.copied.as_ref().is_some_and(|c| !c.tracks.is_empty()),
             copied_events: state.copied.as_ref().is_some_and(|c| !c.events.is_empty()),
             copied_pose: state.copied_pose.is_some(),
@@ -1132,6 +1153,10 @@ impl Editor {
                         self.studio.animation.message = DRAFTS.into();
                     }
                 }
+                toolbar::Action::ToggleMirror => {
+                    let on = !self.mirror_live();
+                    self.set_mirror_live(on);
+                }
             }
         }
     }
@@ -1153,15 +1178,28 @@ impl Editor {
             .as_deref()
             .map(|id| self.scene().descendants(id))
             .unwrap_or_default();
-        let names: Vec<_> = self
-            .studio
-            .animation
-            .drafts
-            .keys()
+        let mut pieces: Vec<&Id> = self.studio.animation.drafts.keys().collect();
+        // A piece and the partner Espelhar ao vivo gave its pose are named, the piece first.
+        let pair = match pieces.as_slice() {
+            [a, b] => self
+                .studio
+                .owner
+                .as_deref()
+                .filter(|_| self.mirror_live())
+                .and_then(|owner| self.studio.animation.pairing.last(owner))
+                .is_some_and(|pairing| pairing.partner(a) == b.as_str()),
+            _ => false,
+        };
+        if pair && self.selected.as_ref() == Some(pieces[1]) {
+            pieces.swap(0, 1);
+        }
+        let names: Vec<_> = pieces
+            .iter()
             .filter_map(|id| self.scene().entity(id).map(|entity| entity.name.clone()))
             .collect();
         let who = match names.as_slice() {
             [one] => one.clone(),
+            [a, b] if pair => format!("{a} e {b}"),
             many => format!("{} peças", many.len()),
         };
         let time = self

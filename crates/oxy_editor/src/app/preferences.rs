@@ -23,6 +23,9 @@ pub(super) struct Preferences {
     /// Gravar ao mover, in the Animação tab: a move of the gizmo or the pose card writes a key
     /// at the cursor. Off by default, when the moves make a provisional pose.
     pub record_on_move: bool,
+    /// Espelhar ao vivo, in the Animação tab's Pose menu: a move of a piece that has a partner
+    /// gives the partner the same pose, mirrored. Off by default.
+    pub mirror_live: bool,
     /// Edição proporcional, in Modelagem: the radius the person chose, in world metres. It
     /// counts only with `proportional_radius_set`; until then the radius is automatic, from the
     /// size of the piece being edited. Whether the switch is on is never kept: a switch
@@ -45,6 +48,7 @@ impl Default for Preferences {
             allow_agent_save: false,
             export_folder: None,
             record_on_move: false,
+            mirror_live: false,
             proportional_radius: DEFAULT_RADIUS,
             proportional_radius_set: false,
             proportional_falloff: Falloff::Smooth,
@@ -138,6 +142,11 @@ impl Preferences {
                 .get("record_on_move")
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false),
+            // Optional in the same way as Gravar ao mover.
+            mirror_live: json
+                .get("mirror_live")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
             proportional_radius: proportional_radius.unwrap_or(DEFAULT_RADIUS),
             // A flag whose radius is missing or broken leaves the radius automatic.
             proportional_radius_set: proportional_radius.is_some()
@@ -190,6 +199,7 @@ impl Preferences {
             "play_unfocused":self.play_unfocused,
             "allow_agents":self.allow_agents,"allow_agent_save":self.allow_agent_save,
             "record_on_move":self.record_on_move,
+            "mirror_live":self.mirror_live,
             "proportional_radius_set":self.proportional_radius_set,
             "proportional_connected":self.proportional_connected});
         if let Some(folder) = &self.export_folder {
@@ -241,6 +251,24 @@ impl Editor {
         self.preferences.record_on_move = on;
         if let Some(pending) = &mut self.pending_preferences {
             pending.record_on_move = on;
+        }
+        if let Err(error) = self.preferences.save() {
+            self.warn(format!("Não foi possível guardar a preferência: {error}"));
+        }
+    }
+    /// Espelhar ao vivo, as the editor's preferences keep it.
+    pub(crate) fn mirror_live(&self) -> bool {
+        self.preferences.mirror_live
+    }
+    /// Turns Espelhar ao vivo on or off and keeps it for the next session, as
+    /// [`Self::set_record_on_move`] does.
+    pub(crate) fn set_mirror_live(&mut self, on: bool) {
+        if self.preferences.mirror_live == on {
+            return;
+        }
+        self.preferences.mirror_live = on;
+        if let Some(pending) = &mut self.pending_preferences {
+            pending.mirror_live = on;
         }
         if let Err(error) = self.preferences.save() {
             self.warn(format!("Não foi possível guardar a preferência: {error}"));
@@ -546,6 +574,35 @@ mod tests {
             Preferences::decode(&std::fs::read(&path).unwrap())
                 .unwrap()
                 .record_on_move
+        );
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_dir(&folder).unwrap();
+    }
+    #[test]
+    fn espelhar_ao_vivo_starts_off_and_is_remembered() {
+        assert!(!Preferences::default().mirror_live, "off by default");
+        // A file from before it, or with a value of another kind, keeps the rest and leaves it
+        // off; it never turns Gravar ao mover on or off.
+        let old = Preferences::decode(br#"{"scale_percent":125,"record_on_move":true}"#).unwrap();
+        assert!(!old.mirror_live && old.record_on_move);
+        let odd = Preferences::decode(br#"{"scale_percent":150,"mirror_live":1}"#).unwrap();
+        assert!(!odd.mirror_live);
+        assert_eq!(odd.scale_percent, 150);
+        let on = Preferences::decode(br#"{"scale_percent":100,"mirror_live":true}"#).unwrap();
+        assert!(on.mirror_live && !on.record_on_move);
+        // It goes to the file and comes back, for the next session, and so does turning it off.
+        let folder = std::env::temp_dir().join(format!("oxy-preferences-{}", new_id()));
+        let path = folder.join("interface.json");
+        on.save_to(&path).unwrap();
+        let read = Preferences::decode(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(read.mirror_live && !read.record_on_move);
+        let mut off = read;
+        off.mirror_live = false;
+        off.save_to(&path).unwrap();
+        assert!(
+            !Preferences::decode(&std::fs::read(&path).unwrap())
+                .unwrap()
+                .mirror_live
         );
         std::fs::remove_file(&path).unwrap();
         std::fs::remove_dir(&folder).unwrap();

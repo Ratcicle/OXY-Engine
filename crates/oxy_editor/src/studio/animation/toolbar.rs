@@ -1,7 +1,8 @@
 //! The timeline's toolbar: the animation, playback and the cursor at the left; Gravar ao
 //! mover, Pose ▾, + Quadro-chave and ⋯ at the right. A short row folds Gravar ao mover and the
-//! pose into ⋯ so that + Quadro-chave and the cursor always stay on screen.
-use super::{DRAFTS, keys_menu::KeyOp, record};
+//! pose into ⋯ so that + Quadro-chave and the cursor always stay on screen. Espelhar ao vivo is
+//! the first entry of the pose, and Pose ▾ is lit while it is on.
+use super::{DRAFTS, keys_menu::KeyOp, mirror_live, record};
 use crate::{
     icons::{self, Icon},
     theme, widgets,
@@ -16,6 +17,8 @@ pub(crate) const INLINE_POSE: f32 = 880.;
 /// The QA name of the Pose menu's button.
 pub(crate) const POSE_MENU: &str = "Pose ▾";
 pub(crate) const MORE: &str = "Mais ações da linha do tempo";
+/// The word of Pose ▾ while Espelhar ao vivo is on.
+const LIT_TEXT: Color32 = Color32::from_rgb(185, 211, 243);
 
 /// What the row shows, by its width.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,6 +44,8 @@ pub(crate) struct Model {
     pub piece: bool,
     /// Gravar ao mover is on.
     pub record: bool,
+    /// Espelhar ao vivo is on.
+    pub mirror: bool,
     pub copied_keys: bool,
     pub copied_events: bool,
     pub copied_pose: bool,
@@ -56,6 +61,7 @@ pub(crate) enum Action {
     /// The cursor's field changed the time.
     Cursor,
     ToggleRecord,
+    ToggleMirror,
 }
 
 /// Draws the toolbar on a row as wide as `ui` has; `selector` draws the animation's selector in
@@ -164,8 +170,8 @@ fn record_toggle(ui: &mut Ui, on: bool) -> egui::Response {
     response
 }
 
-/// A button with a word and a chevron, for a menu.
-fn chevron_button(ui: &mut Ui, text: &str, qa: &str) -> egui::Response {
+/// A button with a word and a chevron, for a menu; `lit` while something it holds is on.
+fn chevron_button(ui: &mut Ui, text: &str, qa: &str, lit: bool) -> egui::Response {
     let font = egui::TextStyle::Button.resolve(ui.style());
     let galley = ui
         .painter()
@@ -178,14 +184,17 @@ fn chevron_button(ui: &mut Ui, text: &str, qa: &str) -> egui::Response {
     response
         .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), qa));
     let visuals = ui.style().interact(&response);
-    ui.painter().rect(
-        rect,
-        4.,
-        visuals.weak_bg_fill,
-        visuals.bg_stroke,
-        egui::StrokeKind::Inside,
-    );
-    let ink = visuals.fg_stroke.color;
+    let (fill, ink, chevron) = if lit {
+        (theme::ACCENT_SOFT, LIT_TEXT, theme::ACCENT_BRIGHT)
+    } else {
+        (
+            visuals.weak_bg_fill,
+            visuals.fg_stroke.color,
+            visuals.fg_stroke.color,
+        )
+    };
+    ui.painter()
+        .rect(rect, 4., fill, visuals.bg_stroke, egui::StrokeKind::Inside);
     ui.painter().galley(
         egui::pos2(rect.left() + 9., rect.center().y - galley.size().y / 2.),
         galley,
@@ -198,9 +207,27 @@ fn chevron_button(ui: &mut Ui, text: &str, qa: &str) -> egui::Response {
             Vec2::splat(10.),
         ),
         Icon::ChevronDown,
-        ink,
+        chevron,
     );
     response
+}
+
+/// A switch of the menus, with its QA name.
+fn menu_switch(ui: &mut Ui, label: &str, on: bool, enabled: bool) -> egui::Response {
+    let mut on = on;
+    let response = ui.add_enabled(enabled, egui::Checkbox::new(&mut on, label));
+    icons::register_qa(ui, label, response.rect);
+    response
+}
+
+/// Espelhar ao vivo, first in Pose ▾ and under Gravar ao mover in ⋯.
+fn mirror_switch(ui: &mut Ui, model: &Model, actions: &mut Vec<Action>) {
+    if menu_switch(ui, mirror_live::LABEL, model.mirror, true)
+        .on_hover_text(mirror_live::HINT)
+        .clicked()
+    {
+        actions.push(Action::ToggleMirror);
+    }
 }
 
 /// A menu entry; off with `why` on hover.
@@ -245,12 +272,14 @@ fn pose_entries(ui: &mut Ui, model: &Model, actions: &mut Vec<Action>) {
 }
 
 fn pose_menu(ui: &mut Ui, model: &Model, actions: &mut Vec<Action>) {
-    let response = chevron_button(ui, "Pose", POSE_MENU).on_hover_text(
+    let response = chevron_button(ui, "Pose", POSE_MENU, model.mirror).on_hover_text(
         "Copiar e colar a pose no cursor, e espelhar a pose ou a animação inteira de um lado \
          para o outro.",
     );
     egui::Popup::menu(&response).show(|ui| {
         ui.set_min_width(220.);
+        mirror_switch(ui, model, actions);
+        ui.separator();
         pose_entries(ui, model, actions);
     });
 }
@@ -284,14 +313,13 @@ fn more_menu(ui: &mut Ui, model: &Model, fit: Fit, actions: &mut Vec<Action>) {
                 // Folded from the row, first: the menu opens near the bottom of the window and
                 // scrolls, so what the row lost stays in sight.
                 widgets::menu_label(ui, "Pose");
-                let mut on = model.record;
-                let response = ui
-                    .add_enabled(free, egui::Checkbox::new(&mut on, record::LABEL))
-                    .on_disabled_hover_text(DRAFTS);
-                icons::register_qa(ui, record::LABEL, response.rect);
-                if response.clicked() {
+                if menu_switch(ui, record::LABEL, model.record, free)
+                    .on_disabled_hover_text(DRAFTS)
+                    .clicked()
+                {
                     actions.push(Action::ToggleRecord);
                 }
+                mirror_switch(ui, model, actions);
                 pose_entries(ui, model, actions);
                 ui.separator();
             }
@@ -408,11 +436,12 @@ mod tests {
     use super::*;
     use egui::{Pos2, Shape, vec2};
 
-    fn texts(shape: &Shape, found: &mut Vec<(String, Rect)>) {
+    fn texts(shape: &Shape, found: &mut Vec<(String, Rect, Color32)>) {
         match shape {
             Shape::Text(text) => found.push((
                 text.galley.text().to_owned(),
                 Rect::from_min_size(text.pos, text.galley.size()),
+                text.fallback_color,
             )),
             Shape::Vec(shapes) => shapes.iter().for_each(|shape| texts(shape, found)),
             _ => {}
@@ -421,14 +450,22 @@ mod tests {
 
     /// The texts the toolbar paints in a timeline `width` points wide, at `scale`.
     fn drawn(width: f32, scale: f32) -> Vec<(String, Rect)> {
-        let ctx = egui::Context::default();
-        theme::apply(&ctx);
-        ctx.set_zoom_factor(scale);
         let model = Model {
             duration: 1.,
             piece: true,
             ..Default::default()
         };
+        drawn_with(width, scale, &model)
+            .into_iter()
+            .map(|(text, rect, _)| (text, rect))
+            .collect()
+    }
+
+    /// The texts, with their colours, the toolbar paints for `model`.
+    fn drawn_with(width: f32, scale: f32, model: &Model) -> Vec<(String, Rect, Color32)> {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        ctx.set_zoom_factor(scale);
         let mut output = None;
         for _ in 0..3 {
             let input = egui::RawInput {
@@ -446,7 +483,7 @@ mod tests {
                                 .layout(egui::Layout::top_down(egui::Align::Min)),
                         );
                         let mut time = 0.5;
-                        toolbar(&mut row, &model, &mut time, |ui, width| {
+                        toolbar(&mut row, model, &mut time, |ui, width| {
                             // The animation's selector as the editor draws it.
                             egui::ComboBox::from_id_salt("clip")
                                 .width(widgets::combo_inner_width(ui, width))
@@ -515,5 +552,37 @@ mod tests {
             let inline = texts.iter().any(|(text, _)| text == record::LABEL);
             assert_eq!(inline, width >= INLINE_POSE, "Gravar ao mover at {width}");
         }
+    }
+
+    /// Pose ▾ is lit while Espelhar ao vivo is on, so that it shows with the menu closed, and
+    /// the row keeps its place: nothing new on it.
+    #[test]
+    fn pose_lights_up_while_espelhar_ao_vivo_is_on() {
+        let off = Model {
+            duration: 1.,
+            piece: true,
+            ..Default::default()
+        };
+        let on = Model {
+            mirror: true,
+            ..off
+        };
+        let pose = |model: &Model| {
+            drawn_with(1000., 1., model)
+                .into_iter()
+                .find(|(text, _, _)| text == "Pose")
+                .expect("Pose ▾ on the row")
+        };
+        let (_, rect_off, ink_off) = pose(&off);
+        let (_, rect_on, ink_on) = pose(&on);
+        assert_eq!(ink_on, LIT_TEXT);
+        assert_ne!(ink_off, LIT_TEXT);
+        assert_eq!(rect_on, rect_off, "the row does not move");
+        assert!(
+            !drawn_with(1000., 1., &on)
+                .iter()
+                .any(|(text, _, _)| text == mirror_live::LABEL),
+            "the switch lives in the menu, not on the row"
+        );
     }
 }

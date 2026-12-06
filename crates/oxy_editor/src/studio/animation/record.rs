@@ -1,12 +1,16 @@
 //! Gravar ao mover: with it on, a move of the gizmo or of the pose card writes a key at the
-//! cursor, no provisional pose in between. The whole gesture is one step of the undo.
+//! cursor, no provisional pose in between. The whole gesture is one step of the undo. With
+//! Espelhar ao vivo on ([`super::mirror_live`]), the partner's key is written in the same
+//! gesture, and without Gravar ao mover the partner gets a provisional pose too.
+use super::mirror_live::{self, LiveMirror};
 use crate::{app::Editor, graph_ui::text_input_active};
 use oxy_core::{
     animation::{
-        Clip,
-        pose::{PoseChange, record_change},
+        Clip, SAME_INSTANT,
+        keys::KeySelection,
+        pose::{PoseChange, record_change, record_key},
     },
-    document::{Id, Transform},
+    document::{Id, Scene, Transform},
 };
 use std::collections::BTreeMap;
 
@@ -23,12 +27,43 @@ pub(crate) struct RecordGesture {
     time: f32,
     before: BTreeMap<Id, Transform>,
     after: BTreeMap<Id, Transform>,
+    /// The partners given the mirror of a posed piece (Espelhar ao vivo): the source's pose
+    /// when the gesture began and now, each mirrored onto the partner. The partner's key is
+    /// that start, wound to the partner's own track, plus the turn the gesture mirrored, so a
+    /// turn past half a turn carries on and the first frame does not spin a whole turn. None
+    /// where the mirror would shear: the partner keeps its pose.
+    mirrored: BTreeMap<Id, Option<(Transform, Transform)>>,
+    /// The pose each partner showed when the gesture first reached it: the key at 0 of a track
+    /// the gesture creates, and the start of its own move if the gesture poses it later.
+    held: BTreeMap<Id, Transform>,
+}
+
+/// What one frame of a recording gesture makes of the clip.
+#[derive(Debug)]
+pub(crate) enum Frame {
+    /// Nothing is away from where it began: the clip as the gesture found it.
+    Still(Clip),
+    /// The clip with the gesture's keys, and those keys.
+    Written(Clip, KeySelection),
+    /// Why the move cannot be recorded; the clip keeps its last good frame.
+    Refused(String),
 }
 
 impl RecordGesture {
-    /// The changes of the gesture so far.
+    pub(crate) fn new(start: Clip, time: f32) -> Self {
+        Self {
+            start,
+            time,
+            before: BTreeMap::new(),
+            after: BTreeMap::new(),
+            mirrored: BTreeMap::new(),
+            held: BTreeMap::new(),
+        }
+    }
+    /// The changes of the gesture so far: the pieces posed, then the partners mirrored.
     fn changes(&self) -> Vec<PoseChange> {
-        self.after
+        let mut changes: Vec<PoseChange> = self
+            .after
             .iter()
             .filter_map(|(id, after)| {
                 Some(PoseChange {
@@ -37,7 +72,95 @@ impl RecordGesture {
                     after: after.clone(),
                 })
             })
-            .collect()
+            .collect();
+        for (partner, mirror) in &self.mirrored {
+            if let Some((before, after)) = mirror
+                && !self.after.contains_key(partner)
+            {
+                changes.push(PoseChange {
+                    target: partner.clone(),
+                    before: before.clone(),
+                    after: after.clone(),
+                });
+            }
+        }
+        changes
+    }
+    /// `id` posed at `transform` in this frame, and `partner` given its mirror. `shown` is the
+    /// pose on screen of a piece the gesture reaches for the first time. Answers false when
+    /// the mirror would shear the partner, which then keeps its pose.
+    pub(crate) fn pose(
+        &mut self,
+        scene: &Scene,
+        id: &str,
+        transform: Transform,
+        partner: Option<&str>,
+        shown: &mut dyn FnMut(&str) -> Transform,
+    ) -> bool {
+        if !self.before.contains_key(id) {
+            // A partner mirrored earlier in the gesture starts from what it showed before.
+            let start = self.held.get(id).cloned().unwrap_or_else(|| shown(id));
+            self.before.insert(id.to_owned(), start);
+        }
+        self.after.insert(id.to_owned(), transform.clone());
+        // Posed itself, a piece is nobody's mirror any more.
+        self.mirrored.remove(id);
+        let Some(partner) = partner else {
+            return true;
+        };
+        if !self.held.contains_key(partner) {
+            let start = self
+                .before
+                .get(partner)
+                .cloned()
+                .unwrap_or_else(|| shown(partner));
+            self.held.insert(partner.to_owned(), start);
+        }
+        let mirror = mirror_live::mirror_onto(scene, id, partner, &self.before[id])
+            .zip(mirror_live::mirror_onto(scene, id, partner, &transform));
+        let whole = mirror.is_some();
+        self.mirrored.insert(partner.to_owned(), mirror);
+        whole
+    }
+    /// The clip with the whole gesture written again from the clip it began with.
+    pub(crate) fn frame(&self, scene: &Scene, owner: &str) -> Frame {
+        let mut clip = self.start.clone();
+        let changes = self.changes();
+        if !moved(&changes) {
+            return Frame::Still(clip);
+        }
+        match record_change(&mut clip, scene, owner, &changes, self.time) {
+            Ok(written) => {
+                // A partner's track the gesture creates starts, as the source's does, from the
+                // pose the partner showed, not from the source's start mirrored.
+                for (partner, mirror) in &self.mirrored {
+                    let created = self
+                        .start
+                        .tracks
+                        .iter()
+                        .find(|t| t.target == *partner)
+                        .is_none_or(|t| t.keyframes.is_empty());
+                    let at = written
+                        .keys()
+                        .iter()
+                        .find(|key| key.target == *partner)
+                        .map(|key| key.time);
+                    if mirror.is_some()
+                        && created
+                        && at.is_some_and(|at| at > SAME_INSTANT)
+                        && let Some(held) = self.held.get(partner)
+                    {
+                        let mut held = held.clone();
+                        if let Some(entity) = scene.entity(partner) {
+                            held.pivot = entity.transform.pivot;
+                        }
+                        record_key(&mut clip, partner, 0., held);
+                    }
+                }
+                Frame::Written(clip, written)
+            }
+            Err(why) => Frame::Refused(why),
+        }
     }
 }
 
@@ -56,20 +179,106 @@ impl Editor {
             && self.chosen_animation().is_some()
     }
     /// Where a pose from the gizmo or the pose card goes in the Animação tab: a key at the
-    /// cursor while recording, otherwise the provisional pose of always.
+    /// cursor while recording, otherwise the provisional pose of always. With Espelhar ao vivo
+    /// on, the piece's partner takes the same pose, mirrored, the same way.
     pub(crate) fn pose_animation_piece(&mut self, id: &str, transform: Transform) {
-        if self.recording() {
-            self.record_pose(id, transform);
+        let partner = self.live_partner(id);
+        let whole = if self.recording() {
+            self.record_pose(id, transform, partner.as_deref())
         } else {
-            self.set_animation_draft_transform(id, transform);
+            self.set_animation_draft_transform(id, transform.clone());
+            match &partner {
+                // Only once the piece's own provisional pose was taken.
+                Some(partner) if self.studio.animation.drafts.get(id) == Some(&transform) => {
+                    let mirrored = mirror_live::mirror_onto(self.scene(), id, partner, &transform);
+                    let mut live = self.studio.animation.mirror.take();
+                    let whole = live.as_mut().is_none_or(|live| {
+                        live.mirror_draft(&mut self.studio.animation.drafts, partner, mirrored)
+                    });
+                    self.studio.animation.mirror = live;
+                    whole
+                }
+                _ => true,
+            }
+        };
+        if !whole
+            && let Some(partner) = &partner
+            && let Some(live) = &mut self.studio.animation.mirror
+            && !live.warned
+        {
+            live.warned = true;
+            let name = self
+                .scene()
+                .entity(partner)
+                .map(|e| e.name.clone())
+                .unwrap_or_default();
+            self.studio.animation.message = mirror_live::sheared(&name);
+            // Told again in a new gesture even when the last warning was the same.
+            self.studio.animation_warning = None;
         }
     }
-    fn record_pose(&mut self, id: &str, transform: Transform) {
-        if !transform.finite() || self.scene().entity(id).is_none() {
+    /// The piece that takes `id`'s mirror in this gesture, with Espelhar ao vivo on; the
+    /// gesture begins here, with the model's pairing worked out once.
+    fn live_partner(&mut self, id: &str) -> Option<Id> {
+        if !self.mirror_live() {
+            self.studio.animation.mirror = None;
+            return None;
+        }
+        let owner = self.studio.owner.clone()?;
+        if self
+            .studio
+            .animation
+            .mirror
+            .as_ref()
+            .is_none_or(|live| live.owner() != owner)
+        {
+            let mut cache = std::mem::take(&mut self.studio.animation.pairing);
+            let pairing = cache.get(self.scene(), &owner).clone();
+            self.studio.animation.pairing = cache;
+            self.studio.animation.mirror = Some(LiveMirror::new(&owner, pairing));
+        }
+        let mut live = self.studio.animation.mirror.take()?;
+        let partner = live.pose(self.scene(), id);
+        self.studio.animation.mirror = Some(live);
+        partner
+    }
+    /// The partner the status line names beside `id`: the one the next move mirrors onto,
+    /// unless it is selected too (the gizmo would move it itself).
+    pub(crate) fn live_partner_name(&self, id: &str) -> Option<String> {
+        if !self.mirror_live() {
+            return None;
+        }
+        let owner = self.studio.owner.as_deref()?;
+        let pairing = self.studio.animation.pairing.last(owner)?;
+        let partner = mirror_live::partner_of(pairing, owner, id)?;
+        if self
+            .selection
+            .ids
+            .iter()
+            .any(|selected| selected == partner)
+        {
+            return None;
+        }
+        self.scene().entity(partner).map(|e| e.name.clone())
+    }
+    /// Keeps the pairing of the model being animated up to date for the status line, with
+    /// Espelhar ao vivo on.
+    pub(crate) fn refresh_live_pairing(&mut self) {
+        let Some(owner) = self.studio.owner.clone().filter(|_| self.mirror_live()) else {
             return;
+        };
+        let mut cache = std::mem::take(&mut self.studio.animation.pairing);
+        cache.get(self.scene(), &owner);
+        self.studio.animation.pairing = cache;
+    }
+    /// Records `id`'s pose in the gesture, and its partner's; answers false when the mirror
+    /// would shear the partner.
+    fn record_pose(&mut self, id: &str, transform: Transform, partner: Option<&str>) -> bool {
+        if !transform.finite() || self.scene().entity(id).is_none() {
+            return true;
         }
         let (Some(owner), Some(clip)) = (self.studio.owner.clone(), self.chosen_animation()) else {
-            return;
+            return true;
         };
         let clip_id = clip.id.clone();
         if self
@@ -84,40 +293,23 @@ impl Editor {
             // A refusal warns once per gesture, even one an earlier gesture already told.
             self.studio.animation.message.clear();
             self.studio.animation_warning = None;
-            self.studio.animation.record = Some(RecordGesture {
-                start,
-                time: self.studio.animation.time,
-                before: BTreeMap::new(),
-                after: BTreeMap::new(),
-            });
+            self.studio.animation.record =
+                Some(RecordGesture::new(start, self.studio.animation.time));
         }
-        if !self
-            .studio
-            .animation
-            .record
-            .as_ref()
-            .is_some_and(|g| g.before.contains_key(id))
-        {
-            // The pose on screen when this piece first moved in the gesture.
-            let shown = self.animation_draft_transform(id).unwrap_or_default();
-            if let Some(gesture) = &mut self.studio.animation.record {
-                gesture.before.insert(id.to_owned(), shown);
-            }
-        }
-        let Some(gesture) = &mut self.studio.animation.record else {
-            return;
+        let Some(mut gesture) = self.studio.animation.record.take() else {
+            return true;
         };
-        gesture.after.insert(id.to_owned(), transform);
-        let mut clip = gesture.start.clone();
-        let (changes, time) = (gesture.changes(), gesture.time);
-        if !moved(&changes) {
+        // The pose on screen when a piece first moves in the gesture.
+        let whole = gesture.pose(self.scene(), id, transform, partner, &mut |piece| {
+            self.animation_draft_transform(piece).unwrap_or_default()
+        });
+        let frame = gesture.frame(self.scene(), &owner);
+        self.studio.animation.record = Some(gesture);
+        match frame {
             // A handle only pressed, or a drag back to where it began: nothing to record, and
             // the key an earlier frame of the gesture wrote goes again.
-            self.store_animation(clip);
-            return;
-        }
-        match record_change(&mut clip, self.scene(), &owner, &changes, time) {
-            Ok(written) => {
+            Frame::Still(clip) => self.store_animation(clip),
+            Frame::Written(clip, written) => {
                 self.store_animation(clip);
                 let state = &mut self.studio.animation;
                 // The key went to the cursor's frame: the cursor goes there too, so the piece
@@ -130,20 +322,24 @@ impl Editor {
                 self.studio.playing = false;
             }
             // The clip keeps the last good frame; the same refusal again is not told again.
-            Err(why) => {
+            Frame::Refused(why) => {
                 if self.studio.animation.message != why {
                     self.studio.animation.message = why;
                 }
             }
         }
+        whole
     }
     /// Lets go of the gesture once nothing holds it: the button up and no field being typed.
+    /// Espelhar ao vivo's gesture ends with it, recording or not.
     pub(crate) fn end_record_gesture(&mut self, ctx: &egui::Context) {
-        if self.studio.animation.record.is_some()
+        let state = &self.studio.animation;
+        if (state.record.is_some() || state.mirror.is_some())
             && !ctx.input(|i| i.pointer.any_down())
             && !text_input_active(ctx)
         {
             self.studio.animation.record = None;
+            self.studio.animation.mirror = None;
         }
     }
 }
@@ -165,10 +361,8 @@ mod tests {
         let mut turned = Transform::default();
         turned.rotation[2] = 0.4;
         let mut gesture = RecordGesture {
-            start: Clip::new("Acenar"),
-            time: 0.5,
             before: BTreeMap::from([("braço".to_owned(), Transform::default())]),
-            after: BTreeMap::new(),
+            ..RecordGesture::new(Clip::new("Acenar"), 0.5)
         };
         // The press frame: the pose shown, as it was.
         gesture
@@ -210,11 +404,9 @@ mod tests {
         project.scenes[0].entities[0].clips.push(clip.clone());
         let base = project.clone();
         let mut gesture = RecordGesture {
-            start: clip,
-            // Between two frames: the key goes to the nearest one.
-            time: 0.504,
             before: BTreeMap::from([(arm_id.clone(), Transform::default())]),
-            after: BTreeMap::new(),
+            // Between two frames: the key goes to the nearest one.
+            ..RecordGesture::new(clip, 0.504)
         };
         let mut history = CommandHistory::new();
         let mut images = TextureCache::default();
