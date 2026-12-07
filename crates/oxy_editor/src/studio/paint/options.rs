@@ -29,9 +29,9 @@ const CHECK: f32 = 14.;
 const CHECK_GAP: f32 = 6.;
 
 pub(crate) const FACE_LOCK: &str = "Só nas faces selecionadas";
-const FACE_LOCK_TIP: &str = "Com faces selecionadas, o pincel, a borracha, a linha, o \
-                             preencher, o gradiente e as formas só mudam os pixels dessas \
-                             faces.";
+const FACE_LOCK_TIP: &str = "Com faces selecionadas, o pincel, a borracha, o carimbo, a \
+                             linha, o preencher, o gradiente e as formas só mudam os pixels \
+                             dessas faces.";
 const RADIUS_TIP: &str = "Raio em pixels da textura, independente do zoom ([ e ]).";
 const OPACITY_TIP: &str = "Força da tinta: uma só demão por traço, forma ou gradiente, por \
                            cima da transparência da cor.";
@@ -42,6 +42,10 @@ const BANDS_TIP: &str = "Faixas de cor lisa, de 2 a 256, em vez da passagem cont
 const NO_BANDS_TIP: &str = "Vale com Faixas.";
 const WHERE_TIP: &str = "O que o gradiente pinta: a face onde o arraste começa ou a peça inteira. \
                          Com Só nas faces selecionadas, pinta as faces selecionadas.";
+const STAMP_TIPS: [&str; 2] = [
+    "A origem anda junto com o traço.",
+    "Cada traço começa de novo no ponto marcado.",
+];
 const SOFTNESS_TIP: &str = "Quanto do pincel desbota até a borda: 0% é inteiro, 100% desbota \
                             desde o centro.";
 
@@ -77,6 +81,8 @@ pub(crate) struct KeptOptions {
     pub(crate) bands: u32,
     /// Gradiente paints the whole piece, or only the face where the drag starts.
     pub(crate) whole_piece: bool,
+    /// Carimbo in Fixo, where every stroke starts at the marked pixel, or in Alinhado.
+    pub(crate) stamp_fixed: bool,
 }
 impl Default for KeptOptions {
     fn default() -> Self {
@@ -88,6 +94,7 @@ impl Default for KeptOptions {
             banded: false,
             bands: 4,
             whole_piece: false,
+            stamp_fixed: false,
         }
     }
 }
@@ -180,6 +187,8 @@ pub(crate) enum Item {
     GradientEnd,
     Bands,
     Where,
+    /// Carimbo: Alinhado or Fixo.
+    StampMode,
     FaceLock,
     /// Selecionar área: a button, and the line between two groups of them.
     Area(AreaAction),
@@ -267,6 +276,14 @@ pub(crate) fn items(tool: PaintTool) -> &'static [Item] {
             Item::Shape,
             Item::FaceLock,
         ],
+        PaintTool::Stamp => &[
+            Item::Radius,
+            Item::Opacity,
+            Item::Softness,
+            Item::Shape,
+            Item::StampMode,
+            Item::FaceLock,
+        ],
         // The core's fills put the colour in place of what was there: they have no opacity.
         PaintTool::Fill => &[Item::FillMode, Item::FaceLock],
         PaintTool::Gradient => &[
@@ -322,14 +339,21 @@ pub(crate) fn pixels(radius: f32) -> String {
 }
 
 /// The title of the status line for a tool that paints: the tool and what it paints with.
-/// `locked` when the lock is on and there are faces selected.
-pub(crate) fn status(tool: PaintTool, options: &PaintOptions, locked: bool) -> String {
+/// `origin` when the Carimbo has where to copy from, and `locked` when the lock is on and there
+/// are faces selected.
+pub(crate) fn status(
+    tool: PaintTool,
+    options: &PaintOptions,
+    origin: bool,
+    locked: bool,
+) -> String {
     let mut text = match tool {
-        PaintTool::Brush | PaintTool::Eraser => {
-            let name = if tool == PaintTool::Brush {
-                "Pincel"
-            } else {
-                "Borracha"
+        PaintTool::Stamp if !origin => NO_ORIGIN.to_owned() + &opacity_note(options),
+        PaintTool::Brush | PaintTool::Eraser | PaintTool::Stamp => {
+            let name = match tool {
+                PaintTool::Brush => "Pincel",
+                PaintTool::Eraser => "Borracha",
+                _ => "Carimbo",
             };
             let mut text = format!("{name} · raio {} px", pixels(options.radius));
             text.push_str(&opacity_note(options));
@@ -350,20 +374,24 @@ pub(crate) fn status(tool: PaintTool, options: &PaintOptions, locked: bool) -> S
     text
 }
 
+/// The Carimbo with nowhere to copy from.
+const NO_ORIGIN: &str = "Carimbo · sem origem";
 /// What the title of the status line says of each of the two things that hold the painting.
 const IN_FACES: &str = " · nas faces selecionadas";
 const IN_AREA: &str = " · na área";
 
 /// [`status`] with an area marked on the texture. In a line too short for it the title gives way
 /// in turn: the opacity, then the radius or the mode (both are on the options row), and last the
-/// note of the area, so a line with room for [`status`] always shows a title.
+/// note of the area, so a line with room for [`status`] always shows a title. That the Carimbo
+/// has no origin is always told.
 pub(crate) fn status_in_area(
     tool: PaintTool,
     options: &PaintOptions,
+    origin: bool,
     locked: bool,
     fits: impl Fn(&str) -> bool,
 ) -> String {
-    let whole = status(tool, options, locked);
+    let whole = status(tool, options, origin, locked);
     if !tool.paints() {
         return whole;
     }
@@ -371,8 +399,12 @@ pub(crate) fn status_in_area(
         opacity: 1.,
         ..*options
     };
-    let plain = status(tool, &opaque, locked);
-    let name = plain.split(" · ").next().unwrap_or_default();
+    let plain = status(tool, &opaque, origin, locked);
+    let name = if tool == PaintTool::Stamp && !origin {
+        NO_ORIGIN
+    } else {
+        plain.split(" · ").next().unwrap_or_default()
+    };
     let faces = if locked { IN_FACES } else { "" };
     [
         format!("{whole}{IN_AREA}"),
@@ -570,6 +602,7 @@ fn width(ui: &mut Ui, item: Item, options: &PaintOptions) -> f32 {
         Item::GradientEnd => widgets::segmented_width(ui, &GRADIENT_ENDS.map(|(_, name)| name)),
         Item::Bands => check_width(ui, "Faixas") + SPACING + PERCENT_FIELD,
         Item::Where => icons::width(ui, where_label(options.kept.whole_piece), true),
+        Item::StampMode => widgets::segmented_width(ui, &STAMP_MODES.map(|(_, name)| name)),
         Item::FaceLock => check_width(ui, FACE_LOCK),
         Item::Area(action) => button_width(ui, action.texts()[0]),
         Item::Divider => DIVIDER.x,
@@ -691,6 +724,8 @@ const OUTLINES: [(bool, &str); 2] = [(false, "Cheia"), (true, "Contorno")];
 /// The choices of Gradiente.
 const GRADIENT_ENDS: [(bool, &str); 2] = [(false, "Segunda cor"), (true, "Transparente")];
 const WHERE: [(bool, &str); 2] = [(false, "Face"), (true, "Peça inteira")];
+/// The choice of the Carimbo.
+const STAMP_MODES: [(bool, &str); 2] = [(false, "Alinhado"), (true, "Fixo")];
 
 /// The width of the lines of the Opções menu, 250 points with its margin and border.
 const MENU_WIDTH: f32 = 240.;
@@ -705,8 +740,8 @@ fn tick(ui: &mut Ui, menu: bool, on: &mut bool, label: &str) -> egui::Response {
     response
 }
 
-/// A choice of Formas or Gradiente: side by side on the row, each with its hover text when there
-/// are `tips`, or in equal columns across the menu.
+/// A choice of Formas, Gradiente or Carimbo: side by side on the row, each with its hover text
+/// when there are `tips`, or in equal columns across the menu.
 fn choice<T: PartialEq + Copy>(
     ui: &mut Ui,
     menu: bool,
@@ -819,6 +854,10 @@ fn item(
                     }
                 }
             });
+        }
+        Item::StampMode => {
+            let fixed = &mut options.kept.stamp_fixed;
+            choice(ui, menu, fixed, &STAMP_MODES, &STAMP_TIPS);
         }
         Item::FaceLock => {
             tick(ui, menu, &mut options.face_lock, FACE_LOCK).on_hover_text(FACE_LOCK_TIP);
@@ -941,9 +980,10 @@ mod tests {
         copied: true,
     };
 
-    const TOOLS: [PaintTool; 8] = [
+    const TOOLS: [PaintTool; 9] = [
         PaintTool::Brush,
         PaintTool::Eraser,
+        PaintTool::Stamp,
         PaintTool::Fill,
         PaintTool::Gradient,
         PaintTool::Shapes,
@@ -958,6 +998,11 @@ mod tests {
         let brush = [Radius, Opacity, Softness, Shape, FaceLock];
         assert_eq!(items(PaintTool::Brush), brush);
         assert_eq!(items(PaintTool::Eraser), brush);
+        // The Carimbo is a brush with its mode.
+        assert_eq!(
+            items(PaintTool::Stamp),
+            [Radius, Opacity, Softness, Shape, StampMode, FaceLock]
+        );
         // The fill mode takes the place of the brush's own options.
         assert_eq!(items(PaintTool::Fill), [FillMode, FaceLock]);
         assert_eq!(
@@ -1043,35 +1088,53 @@ mod tests {
     fn the_status_line_tells_the_tool_and_what_it_paints_with() {
         let mut options = PaintOptions::default();
         assert_eq!(
-            status(PaintTool::Brush, &options, false),
+            status(PaintTool::Brush, &options, true, false),
             "Pincel · raio 7 px"
         );
         assert_eq!(
-            status(PaintTool::Eraser, &options, false),
+            status(PaintTool::Eraser, &options, true, false),
             "Borracha · raio 7 px"
         );
         options.opacity = 0.6;
         options.radius = 2.5;
         assert_eq!(
-            status(PaintTool::Brush, &options, false),
+            status(PaintTool::Brush, &options, true, false),
             "Pincel · raio 2.5 px · 60%"
         );
         assert_eq!(
-            status(PaintTool::Eraser, &options, true),
+            status(PaintTool::Eraser, &options, true, true),
             "Borracha · raio 2.5 px · 60% · nas faces selecionadas"
         );
+        // The Carimbo is told as the brush, or that it has nowhere to copy from.
+        for (origin, start) in [
+            (true, "Carimbo · raio 2.5 px"),
+            (false, "Carimbo · sem origem"),
+        ] {
+            let stamp =
+                |options: &PaintOptions, locked| status(PaintTool::Stamp, options, origin, locked);
+            assert_eq!(stamp(&options, false), format!("{start} · 60%"));
+            assert_eq!(
+                stamp(&options, true),
+                format!("{start} · 60% · nas faces selecionadas")
+            );
+            let opaque = PaintOptions {
+                opacity: 1.,
+                ..options
+            };
+            assert_eq!(stamp(&opaque, false), start);
+        }
         assert_eq!(
-            status(PaintTool::Fill, &options, false),
+            status(PaintTool::Fill, &options, true, false),
             "Preencher · vizinhos"
         );
         options.fill = FillMode::Face;
         assert_eq!(
-            status(PaintTool::Fill, &options, true),
+            status(PaintTool::Fill, &options, true, true),
             "Preencher · face · nas faces selecionadas"
         );
         // Formas tells its shape, its outline and, as the brush, an opacity that is not whole.
         assert_eq!(
-            status(PaintTool::Shapes, &PaintOptions::default(), false),
+            status(PaintTool::Shapes, &PaintOptions::default(), true, false),
             "Formas · retângulo"
         );
         options.kept = KeptOptions {
@@ -1081,7 +1144,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            status(PaintTool::Shapes, &options, true),
+            status(PaintTool::Shapes, &options, true, true),
             "Formas · elipse · contorno 2 px · 60% · nas faces selecionadas"
         );
         assert_eq!(
@@ -1090,13 +1153,13 @@ mod tests {
         );
         // Gradiente tells where it goes and its bands.
         assert_eq!(
-            status(PaintTool::Gradient, &PaintOptions::default(), false),
+            status(PaintTool::Gradient, &PaintOptions::default(), true, false),
             "Gradiente · até a segunda cor"
         );
         options.kept.fade = true;
         options.kept.banded = true;
         assert_eq!(
-            status(PaintTool::Gradient, &options, true),
+            status(PaintTool::Gradient, &options, true, true),
             "Gradiente · até transparente · 4 faixas · 60% · nas faces selecionadas"
         );
         assert_eq!(
@@ -1105,14 +1168,17 @@ mod tests {
         );
         // The dropper and the selection change no pixel, so the lock says nothing of them.
         assert_eq!(
-            status(PaintTool::Sample, &options, true),
+            status(PaintTool::Sample, &options, true, true),
             "Conta-gotas ativo"
         );
         assert_eq!(
-            status(PaintTool::Select, &options, true),
+            status(PaintTool::Select, &options, true, true),
             "Seleção de faces"
         );
-        assert_eq!(status(PaintTool::Area, &options, true), "Seleção de área");
+        assert_eq!(
+            status(PaintTool::Area, &options, true, true),
+            "Seleção de área"
+        );
         assert_eq!(
             area_status(Some(PixelBox::new([120, 140], [167, 171]))),
             "Seleção de área · 48 × 32 px"
@@ -1268,6 +1334,7 @@ mod tests {
     fn the_row_takes_exactly_the_width_it_asks_for() {
         for tool in [
             PaintTool::Brush,
+            PaintTool::Stamp,
             PaintTool::Fill,
             PaintTool::Gradient,
             PaintTool::Shapes,
@@ -1327,6 +1394,7 @@ mod tests {
                 options.fill = mode;
                 for tool in [
                     PaintTool::Brush,
+                    PaintTool::Stamp,
                     PaintTool::Fill,
                     PaintTool::Gradient,
                     PaintTool::Shapes,
@@ -1362,6 +1430,19 @@ mod tests {
         assert!(narrow.iter().any(|found| found == "Raio"));
         assert!(narrow.iter().any(|found| found == "Opções"));
         assert!(!narrow.iter().any(|found| found == FACE_LOCK));
+        // The Carimbo adds its mode. In a window of 920 points, whose row has 314 for the
+        // options, Raio and Opacidade stay.
+        let (_, wide) = drawn(PaintTool::Stamp, &mut options, 900.);
+        let (_, narrow) = drawn(PaintTool::Stamp, &mut options, 314.);
+        for text in ["Raio", "Opacidade"] {
+            assert!(wide.iter().any(|found| found == text), "{text}: {wide:?}");
+            assert!(narrow.iter().any(|found| found == text), "{text}");
+        }
+        for text in ["Suavidade", "Redondo", "Alinhado", "Fixo", FACE_LOCK] {
+            assert!(wide.iter().any(|found| found == text), "{text}: {wide:?}");
+            assert!(!narrow.iter().any(|found| found == text), "{text}");
+        }
+        assert!(narrow.iter().any(|found| found == "Opções"));
         // Preencher shows its mode where the brush shows its shape.
         let (_, fill) = drawn(PaintTool::Fill, &mut options, 900.);
         assert!(fill.iter().any(|found| found == "Preencher: vizinhos"));

@@ -296,6 +296,7 @@ impl Editor {
         if let Some(texture) = carry {
             // The last stroke was painted where the faces no longer are.
             self.studio.forget_stroke();
+            self.studio.stamp.forget(&texture);
             self.refresh_texture(&texture);
         }
         Ok(())

@@ -282,6 +282,7 @@ impl Editor {
                         // Another file is another image, though the texture is the same.
                         self.give_up_paint_piece_of(id);
                         self.drop_paint_area_of(id);
+                        self.studio.stamp.forget(id);
                         self.state.images.remove(id);
                         self.state.images.configure(&root, &self.state.project);
                         if self.state.images.is_registered(id) {

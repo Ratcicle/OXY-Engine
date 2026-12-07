@@ -436,6 +436,7 @@ impl Editor {
             Ok(converted) => {
                 // The last stroke was on an image of another size.
                 self.studio.forget_stroke();
+                self.studio.stamp.forget(&id);
                 self.refresh_texture(&id);
                 if let Some(note) = converted_note(&converted) {
                     self.log(note);

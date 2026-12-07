@@ -1326,6 +1326,11 @@ impl Editor {
                 &mut self.state.images,
             )
         {
+            // The step of the stroke that tied the origin of the Carimbo, if it is this one.
+            let step = (committed == Ok(true))
+                .then(|| self.history.last_command_id())
+                .flatten();
+            self.studio.stamp.step_closed(step);
             if let Err(error) = committed {
                 self.log(error);
                 self.notice_last(false);
@@ -1452,6 +1457,7 @@ impl Editor {
         }
         // What the step moves, which the Library and the code tab follow once it is done.
         let moved = self.history.next_files(redo).to_vec();
+        let undone = self.history.last_command_id().filter(|_| !redo);
         let root = self.project_root();
         let loose = if redo {
             self.loose_missing()
@@ -1485,6 +1491,10 @@ impl Editor {
             self.notice_last(false);
             return Err(error);
         } else {
+            if let Some(step) = undone {
+                // The Carimbo starts at its mark again once the stroke that tied them is gone.
+                self.studio.stamp.step_undone(step);
+            }
             if !moved.is_empty() {
                 self.follow_moves(&moved, !redo);
             }
@@ -1770,7 +1780,10 @@ impl Editor {
         self.land_paint_piece();
         self.select(None);
         self.camera = CameraState::for_scene(self.scene());
+        // The origin of the Carimbo is a place on a texture, whatever the scene.
+        let stamp = std::mem::take(&mut self.studio.stamp);
         self.studio = Studio::with(self.preferences.paint);
+        self.studio.stamp = stamp;
         self.graph = GraphView::default();
     }
 

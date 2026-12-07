@@ -9,9 +9,10 @@ use oxy_core::painting::Flip;
 pub(crate) const HELP: &str = "Atalhos da pintura";
 
 /// What the keys and the mouse do in the Pintura tab, as the list tells it.
-pub(crate) const SHORTCUTS: [(&str, &str); 20] = [
+pub(crate) const SHORTCUTS: [(&str, &str); 22] = [
     ("Pincel", "B"),
     ("Borracha", "E"),
+    ("Carimbo", "S"),
     ("Preencher", "G"),
     ("Gradiente", "D"),
     ("Formas", "U"),
@@ -22,6 +23,7 @@ pub(crate) const SHORTCUTS: [(&str, &str); 20] = [
     ("Raio menor e maior", "[ e ]"),
     ("Linha reta até o clique", "Shift+clique"),
     ("Conta-gotas rápido", "Alt+clique"),
+    ("Origem do carimbo", "Ctrl+clique"),
     ("Selecionar tudo", "Ctrl+A"),
     ("Copiar, cortar e colar", "Ctrl+C, Ctrl+X, Ctrl+V"),
     ("Apagar a área", "Delete"),
@@ -33,9 +35,10 @@ pub(crate) const SHORTCUTS: [(&str, &str); 20] = [
 ];
 
 /// The key that chooses each tool.
-const TOOL_KEYS: [(Key, PaintTool); 8] = [
+const TOOL_KEYS: [(Key, PaintTool); 9] = [
     (Key::B, PaintTool::Brush),
     (Key::E, PaintTool::Eraser),
+    (Key::S, PaintTool::Stamp),
     (Key::G, PaintTool::Fill),
     (Key::D, PaintTool::Gradient),
     (Key::U, PaintTool::Shapes),
@@ -279,6 +282,7 @@ mod tests {
         for (letter, tool) in [
             (Key::B, PaintTool::Brush),
             (Key::E, PaintTool::Eraser),
+            (Key::S, PaintTool::Stamp),
             (Key::G, PaintTool::Fill),
             (Key::D, PaintTool::Gradient),
             (Key::U, PaintTool::Shapes),
@@ -344,6 +348,7 @@ mod tests {
         for (name, tool) in [
             ("Pincel", PaintTool::Brush),
             ("Borracha", PaintTool::Eraser),
+            ("Carimbo", PaintTool::Stamp),
             ("Preencher", PaintTool::Fill),
             ("Gradiente", PaintTool::Gradient),
             ("Formas", PaintTool::Shapes),
@@ -358,6 +363,7 @@ mod tests {
         assert_eq!(keys("Raio menor e maior"), Some("[ e ]"));
         assert_eq!(keys("Linha reta até o clique"), Some("Shift+clique"));
         assert_eq!(keys("Conta-gotas rápido"), Some("Alt+clique"));
+        assert_eq!(keys("Origem do carimbo"), Some("Ctrl+clique"));
         assert_eq!(keys("Selecionar tudo"), Some("Ctrl+A"));
         let clipboard = Some("Ctrl+C, Ctrl+X, Ctrl+V");
         assert_eq!(keys("Copiar, cortar e colar"), clipboard);

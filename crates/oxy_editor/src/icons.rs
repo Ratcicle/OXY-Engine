@@ -29,6 +29,8 @@ pub enum Icon {
     Help,
     Brush,
     Eraser,
+    /// A rubber stamp over the line it prints on: the Carimbo tool.
+    Stamp,
     Fill,
     /// A frame filled at one side and fading to the other: the Gradiente tool.
     Gradient,
@@ -610,6 +612,21 @@ fn draw(ui: &Ui, r: Rect, icon: Icon, color: Color32) {
             ));
             line(unit(6., 6.5), unit(10.5, 10.));
             line(unit(6., 13.), unit(13., 13.));
+        }
+        Icon::Stamp => {
+            // A 14-unit grid, as the other tools.
+            let unit = |x: f32, y: f32| at(x / 14., y / 14.);
+            let ink = Stroke::new(1.3, color);
+            p.circle_stroke(unit(7., 3.3), 2.1 / 14. * r.width(), ink);
+            p.line_segment([unit(6., 5.3), unit(5.4, 8.2)], ink);
+            p.line_segment([unit(8., 5.3), unit(8.6, 8.2)], ink);
+            p.rect_stroke(
+                Rect::from_min_max(unit(2.2, 8.2), unit(11.8, 10.8)),
+                0.8,
+                ink,
+                egui::StrokeKind::Middle,
+            );
+            p.line_segment([unit(2.6, 12.8), unit(11.4, 12.8)], ink);
         }
         Icon::Fill => {
             p.add(egui::Shape::closed_line(

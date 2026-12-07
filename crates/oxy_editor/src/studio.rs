@@ -6,7 +6,7 @@ use crate::app::{Editor, Tab};
 pub use animation::AnimationState;
 pub(crate) use paint::{
     AGENT_CHANGED, BANDS, ClipboardKeys, CopiedPixels, FILE_CHANGED, FloatingPiece, KeptOptions,
-    THICKNESS,
+    THICKNESS, press_modifiers,
 };
 #[cfg(test)]
 pub(crate) use uv_editor::UvMode;
@@ -28,6 +28,8 @@ pub enum StudioTab {
 pub(crate) enum PaintTool {
     Brush,
     Eraser,
+    /// Carimbo: copies the texture onto itself.
+    Stamp,
     Fill,
     Gradient,
     Shapes,
@@ -87,6 +89,8 @@ pub struct Studio {
     undo_held: bool,
     /// Where the last stroke painted last, which a Shift+click draws a line from.
     line_anchor: Option<paint::LineAnchor>,
+    /// Where the Carimbo copies from.
+    pub(crate) stamp: paint::Stamp,
     /// The pixels of the selected faces, while painting is locked to them.
     face_lock: paint::FaceLock,
     /// The area of the texture painting is held to, while one is marked.
@@ -134,6 +138,7 @@ impl Default for Studio {
             drag: None,
             undo_held: false,
             line_anchor: None,
+            stamp: paint::Stamp::default(),
             face_lock: paint::FaceLock::default(),
             area: paint::AreaClip::default(),
             floating: None,

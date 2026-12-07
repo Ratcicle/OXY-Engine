@@ -349,7 +349,26 @@ impl Editor {
             if ui.input(|i| i.pointer.primary_pressed()) && response.hovered() {
                 self.studio.stroke_blocked = egui::Popup::is_any_open(ui.ctx());
                 // Alt picks a colour and Shift draws a line, for the whole gesture.
-                self.studio.begin_gesture(ui.input(|i| i.modifiers), false);
+                let modifiers = crate::studio::press_modifiers(ui);
+                self.studio.begin_gesture(modifiers, false);
+                if !self.studio.stroke_blocked && self.studio.marks_origin(modifiers) {
+                    // With the Carimbo, Ctrl marks where to copy from. The button still held
+                    // does nothing more, on the piece or off it.
+                    self.studio.stroke_blocked = true;
+                    let at = ui.input(|i| i.pointer.press_origin());
+                    let hit = at
+                        .filter(|at| !self.components_active() && self.viewport_free_at(rect, *at))
+                        .and_then(|at| {
+                            let at = [at.x - rect.min.x, at.y - rect.min.y];
+                            oxy_render::pick(scene, &self.camera, size, at)
+                        })
+                        .filter(|hit| self.selected.as_ref() == Some(&hit.entity));
+                    if let Some(hit) = hit {
+                        self.mark_stamp_on_piece(&hit);
+                        // The texture panel is already drawn.
+                        ui.ctx().request_repaint();
+                    }
+                }
             }
             if (response.dragged_by(egui::PointerButton::Primary) || response.clicked())
                 && !self.studio.stroke_blocked

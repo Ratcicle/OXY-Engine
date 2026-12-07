@@ -217,18 +217,29 @@ fn checkerboard(painter: &egui::Painter, shown: Rect, origin: Pos2) {
 /// The outline of the brush around `center`, `radius` points from it.
 fn brush_outline(painter: &egui::Painter, center: Pos2, radius: f32, shape: BrushShape) {
     for stroke in [RING_SHADOW, RING] {
-        match shape {
-            BrushShape::Round => {
-                painter.circle_stroke(center, radius, stroke);
-            }
-            BrushShape::Square => {
-                painter.rect_stroke(
-                    Rect::from_center_size(center, Vec2::splat(2. * radius)),
-                    0.,
-                    stroke,
-                    egui::StrokeKind::Middle,
-                );
-            }
+        outline(painter, center, radius, shape, stroke);
+    }
+}
+
+/// One line around a brush at `center`, `radius` points from it.
+pub(super) fn outline(
+    painter: &egui::Painter,
+    center: Pos2,
+    radius: f32,
+    shape: BrushShape,
+    stroke: egui::Stroke,
+) {
+    match shape {
+        BrushShape::Round => {
+            painter.circle_stroke(center, radius, stroke);
+        }
+        BrushShape::Square => {
+            painter.rect_stroke(
+                Rect::from_center_size(center, Vec2::splat(2. * radius)),
+                0.,
+                stroke,
+                egui::StrokeKind::Middle,
+            );
         }
     }
 }
@@ -272,6 +283,23 @@ pub(crate) fn primary_press(ui: &Ui, canvas: &Canvas, on_image: bool) -> Option<
             })
         })
         .flatten()
+}
+
+/// The keys held when the primary button went down in this frame. A slow frame may hold the key
+/// going up too.
+pub(crate) fn press_modifiers(ui: &Ui) -> egui::Modifiers {
+    ui.input(|i| {
+        let press = i.events.iter().find_map(|event| match event {
+            egui::Event::PointerButton {
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers,
+                ..
+            } => Some(*modifiers),
+            _ => None,
+        });
+        press.unwrap_or(i.modifiers)
+    })
 }
 
 impl Editor {
@@ -401,8 +429,16 @@ impl Editor {
         if let Some(at) = press {
             // A press that closes an open menu must not paint under it.
             self.studio.stroke_blocked = egui::Popup::is_any_open(ui.ctx());
-            let modifiers = ui.input(|i| i.modifiers);
+            let modifiers = press_modifiers(ui);
             self.studio.begin_gesture(modifiers, true);
+            if !self.studio.stroke_blocked && self.studio.marks_origin(modifiers) {
+                // The button still held paints nothing, whatever the keys do.
+                self.studio.stroke_blocked = true;
+                let pixel = pressed_pixel(rect, size, at);
+                self.mark_stamp_origin(pixel.map(|at| at.max(0) as u32));
+                // The marker of this frame is already drawn.
+                ui.ctx().request_repaint();
+            }
             if !self.studio.stroke_blocked && !self.studio.tool.drags() {
                 let [u, v] = zoom::uv_at(rect, at);
                 self.studio.last_pixel = Some([u * size[0] as f32, v * size[1] as f32]);
@@ -435,8 +471,8 @@ impl Editor {
     }
     /// The ants around the area, with any tool, and over them the outline of the brush on the
     /// image: under the pointer, and where the pointer is on the piece. With Shift held, also
-    /// the line a click would draw. The guide line of a shape or a gradient being dragged, with
-    /// the pixels the last frame drew of it.
+    /// the line a click would draw. Where the Carimbo copies from. The guide line of a shape or
+    /// a gradient being dragged, with the pixels the last frame drew of it.
     fn draw_panel_brush(
         &self,
         ui: &Ui,
@@ -446,8 +482,10 @@ impl Editor {
         size: [u32; 2],
         pointer: Option<Pos2>,
     ) {
-        let (shift, alt) = ui.input(|i| (i.modifiers.shift, i.modifiers.alt));
-        let strokes = self.studio.tool.strokes() && !alt;
+        let modifiers = ui.input(|i| i.modifiers);
+        // With Alt, and with Ctrl and the Carimbo, the brush covers nothing.
+        let picks = self.studio.click_picks(modifiers);
+        let strokes = self.studio.tool.strokes() && !picks;
         let mut on_image = pointer.map(|at| zoom::uv_at(rect, at));
         if let Some(area) = self.shown_paint_area() {
             ants::draw(ui, painter, box_on_screen(rect, area, size));
@@ -455,9 +493,10 @@ impl Editor {
         if let Some(drag) = &self.studio.drag {
             drag.draw_guide(painter, rect);
         }
+        self.draw_stamp(ui, painter, rect, size);
         // A tool that drags shows the pixel it starts from with the cross of the pointer, and
         // Selecionar área the pixels it would move with the one that moves.
-        if self.studio.tool.drags() && !alt {
+        if self.studio.tool.drags() && !picks {
             let area = self.studio.tool == PaintTool::Area;
             let over = pointer.filter(|at| area || rect.contains(*at));
             let moves = match &self.studio.drag {
@@ -484,8 +523,11 @@ impl Editor {
                 brush_outline(painter, zoom::position_of(rect, uv), 5., BrushShape::Round);
             }
         }
+        // Without an origin the Carimbo draws no line.
+        let lines = self.studio.tool != PaintTool::Stamp || self.stamp_origin().is_some();
         if strokes
-            && shift
+            && lines
+            && modifiers.shift
             && let Some(uv) = on_image
             && let Some(from) = self.studio.line_from(id, size)
         {

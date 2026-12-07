@@ -4,9 +4,10 @@ use super::*;
 use crate::studio::paint::{RING, ants, area::ERASE_STEP, options};
 
 /// Every tool of the Pintura tab.
-const ALL: [PaintTool; 8] = [
+const ALL: [PaintTool; 9] = [
     PaintTool::Brush,
     PaintTool::Eraser,
+    PaintTool::Stamp,
     PaintTool::Fill,
     PaintTool::Gradient,
     PaintTool::Shapes,
@@ -354,6 +355,7 @@ fn row_01_another_tool_by_key_or_by_button_keeps_the_area() {
     for (key, tool) in [
         (Key::B, PaintTool::Brush),
         (Key::E, PaintTool::Eraser),
+        (Key::S, PaintTool::Stamp),
         (Key::G, PaintTool::Fill),
         (Key::D, PaintTool::Gradient),
         (Key::U, PaintTool::Shapes),

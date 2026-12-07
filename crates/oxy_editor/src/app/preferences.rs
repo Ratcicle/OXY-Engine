@@ -244,6 +244,7 @@ impl Preferences {
             "paint_gradient_banded":self.paint.banded,
             "paint_gradient_bands":self.paint.bands,
             "paint_gradient_whole_piece":self.paint.whole_piece,
+            "paint_stamp_fixed":self.paint.stamp_fixed,
             "proportional_radius_set":self.proportional_radius_set,
             "proportional_connected":self.proportional_connected});
         if let Some(folder) = &self.export_folder {
@@ -299,6 +300,7 @@ fn paint_options(json: &serde_json::Value) -> crate::studio::KeptOptions {
         banded: flag("paint_gradient_banded", default.banded),
         bands: whole("paint_gradient_bands", crate::studio::BANDS, default.bands),
         whole_piece: flag("paint_gradient_whole_piece", default.whole_piece),
+        stamp_fixed: flag("paint_stamp_fixed", default.stamp_fixed),
     }
 }
 fn local_number(
@@ -794,7 +796,7 @@ mod tests {
         std::fs::remove_dir(&folder).unwrap();
     }
     #[test]
-    fn the_options_of_formas_and_gradiente_are_remembered() {
+    fn the_options_of_formas_gradiente_and_carimbo_are_remembered() {
         use crate::studio::{BANDS, KeptOptions, THICKNESS};
         use oxy_core::painting::ShapeKind;
         // A file from before them, or with values of another kind, keeps the rest.
@@ -809,12 +811,14 @@ mod tests {
             (default.fade, default.banded, default.bands),
             (false, false, 4)
         );
-        assert!(!default.whole_piece);
+        assert!(!default.whole_piece && !default.stamp_fixed);
         for odd in [
             r#""paint_shape":"estrela","paint_shape_outline":1,"paint_shape_thickness":"grossa""#,
             r#""paint_shape":7,"paint_shape_outline":null,"paint_shape_thickness":[3]"#,
             r#""paint_gradient_transparent":"sim","paint_gradient_banded":1,"paint_gradient_bands":"8""#,
             r#""paint_gradient_whole_piece":null,"paint_gradient_bands":{}"#,
+            r#""paint_stamp_fixed":"fixo""#,
+            r#""paint_stamp_fixed":1"#,
         ] {
             let json = format!(r#"{{"scale_percent":150,{odd}}}"#);
             let read = Preferences::decode(json.as_bytes()).unwrap();
@@ -845,6 +849,7 @@ mod tests {
                 banded: shape == ShapeKind::Ellipse,
                 bands: 17,
                 whole_piece: shape == ShapeKind::Rect,
+                stamp_fixed: shape == ShapeKind::Ellipse,
             };
             let preferences = Preferences {
                 paint,

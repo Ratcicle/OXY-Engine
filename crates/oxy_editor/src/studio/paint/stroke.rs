@@ -27,6 +27,10 @@ pub(crate) struct Gesture {
     pub(super) line: bool,
     /// Preencher fills once for each press.
     pub(super) filled: bool,
+    /// A stroke of the Carimbo: from each pixel it paints to the one it copies, once its first
+    /// point says it, and whether it is the stroke that tied them (see `stamp`).
+    pub(super) clone: Option<[i64; 2]>,
+    pub(super) ties: bool,
 }
 
 /// Where the last stroke painted last: a Shift+click draws a line from there.
@@ -120,7 +124,7 @@ impl crate::studio::Studio {
             on_panel,
             sample: modifiers.alt,
             line: modifiers.shift && !modifiers.alt,
-            filled: false,
+            ..Default::default()
         };
     }
     /// Shift+click: the first part of this gesture's stroke on the texture `id`, an image of

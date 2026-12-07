@@ -1233,6 +1233,45 @@ impl NativeQa {
             "A linha de status deveria dizer o tamanho do pedaço colado e o que fazer com ele",
         )
     }
+    /// Since `est_paint_mark` a horizontal stroke of the Carimbo, 4 pixels of radius, went from
+    /// the pixel `from` to `to`, its first point copying `source`: every pixel that changed is
+    /// the one as far from it as `source` is from `from`, and so is all the middle of the stroke.
+    fn stamp_copied(
+        &self,
+        from: [u32; 2],
+        to: [u32; 2],
+        source: [u32; 2],
+        steps: usize,
+    ) -> Result<(), String> {
+        let (before, now) = self.paint_images()?;
+        let inside =
+            oxy_core::painting::PixelBox::new([from[0] - 4, from[1] - 4], [to[0] + 4, to[1] + 4]);
+        let offset = [0, 1].map(|axis: usize| i64::from(source[axis]) - i64::from(from[axis]));
+        for y in 0..now.height {
+            for x in 0..now.width {
+                let pixel = now.pixel(x, y);
+                let middle = (from[0]..=to[0]).contains(&x) && y.abs_diff(from[1]) <= 3;
+                if pixel == before.pixel(x, y) && !middle {
+                    continue;
+                }
+                ensure(
+                    inside.contains(x, y),
+                    &format!("O carimbo mudou o pixel {x}, {y}, fora do traço"),
+                )?;
+                let [sx, sy] =
+                    [(x, offset[0]), (y, offset[1])].map(|(at, by)| (i64::from(at) + by) as u32);
+                ensure(
+                    pixel == before.pixel(sx, sy),
+                    &format!("O pixel {x}, {y} deveria ser a cópia de {sx}, {sy}"),
+                )?;
+            }
+        }
+        let undo = self.editor.qa_mesh_info().3;
+        ensure(
+            before != now && undo == self.undo_mark + steps,
+            &format!("Esperados {steps} passos de desfazer pelo carimbo, e pixels mudados"),
+        )
+    }
     /// Since `est_paint_mark` the image got the outline of an ellipse of 2 pixels from the
     /// pixel 40, 40 to `end`, as the core draws it, and the undo got `steps`.
     fn shape_drawn(&self, end: [u32; 2], steps: usize) -> Result<(), String> {
@@ -1457,6 +1496,8 @@ impl NativeQa {
         const CREAM: [u8; 4] = [233, 228, 212, 255];
         /// The area of the flow, 64 by 40 pixels.
         const AREA: [[u32; 2]; 2] = [[40, 40], [103, 79]];
+        /// A pixel of the straight line the flow draws, where the Carimbo copies from.
+        const LINE: [u32; 2] = [100, 204];
         /// Where the flow lands the pasted piece.
         const PASTED: [[u32; 2]; 2] = [[83, 160], [122, 223]];
         let mask = |[min, max]: [[u32; 2]; 2]| {
@@ -1783,6 +1824,97 @@ impl NativeQa {
             "est_shape_circle" => {
                 ensure(paint.dragging.is_none(), "Soltar deveria terminar a forma")?;
                 self.shape_drawn([103, 103], 1)
+            }
+            "est_stamp_none" => {
+                tool(PaintTool::Stamp)?;
+                for text in [
+                    "Raio",
+                    "Opacidade",
+                    "Suavidade",
+                    "Redondo",
+                    "Quadrado",
+                    "Alinhado",
+                    "Fixo",
+                    "Só nas faces selecionadas",
+                ] {
+                    ensure(
+                        self.studio_shown(text),
+                        &format!("A linha de opções do Carimbo deveria mostrar: {text}"),
+                    )?;
+                }
+                ensure(
+                    !self.studio_shown("Opções") && !self.studio_shown("#C6523F"),
+                    "Em 1440, as opções do Carimbo deveriam caber todas, sem o nome da cor",
+                )?;
+                ensure(
+                    paint.origin.is_none() && !paint.stamp_fixed,
+                    "O Carimbo deveria começar sem origem e em Alinhado",
+                )?;
+                for text in ["Carimbo · sem origem", "Ctrl+clique marca de onde copiar"] {
+                    ensure(
+                        self.studio_shows(text),
+                        &format!("Sem origem, a linha de status deveria dizer: {text}"),
+                    )?;
+                }
+                let (before, now) = self.paint_images()?;
+                ensure(
+                    before == now && undo == self.undo_mark,
+                    "Sem origem, o Carimbo não deveria pintar nem deixar passo",
+                )
+            }
+            "est_stamp_marked" => {
+                ensure(
+                    paint.origin == Some(LINE),
+                    &format!("A origem deveria ser o pixel clicado: {:?}", paint.origin),
+                )?;
+                for text in ["Carimbo · raio 4 px", "Ctrl+clique muda a origem"] {
+                    ensure(
+                        self.studio_shows(text),
+                        &format!("Com origem, a linha de status deveria dizer: {text}"),
+                    )?;
+                }
+                let (before, now) = self.paint_images()?;
+                ensure(
+                    now.pixel(LINE[0], LINE[1]) == RED && before == now && undo == self.undo_mark,
+                    "Marcar a origem não deveria pintar nem deixar passo",
+                )
+            }
+            "est_stamp_held" => self.stamp_copied([100, 60], [140, 60], LINE, 0),
+            "est_stamp_first" => self.stamp_copied([100, 60], [140, 60], LINE, 1),
+            // As far from its source as the first stroke was from the mark.
+            "est_stamp_aligned" => self.stamp_copied([152, 58], [182, 58], [152, 202], 1),
+            "est_stamp_fixed" => {
+                ensure(paint.stamp_fixed, "Fixo deveria estar escolhido")?;
+                self.stamp_copied([150, 100], [180, 100], LINE, 1)
+            }
+            "est_stamp_on_piece" => {
+                let at = self.component_point([0.; 3])?;
+                let rect = self.surface.native_viewport.ok_or("Viewport ausente")?;
+                let size = [rect.width() as u32, rect.height() as u32];
+                let at = [at.x - rect.min.x, at.y - rect.min.y];
+                let hit = oxy_render::pick(self.editor.scene(), &self.editor.camera, size, at)
+                    .ok_or("O meio da peça deveria estar na vista")?;
+                let [x, y] = self.studio_pixels()?.uv_pixel(hit.uv);
+                // The size of the view in whole pixels may move the ray by a pixel.
+                ensure(
+                    paint
+                        .origin
+                        .is_some_and(|at| at[0].abs_diff(x) <= 1 && at[1].abs_diff(y) <= 1),
+                    &format!(
+                        "Ctrl+clique na peça deveria marcar o pixel {x}, {y}: {:?}",
+                        paint.origin
+                    ),
+                )
+            }
+            // The first point of a stroke on the piece copies the red line.
+            "est_stamp_piece_held" | "est_stamp_piece" => {
+                let steps = usize::from(label == "est_stamp_piece");
+                self.paint_changed(steps, None, None)?;
+                let (before, now) = self.paint_images()?;
+                let copied = (0..now.height).any(|y| {
+                    (0..now.width).any(|x| now.pixel(x, y) == RED && before.pixel(x, y) != RED)
+                });
+                ensure(copied, "O traço na peça deveria copiar o pixel marcado")
             }
             "est_tool_gradient" => {
                 tool(PaintTool::Gradient)?;
@@ -3464,6 +3596,7 @@ fn native_estudio_painting_workflow() {
             // Where the pasted piece is held, and where it goes: over the straight line.
             let [pasted_from, pasted_to] = [[100., 80.], [100., 184.]]
                 .map(|[x, y]: [f32; 2]| [(x + 0.5) / 256., (y + 0.5) / 256.]);
+            let stamp = |x: f32, y: f32| [(x + 0.5) / 256., (y + 0.5) / 256.];
             // Preencher by face fills the far face; the lock holds painting to the near one.
             qa.paint_faces = Some((far, near));
             qa.actions = VecDeque::from([
@@ -3743,6 +3876,66 @@ fn native_estudio_painting_workflow() {
                 Action::Key(Key::Escape, false),
                 Action::Wait(3),
                 Action::Check("est_area_gone"),
+                Action::Key(Key::B, false),
+                Action::Wait(2),
+                Action::Check("est_tool_brush"),
+                // Carimbo: nothing without an origin; the red line copied in each mode, and on
+                // the piece, with the marker and the dashes of where it reads.
+                Action::Check("est_paint_mark"),
+                Action::Key(Key::S, false),
+                Action::Wait(3),
+                Action::ImageDrag(stamp(100., 60.), stamp(140., 60.)),
+                Action::Wait(3),
+                Action::Check("est_stamp_none"),
+                Action::Screenshot("pintura-carimbo-sem-origem.png"),
+                Action::EditValue("Raio", "4"),
+                Action::Wait(2),
+                Action::PieceClick(Modifiers::CTRL),
+                Action::Wait(3),
+                Action::Check("est_stamp_on_piece"),
+                Action::ImageClick(stamp(100., 204.), Modifiers::CTRL),
+                Action::Wait(3),
+                Action::Check("est_stamp_marked"),
+                Action::ImageHold(stamp(100., 60.), stamp(140., 60.), Modifiers::NONE),
+                Action::Wait(3),
+                Action::Check("est_stamp_held"),
+                Action::Screenshot("pintura-carimbo-arraste.png"),
+                Action::Release,
+                Action::Wait(3),
+                Action::Check("est_stamp_first"),
+                Action::Screenshot("pintura-carimbo.png"),
+                Action::Check("est_paint_mark"),
+                Action::ImageDrag(stamp(152., 58.), stamp(182., 58.)),
+                Action::Wait(3),
+                Action::Check("est_stamp_aligned"),
+                Action::Key(Key::Z, true),
+                Action::Wait(3),
+                Action::Check("est_shape_none"),
+                Action::Click("Fixo"),
+                Action::Wait(2),
+                Action::ImageDrag(stamp(150., 100.), stamp(180., 100.)),
+                Action::Wait(3),
+                Action::Check("est_stamp_fixed"),
+                Action::Key(Key::Z, true),
+                Action::Wait(3),
+                Action::Check("est_shape_none"),
+                Action::PieceHold([40., 12.]),
+                Action::Wait(3),
+                Action::Check("est_stamp_piece_held"),
+                Action::Screenshot("pintura-carimbo-peca.png"),
+                Action::Release,
+                Action::Wait(3),
+                Action::Check("est_stamp_piece"),
+                Action::Key(Key::Z, true),
+                Action::Wait(3),
+                Action::Check("est_shape_none"),
+                // The first stroke too, and the brush as it was.
+                Action::Key(Key::Z, true),
+                Action::Wait(3),
+                Action::Click("Alinhado"),
+                Action::Wait(2),
+                Action::EditValue("Raio", "2"),
+                Action::Wait(2),
                 Action::Key(Key::B, false),
                 Action::Wait(2),
                 Action::Check("est_tool_brush"),

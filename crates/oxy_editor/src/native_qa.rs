@@ -127,6 +127,11 @@ enum Action {
     ImageDrag([f32; 2], [f32; 2]),
     /// ImageDrag that keeps holding the button, and these modifiers with it, until `Release`.
     ImageHold([f32; 2], [f32; 2], Modifiers),
+    /// A click in the middle of the selected piece in the 3D view, with these modifiers held.
+    PieceClick(Modifiers),
+    /// A drag from the middle of the selected piece, this many points of the screen, that keeps
+    /// holding the button until `Release`.
+    PieceHold([f32; 2]),
     /// A drag that starts on the control registered for QA under this label and goes this much
     /// of the sides of the texture's image: a handle of the UV box pulled by so many pixels.
     ControlDrag(&'static str, [f32; 2]),
@@ -2785,6 +2790,18 @@ impl NativeQa {
                 description = format!(
                     "Arrasto segurado na imagem da textura de {from:?} até {to:?}, com {modifiers:?}"
                 );
+            }
+            Action::PieceClick(modifiers) => {
+                let at = self.component_point([0.; 3])?;
+                self.click_with(at, PointerButton::Primary, modifiers);
+                description = format!("Clique no meio da peça, com {modifiers:?}");
+            }
+            Action::PieceHold(by) => {
+                let at = self.component_point([0.; 3])?;
+                self.drag(at, at + Vec2::from(by));
+                // Without the release, which comes with `Release`.
+                self.events.pop_back();
+                description = format!("Arrasto segurado na peça por {by:?} pontos");
             }
             Action::ControlDrag(label, by) => {
                 let rect = self.surface.png.ok_or("Imagem da textura não encontrada")?;

@@ -12,6 +12,7 @@ use serde_json::json;
 
 mod floating;
 mod marking;
+mod stamp;
 
 /// What most tests mark. It crosses the faces of the cube and leaves out every edge of the image.
 fn area() -> PixelBox {
@@ -609,6 +610,7 @@ fn a_narrow_window_shows_a_title_with_the_area_wherever_it_did_without() {
         for tool in [
             PaintTool::Brush,
             PaintTool::Eraser,
+            PaintTool::Stamp,
             PaintTool::Fill,
             PaintTool::Gradient,
             PaintTool::Shapes,
@@ -623,6 +625,7 @@ fn a_narrow_window_shows_a_title_with_the_area_wherever_it_did_without() {
                     let name = match tool {
                         PaintTool::Brush => "Pincel",
                         PaintTool::Eraser => "Borracha",
+                        PaintTool::Stamp => "Carimbo",
                         PaintTool::Fill => "Preencher",
                         PaintTool::Gradient => "Gradiente",
                         _ => "Formas",

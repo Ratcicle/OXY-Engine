@@ -206,7 +206,20 @@ impl Editor {
                 }
                 // What the batch painted shows at once, as an undo shows it, and a Shift+click
                 // no longer draws on from a stroke whose pixels the batch moved or resized.
-                if !self.history.last_texture_changes().is_empty() {
+                let changed = self.history.last_texture_changes();
+                if !changed.is_empty() {
+                    let carried = commands.iter().any(|command| {
+                        matches!(
+                            command,
+                            Command::UvEdit {
+                                carry_paint: true,
+                                ..
+                            }
+                        )
+                    });
+                    let images = &self.state.images;
+                    let size = |id: &str| images.get(id).map(|image| image.size());
+                    self.studio.stamp.follow_batch(changed, carried, size);
                     self.studio.forget_stroke();
                 }
                 self.refresh_changed_textures();

@@ -24,6 +24,13 @@ const PAINT_TOOLS: &[(PaintTool, Icon, &str, &str)] = &[
          traço inteiro.",
     ),
     (
+        PaintTool::Stamp,
+        Icon::Stamp,
+        "Carimbo",
+        "Copia um trecho da textura com o pincel. Ctrl+clique marca de onde copiar; depois arraste \
+         onde quer a cópia.",
+    ),
+    (
         PaintTool::Fill,
         Icon::Fill,
         "Preencher",
@@ -240,51 +247,10 @@ mod tests {
     use crate::studio::StudioTab;
     use egui::{Shape, vec2};
 
-    /// The tools of the finished 0.7.3 and their keys.
-    const NINE: [(&str, &str); 9] = [
-        ("Pincel", "B"),
-        ("Borracha", "E"),
-        ("Carimbo", "S"),
-        ("Preencher", "G"),
-        ("Gradiente", "D"),
-        ("Formas", "U"),
-        ("Conta-gotas", "I"),
-        ("Selecionar faces", "F"),
-        ("Selecionar área", "M"),
-    ];
-
-    /// The tools of now and the nine of the finished version, each chosen by its place.
-    fn sets() -> [Vec<Entry<usize>>; 2] {
-        let now = entries()
-            .into_iter()
-            .enumerate()
-            .map(|(tool, entry)| Entry {
-                tool,
-                icon: entry.icon,
-                name: entry.name,
-                key: entry.key,
-                tip: entry.tip,
-            })
-            .collect();
-        let nine = NINE
-            .into_iter()
-            .enumerate()
-            .map(|(tool, (name, key))| Entry {
-                tool,
-                // Any icon is as wide as another.
-                icon: Icon::Brush,
-                name,
-                key,
-                tip: format!("{name} ({key})."),
-            })
-            .collect();
-        [now, nine]
-    }
-
     /// The first row of the Studio, drawn without a window.
     struct Row {
         ctx: egui::Context,
-        chosen: usize,
+        chosen: PaintTool,
     }
 
     /// What a frame of [`Row`] drew.
@@ -326,7 +292,10 @@ mod tests {
             theme::apply(&ctx);
             // The first question turns the registry of the native flows on.
             let _ = icons::qa_control_rect(&ctx, MENU);
-            Self { ctx, chosen: 0 }
+            Self {
+                ctx,
+                chosen: PaintTool::Brush,
+            }
         }
 
         /// A frame of a row `width` points wide, laid out as `studio_context_row` does: the
@@ -334,7 +303,7 @@ mod tests {
         fn frame(
             &mut self,
             width: f32,
-            entries: &[Entry<usize>],
+            entries: &[Entry<PaintTool>],
             events: Vec<egui::Event>,
         ) -> Drawn {
             let input = egui::RawInput {
@@ -385,7 +354,7 @@ mod tests {
             drawn
         }
 
-        fn click(&mut self, width: f32, entries: &[Entry<usize>], at: Pos2) {
+        fn click(&mut self, width: f32, entries: &[Entry<PaintTool>], at: Pos2) {
             let button = |pressed| egui::Event::PointerButton {
                 pos: at,
                 button: egui::PointerButton::Primary,
@@ -410,29 +379,24 @@ mod tests {
 
     #[test]
     fn the_tools_keep_the_approved_order() {
-        let names: Vec<_> = entries().iter().map(|entry| entry.name).collect();
+        let tools: Vec<_> = entries()
+            .iter()
+            .map(|entry| (entry.name, entry.key))
+            .collect();
         assert_eq!(
-            names,
+            tools,
             [
-                "Pincel",
-                "Borracha",
-                "Preencher",
-                "Gradiente",
-                "Formas",
-                "Conta-gotas",
-                "Selecionar faces",
-                "Selecionar área"
+                ("Pincel", "B"),
+                ("Borracha", "E"),
+                ("Carimbo", "S"),
+                ("Preencher", "G"),
+                ("Gradiente", "D"),
+                ("Formas", "U"),
+                ("Conta-gotas", "I"),
+                ("Selecionar faces", "F"),
+                ("Selecionar área", "M"),
             ]
         );
-        // The tools of now are among the nine, in the same order and with the same keys.
-        let mut nine = NINE.iter();
-        for entry in entries() {
-            assert!(
-                nine.any(|tool| *tool == (entry.name, entry.key)),
-                "{} is out of its place",
-                entry.name
-            );
-        }
     }
 
     #[test]
@@ -440,6 +404,8 @@ mod tests {
         let starts = [
             "Pincel (B). Pinta",
             "Borracha (E). Apaga",
+            "Carimbo (S). Copia um trecho da textura com o pincel. Ctrl+clique marca de onde copiar; \
+             depois arraste onde quer a cópia.",
             "Preencher (G). Preenche",
             "Gradiente (D). Passa de uma cor a outra ao longo do arrasto, na textura. Shift",
             "Formas (U). Desenha um retângulo ou uma elipse na textura: arraste",
@@ -459,8 +425,8 @@ mod tests {
     fn each_window_of_the_layout_matrix_has_its_form_of_the_tools() {
         use ToolsFit::*;
         let mut row = Row::new();
-        let [now, nine] = sets();
-        // The window in pixels, the scale of the interface, and the form of the nine tools.
+        let entries = entries();
+        // The window in pixels, the scale of the interface, and the form of the tools.
         for (window, scale, expected) in [
             (1440., 0.8, Named),
             (1440., 1., Named),
@@ -469,81 +435,80 @@ mod tests {
             (920., 1., Menu),
             (920., 1.6, Menu),
         ] {
-            let drawn = row.frame(centre(window / scale), &nine, vec![]);
+            let drawn = row.frame(centre(window / scale), &entries, vec![]);
             assert_eq!(drawn.fit, expected, "{window} at {scale}: {}", drawn.room);
         }
         // The room the captures of the prototype have: the window of 1440, and the one of 920
         // with the wide Propriedades it keeps from a larger window.
         for (width, room, expected) in [(914., 584., Named), (437., 107., Menu)] {
-            for entries in [&now, &nine] {
-                let drawn = row.frame(width, entries, vec![]);
-                assert!((drawn.room - room).abs() < 2., "{} of {room}", drawn.room);
-                assert_eq!(drawn.fit, expected, "at {width}");
-            }
+            let drawn = row.frame(width, &entries, vec![]);
+            assert!((drawn.room - room).abs() < 2., "{} of {room}", drawn.room);
+            assert_eq!(drawn.fit, expected, "at {width}");
         }
     }
 
     #[test]
     fn the_chosen_tool_alone_shows_its_name_and_the_tools_keep_inside_the_row() {
         let mut row = Row::new();
-        for entries in sets() {
-            let mut seen = Vec::new();
-            for width in (0..=1800).step_by(10).map(|width| width as f32) {
-                let mut fits = Vec::new();
-                for chosen in 0..entries.len() {
-                    row.chosen = chosen;
-                    let drawn = row.frame(width, &entries, vec![]);
-                    let case = format!("{} tools, {chosen} at {width}", entries.len());
-                    assert_eq!(row.chosen, chosen, "{case}");
-                    let in_menu = drawn.fit == ToolsFit::Menu;
-                    assert_eq!(drawn.menu.is_some(), in_menu, "{case}");
-                    for (place, entry) in entries.iter().enumerate() {
-                        let named = drawn.fit == ToolsFit::Named && place == chosen;
-                        assert_eq!(drawn.shows(entry.name), named, "{case}: {}", entry.name);
-                        // Named or not, each button answers to the name of its tool.
-                        let button = drawn.tools[place];
-                        assert_eq!(button.is_none(), in_menu, "{case}: {}", entry.name);
-                        if let Some(button) = button {
-                            assert!((button.height() - 24.).abs() < 0.1, "{case}");
-                            let icon_only = (button.width() - 26.).abs() < 0.1;
-                            assert_eq!(icon_only, !named, "{case}: {button:?}");
-                        }
+        let entries = entries();
+        let mut seen = Vec::new();
+        for width in (0..=1800).step_by(10).map(|width| width as f32) {
+            let mut fits = Vec::new();
+            for (chosen, entry) in entries.iter().enumerate() {
+                row.chosen = entry.tool;
+                let drawn = row.frame(width, &entries, vec![]);
+                let case = format!("{} at {width}", entry.name);
+                assert_eq!(row.chosen, entry.tool, "{case}");
+                let in_menu = drawn.fit == ToolsFit::Menu;
+                assert_eq!(drawn.menu.is_some(), in_menu, "{case}");
+                for (place, entry) in entries.iter().enumerate() {
+                    let named = drawn.fit == ToolsFit::Named && place == chosen;
+                    assert_eq!(drawn.shows(entry.name), named, "{case}: {}", entry.name);
+                    // Named or not, each button answers to the name of its tool.
+                    let button = drawn.tools[place];
+                    assert_eq!(button.is_none(), in_menu, "{case}: {}", entry.name);
+                    if let Some(button) = button {
+                        assert!((button.height() - 24.).abs() < 0.1, "{case}");
+                        let icon_only = (button.width() - 26.).abs() < 0.1;
+                        assert_eq!(icon_only, !named, "{case}: {button:?}");
                     }
-                    assert!(
-                        in_menu || drawn.used <= drawn.room + 0.5,
-                        "{case}: {} of {}",
-                        drawn.used,
-                        drawn.room
-                    );
-                    fits.push(drawn.fit);
                 }
-                // Choosing another tool never changes the form of the row.
-                assert!(fits.iter().all(|fit| *fit == fits[0]), "{width}: {fits:?}");
-                seen.push(fits[0]);
+                assert!(
+                    in_menu || drawn.used <= drawn.room + 0.5,
+                    "{case}: {} of {}",
+                    drawn.used,
+                    drawn.room
+                );
+                fits.push(drawn.fit);
             }
-            // As the row grows: the menu, the icons, and the icons with the name in use.
-            seen.dedup();
-            let last = seen.len().saturating_sub(3);
-            assert_eq!(
-                seen[last..],
-                [ToolsFit::Menu, ToolsFit::Icons, ToolsFit::Named]
-            );
+            // Choosing another tool never changes the form of the row.
+            assert!(fits.iter().all(|fit| *fit == fits[0]), "{width}: {fits:?}");
+            seen.push(fits[0]);
         }
+        // As the row grows: the menu, the icons, and the icons with the name in use.
+        seen.dedup();
+        let last = seen.len().saturating_sub(3);
+        assert_eq!(
+            seen[last..],
+            [ToolsFit::Menu, ToolsFit::Icons, ToolsFit::Named]
+        );
     }
 
     #[test]
     fn the_choice_is_as_wide_as_the_prototype_draws_it() {
         let mut row = Row::new();
-        let [_, nine] = sets();
+        let entries = entries();
         // 230 points and the button of the chosen tool.
         for (name, wide) in [
             ("Pincel", 302.),
             ("Formas", 310.),
+            ("Carimbo", 315.),
             ("Selecionar área", 355.),
             ("Selecionar faces", 360.),
         ] {
-            row.chosen = nine.iter().position(|entry| entry.name == name).unwrap();
-            let used = row.frame(914., &nine, vec![]).used;
+            let chosen = entries.iter().find(|entry| entry.name == name);
+            row.chosen = chosen.unwrap().tool;
+            let used = row.frame(914., &entries, vec![]).used;
             assert!((used - wide).abs() <= 2., "{name}: {used} of {wide}");
         }
     }
@@ -551,53 +516,52 @@ mod tests {
     #[test]
     fn a_short_row_opens_the_tools_in_a_menu_with_their_keys() {
         const WIDTH: f32 = 437.;
-        for entries in sets() {
-            let mut row = Row::new();
-            row.chosen = 1;
-            let button = row.frame(WIDTH, &entries, vec![]).menu.unwrap();
-            assert!((button.size() - vec2(26., 24.)).length() < 0.1);
-            row.click(WIDTH, &entries, button.center());
-            // A menu fades in over a few frames.
-            for _ in 0..20 {
-                row.frame(WIDTH, &entries, vec![]);
-            }
-            let open = row.frame(WIDTH, &entries, vec![]);
-            let filled = |color| {
-                let found = open.areas.iter().find(|(_, fill)| *fill == color);
-                found.expect("an area of this colour").0
-            };
-            // The button is lit while its menu, 210 points wide with its border, is open.
-            assert!(filled(theme::ACCENT_SOFT).contains(button.center()));
-            let menu = filled(theme::BG_WINDOW).width();
-            assert!((208. ..=212.).contains(&menu), "{menu}");
-            for (place, entry) in entries.iter().enumerate() {
-                let line = open.tools[place].unwrap();
-                assert!((line.height() - 20.).abs() < 0.1, "{}", entry.name);
-                assert!((line.width() - MENU_WIDTH).abs() < 1., "{}", line.width());
-                let ink = |text: &str| {
-                    let found = open.texts.iter().find(|(drawn, _)| drawn == text);
-                    found.unwrap_or_else(|| panic!("{text} is missing")).1
-                };
-                let expected = if place == 1 {
-                    [CHOSEN_TEXT; 2]
-                } else {
-                    [theme::TEXT, theme::TEXT_MUTED]
-                };
-                assert_eq!(
-                    [ink(entry.name), ink(entry.key)],
-                    expected,
-                    "{}",
-                    entry.name
-                );
-            }
-            // A click on a line chooses its tool and closes the menu.
-            let last = entries.len() - 1;
-            let at = open.tools[last].unwrap().center();
-            row.click(WIDTH, &entries, at);
+        let entries = entries();
+        let mut row = Row::new();
+        row.chosen = entries[1].tool;
+        let button = row.frame(WIDTH, &entries, vec![]).menu.unwrap();
+        assert!((button.size() - vec2(26., 24.)).length() < 0.1);
+        row.click(WIDTH, &entries, button.center());
+        // A menu fades in over a few frames.
+        for _ in 0..20 {
             row.frame(WIDTH, &entries, vec![]);
-            let closed = row.frame(WIDTH, &entries, vec![]);
-            assert_eq!(row.chosen, last);
-            assert!(!closed.shows(entries[last].key));
         }
+        let open = row.frame(WIDTH, &entries, vec![]);
+        let filled = |color| {
+            let found = open.areas.iter().find(|(_, fill)| *fill == color);
+            found.expect("an area of this colour").0
+        };
+        // The button is lit while its menu, 210 points wide with its border, is open.
+        assert!(filled(theme::ACCENT_SOFT).contains(button.center()));
+        let menu = filled(theme::BG_WINDOW).width();
+        assert!((208. ..=212.).contains(&menu), "{menu}");
+        for (place, entry) in entries.iter().enumerate() {
+            let line = open.tools[place].unwrap();
+            assert!((line.height() - 20.).abs() < 0.1, "{}", entry.name);
+            assert!((line.width() - MENU_WIDTH).abs() < 1., "{}", line.width());
+            let ink = |text: &str| {
+                let found = open.texts.iter().find(|(drawn, _)| drawn == text);
+                found.unwrap_or_else(|| panic!("{text} is missing")).1
+            };
+            let expected = if place == 1 {
+                [CHOSEN_TEXT; 2]
+            } else {
+                [theme::TEXT, theme::TEXT_MUTED]
+            };
+            assert_eq!(
+                [ink(entry.name), ink(entry.key)],
+                expected,
+                "{}",
+                entry.name
+            );
+        }
+        // A click on a line chooses its tool and closes the menu.
+        let last = entries.len() - 1;
+        let at = open.tools[last].unwrap().center();
+        row.click(WIDTH, &entries, at);
+        row.frame(WIDTH, &entries, vec![]);
+        let closed = row.frame(WIDTH, &entries, vec![]);
+        assert_eq!(row.chosen, entries[last].tool);
+        assert!(!closed.shows(entries[last].key));
     }
 }

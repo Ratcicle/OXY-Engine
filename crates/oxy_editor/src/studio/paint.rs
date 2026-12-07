@@ -1,9 +1,10 @@
 //! PNG painting shared by the texture panel and the native viewport: the tools, what a click or
 //! a drag paints, the second row of the Pintura tab and its status line. The stroke from frame
 //! to frame, the area painting is held to and its ants, the piece of the image that floats over
-//! it, what was copied of it, the drag of a shape, a gradient or an area, the choice of the tool,
-//! the options row, the two colours and the palette, the fills, the texture panel and its zoom,
-//! the texture of a piece and its size, and the keys are each in a module of their own.
+//! it, what was copied of it, where the Carimbo copies from, the drag of a shape, a gradient or an
+//! area, the choice of the tool, the options row, the two colours and the palette, the fills, the
+//! texture panel and its zoom, the texture of a piece and its size, and the keys are each in a
+//! module of their own.
 mod ants;
 mod area;
 mod clipboard;
@@ -15,6 +16,7 @@ mod options;
 mod panel;
 mod resize;
 mod shortcuts;
+mod stamp;
 mod stroke;
 mod swatch;
 mod texture;
@@ -35,9 +37,10 @@ pub(crate) use options::{BANDS, KeptOptions, PaintOptions, THICKNESS};
 pub(crate) use options::{check, check_width, fold};
 use oxy_core::painting::{BrushShape, ShapeKind};
 use oxy_render::PickHit;
-pub(crate) use panel::{Canvas, primary_press};
+pub(crate) use panel::{Canvas, press_modifiers, primary_press};
 pub(crate) use resize::ResizeDialog;
 pub(crate) use shortcuts::{HELP as SHORTCUTS_HELP, list as shortcuts_list};
+pub(crate) use stamp::Stamp;
 pub(crate) use stroke::{Gesture, LineAnchor};
 use stroke::{SurfaceStep, stroke_is_over};
 use swatch::paint_swatch;
@@ -85,6 +88,9 @@ pub(crate) struct QaPaint {
     pub(crate) fade: bool,
     pub(crate) bands: Option<u32>,
     pub(crate) whole_piece: bool,
+    /// Carimbo: the pixel it copies from, when it is of the texture on screen, and its mode.
+    pub(crate) origin: Option<[u32; 2]>,
+    pub(crate) stamp_fixed: bool,
     /// The area marked on the texture: its first and its last pixel.
     pub(crate) area: Option<[[u32; 2]; 2]>,
     /// The floating piece: where its top-left pixel is, its size, and whether it was lifted.
@@ -94,7 +100,7 @@ pub(crate) struct QaPaint {
 impl PaintTool {
     /// Whether the tool draws strokes with the footprint of the brush, round or square.
     fn strokes(self) -> bool {
-        matches!(self, Self::Brush | Self::Eraser)
+        matches!(self, Self::Brush | Self::Eraser | Self::Stamp)
     }
     /// Whether the tool changes pixels, so that what holds the painting holds it.
     fn paints(self) -> bool {
@@ -140,6 +146,8 @@ impl Editor {
             fade: options.kept.fade,
             bands: options.kept.banded.then_some(options.kept.bands),
             whole_piece: options.kept.whole_piece,
+            origin: self.stamp_origin(),
+            stamp_fixed: options.kept.stamp_fixed,
             area: self.studio.area.pixels().map(|a| [a.min(), a.max()]),
             piece: self.qa_paint_piece(),
         }
@@ -267,8 +275,13 @@ impl Editor {
             Err(why) => self.log_once(why),
         }
     }
-    /// One part of a stroke of the brush or the eraser, up to `point`.
+    /// One part of a stroke of the brush, the eraser or the Carimbo, up to `point`. With nowhere
+    /// to copy from the Carimbo does nothing.
     fn paint_stroke(&mut self, id: &str, point: &PaintPoint) -> Result<bool, String> {
+        let clones = self.studio.tool == PaintTool::Stamp;
+        if clones && self.stamp_origin().is_none() {
+            return Ok(false);
+        }
         let Some(clip) = self.painting_clip(id) else {
             return Ok(false);
         };
@@ -288,8 +301,22 @@ impl Editor {
         if !at.iter().all(|value| value.is_finite()) {
             return Ok(false);
         }
-        let (start, mask) = self.studio.stroke_part_start(id, image, at, point.surface);
-        let painted = image.stroke_part_with(mask, start, at, &brush, color, clip.as_deref());
+        let start = self
+            .studio
+            .stroke_part_start(id, image, at, point.surface)
+            .0;
+        let source = clones.then(|| self.studio.clone_source(start)).flatten();
+        let Some((_, mask)) = &mut self.studio.stroke_mask else {
+            return Ok(false);
+        };
+        let clip = clip.as_deref();
+        let painted = match source {
+            Some(source) => image.stroke_part_from(mask, start, at, &brush, source, clip),
+            None => image.stroke_part_with(mask, start, at, &brush, color, clip),
+        };
+        if painted == Ok(true) {
+            self.studio.clone_painted();
+        }
         self.studio.line_anchor = Some(LineAnchor {
             texture: id.to_owned(),
             size,
@@ -361,11 +388,13 @@ impl Editor {
         left.spacing_mut().item_spacing.x = options::SPACING;
         // What the left of the row asks for: the two colours, the name of the colour and every
         // option of the tool. In a short row the name of the colour goes first, and then the
-        // options that still do not fit go into the Opções menu.
+        // options that still do not fit go into the Opções menu. The Carimbo lays no colour of
+        // its own, so its row has no name.
         let (color, tool) = (self.studio.color, self.studio.tool);
         let every_option = options::needed(&mut left, tool, &self.studio.options);
         let room = left.available_width();
-        let named = room >= colors::button_width(&left, color, true) + every_option;
+        let named = tool != PaintTool::Stamp
+            && room >= colors::button_width(&left, color, true) + every_option;
         if named || room >= colors::button_width(&left, color, false) {
             self.paint_colors(&mut left, named);
             let area = options::AreaState {
@@ -435,6 +464,7 @@ impl Editor {
         if ui.input(stroke_is_over) {
             self.studio.end_stroke();
         }
+        self.studio.follow_stamp_mode();
         if let Some(id) = self.texture_id() {
             self.ensure_texture(&id);
         }
@@ -505,9 +535,10 @@ impl Editor {
         hit: &PickHit,
         pointer: Pos2,
     ) {
-        // With Alt held the click picks a colour with any tool: the brush covers nothing.
-        let alt = ui.input(|i| i.modifiers.alt);
-        if self.studio.tool.drags() && !alt {
+        // With Alt held the click picks a colour with any tool, and with Ctrl the origin of the
+        // Carimbo: the brush covers nothing.
+        let picks = self.studio.click_picks(ui.input(|i| i.modifiers));
+        if self.studio.tool.drags() && !picks {
             return;
         }
         let painter = ui.painter_at(rect);
@@ -515,7 +546,7 @@ impl Editor {
             .texture_id()
             .and_then(|id| self.state.images.get(&id))
             .map(|image| [image.width, image.height]);
-        let strokes = self.studio.tool.strokes() && !alt;
+        let strokes = self.studio.tool.strokes() && !picks;
         if strokes && let (Some([u, v]), Some(size)) = (hit.uv_axes, size) {
             let [width, height] = size.map(|side| side.max(1) as f32);
             let radius = self.studio.options.radius;
@@ -559,6 +590,7 @@ impl Editor {
         let area = self.shown_paint_area();
         let in_area = self.studio.area.pixels().is_some();
         let floating = self.studio.floating.as_ref().map(FloatingPiece::told);
+        let origin = self.stamp_origin().is_some();
         let title = match dragged {
             _ if tool == PaintTool::Area => floating.map_or_else(
                 || options::area_status(area),
@@ -571,9 +603,9 @@ impl Editor {
             }
             None if in_area => {
                 let fits = |title: &str| fits(title, "");
-                options::status_in_area(tool, &self.studio.options, locked, fits)
+                options::status_in_area(tool, &self.studio.options, origin, locked, fits)
             }
-            None => options::status(tool, &self.studio.options, locked),
+            None => options::status(tool, &self.studio.options, origin, locked),
         };
         let Some(id) = self.texture_id() else {
             return (
@@ -598,6 +630,11 @@ impl Editor {
                 crate::theme::TEXT_MUTED,
                 "arraste para apagar · Ctrl+Z desfaz o traço",
             ),
+            PaintTool::Stamp if origin => (
+                Color32::WHITE,
+                "arraste para copiar · Ctrl+clique muda a origem",
+            ),
+            PaintTool::Stamp => (crate::theme::TEXT_MUTED, "Ctrl+clique marca de onde copiar"),
             PaintTool::Fill => (brush, self.studio.options.fill.hint()),
             PaintTool::Gradient => {
                 let hint = if dragged.is_some() {
@@ -721,8 +758,10 @@ mod tests {
     }
 
     #[test]
-    fn only_the_brush_and_the_eraser_draw_strokes() {
-        assert!(PaintTool::Brush.strokes() && PaintTool::Eraser.strokes());
+    fn only_the_brush_the_eraser_and_the_stamp_draw_strokes() {
+        for tool in [PaintTool::Brush, PaintTool::Eraser, PaintTool::Stamp] {
+            assert!(tool.strokes() && tool.paints() && !tool.drags());
+        }
         for tool in [
             PaintTool::Fill,
             PaintTool::Gradient,
