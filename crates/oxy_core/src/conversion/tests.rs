@@ -306,8 +306,9 @@ fn converts_in_place_with_a_full_backup_and_the_names_of_the_library() {
     assert_eq!(moved["models"], json!(["Modelos/Checkpoint.modelo.json"]));
 }
 
-#[test]
-fn a_crash_at_any_point_is_finished_or_undone_at_the_next_opening() {
+/// A crash at one step in every four of a conversion, from the step `first`, is finished or
+/// undone at the next opening. The four tests below run side by side and take every step.
+fn assert_crashes_recover(first: usize) {
     quiet_crashes();
     let template = Old::new("modelo");
     let start = files(&template.root);
@@ -340,7 +341,7 @@ fn a_crash_at_any_point_is_finished_or_undone_at_the_next_opening() {
     ] {
         assert!(steps.iter().any(phase), "{steps:?}");
     }
-    for step in steps {
+    for step in steps.into_iter().skip(first).step_by(4) {
         let old = template.copy("queda");
         let crashed = catch_unwind(AssertUnwindSafe(|| {
             convert_with(
@@ -393,6 +394,26 @@ fn a_crash_at_any_point_is_finished_or_undone_at_the_next_opening() {
             assert_eq!(files(&old.root), done, "{step:?}");
         }
     }
+}
+
+#[test]
+fn a_crash_at_any_point_is_finished_or_undone_at_the_next_opening_1() {
+    assert_crashes_recover(0);
+}
+
+#[test]
+fn a_crash_at_any_point_is_finished_or_undone_at_the_next_opening_2() {
+    assert_crashes_recover(1);
+}
+
+#[test]
+fn a_crash_at_any_point_is_finished_or_undone_at_the_next_opening_3() {
+    assert_crashes_recover(2);
+}
+
+#[test]
+fn a_crash_at_any_point_is_finished_or_undone_at_the_next_opening_4() {
+    assert_crashes_recover(3);
 }
 
 #[cfg(windows)]

@@ -846,11 +846,12 @@ fn plates(count: usize, seed: u64) -> EditableMesh {
     EditableMesh::new(data).unwrap()
 }
 
-#[test]
-fn faces_unfolded_again_at_the_size_they_measure_stay_where_they_are() {
-    // At a size that fits and at one that does not: the largest that fits may end an island
-    // right past a whole pixel.
-    for (count, side, seeds) in [(30, 512, 40), (90, 512, 30), (240, 256, 10), (240, 1024, 6)] {
+/// Plates drawn from as many `seeds` for each count and image, unfolded at a size that fits and
+/// at one that does not, stay where they are when unfolded again: the largest size that fits may
+/// end an island right past a whole pixel.
+fn assert_plates_stay(seeds: [u64; 4]) {
+    let cases = [(30, 512), (90, 512), (240, 256), (240, 1024)];
+    for ((count, side), seeds) in cases.into_iter().zip(seeds) {
         let size = [side, side];
         for seed in 0..seeds {
             let mesh = plates(count, seed);
@@ -873,6 +874,11 @@ fn faces_unfolded_again_at_the_size_they_measure_stay_where_they_are() {
             }
         }
     }
+}
+
+#[test]
+fn faces_unfolded_again_at_the_size_they_measure_stay_where_they_are() {
+    assert_plates_stay([8, 6, 2, 2]);
     // A ball on the largest image.
     let ball = primitives::generate(Primitive::Sphere, 16, Parameters::default()).unwrap();
     let first = again(&ball, [8192, 8192], 20.).layout.mesh;
@@ -880,6 +886,12 @@ fn faces_unfolded_again_at_the_size_they_measure_stay_where_they_are() {
         &first,
         &again(&first, [8192, 8192], 20.).layout.mesh
     ));
+}
+
+#[test]
+#[ignore = "heavy: the portable workflow runs it in release"]
+fn heavy_faces_unfolded_again_stay_where_they_are_for_many_pieces() {
+    assert_plates_stay([40, 30, 10, 6]);
 }
 
 /// A floor of 6 by 6 squares with its vertices up or down by as much as `bump`: most faces are
@@ -1073,12 +1085,11 @@ fn tube(around: usize, rows: usize) -> EditableMesh {
     EditableMesh::new(data).unwrap()
 }
 
-#[test]
-fn the_largest_piece_unfolds_within_seconds() {
-    // 200,000 faces, the most a piece may have: a tube that opens along one line.
-    let large = tube(400, 500);
+/// A tube of 400 walls by `rows` opens along one line within `limit`.
+fn assert_tube_unfolds_within(rows: usize, limit: Duration) {
+    let large = tube(400, rows);
     let faces = face_ids(&large);
-    assert_eq!(faces.len(), 200_000);
+    assert_eq!(faces.len(), 400 * rows);
     let size = [2048, 2048];
     let started = Instant::now();
     let result = uv::unfold_layout(&large, &faces, size, None, 40., &[]).unwrap();
@@ -1086,13 +1097,28 @@ fn the_largest_piece_unfolds_within_seconds() {
     let started = Instant::now();
     let auto = uv::auto_layout(&large, &faces, size, None).unwrap();
     println!(
-        "200,000 faces: unfold {took:?}, automatic layout {:?}",
+        "{} faces: unfold {took:?}, automatic layout {:?}",
+        faces.len(),
         started.elapsed()
     );
     assert_eq!(result.islands, 1);
-    assert_eq!(uv::seams(&result.layout.mesh, &faces).len(), 500);
+    assert_eq!(uv::seams(&result.layout.mesh, &faces).len(), rows);
     assert!(auto.density > 0.);
-    assert!(took < Duration::from_secs(20), "{took:?}");
+    assert!(took < limit, "{took:?}");
+}
+
+#[test]
+fn a_large_piece_unfolds_within_seconds() {
+    // 50,000 faces.
+    assert_tube_unfolds_within(125, Duration::from_secs(5));
+}
+
+#[test]
+#[ignore = "heavy: the portable workflow runs it in release"]
+fn heavy_the_largest_piece_unfolds_within_seconds() {
+    // 200,000 faces, the most a piece may have.
+    assert_tube_unfolds_within(500, Duration::from_secs(20));
+    let size = [2048, 2048];
     // A ball of 65,536 faces, curved two ways: many faces kept out of islands by the overlap
     // test before they find their place.
     let ball = primitives::generate(

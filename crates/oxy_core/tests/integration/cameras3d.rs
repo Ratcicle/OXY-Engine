@@ -1120,10 +1120,9 @@ fn an_idle_camera_held_by_an_edge_stays_still() {
         assert!(r.logs.is_empty(), "{case}: {:?}", r.logs);
     }
 }
-#[test]
-fn after_running_through_a_cluttered_course_the_idle_camera_settles_on_the_fresh_view() {
-    // Loose turned boxes of many sizes, a walk and orbit that change every half second, then
-    // the person lets go: the camera ends where a camera placed now would be, and stays.
+/// Loose turned boxes of many sizes, a walk and orbit that change every half second, then the
+/// person lets go: the camera ends where a camera placed now would be, and stays.
+fn assert_settles_after_cluttered_courses(courses: usize) {
     let mut seed = 0x2545_f491_u32;
     let mut random = move || {
         seed ^= seed << 13;
@@ -1131,7 +1130,7 @@ fn after_running_through_a_cluttered_course_the_idle_camera_settles_on_the_fresh
         seed ^= seed << 5;
         seed as f32 / u32::MAX as f32
     };
-    for course in 0..40 {
+    for course in 0..courses {
         let mut p = fixture(CameraMode::ThirdPerson);
         if course % 2 == 1 {
             game_rig(&mut p);
@@ -1187,6 +1186,15 @@ fn after_running_through_a_cluttered_course_the_idle_camera_settles_on_the_fresh
             r.logs
         );
     }
+}
+#[test]
+fn after_running_through_a_cluttered_course_the_idle_camera_settles_on_the_fresh_view() {
+    assert_settles_after_cluttered_courses(12);
+}
+#[test]
+#[ignore = "heavy: the portable workflow runs it in release"]
+fn heavy_after_forty_cluttered_courses_the_idle_camera_settles_on_the_fresh_view() {
+    assert_settles_after_cluttered_courses(40);
 }
 #[test]
 fn an_inactive_camera_fixes_on_its_object_and_a_rig_hiding_in_every_mode_hides_when_fixed() {

@@ -4,7 +4,7 @@
 //! with the runners' logic run by a timer of each instead of on_step (the waiting queue swept,
 //! the next call queued before each one); and what script memory costs by the size of what a
 //! step converts, which calibrates the warning of `script_costs`. The measures run in release:
-//! `./scripts/cargo.ps1 test -p oxy_core --release --test integration scripts_bench:: '--'
+//! `./scripts/cargo.ps1 test --workspace --release --test integration scripts_bench:: '--'
 //! --ignored --nocapture`.
 use oxy_core::{
     document::*,

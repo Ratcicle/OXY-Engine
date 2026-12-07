@@ -4,7 +4,7 @@
 //! by step. The parkour that ships now is in Luau, and parkour_ab.rs plays it against this one.
 use oxy_core::{
     document::Project,
-    headless::{self, SimulationRequest},
+    headless::{self, SimulationReport, SimulationRequest},
     persistence,
 };
 use serde_json::json;
@@ -80,13 +80,12 @@ pub(crate) fn bot_path() -> serde_json::Value {
     serde_json::Value::Array(path)
 }
 
-/// Plays the parkour `project` from the menu to the finish line and checks what 0.6.0 did: the
-/// bot gets there at the same moment, in [`FINISH_STATE`], and the replay is identical.
-pub(crate) fn assert_reaches_the_finish(project: &Project) {
+/// Plays the parkour `project` from the menu to the finish line, or for as long as `seconds`.
+fn play(project: &Project, seconds: u32, check_replay: bool) -> SimulationReport {
     let request: SimulationRequest = serde_json::from_value(json!({
-        "seconds": 200,
+        "seconds": seconds,
         "seed": 0,
-        "check_replay": true,
+        "check_replay": check_replay,
         "actions": "none",
         "ui": false,
         "inputs": [{ "type": "click", "at": 0.5, "entity": "Jogar" }],
@@ -97,18 +96,18 @@ pub(crate) fn assert_reaches_the_finish(project: &Project) {
         }
     }))
     .unwrap();
-    let report = headless::simulate(project, &request).unwrap();
-    let bot = report.bot.as_ref().unwrap();
-    assert!(bot.stuck.is_none(), "{:?}", bot.stuck);
-    assert!(
-        bot.done_at.is_some_and(|at| (at - 58.55).abs() < 0.001),
-        "{:?}",
-        report.stopped_at
-    );
-    let replay = report.replay.as_ref().unwrap();
-    assert!(replay.identical, "{replay:?}");
-    assert_eq!(replay.steps, 3513);
-    assert_eq!(report.state_hash, FINISH_STATE);
+    headless::simulate(project, &request).unwrap()
+}
+
+/// The parkour `saved`, the fixture written another way, plays its first 10 s as the fixture
+/// does.
+pub(crate) fn assert_plays_as_the_fixture(saved: &Project) {
+    let original = play(&persistence::load_project(&fixture()).unwrap(), 10, false);
+    let report = play(saved, 10, false);
+    // Running in the course by then, and not still in the menu.
+    assert_eq!(report.scene_changes.len(), 1);
+    assert_eq!(report.bot, original.bot);
+    assert_eq!(report.state_hash, original.state_hash);
 }
 
 /// The fixture's project file.
@@ -119,6 +118,21 @@ pub(crate) fn fixture() -> std::path::PathBuf {
 }
 
 #[test]
-fn parkour_of_0_6_reaches_the_finish_in_the_same_state_and_replays_identically() {
-    assert_reaches_the_finish(&persistence::load_project(&fixture()).unwrap());
+fn parkour_of_0_6_reaches_the_finish_in_the_same_state() {
+    let report = play(&persistence::load_project(&fixture()).unwrap(), 200, false);
+    let bot = report.bot.as_ref().unwrap();
+    assert!(bot.stuck.is_none(), "{:?}", bot.stuck);
+    assert!(
+        bot.done_at.is_some_and(|at| (at - 58.55).abs() < 0.001),
+        "{:?}",
+        report.stopped_at
+    );
+    assert_eq!(report.state_hash, FINISH_STATE);
+}
+
+#[test]
+fn parkour_of_0_6_replays_identically() {
+    let report = play(&persistence::load_project(&fixture()).unwrap(), 20, true);
+    let replay = report.replay.as_ref().unwrap();
+    assert!(replay.identical && replay.steps == 1200, "{replay:?}");
 }

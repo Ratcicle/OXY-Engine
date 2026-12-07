@@ -2,7 +2,7 @@
 //! `bevel::apply` takes for growing selections, segment counts and pieces. Run it by hand (it
 //! asserts nothing about speed), in the profile the editor is built with:
 //!
-//!     ./scripts/cargo.ps1 test -p oxy_core --test integration mesh_bevel_cost:: '--' --ignored --nocapture
+//!     ./scripts/cargo.ps1 test --workspace --test integration mesh_bevel_cost:: '--' --ignored --nocapture
 use glam::Vec3;
 use oxy_core::{
     document::Primitive,

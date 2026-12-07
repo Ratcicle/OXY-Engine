@@ -67,6 +67,9 @@ jobs:
       # host's panic barrier and the parkour in Luau played against the 0.6 graph.
       - name: Testar scripts em release
         run: 'cargo test -p oxy_core --release --locked --target x86_64-pc-windows-msvc --lib --test integration -- script parkour_ab::'
+      # The long versions of tests that every run has shorter, on the build of the step above.
+      - name: Testes pesados em release
+        run: 'cargo test -p oxy_core --release --locked --target x86_64-pc-windows-msvc --lib --test integration -- --ignored heavy_'
       - name: Testar
         run: cargo test --workspace --locked --target x86_64-pc-windows-msvc
       - name: Gerar ZIP e checksum

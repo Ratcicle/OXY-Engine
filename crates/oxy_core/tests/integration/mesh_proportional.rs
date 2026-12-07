@@ -2,7 +2,7 @@
 //! `proportional_cost_table` prints how long the field, the weights and the transform take on
 //! dense pieces. Run it by hand (it asserts nothing about speed), in the editor's profile:
 //!
-//!     ./scripts/cargo.ps1 test -p oxy_core --test integration mesh_proportional:: '--' --ignored --nocapture
+//!     ./scripts/cargo.ps1 test --workspace --test integration mesh_proportional:: '--' --ignored --nocapture
 use glam::{EulerRot, Mat4, Quat, Vec3};
 use oxy_core::{
     document::Primitive,

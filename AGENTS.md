@@ -9,10 +9,14 @@ Para quem trabalha no código da OXY Engine, pessoa ou agente de IA: como compil
   ```powershell
   ./scripts/cargo.ps1 fmt --all '--' --check
   ./scripts/cargo.ps1 clippy --workspace --all-targets '--' -D warnings
-  ./scripts/cargo.ps1 test --workspace
+  ./scripts/cargo.ps1 test --workspace --lib --bins --tests
   ```
 
-- Os testes de integração do `oxy_core` são um binário só: um arquivo novo vai em `crates/oxy_core/tests/integration/<arquivo>.rs`, com a linha `mod <arquivo>;` no `main.rs` da pasta, e roda com `./scripts/cargo.ps1 test -p oxy_core --test integration <arquivo>::`. Eles dividem o processo: cada teste usa uma pasta temporária própria (com `new_id()`) e nenhum mexe em variáveis de ambiente nem na pasta atual.
+  O `--lib --bins --tests` roda os mesmos testes que o `test --workspace` sozinho, sem ligar os 11 exemplos a cada mudança; o clippy com `--all-targets` já confere que eles compilam.
+
+- Para rodar só uma parte, filtre no workspace inteiro (`--workspace` com `--lib` ou `--test integration` e o filtro), nunca com `-p oxy_core`: com um pacote só, as dependências têm outras features, e o cargo compila e guarda uma segunda cópia de tudo (139 s na primeira vez).
+- Os testes de integração do `oxy_core` são um binário só: um arquivo novo vai em `crates/oxy_core/tests/integration/<arquivo>.rs`, com a linha `mod <arquivo>;` no `main.rs` da pasta, e roda com `./scripts/cargo.ps1 test --workspace --test integration <arquivo>::`. Eles dividem o processo: cada teste usa uma pasta temporária própria (com `new_id()`) e nenhum mexe em variáveis de ambiente nem na pasta atual.
+- Um teste longo do `oxy_core` tem uma versão curta, que roda sempre, e a inteira com `#[ignore]` e o nome começado por `heavy_`, que o `portable-windows.yml` roda em release. Para rodá-las aqui (uns 20 s): `./scripts/cargo.ps1 test --workspace --test integration heavy_ '--' --ignored`. Nunca use `--ignored` sem esse filtro: os testes com janela também são `#[ignore]`.
 - A suíte nativa (`./scripts/test-native.ps1`) abre janelas de verdade, precisa da GPU e grava capturas em `target/qa/`; rode-a só quando a pessoa liberar o computador.
 - O `clippy.toml` proíbe `std::fs::rename` e `std::fs::copy`, que substituem o destino sem perguntar: mova e copie arquivos do projeto pelo `oxy_core::fs_ops`, que só cria.
 - A versão do `Cargo.toml` só sobe no commit de lançamento. Um teste confere que o README e o CHANGELOG citam a versão do workspace.
@@ -44,7 +48,7 @@ Atualizar o `mlua` troca a versão do Luau: confira junto as licenças em `licen
 - **Gerado da tabela** (`script/generate.rs`): `crates/oxy_core/src/script/oxy.d.luau`, os tipos que a OXY grava em `.oxy/tipos/oxy.d.luau` de cada projeto para o VS Code; `docs/api-scripts.md`, a referência; as páginas da Referência da API do Guia e a seção `api` do `oxy_catalog`, montadas na hora. Os dois arquivos ficam no repositório, e o teste `script::generate::tests::the_reference_files_match_the_table` falha quando eles não são o que a tabela gera. Para gravá-los de novo, rode os testes da biblioteca do `oxy_core` com `OXY_UPDATE_API=1` e revise a diferença:
 
   ```powershell
-  $env:OXY_UPDATE_API = '1'; ./scripts/cargo.ps1 test -p oxy_core --lib script::generate; Remove-Item Env:OXY_UPDATE_API
+  $env:OXY_UPDATE_API = '1'; ./scripts/cargo.ps1 test --workspace --lib script::generate; Remove-Item Env:OXY_UPDATE_API
   ```
 
 - **Guia:** as páginas de Scripts estão em `crates/oxy_core/src/guide_scripts.rs`, e cada código delas é um script inteiro em `guide_scripts/*.luau`, que um teste carrega e roda. As sete receitas em script (01 a 05, 13 e 14, com os mesmos objetos e IDs das versões em nós) ficam em `examples/guia-scripts/` (lidas por `guide_recipes.rs`); as catorze em nós, em `examples/guia/`, são legado.

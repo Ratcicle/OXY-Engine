@@ -35,24 +35,38 @@ fn luau() -> (Project, Arc<ScriptSources>) {
     (project, Arc::new(scripts))
 }
 
+/// Runs `request` on the parkour in Luau.
+fn scripted(request: Json) -> SimulationReport {
+    let request: SimulationRequest = serde_json::from_value(request).unwrap();
+    let (project, scripts) = luau();
+    let (report, _) = headless::run_with_scripts(&project, scripts, &request).unwrap();
+    assert!(
+        report.script_errors.is_empty(),
+        "{:?}",
+        report.script_errors
+    );
+    report
+}
+
 /// Runs `request` on both parkours: (nodes, Luau). The replay and VM checks run only on the
 /// Luau one: parkour_example.rs replays the graph.
 fn both(request: Json) -> (SimulationReport, SimulationReport) {
-    let request: SimulationRequest = serde_json::from_value(request).unwrap();
     let plain = SimulationRequest {
         check_replay: false,
         check_vm_reset: false,
-        ..request.clone()
+        ..serde_json::from_value(request.clone()).unwrap()
     };
     let nodes = headless::simulate(&graph(), &plain).unwrap();
-    let (project, scripts) = luau();
-    let (scripted, _) = headless::run_with_scripts(&project, scripts, &request).unwrap();
-    assert!(
-        scripted.script_errors.is_empty(),
-        "{:?}",
-        scripted.script_errors
-    );
-    (nodes, scripted)
+    (nodes, scripted(request))
+}
+
+/// The replay and a VM made anew every 30 steps (and at drawn steps) stayed the same as the
+/// run, step for step: no script that ran keeps anything in its VM.
+fn assert_keeps_no_state_in_its_vm(report: &SimulationReport, steps: usize) {
+    for check in [&report.replay, &report.vm_reset] {
+        let check = check.as_ref().unwrap();
+        assert!(check.identical && check.steps == steps, "{check:?}");
+    }
 }
 
 /// The runner, sampled as it goes.
@@ -112,14 +126,15 @@ fn assert_same_game(nodes: &SimulationReport, scripted: &SimulationReport) {
     assert_eq!(heard(&nodes.sounds, true), heard(&scripted.sounds, false));
 }
 
-#[test]
-fn the_parkour_in_luau_runs_the_course_as_the_graph_did_and_keeps_no_state_in_its_vm() {
-    let (nodes, scripted) = both(json!({
-        "seconds": 200,
+/// From the menu to the finish line, or for as long as `seconds`; with `checks`, the replay and
+/// the VM made anew too.
+fn course(seconds: u32, checks: bool) -> Json {
+    json!({
+        "seconds": seconds,
         "seed": 0,
         "actions": "none",
-        "check_replay": true,
-        "check_vm_reset": true,
+        "check_replay": checks,
+        "check_vm_reset": checks,
         "inputs": [{ "type": "click", "at": 0.5, "entity": "Jogar" }],
         "bot": { "entity": "Jogador", "start": 3.1, "path": bot_path() },
         "watch": runner(),
@@ -129,7 +144,12 @@ fn the_parkour_in_luau_runs_the_course_as_the_graph_did_and_keeps_no_state_in_it
             "bot": "stuck",
             "then_seconds": 1
         }
-    }));
+    })
+}
+
+#[test]
+fn the_parkour_in_luau_runs_the_course_as_the_graph_did() {
+    let (nodes, scripted) = both(course(200, false));
     assert_same_game(&nodes, &scripted);
     let bot = scripted.bot.as_ref().unwrap();
     assert_eq!(bot.done_at, Some(58.55), "{:?}", bot.stuck);
@@ -138,12 +158,6 @@ fn the_parkour_in_luau_runs_the_course_as_the_graph_did_and_keeps_no_state_in_it
     let time = end.attributes.as_ref().unwrap()["Tempo"].number().unwrap();
     // 3300 steps of 1/60 s, summed as the step's length in f32 gives it.
     assert!((time - 55.).abs() < 1e-5, "{time}");
-    // The replay and a VM made anew every 30 steps (and at drawn steps) stay the same as the
-    // run, step for step: no script of the parkour keeps anything in its VM.
-    for check in [&scripted.replay, &scripted.vm_reset] {
-        let check = check.as_ref().unwrap();
-        assert!(check.identical && check.steps == 3573, "{check:?}");
-    }
     // The finish as a player sees it: the time, the record it set and the result panel.
     let shown = |name: &str| {
         let element = scripted.ui.iter().find(|u| u.name == name).unwrap();
@@ -157,6 +171,57 @@ fn the_parkour_in_luau_runs_the_course_as_the_graph_did_and_keeps_no_state_in_it
     );
     assert_eq!(shown("Novo recorde"), (true, "Novo recorde!".into()));
     assert!(!shown("Recorde mantido").0 && !shown("Recorde igualado").0);
+}
+
+/// The menu, the countdown and the course past its first checkpoint. The falling tiles and the
+/// finish, further on, have their checks below; the whole course is in the heavy test.
+#[test]
+fn the_parkour_in_luau_keeps_no_state_in_its_vm() {
+    let report = scripted(course(20, true));
+    let end = report.watched[0].samples.last().unwrap();
+    let passed = &end.attributes.as_ref().unwrap()["Checkpoint atual"];
+    assert!(passed.number().unwrap() >= 1., "{passed:?}");
+    assert_keeps_no_state_in_its_vm(&report, 1200);
+}
+
+#[test]
+#[ignore = "heavy: the portable workflow runs it in release"]
+fn heavy_the_parkour_in_luau_keeps_no_state_in_its_vm_over_the_whole_course() {
+    assert_keeps_no_state_in_its_vm(&scripted(course(200, true)), 3573);
+}
+
+#[test]
+fn the_falling_tiles_in_luau_keep_no_state_in_their_vm() {
+    // Across the twelve tiles, from the pier before them: each one falls behind the runner and
+    // comes back while the runner waits on the pier after them.
+    let tiles: Vec<Json> = (1..=12)
+        .map(|tile| json!({ "id": format!("Ladrilho {tile}"), "fields": ["visible"] }))
+        .collect();
+    let report = scripted(json!({
+        "scene": "Pista",
+        "seconds": 12,
+        "seed": 0,
+        "actions": "none",
+        "check_replay": true,
+        "check_vm_reset": true,
+        "spawn": { "entity": "Jogador", "position": [0., 1.02, -192.] },
+        "bot": { "entity": "Jogador", "start": 3.1, "path": [
+            { "at": [0., 1., -195.4], "sprint": true },
+            { "at": [0., 1., -210.3], "sprint": true, "jump": true },
+            { "at": [0., 1., -229.], "sprint": true }
+        ] },
+        "watch": tiles,
+        "sample_every": 0.25
+    }));
+    let bot = report.bot.as_ref().unwrap();
+    assert!(bot.done_at.is_some(), "{:?}", bot.stuck);
+    assert_eq!(report.watched.len(), 12);
+    for tile in &report.watched {
+        let seen: Vec<_> = tile.samples.iter().map(|s| s.visible).collect();
+        assert!(seen.contains(&Some(false)), "{} never fell", tile.name);
+        assert_eq!(seen.last(), Some(&Some(true)), "{}", tile.name);
+    }
+    assert_keeps_no_state_in_its_vm(&report, 720);
 }
 
 #[test]
@@ -221,10 +286,7 @@ fn the_parkour_in_luau_answers_the_menus_pauses_falls_and_restarts_as_the_graph_
     let falls = scripted.sounds.iter().filter(|s| s.text == "Queda").count();
     assert_eq!(falls, 4);
     // A VM made anew in the menus, in the pause and across the restart changes nothing either.
-    for check in [&scripted.replay, &scripted.vm_reset] {
-        let check = check.as_ref().unwrap();
-        assert!(check.identical && check.steps == 1141, "{check:?}");
-    }
+    assert_keeps_no_state_in_its_vm(&scripted, 1141);
 }
 
 #[test]
@@ -275,9 +337,17 @@ fn the_parkour_in_luau_ties_keeps_and_beats_the_record_as_the_graph_did() {
             vec!["Recorde 00:01.00", "Recorde 00:01.00", "Novo recorde!"],
         ),
     ] {
-        let (nodes, scripted) = both(race(json!({ "Melhor tempo · Pista": best }), json!([])));
+        let mut request = race(json!({ "Melhor tempo · Pista": best }), json!([]));
+        // With the record beaten, a VM made anew across the finish line changes nothing either.
+        let checks = best == json!(2.0);
+        request["check_replay"] = checks.into();
+        request["check_vm_reset"] = checks.into();
+        let (nodes, scripted) = both(request);
         assert_same_game(&nodes, &scripted);
         assert_eq!(result(&scripted), shown, "{best}");
+        if checks {
+            assert_keeps_no_state_in_its_vm(&scripted, 272);
+        }
     }
     // The buttons of the result panel: the menu shows the record just set, and the course
     // starts over with it.

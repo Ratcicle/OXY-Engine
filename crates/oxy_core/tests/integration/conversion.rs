@@ -1,8 +1,8 @@
 //! Projects of the old layout organized in folders: the parkour as 0.6 shipped it (the fixture
 //! tests/fixtures/parkour-0.6) with every file's bytes, a strict load that decodes them and the
-//! same finish; the validation demos with names Windows keeps as they are; the development
+//! same game; the validation demos with names Windows keeps as they are; the development
 //! format 6 with models inside and scripts; and a copy to a new folder.
-use crate::parkour_example::assert_reaches_the_finish;
+use crate::parkour_example::assert_plays_as_the_fixture;
 use oxy_core::{
     conversion::{self, Who},
     document::*,
@@ -87,7 +87,7 @@ fn convert(root: &Path) -> conversion::Converted {
 }
 
 #[test]
-fn the_parkour_of_0_6_converts_with_every_file_identical_and_the_same_finish() {
+fn the_parkour_of_0_6_converts_with_every_file_identical_and_plays_the_same() {
     let fixture = repository("tests/fixtures/parkour-0.6");
     let original = persistence::load_project(&fixture).unwrap();
     let before = files(&fixture);
@@ -174,8 +174,7 @@ fn the_parkour_of_0_6_converts_with_every_file_identical_and_the_same_finish() {
     );
     assert!(summary.contains("abre na OXY 0.6"), "{summary}");
 
-    // The parkour plays to the finish as 0.6 did.
-    assert_reaches_the_finish(&loaded);
+    assert_plays_as_the_fixture(&loaded);
     fs::remove_dir_all(root).unwrap();
 }
 

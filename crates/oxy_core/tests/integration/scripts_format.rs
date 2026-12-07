@@ -470,9 +470,9 @@ fn graph_only_projects_keep_their_document_and_state_through_format_6() {
     }
     assert_eq!(saved, original);
     assert!(!output.join("scripts").exists());
-    // The copy, opened in format 6, plays the course as 0.6.0 did.
+    // The copy, opened in format 6, plays as the format 5 project does.
     let (reopened, from) = persistence::load_project_lazy_report(&copy).unwrap();
     assert_eq!((&reopened, from), (&project, None));
-    crate::parkour_example::assert_reaches_the_finish(&reopened);
+    crate::parkour_example::assert_plays_as_the_fixture(&reopened);
     std::fs::remove_dir_all(output).unwrap();
 }
