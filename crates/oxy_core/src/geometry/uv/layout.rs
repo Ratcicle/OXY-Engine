@@ -36,10 +36,14 @@ const PIXEL_ROUNDING: f64 = 1e-6;
 /// the one a tenth larger that did not: to under a twentieth of a percent.
 const NARROWING: usize = 8;
 
-/// How long the search for the density to offer in a refusal may narrow it down: on a piece of
-/// thousands of faces and a large image each try takes a while, and the refusal offers the
-/// largest density found to fit by then.
+/// How long the search for the largest density that fits may narrow it down, for a refusal to
+/// offer or for [`unfold_layout_within`] to take: on a piece of thousands of faces and a large
+/// image each try takes a while, and the answer is the largest density found to fit by then.
 const NARROWING_TIME: Duration = Duration::from_millis(500);
+
+/// How far, as a fraction of itself, a density measured on a piece ([`texel_density`]) may be
+/// from the one its faces were laid out at: the rounding of their UVs, with room to spare.
+const MEASURED: f64 = 1e-5;
 
 /// A density as the refusals write it, with the decimal comma.
 fn shown(density: f32) -> String {
@@ -69,21 +73,21 @@ fn real_area(mesh: &EditableMesh, triangles: &[Triangle]) -> f64 {
         .sum()
 }
 
-/// The texel density of `faces` on an image of `image_size`: how many pixels of the image one
-/// unit of the piece takes, as the square root of the area on the image over the real area.
-/// Of several faces, the median, so a few odd ones do not pull it; with an even number, the
-/// mean of the two in the middle. Faces without area on the image or on the piece do not
-/// count, and none is the answer when no face is left.
-pub fn texel_density(
+/// The texel density of each of `faces` on an image of `image_size`: how many pixels of the
+/// image one unit of the piece takes, as the square root of the area on the image over the real
+/// area. In the order of the piece; a face without area on the image or on the piece has none,
+/// and is left out.
+pub fn texel_densities(
     mesh: &EditableMesh,
     faces: &[ComponentId],
     image_size: [u32; 2],
-) -> Option<f32> {
-    let size = pixels(image_size).ok()?;
+) -> Vec<(ComponentId, f64)> {
+    let Ok(size) = pixels(image_size) else {
+        return Vec::new();
+    };
     let wanted: HashSet<ComponentId> = faces.iter().copied().collect();
     let triangles = face_triangles(mesh);
-    let mut densities: Vec<f64> = mesh
-        .data()
+    mesh.data()
         .faces
         .iter()
         .enumerate()
@@ -93,8 +97,23 @@ pub fn texel_density(
                 pixel(&face.corners[corner], size)
             });
             let real = real_area(mesh, triangles[index]);
-            (shown >= MIN_FACE_AREA && real > NO_REAL_AREA).then(|| (shown / real).sqrt())
+            (shown >= MIN_FACE_AREA && real > NO_REAL_AREA)
+                .then(|| (face.id, (shown / real).sqrt()))
         })
+        .collect()
+}
+
+/// The texel density of `faces` together: of each one's ([`texel_densities`]) the median, so a
+/// few odd ones do not pull it; with an even number, the mean of the two in the middle. None
+/// when no face has a density.
+pub fn texel_density(
+    mesh: &EditableMesh,
+    faces: &[ComponentId],
+    image_size: [u32; 2],
+) -> Option<f32> {
+    let mut densities: Vec<f64> = texel_densities(mesh, faces, image_size)
+        .into_iter()
+        .map(|(_, density)| density)
         .collect();
     densities.sort_by(f64::total_cmp);
     let middle = densities.len() / 2;
@@ -268,7 +287,7 @@ pub fn auto_layout(
     image_size: [u32; 2],
     density: Option<f32>,
 ) -> Result<AutoLayout, String> {
-    lay_out(mesh, faces, image_size, density, |places| {
+    lay_out(mesh, faces, image_size, Aim::asked(density), |places| {
         groups(mesh, places)
     })
     .map(|(layout, _)| layout)
@@ -324,6 +343,42 @@ pub fn unfold_layout(
     angle: f64,
     seams: &[ComponentId],
 ) -> Result<Unfolded, String> {
+    unfold_at(mesh, faces, image_size, Aim::asked(density), angle, seams)
+}
+
+/// [`unfold_layout`] at `most` pixels per unit of the piece or, when the islands do not fit at
+/// it, at the largest density below it that fits; never above it, nor at the density of the
+/// faces left out. For faces that keep the size they have: `most` is their [`texel_density`].
+///
+/// Where they fit, the UVs are those [`unfold_layout`] gives for that density, to the bit. The
+/// one exception is the rounding of a measured density: one that ends an island under a
+/// hundred-thousandth of its length past a whole pixel is brought down to end it on the pixel,
+/// so faces laid out on whole pixels do not ask for one more each time they are measured.
+///
+/// Where they do not, the density is narrowed down as the one a refusal of [`unfold_layout`]
+/// offers, to under a twentieth of a percent (and for no longer than [`NARROWING_TIME`]), and
+/// [`AutoLayout::wanted`], `most`, is larger than [`AutoLayout::density`]. Refused only when
+/// no density fits, besides what [`unfold_layout`] refuses of the angle and the seams.
+pub fn unfold_layout_within(
+    mesh: &EditableMesh,
+    faces: &[ComponentId],
+    image_size: [u32; 2],
+    most: f32,
+    angle: f64,
+    seams: &[ComponentId],
+) -> Result<Unfolded, String> {
+    unfold_at(mesh, faces, image_size, Aim::Within(most), angle, seams)
+}
+
+/// [`unfold_layout`] and [`unfold_layout_within`], which differ in the density they aim at.
+fn unfold_at(
+    mesh: &EditableMesh,
+    faces: &[ComponentId],
+    image_size: [u32; 2],
+    aim: Aim,
+    angle: f64,
+    seams: &[ComponentId],
+) -> Result<Unfolded, String> {
     if !(angle.is_finite() && (0. ..=MAX_UNFOLD_ANGLE).contains(&angle)) {
         return Err("O ângulo do desdobrar precisa ser um número de 0 a 180 graus.".into());
     }
@@ -335,7 +390,7 @@ pub fn unfold_layout(
         )?);
     }
     let mut free_edges = 0;
-    let (layout, islands) = lay_out(mesh, faces, image_size, density, |places| {
+    let (layout, islands) = lay_out(mesh, faces, image_size, aim, |places| {
         let unfolded = unfold(mesh, places, angle.to_radians(), &kept);
         free_edges = unfolded.free_edges;
         unfolded.groups
@@ -347,19 +402,55 @@ pub fn unfold_layout(
     })
 }
 
+/// The density a layout aims at, in pixels of the image for each unit of the piece.
+#[derive(Clone, Copy)]
+enum Aim {
+    /// That of the faces left out, or smaller until the islands fit.
+    Rest,
+    /// Exactly this one, or the layout is refused.
+    Exact(f32),
+    /// This one or, when the islands do not fit at it, the largest below it that fits.
+    Within(f32),
+}
+impl Aim {
+    /// What a command asks for: a density, or none.
+    fn asked(density: Option<f32>) -> Self {
+        density.map_or(Self::Rest, Self::Exact)
+    }
+}
+
+/// `density`, measured on the piece, without the rounding that would end an island of `groups`
+/// a hair past a whole pixel and take the next one: the largest one not above it that ends
+/// each such island on the pixel.
+fn unrounded(groups: &[Group], density: f64) -> f64 {
+    groups
+        .iter()
+        .flat_map(|group| group.extent.to_array())
+        .filter_map(|extent| {
+            let length = extent * density;
+            let whole = length.floor();
+            let past = length - whole;
+            (whole >= 1. && past > PIXEL_ROUNDING && past <= length * MEASURED)
+                .then(|| whole / extent)
+        })
+        .fold(density, f64::min)
+}
+
 /// Lays out on the image the islands `group` makes of the places of `faces` in the piece, as
 /// [`auto_layout`] tells: at one density, on whole pixels, in the free room. With the number
 /// of islands.
-pub(super) fn lay_out(
+fn lay_out(
     mesh: &EditableMesh,
     faces: &[ComponentId],
     image_size: [u32; 2],
-    density: Option<f32>,
+    aim: Aim,
     group: impl FnOnce(&[usize]) -> Vec<Group>,
 ) -> Result<(AutoLayout, usize), String> {
     let size = pixels(image_size)?;
     let places = chosen(mesh, faces)?;
-    if density.is_some_and(|density| !(density.is_finite() && density > 0.)) {
+    if let Aim::Exact(density) | Aim::Within(density) = aim
+        && !(density.is_finite() && density > 0.)
+    {
         return Err(
             "A densidade precisa ser um número maior que zero, em pixels por unidade da peça."
                 .into(),
@@ -422,12 +513,19 @@ pub(super) fn lay_out(
         .map(|group| group.extent.x * group.extent.y)
         .sum();
     let fill = (free as f64 / area.max(NO_REAL_AREA)).sqrt();
-    let (wanted, found) = match density {
-        Some(density) => {
+    let (wanted, found) = match aim {
+        Aim::Exact(density) => {
             let exact = f64::from(density);
             (Some(density), place(exact).map(|corners| (exact, corners)))
         }
-        None => match texel_density(mesh, &rest, image_size) {
+        Aim::Within(most) => {
+            let today = unrounded(&groups, f64::from(most));
+            match place(today) {
+                Some(corners) => (Some(today as f32), Some((today, corners))),
+                None => (Some(most), largest_below(&place, &fit, today, fill)),
+            }
+        }
+        Aim::Rest => match texel_density(mesh, &rest, image_size) {
             Some(around) => (Some(around), fit(f64::from(around))),
             None => (None, fit(fill)),
         },
@@ -436,7 +534,7 @@ pub(super) fn lay_out(
         let [wide, tall] = image_size;
         let one = groups.len() == 1;
         let they = if one { "Ela cabe" } else { "Elas cabem" };
-        let Some(asked) = density else {
+        let Aim::Exact(asked) = aim else {
             let islands = if one {
                 "nem reduzida, a ilha cabe".to_owned()
             } else {
@@ -545,12 +643,66 @@ pub(super) fn lay_out(
     ))
 }
 
-/// The largest density under `asked` at which the islands fit, as a number a command can give
-/// back: whole pixels per unit from 10 up, hundredths below, checked to fit. `fit` tries smaller
-/// and smaller densities from the one given, starting no higher than `fill`, above which the
-/// islands ask for more pixels than are free; between the one it found and the one a tenth
-/// larger, which did not fit, halvings narrow it down. Past [`NARROWING_TIME`] the narrowing
-/// stops, and the density offered is the largest found to fit by then.
+/// A density under `asked` at which the islands fit, with their places there, and one above it
+/// at which they do not. `fit` tries smaller and smaller densities from the one given, starting
+/// no higher than `fill`, above which the islands ask for more pixels than are free; between
+/// the one it found and the one a tenth larger, which did not fit, halvings narrow it down,
+/// until `late` stops them.
+fn narrowed<T>(
+    place: &impl Fn(f64) -> Option<T>,
+    fit: &impl Fn(f64) -> Option<(f64, T)>,
+    asked: f64,
+    fill: f64,
+    late: &impl Fn() -> bool,
+) -> Option<(f64, T, f64)> {
+    let (mut low, mut places) = fit((asked * FIT_STEP).min(fill))?;
+    let mut high = (low / FIT_STEP).min(asked);
+    for _ in 0..NARROWING {
+        if late() {
+            break;
+        }
+        let middle = (low + high) * 0.5;
+        match place(middle) {
+            Some(found) => (low, places) = (middle, found),
+            None => high = middle,
+        }
+    }
+    Some((low, places, high))
+}
+
+/// The step a density is written in: whole pixels per unit from 10 up, hundredths below.
+fn step(density: f64) -> f64 {
+    if density >= 10. { 1. } else { 0.01 }
+}
+
+/// The largest density under `asked` at which the islands fit, as [`narrowed`] finds it, and
+/// their places there. Past [`NARROWING_TIME`] it is the largest found to fit by then.
+fn largest_below<T>(
+    place: &impl Fn(f64) -> Option<T>,
+    fit: &impl Fn(f64) -> Option<(f64, T)>,
+    asked: f64,
+    fill: f64,
+) -> Option<(f64, T)> {
+    let started = Instant::now();
+    let late = || started.elapsed() > NARROWING_TIME;
+    let (low, places, high) = narrowed(place, fit, asked, fill, &late)?;
+    // The islands take whole pixels, so the largest density that fits often lies on a step.
+    let step = step(low);
+    let above = (low / step).ceil() * step;
+    if above > low
+        && above < high
+        && !late()
+        && let Some(there) = place(above)
+    {
+        return Some((above, there));
+    }
+    Some((low, places))
+}
+
+/// The largest density under `asked` at which the islands fit, as [`narrowed`] finds it, as a
+/// number a command can give back: whole pixels per unit from 10 up, hundredths below, checked
+/// to fit. Past [`NARROWING_TIME`] the narrowing stops, and the density offered is the largest
+/// found to fit by then.
 fn fits_below<T>(
     place: &impl Fn(f64) -> Option<T>,
     fit: &impl Fn(f64) -> Option<(f64, T)>,
@@ -559,21 +711,8 @@ fn fits_below<T>(
 ) -> Option<f32> {
     let started = Instant::now();
     let late = || started.elapsed() > NARROWING_TIME;
-    let (mut low, _) = fit((asked * FIT_STEP).min(fill))?;
-    let mut high = (low / FIT_STEP).min(asked);
-    for _ in 0..NARROWING {
-        if late() {
-            break;
-        }
-        let middle = (low + high) * 0.5;
-        if place(middle).is_some() {
-            low = middle;
-        } else {
-            high = middle;
-        }
-    }
-    // Whole pixels per unit from 10 up, hundredths below: the step `low` is written in.
-    let step = if low >= 10. { 1. } else { 0.01 };
+    let (low, _, _) = narrowed(place, fit, asked, fill, &late)?;
+    let step = step(low);
     let written = |count: f64| (count * step) as f32;
     // The islands take whole pixels, so the largest density that fits often lies on a step:
     // the step just above where the halvings stopped first, then the ones below it.

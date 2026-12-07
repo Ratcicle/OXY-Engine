@@ -32,9 +32,30 @@ fn joined(faces: &[Face], uses: [(usize, usize); 2]) -> bool {
     }
 }
 
+/// Whether every corner of `after`, an edit of the UVs of `before`, sits on the point of the
+/// image it had, within [`JOIN_TOLERANCE`]: the edit put every face back where it was.
+pub fn same_places(before: &EditableMesh, after: &EditableMesh) -> bool {
+    let (old, new) = (&before.data().faces, &after.data().faces);
+    old.len() == new.len()
+        && old.iter().zip(new).all(|(old, new)| {
+            old.corners.len() == new.corners.len()
+                && old
+                    .corners
+                    .iter()
+                    .zip(&new.corners)
+                    .all(|(a, b)| same_place(a, b))
+        })
+}
+
 /// The island of each face, numbered from zero in the order [`islands`] lists them, for the
 /// faces in the order of the piece.
 pub(super) fn island_indices(mesh: &EditableMesh) -> Vec<usize> {
+    joined_indices(mesh, |_| true)
+}
+
+/// [`island_indices`] as if the piece had only the faces at the places `taken`: the others join
+/// nothing, and each is numbered by itself.
+fn joined_indices(mesh: &EditableMesh, taken: impl Fn(usize) -> bool) -> Vec<usize> {
     let faces = &mesh.data().faces;
     let mut parent: Vec<usize> = (0..faces.len()).collect();
     fn root(parent: &mut [usize], mut face: usize) -> usize {
@@ -48,7 +69,7 @@ pub(super) fn island_indices(mesh: &EditableMesh) -> Vec<usize> {
         let &[(first, a), (second, b)] = uses.as_slice() else {
             continue;
         };
-        if joined(faces, [(first, a), (second, b)]) {
+        if taken(first) && taken(second) && joined(faces, [(first, a), (second, b)]) {
             let (first, second) = (root(&mut parent, first), root(&mut parent, second));
             // The first face of an island in the order of the piece stands for it.
             parent[first.max(second)] = first.min(second);
@@ -92,6 +113,29 @@ pub fn islands(mesh: &EditableMesh) -> Vec<Island> {
             }),
         }
     }
+    found
+}
+
+/// The islands `faces` form among themselves: those joined on the image, as [`islands`] tells,
+/// through edges two of them share, whatever the rest of the piece does. The islands come in the
+/// order of their first face in the piece, and so do their faces; an id that is not a face of
+/// the piece is left out.
+pub fn islands_among(mesh: &EditableMesh, faces: &[ComponentId]) -> Vec<Vec<ComponentId>> {
+    let prepared = mesh.prepared();
+    let mut taken = vec![false; mesh.data().faces.len()];
+    for face in faces {
+        if let Some(&place) = prepared.faces.get(face) {
+            taken[place] = true;
+        }
+    }
+    let indices = joined_indices(mesh, |face| taken[face]);
+    let mut found: Vec<Vec<ComponentId>> = vec![Vec::new(); taken.len()];
+    for (place, face) in mesh.data().faces.iter().enumerate() {
+        if taken[place] {
+            found[indices[place]].push(face.id);
+        }
+    }
+    found.retain(|island| !island.is_empty());
     found
 }
 

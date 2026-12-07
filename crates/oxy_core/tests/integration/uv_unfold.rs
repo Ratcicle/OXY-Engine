@@ -717,6 +717,160 @@ fn the_same_piece_unfolds_to_the_same_bits() {
 }
 
 #[test]
+fn within_a_density_that_fits_the_bits_are_those_of_that_density() {
+    let size = [256, 256];
+    let mut prism = prism();
+    for angle in [0., 36., 90.] {
+        for most in [7.3, 20., 41.7] {
+            let faces = face_ids(&prism);
+            let exact = unfolded(&prism, &faces, size, Some(most), angle, &[]);
+            let within = uv::unfold_layout_within(&prism, &faces, size, most, angle, &[]).unwrap();
+            assert_eq!(within, exact, "{most} at {angle}");
+            assert_eq!(within.layout.wanted, Some(within.layout.density));
+        }
+    }
+    // Some of the faces, with the others at another size: theirs is not looked at.
+    prism = uv::unfold_layout(&prism, &face_ids(&prism), size, Some(30.), 36., &[])
+        .unwrap()
+        .layout
+        .mesh;
+    let some: Vec<ComponentId> = face_ids(&prism).into_iter().take(5).collect();
+    let exact = unfolded(&prism, &some, size, Some(12.), 36., &[]);
+    let within = uv::unfold_layout_within(&prism, &some, size, 12., 36., &[]).unwrap();
+    assert_eq!(within, exact);
+}
+
+#[test]
+fn faces_on_whole_pixels_measured_again_stay_on_them() {
+    // Six faces of 64 pixels, whose measured density may come out a hair above 64.
+    let cube = shape(Primitive::Cube);
+    let faces = face_ids(&cube);
+    let size = [256, 256];
+    let laid = unfolded(&cube, &faces, size, Some(64.), 36., &[])
+        .layout
+        .mesh;
+    let above = f32::from_bits(64f32.to_bits() + 1);
+    let asked = unfolded(&laid, &faces, size, Some(above), 36., &[]);
+    assert!(
+        !uv::same_places(&laid, &asked.layout.mesh),
+        "65 pixels each"
+    );
+    for most in [uv::texel_density(&laid, &faces, size).unwrap(), 64., above] {
+        let again = uv::unfold_layout_within(&laid, &faces, size, most, 36., &[]).unwrap();
+        assert_eq!(uv_bits(&again.layout.mesh), uv_bits(&laid), "{most}");
+        assert_eq!(again.layout.wanted, Some(again.layout.density));
+    }
+}
+
+#[test]
+fn within_a_density_that_does_not_fit_the_largest_below_it_is_taken() {
+    let prism = prism();
+    let cube = shape(Primitive::Cube);
+    let ball = ball();
+    let (walls_piece, walls) = extruded();
+    let half: Vec<ComponentId> = face_ids(&ball).into_iter().step_by(2).collect();
+    // The last ones leave faces out, whose room is taken and whose size is not looked at.
+    for (what, mesh, faces, size) in [
+        ("prism", &prism, face_ids(&prism), [256, 128]),
+        ("cube", &cube, face_ids(&cube), [256, 256]),
+        ("ball", &ball, face_ids(&ball), [128, 128]),
+        ("walls", &walls_piece, walls, [256, 256]),
+        ("half a ball", &ball, half, [256, 256]),
+    ] {
+        let fits =
+            |density: f32| uv::unfold_layout(mesh, &faces, size, Some(density), 36., &[]).is_ok();
+        let rest: Vec<ComponentId> = face_ids(mesh)
+            .into_iter()
+            .filter(|face| !faces.contains(face))
+            .collect();
+        let free = uv::unfold_layout(mesh, &faces, size, None, 36., &[]).unwrap();
+        for most in [2000., free.layout.density * 2.5] {
+            assert!(!fits(most), "{what}");
+            let found = uv::unfold_layout_within(mesh, &faces, size, most, 36., &[]).unwrap();
+            let density = found.layout.density;
+            assert_eq!(found.layout.wanted, Some(most), "{what}");
+            assert!(
+                density < most && fits(density * 0.999_999),
+                "{what}: {density}"
+            );
+            assert!(!fits(density * 1.0006), "{what}: more than {density} fits");
+            // As large as what the tries of a tenth less find, or larger.
+            if rest.is_empty() {
+                assert!(density >= free.layout.density * 0.999, "{what}: {density}");
+            }
+            assert_eq!(uv::overlapping_faces(&found.layout.mesh, size).unwrap(), []);
+            assert_eq!(
+                uv::islands_among(&found.layout.mesh, &faces).len(),
+                found.islands,
+                "{what}"
+            );
+            let left = |mesh: &EditableMesh| -> Vec<_> {
+                rest.iter().map(|face| mesh.face(*face).cloned()).collect()
+            };
+            assert!(left(&found.layout.mesh) == left(mesh), "{what}");
+        }
+    }
+}
+
+#[test]
+fn within_a_density_only_what_fits_at_none_is_refused() {
+    let ball = ball();
+    let faces = face_ids(&ball);
+    let refused = uv::unfold_layout_within(&ball, &faces, [8, 8], 50., 0., &[]).unwrap_err();
+    assert_eq!(
+        refused,
+        uv::unfold_layout(&ball, &faces, [8, 8], None, 0., &[]).unwrap_err()
+    );
+    assert!(refused.contains("nem reduzidas"), "{refused}");
+    for most in [0., -3., f32::NAN, f32::INFINITY] {
+        let refused = uv::unfold_layout_within(&ball, &faces, [64, 64], most, 36., &[]);
+        assert!(refused.unwrap_err().contains("densidade"), "{most}");
+    }
+}
+
+#[test]
+fn the_islands_of_some_faces_and_their_sizes_do_not_look_at_the_rest() {
+    // A row of four faces, joined on the image.
+    let row = primitives::generate(
+        Primitive::Plane,
+        8,
+        Parameters {
+            plane_divisions: [4, 1],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let ids = face_ids(&row);
+    assert_eq!(uv::islands_among(&row, &ids), std::slice::from_ref(&ids));
+    // The first and the last two: what joined them is not one of them.
+    let some = [ids[3], ids[0], ids[2], 9999];
+    assert_eq!(
+        uv::islands_among(&row, &some),
+        [vec![ids[0]], vec![ids[2], ids[3]]]
+    );
+    assert!(uv::islands_among(&row, &[]).is_empty());
+    // One size for each face, in the order of the piece, and their median.
+    let size = [64, 64];
+    let grown = uv::scale(
+        &row,
+        &uv::UvSelection::from_faces(&row, &ids[..1]),
+        Vec2::splat(0.5),
+        None,
+        size,
+    )
+    .unwrap();
+    let sizes = uv::texel_densities(&grown, &some, size);
+    let found: Vec<ComponentId> = sizes.iter().map(|(face, _)| *face).collect();
+    assert_eq!(found, [ids[0], ids[2], ids[3]]);
+    assert!((sizes[1].1 / sizes[0].1 - 2.).abs() < 1e-4, "{sizes:?}");
+    assert_eq!(
+        uv::texel_density(&grown, &some, size),
+        Some(sizes[1].1 as f32)
+    );
+    assert!(!uv::same_places(&row, &grown) && uv::same_places(&row, &row.clone()));
+}
+
+#[test]
 fn refusals_name_the_angle_and_the_seams() {
     let cube = shape(Primitive::Cube);
     let faces = face_ids(&cube);

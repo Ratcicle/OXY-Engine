@@ -19,9 +19,10 @@ mod snap;
 mod transform;
 mod unfold;
 
-pub use islands::{Island, island_of, islands, seams};
+pub use islands::{Island, island_of, islands, islands_among, same_places, seams};
 pub use layout::{
-    AutoLayout, MAX_UNFOLD_ANGLE, UNFOLD_ANGLE, Unfolded, auto_layout, texel_density, unfold_layout,
+    AutoLayout, MAX_UNFOLD_ANGLE, UNFOLD_ANGLE, Unfolded, auto_layout, texel_densities,
+    texel_density, unfold_layout, unfold_layout_within,
 };
 pub use overlap::{
     Overlap, face_pixels, overlap_pixels, overlapping_faces, overlaps_within_islands,
