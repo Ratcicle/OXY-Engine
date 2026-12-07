@@ -446,6 +446,7 @@ fn row_ui(ui: &mut egui::Ui, row: &Row, links: bool) -> Option<(String, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use oxy_core::animation::{Clip, Interpolation, Keyframe};
     use oxy_core::runtime::{FIXED_DT, InputFrame, ScriptLocation};
     use oxy_core::script::ScriptRef;
 
@@ -555,32 +556,42 @@ mod tests {
 
     #[test]
     fn the_games_lines_name_objects_and_never_show_an_id() {
+        // A clip that moves a character's own root: the engine says the track is left out, by
+        // the object's ID.
         let mut project = Project::new("Console");
-        let mut door = Entity::new("Porta", None);
-        let mut node = oxy_core::graph::Node::new("debug.message", [0.; 2]);
-        node.params
-            .insert("message".into(), Value::Text("Abriu".into()));
-        let start = oxy_core::graph::Node::new("event.scene_start", [0.; 2]);
-        door.graph.edges.push(oxy_core::graph::Edge {
-            from_node: start.id.clone(),
-            from_port: "exec".into(),
-            to_node: node.id.clone(),
-            to_port: "exec".into(),
-        });
-        door.graph.nodes.extend([start, node]);
-        let id = door.id.clone();
-        project.scenes[0].entities.push(door);
+        project.scenes[0].kind = SceneKind::ThreeD;
+        let mut runner = Entity::new("Corredor", None);
+        runner.character3d = Some(Default::default());
+        let mut clip = Clip::new("Andar");
+        clip.play_on_start = true;
+        clip.insert_key(
+            &runner.id,
+            Keyframe {
+                time: 0.,
+                transform: runner.transform.clone(),
+                interpolation: Interpolation::Linear,
+            },
+        );
+        runner.clips.push(clip);
+        let id = runner.id.clone();
+        project.scenes[0].entities.push(runner);
         let mut runtime = Runtime::new(&project, &project.start_scene).unwrap();
         runtime.advance(FIXED_DT, &InputFrame::default());
-        let written = runtime.logs.iter().find(|line| line.text.contains("Abriu"));
-        assert!(written.expect("the message").text.contains(&id));
+        let written = runtime.logs.iter().find(|line| line.text.contains("Andar"));
+        assert!(written.expect("the engine's line").text.contains(&id));
         let shown = rows(&[], &HashSet::new(), Some(&runtime), &ScriptErrors::new());
         let game: Vec<&str> = shown
             .iter()
             .filter(|row| row.mark == Mark::Jogo)
             .map(|row| row.text.as_str())
             .collect();
-        assert_eq!(game, ["Porta · Abriu"]);
+        assert_eq!(
+            game,
+            [
+                "Animação Andar: trilha de Corredor ignorada porque a raiz tem movimento físico \
+                 próprio; anime as peças filhas."
+            ]
+        );
     }
 
     #[test]

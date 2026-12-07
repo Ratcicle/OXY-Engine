@@ -33,8 +33,8 @@ $rows | Export-Csv -LiteralPath (Join-Path $root "$Before-to-$After.csv") -NoTyp
 if ($a.equivalence -and $b.equivalence) {
     $old = ConvertTo-Json -InputObject $a.equivalence -Depth 60 -Compress
     $new = ConvertTo-Json -InputObject $b.equivalence -Depth 60 -Compress
-    if ($old -cne $new) { throw 'Estados/rastros observáveis diferentes; investigar antes de aceitar os tempos.' }
-    Write-Host 'Estados e rastros ordenados exatamente iguais nos replays de 60 passos.'
+    if ($old -cne $new) { throw 'Estados observáveis diferentes; investigar antes de aceitar os tempos.' }
+    Write-Host 'Estados exatamente iguais nos replays de 60 passos.'
 }
 if ($a.soak -and $b.soak) {
     $old = $a.soak | Where-Object phase -eq 'drained'

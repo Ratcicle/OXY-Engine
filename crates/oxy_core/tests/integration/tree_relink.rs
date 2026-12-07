@@ -266,11 +266,36 @@ fn a_missing_image_takes_the_file_and_the_pixels_painted_on_it_after() {
     });
     let mut caixa = Entity::new("Caixa", Some(Primitive::Cube));
     caixa.material.texture = Some(pedra.clone());
-    project.scenes[0].entities.push(caixa);
+    // Areia is in its place, and the Duna wears it.
+    put(
+        &root,
+        "Imagens/Areia.png",
+        &png([220, 200, 120, 255]).to_png().unwrap(),
+    );
+    let areia = new_id();
+    project.assets.push(Asset {
+        id: areia.clone(),
+        name: "Areia".into(),
+        path: "Imagens/Areia.png".into(),
+        kind: AssetKind::Texture,
+        model: None,
+    });
+    let mut duna = Entity::new("Duna", Some(Primitive::Cube));
+    duna.material.texture = Some(areia);
+    project.scenes[0].entities.extend([caixa, duna]);
     let file = root.join(persistence::PROJECT_FILE);
     persistence::save_project(&file, &project).unwrap();
     let (mut project, mut report) = persistence::open_project(&file).unwrap();
     assert_eq!(report.assets.get(&pedra), Some(&AssetState::Missing));
+    // The file of an image in use is refused.
+    let before = project.clone();
+    let taken = "Imagens/Areia.png";
+    assert_eq!(
+        persistence::relink_asset(&mut project, &root, &pedra, taken, &mut report.known)
+            .unwrap_err(),
+        "Imagens/Areia.png já é o arquivo de Areia (imagem), que está em uso"
+    );
+    assert_eq!(project, before);
     persistence::relink_asset(
         &mut project,
         &root,

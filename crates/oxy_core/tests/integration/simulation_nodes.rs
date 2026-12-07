@@ -808,3 +808,38 @@ fn a_scene_change_started_every_step_still_shows_in_the_summary() {
             .all(|(text, _)| !text.contains("Mudar de cena"))
     );
 }
+
+#[test]
+fn the_runtime_counts_every_trace_it_writes() {
+    let mut project = oxy_core::editing::blank_project("Contagem", SceneKind::TwoD).unwrap();
+    let scene = project.start_scene.clone();
+    command::apply(
+        &mut project,
+        &scene,
+        &command::parse(&json!([
+            {"op": "create_entity", "kind": {"type": "group"}, "name": "Falante"},
+            {"op": "add_node", "entity": "$0", "operation": "event.scene_start"},
+            {"op": "add_node", "entity": "$0", "operation": "debug.message",
+             "params": {"message": {"Text": "Olá"}}},
+            {"op": "connect", "entity": "$0", "from_node": "$1", "from_port": "exec",
+             "to_node": "$2", "to_port": "exec"},
+        ]))
+        .unwrap(),
+    )
+    .unwrap();
+    let mut runtime = Runtime::new(&project, &scene).unwrap();
+    assert_eq!(runtime.logs.len(), 1);
+    assert!(
+        runtime.logs[0].text.ends_with("] Olá"),
+        "{:?}",
+        runtime.logs
+    );
+    assert_eq!(runtime.logs_written(), 1);
+    assert_eq!(runtime.traces_written(), runtime.traces.len() as u64);
+    assert!(runtime.traces_written() >= 2);
+    // A host that clears or takes the lines keeps the count.
+    runtime.logs.clear();
+    runtime.traces.clear();
+    assert_eq!(runtime.logs_written(), 1);
+    assert!(runtime.traces_written() >= 2);
+}

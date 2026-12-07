@@ -111,6 +111,38 @@ fn each_object_runs_its_graph_then_its_scripts_in_scene_order() {
     assert_eq!(lines_since(&rt, from), expected("passo", |ids| &ids.2));
 }
 
+#[test]
+fn each_object_runs_its_scripts_in_the_order_of_its_list_in_scene_order() {
+    let mut project = Project::new("Ordem");
+    // The second object lists its scripts the other way round.
+    for (name, paths) in [
+        ("A", ["scripts/um.luau", "scripts/dois.luau"]),
+        ("B", ["scripts/dois.luau", "scripts/um.luau"]),
+    ] {
+        let mut e = Entity::new(name, None);
+        attach(&mut e, &paths);
+        project.scenes[0].entities.push(e);
+    }
+    let script = |name: &str| {
+        format!(
+            "local M = {{}}\nfunction M.on_start(self) print('{name} início') end\n\
+             function M.on_step(self) print('{name} passo') end\nreturn M\n"
+        )
+    };
+    let (one, two) = (script("um"), script("dois"));
+    let mut rt = run(
+        &project,
+        &[("scripts/um.luau", &one), ("scripts/dois.luau", &two)],
+    );
+    let expected = |what: &str| {
+        ["A · um", "A · dois", "B · dois", "B · um"].map(|who| format!("{who} {what}"))
+    };
+    assert_eq!(lines_since(&rt, 0), expected("início"));
+    let from = rt.logs_written();
+    step(&mut rt, 1);
+    assert_eq!(lines_since(&rt, from), expected("passo"));
+}
+
 const LISTENER: &str = r#"local M = {}
 function M.on_start(self) print("start") end
 function M.on_step(self, dt)
@@ -410,28 +442,27 @@ fn copies_hear_on_start_once_the_queue_reaches_them() {
     let mut mould = Entity::new("Molde", None);
     attach(&mut mould, &["scripts/molde.luau"]);
     let mut factory = Entity::new("Fábrica", None);
-    let start = node(&mut factory, "event.scene_start", &[]);
-    let copy = node(
-        &mut factory,
-        "action.spawn",
-        &[("target", Value::Object(Some(mould.id.clone())))],
-    );
-    let after = node(
-        &mut factory,
-        "debug.message",
-        &[("message", text("copiou"))],
-    );
-    link(&mut factory, &start, &copy);
-    link(&mut factory, &copy, &after);
-    let factory_id = factory.id.clone();
+    attach(&mut factory, &["scripts/fabrica.luau"]);
     project.scenes[0].entities.extend([factory, mould]);
+    let copies = "local M = {}\nfunction M.on_start(self)\n    scene.get('Molde'):clone()\n    \
+                  print('copiou')\nend\nreturn M\n";
     let source = "local M = {}\nfunction M.on_start(self) print('nasceu') end\nreturn M\n";
-    let rt = run(&project, &[("scripts/molde.luau", source)]);
-    let lines = lines_since(&rt, 0);
-    // The factory's flow goes on first; then the Molde's own start, then the copy's.
-    assert_eq!(lines.len(), 3, "{lines:?}");
-    assert!(lines[0].starts_with(&format!("[{factory_id} / ")) && lines[0].ends_with("copiou"));
-    assert_eq!(lines[1..], ["Molde · nasceu", "Molde (cópia) · nasceu"]);
+    let rt = run(
+        &project,
+        &[
+            ("scripts/fabrica.luau", copies),
+            ("scripts/molde.luau", source),
+        ],
+    );
+    // The factory's call goes on first; then the Molde's own start, then the copy's.
+    assert_eq!(
+        lines_since(&rt, 0),
+        [
+            "Fábrica · copiou",
+            "Molde · nasceu",
+            "Molde (cópia) · nasceu"
+        ]
+    );
 }
 
 #[test]

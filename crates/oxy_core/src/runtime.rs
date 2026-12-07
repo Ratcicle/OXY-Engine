@@ -2188,35 +2188,24 @@ fn spawn_ids(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::graph::Graph;
     use crate::{
         document::{Collider, Controller, Entity, Primitive},
-        graph::Edge,
+        qa,
     };
-    fn connect(graph: &mut Graph, from: &Node, port: &str, to: &Node, input: &str) {
-        graph.edges.push(Edge {
-            from_node: from.id.clone(),
-            from_port: port.into(),
-            to_node: to.id.clone(),
-            to_port: input.into(),
-        });
-    }
+    /// An object that writes 42 into its "contador" 0.1 s after the scene starts.
     fn waiting_project() -> (Project, Id) {
         let mut project = Project::new("Isolamento");
         let mut entity = Entity::new("Objeto", Some(Primitive::Rectangle));
         entity
             .attributes
             .insert("contador".into(), Value::Number(0.0));
-        let start = Node::new("event.scene_start", [0.0; 2]);
-        let mut wait = Node::new("control.wait", [200.0, 0.0]);
-        wait.params.insert("seconds".into(), Value::Number(0.1));
-        let mut set = Node::new("attribute.set", [400.0, 0.0]);
-        set.params
-            .insert("attribute".into(), Value::Text("contador".into()));
-        set.params.insert("value".into(), Value::Number(42.0));
-        connect(&mut entity.graph, &start, "exec", &wait, "exec");
-        connect(&mut entity.graph, &wait, "exec", &set, "exec");
-        entity.graph.nodes = vec![start, wait, set];
+        qa::luau(
+            &mut entity,
+            "local M = {}
+            function M.on_start(self) self:after(0.1, M.finish) end
+            function M.finish(self) self.attr.contador = 42 end
+            return M",
+        );
         let id = entity.id.clone();
         project.scenes[0].entities.push(entity);
         (project, id)
@@ -2224,7 +2213,7 @@ mod tests {
     #[test]
     fn waits_nonblocking_play_isolated_and_stop_cancels() {
         let (project, id) = waiting_project();
-        let mut runtime = Runtime::new(&project, &project.start_scene).unwrap();
+        let mut runtime = qa::runtime(&project);
         assert_eq!(runtime.pending_tasks(), 1);
         runtime.advance(0.05, &InputFrame::default());
         assert_eq!(
@@ -2240,7 +2229,7 @@ mod tests {
             project.scenes[0].entity(&id).unwrap().attributes["contador"],
             Value::Number(0.0)
         );
-        let mut runtime = Runtime::new(&project, &project.start_scene).unwrap();
+        let mut runtime = qa::runtime(&project);
         runtime.stop();
         runtime.advance(10.0, &InputFrame::default());
         assert_eq!(runtime.pending_tasks(), 0);
@@ -2255,14 +2244,14 @@ mod tests {
         let next = Scene::new("Outra", SceneKind::TwoD);
         let next_id = next.id.clone();
         project.scenes.push(next);
-        let mut runtime = Runtime::new(&project, &project.start_scene).unwrap();
+        let mut runtime = qa::runtime(&project);
         runtime.set_paused(true);
         runtime.advance(1.0, &InputFrame::default());
         assert_eq!(runtime.time, 0.0);
         runtime.set_paused(false);
         runtime.remove_object(&id);
         assert_eq!(runtime.pending_tasks(), 0);
-        let mut runtime = Runtime::new(&project, &project.start_scene).unwrap();
+        let mut runtime = qa::runtime(&project);
         runtime.change_scene(&next_id).unwrap();
         assert_eq!(runtime.pending_tasks(), 0);
         // Hosts that never take the scene starts keep a bounded list.
@@ -2272,7 +2261,7 @@ mod tests {
         assert!(runtime.scene_starts.len() <= 64);
         assert!(runtime.scene_starts.iter().all(|id| *id == next_id));
         // The game pause holds the wait for as long as it lasts; it then ends on time.
-        let mut runtime = Runtime::new(&project, &project.start_scene).unwrap();
+        let mut runtime = qa::runtime(&project);
         assert!(runtime.set_game_paused(true));
         assert!(!runtime.set_game_paused(true), "already paused");
         runtime.advance(1.0, &InputFrame::default());
@@ -2297,29 +2286,13 @@ mod tests {
         );
     }
 
-    /// Links `nodes` of `entity` in a chain of execution, in order.
-    fn chain(entity: &mut Entity, nodes: Vec<Node>) {
-        for pair in nodes.windows(2) {
-            connect(&mut entity.graph, &pair[0], "exec", &pair[1], "exec");
-        }
-        entity.graph.nodes.extend(nodes);
-    }
-    fn node(operation: &str, params: &[(&str, Value)]) -> Node {
-        let mut node = Node::new(operation, [0.0; 2]);
-        for (key, value) in params {
-            node.params.insert((*key).into(), value.clone());
-        }
-        node
-    }
-    fn message(text: &str) -> Node {
-        node("debug.message", &[("message", Value::Text(text.into()))])
-    }
     /// A 2D scene that falls (a controller), counts steps and keeps each one's time, logs
-    /// input and keeps the time Ler tempo gives it, waits 0.1 s at the start, pauses on
+    /// input and keeps the time `time.now` gives it, waits 0.1 s at the start, pauses on
     /// "pausar", has a world object and a Continuar button that resumes, a button hidden in a
     /// group, and logs each change of the game pause.
     fn pausing_project() -> (Project, [Id; 5]) {
         let mut project = Project::new("Pausa do jogo");
+        project.input_bindings.insert("pausar".into(), "P".into());
         let mut faller = Entity::new("Móvel", Some(Primitive::Rectangle));
         faller.controller = Some(Controller::default());
         faller.collider = Some(Collider::default());
@@ -2330,87 +2303,43 @@ mod tests {
                 .attributes
                 .insert(attribute.into(), Value::Number(0.0));
         }
-        let set = |attribute: &str| {
-            node(
-                "attribute.set",
-                &[("attribute", Value::Text(attribute.into()))],
-            )
-        };
-        chain(
+        qa::luau(
             &mut clock,
-            vec![
-                node("event.scene_start", &[]),
-                node("control.wait", &[("seconds", Value::Number(0.1))]),
-                node(
-                    "attribute.set",
-                    &[
-                        ("attribute", Value::Text("contador".into())),
-                        ("value", Value::Number(42.0)),
-                    ],
-                ),
-            ],
+            "local M = {}
+            function M.on_start(self) self:after(0.1, M.finish) end
+            function M.finish(self) self.attr.contador = 42 end
+            function M.on_step(self)
+                print('passo')
+                self.attr.tempo_passo = time.now()
+            end
+            function M.on_input(self, action, phase)
+                if phase ~= 'pressed' then return end
+                if action == 'Atacar' then
+                    print('entrada')
+                    self.attr.tempo_entrada = time.now()
+                elseif action == 'pausar' then
+                    game.pause()
+                end
+            end
+            function M.on_pause(self, paused) print(if paused then 'pause' else 'resume') end
+            return M",
         );
-        let step = node("event.step", &[]);
-        let step_time = set("tempo_passo");
-        connect(&mut clock.graph, &step, "time", &step_time, "value");
-        chain(&mut clock, vec![step, message("passo"), step_time]);
-        let action = |name: &str| ("action", Value::Text(name.into()));
-        let read = node("time.read", &[]);
-        let input_time = set("tempo_entrada");
-        connect(&mut clock.graph, &read, "time", &input_time, "value");
-        clock.graph.nodes.push(read);
-        chain(
-            &mut clock,
-            vec![
-                node("event.input", &[action("atacar")]),
-                message("entrada"),
-                input_time,
-            ],
-        );
-        chain(
-            &mut clock,
-            vec![
-                node("event.input", &[action("pausar")]),
-                node("game.pause", &[("mode", Value::Text("pause".into()))]),
-            ],
-        );
-        for when in ["pause", "resume"] {
-            chain(
-                &mut clock,
-                vec![
-                    node("event.pause", &[("when", Value::Text(when.into()))]),
-                    message(when),
-                ],
-            );
-        }
         let mut target = Entity::new("Alvo", Some(Primitive::Rectangle));
         target.transform.position[0] = 10.0;
-        chain(
-            &mut target,
-            vec![node("event.click", &[]), message("mundo")],
-        );
+        qa::on(&mut target, "on_click", "print('mundo')");
         let button = || crate::document::UiElement {
             kind: crate::document::UiKind::Button,
             ..Default::default()
         };
         let mut resume = Entity::new("Continuar", None);
         resume.ui = Some(button());
-        chain(
-            &mut resume,
-            vec![
-                node("event.click", &[]),
-                node("game.pause", &[("mode", Value::Text("resume".into()))]),
-            ],
-        );
+        qa::on(&mut resume, "on_click", "game.resume()");
         let mut group = Entity::new("Grupo oculto", None);
         group.visible = false;
         let mut hidden = Entity::new("Escondido", None);
         hidden.parent = Some(group.id.clone());
         hidden.ui = Some(button());
-        chain(
-            &mut hidden,
-            vec![node("event.click", &[]), message("oculto")],
-        );
+        qa::on(&mut hidden, "on_click", "print('oculto')");
         let ids = [
             faller.id.clone(),
             clock.id.clone(),
@@ -2431,7 +2360,7 @@ mod tests {
         let other = Scene::new("Outra", SceneKind::TwoD);
         let other_id = other.id.clone();
         project.scenes.push(other);
-        let mut runtime = Runtime::new(&project, &project.start_scene).unwrap();
+        let mut runtime = qa::runtime(&project);
         let count = |runtime: &Runtime, text: &str| {
             runtime
                 .logs
@@ -2475,12 +2404,12 @@ mod tests {
         assert!(runtime.game_paused());
         assert_eq!(count(&runtime, "pause"), 1, "{:?}", runtime.logs);
         assert_eq!(height(&runtime), falling, "the controller stands still");
-        assert_eq!(count(&runtime, "passo"), 2, "Ao passo waits");
+        assert_eq!(count(&runtime, "passo"), 2, "on_step waits");
         assert_eq!(counter(&runtime), Value::Number(0.0), "the wait waits");
         assert_eq!(count(&runtime, "entrada"), 1, "input still runs");
         assert!((runtime.time - time - 1.0).abs() < 1e-3);
         assert_eq!(runtime.game_time(), game_time);
-        // Ler tempo, read half a second into the pause, gave the game clock that stood still.
+        // time.now, read half a second into the pause, gave the game clock that stood still.
         assert_eq!(
             attribute(&runtime, "tempo_entrada"),
             Value::Number(game_time)
@@ -2515,7 +2444,7 @@ mod tests {
         runtime.advance(FIXED_DT, &InputFrame::default());
         assert!(height(&runtime) < falling);
         assert_eq!(count(&runtime, "passo"), 3);
-        // Ao passo gives the game clock as well, behind the run clock by the pause.
+        // on_step reads the game clock as well, behind the run clock by the pause.
         assert_eq!(
             attribute(&runtime, "tempo_passo"),
             Value::Number(runtime.game_time())
@@ -2542,6 +2471,7 @@ mod tests {
         assert!(!runtime.game_paused());
         assert!(!runtime.has_pause_menu());
         assert!(runtime.scene_state_in_use().is_empty());
+        assert_eq!(runtime.script_errors().count(), 0);
     }
     #[test]
     fn controller_falls_lands_and_jump_does_not_tunnel() {
@@ -2574,6 +2504,138 @@ mod tests {
         let before = runtime.time;
         runtime.advance(200.0, &InputFrame::default());
         assert!(runtime.time - before <= f64::from(FIXED_DT) * MAX_STEPS as f64 + 1e-6);
+    }
+    #[test]
+    fn recording_keeps_crossings_whose_objects_logic_removes() {
+        let mut project = Project::new("Gravação");
+        let mut coin = Entity::new("Moeda", None);
+        coin.collider = Some(Collider {
+            is_trigger: true,
+            ..Collider::default()
+        });
+        qa::on(&mut coin, "on_area_enter", "self:destroy()");
+        let mut target = Entity::new("Caixa", None);
+        target.collider = Some(Collider::default());
+        let (coin_id, target_id) = (coin.id.clone(), target.id.clone());
+        project.scenes[0].entities = vec![coin, target];
+        let mut plain = qa::runtime(&project);
+        plain.advance(FIXED_DT, &InputFrame::default());
+        assert!(plain.recording.is_none(), "only hosts that ask record");
+        let options = RuntimeOptions {
+            scripts: qa::sources(&project),
+            record: true,
+            ..Default::default()
+        };
+        let mut runtime = Runtime::with_options(&project, &project.start_scene, options).unwrap();
+        runtime.advance(FIXED_DT, &InputFrame::default());
+        assert!(runtime.scene().entity(&coin_id).is_none());
+        assert_eq!(
+            runtime.recording.as_ref().unwrap().crossings,
+            [AreaCrossing {
+                area: coin_id,
+                other: target_id,
+                entered: true,
+            }]
+        );
+    }
+
+    #[test]
+    fn spawned_root_translation_animation_retains_configured_spawn_offset() {
+        use crate::animation::{Clip, Interpolation, Keyframe, sample_clip};
+        let mut project = Project::new("Spawn animado");
+        let mut entity = Entity::new("Base", None);
+        entity.transform.position = [5.0, 2.0, 3.0];
+        let mut clip = Clip::new("Translação da raiz");
+        clip.insert_key(
+            &entity.id,
+            Keyframe {
+                time: 0.0,
+                transform: entity.transform.clone(),
+                interpolation: Interpolation::Linear,
+            },
+        );
+        let mut end = entity.transform.clone();
+        end.position = [7.0, 4.0, 3.0];
+        clip.insert_key(
+            &entity.id,
+            Keyframe {
+                time: 1.0,
+                transform: end,
+                interpolation: Interpolation::Linear,
+            },
+        );
+        entity.clips.push(clip);
+        qa::on(
+            &mut entity,
+            "on_click",
+            "self:clone({ offset = vector.create(4, 3, -2) })",
+        );
+        let original = entity.id.clone();
+        project.scenes[0].entities.push(entity);
+        let mut runtime = qa::runtime(&project);
+        runtime.click(&original);
+        runtime.advance(FIXED_DT, &InputFrame::default());
+        let spawned = runtime
+            .scene()
+            .entities
+            .iter()
+            .find(|entity| entity.id != original)
+            .unwrap();
+        assert_eq!(spawned.transform.position, [9.0, 5.0, 1.0]);
+        let id = spawned.id.clone();
+        let clip = spawned.clips[0].clone();
+        sample_clip(runtime.scene_mut(), &clip, 1.0);
+        assert_eq!(
+            runtime.scene().entity(&id).unwrap().transform.position,
+            [11.0, 7.0, 1.0]
+        );
+        assert_eq!(
+            runtime
+                .scene()
+                .entity(&original)
+                .unwrap()
+                .transform
+                .position,
+            [5.0, 2.0, 3.0]
+        );
+    }
+}
+
+/// The tests of the node graph, which go with it.
+#[cfg(test)]
+mod node_tests {
+    use super::*;
+    use crate::{
+        document::{Collider, Entity, Primitive},
+        graph::{Edge, Graph},
+    };
+    fn connect(graph: &mut Graph, from: &Node, port: &str, to: &Node, input: &str) {
+        graph.edges.push(Edge {
+            from_node: from.id.clone(),
+            from_port: port.into(),
+            to_node: to.id.clone(),
+            to_port: input.into(),
+        });
+    }
+    fn waiting_graph() -> (Project, Id) {
+        let mut project = Project::new("Isolamento");
+        let mut entity = Entity::new("Objeto", Some(Primitive::Rectangle));
+        entity
+            .attributes
+            .insert("contador".into(), Value::Number(0.0));
+        let start = Node::new("event.scene_start", [0.0; 2]);
+        let mut wait = Node::new("control.wait", [200.0, 0.0]);
+        wait.params.insert("seconds".into(), Value::Number(0.1));
+        let mut set = Node::new("attribute.set", [400.0, 0.0]);
+        set.params
+            .insert("attribute".into(), Value::Text("contador".into()));
+        set.params.insert("value".into(), Value::Number(42.0));
+        connect(&mut entity.graph, &start, "exec", &wait, "exec");
+        connect(&mut entity.graph, &wait, "exec", &set, "exec");
+        entity.graph.nodes = vec![start, wait, set];
+        let id = entity.id.clone();
+        project.scenes[0].entities.push(entity);
+        (project, id)
     }
     #[test]
     fn area_hit_is_once_per_activation_and_target() {
@@ -2627,39 +2689,8 @@ mod tests {
         );
     }
     #[test]
-    fn recording_keeps_crossings_whose_objects_logic_removes() {
-        let mut project = Project::new("Gravação");
-        let mut coin = Entity::new("Moeda", None);
-        coin.collider = Some(Collider {
-            is_trigger: true,
-            ..Collider::default()
-        });
-        let event = Node::new("event.area_enter", [0.0; 2]);
-        let remove = Node::new("action.remove", [200.0, 0.0]);
-        connect(&mut coin.graph, &event, "exec", &remove, "exec");
-        coin.graph.nodes = vec![event, remove];
-        let mut target = Entity::new("Caixa", None);
-        target.collider = Some(Collider::default());
-        let (coin_id, target_id) = (coin.id.clone(), target.id.clone());
-        project.scenes[0].entities = vec![coin, target];
-        let mut plain = Runtime::new(&project, &project.start_scene).unwrap();
-        plain.advance(FIXED_DT, &InputFrame::default());
-        assert!(plain.recording.is_none(), "only hosts that ask record");
-        let mut runtime = Runtime::recorded(&project, &project.start_scene).unwrap();
-        runtime.advance(FIXED_DT, &InputFrame::default());
-        assert!(runtime.scene().entity(&coin_id).is_none());
-        assert_eq!(
-            runtime.recording.as_ref().unwrap().crossings,
-            [AreaCrossing {
-                area: coin_id,
-                other: target_id,
-                entered: true,
-            }]
-        );
-    }
-    #[test]
     fn data_type_failure_identifies_owner_and_stops_only_affected_behavior() {
-        let (mut project, id) = waiting_project();
+        let (mut project, id) = waiting_graph();
         let broken = project.scenes[0].entity_mut(&id).unwrap();
         let set = broken
             .graph
@@ -2719,68 +2750,5 @@ mod tests {
         );
         runtime.advance(FIXED_DT, &InputFrame::default());
         assert_eq!(runtime.pending_tasks(), 0);
-    }
-
-    #[test]
-    fn spawned_root_translation_animation_retains_configured_spawn_offset() {
-        use crate::animation::{Clip, Interpolation, Keyframe, sample_clip};
-        let mut project = Project::new("Spawn animado");
-        let mut entity = Entity::new("Base", None);
-        entity.transform.position = [5.0, 2.0, 3.0];
-        let mut clip = Clip::new("Translação da raiz");
-        clip.insert_key(
-            &entity.id,
-            Keyframe {
-                time: 0.0,
-                transform: entity.transform.clone(),
-                interpolation: Interpolation::Linear,
-            },
-        );
-        let mut end = entity.transform.clone();
-        end.position = [7.0, 4.0, 3.0];
-        clip.insert_key(
-            &entity.id,
-            Keyframe {
-                time: 1.0,
-                transform: end,
-                interpolation: Interpolation::Linear,
-            },
-        );
-        entity.clips.push(clip);
-        let click = Node::new("event.click", [0.0; 2]);
-        let mut spawn = Node::new("action.spawn", [230.0, 0.0]);
-        spawn.params.insert("x".into(), Value::Number(4.0));
-        spawn.params.insert("y".into(), Value::Number(3.0));
-        spawn.params.insert("z".into(), Value::Number(-2.0));
-        connect(&mut entity.graph, &click, "exec", &spawn, "exec");
-        entity.graph.nodes = vec![click, spawn];
-        let original = entity.id.clone();
-        project.scenes[0].entities.push(entity);
-        let mut runtime = Runtime::new(&project, &project.start_scene).unwrap();
-        runtime.click(&original);
-        runtime.advance(FIXED_DT, &InputFrame::default());
-        let spawned = runtime
-            .scene()
-            .entities
-            .iter()
-            .find(|entity| entity.id != original)
-            .unwrap();
-        assert_eq!(spawned.transform.position, [9.0, 5.0, 1.0]);
-        let id = spawned.id.clone();
-        let clip = spawned.clips[0].clone();
-        sample_clip(runtime.scene_mut(), &clip, 1.0);
-        assert_eq!(
-            runtime.scene().entity(&id).unwrap().transform.position,
-            [11.0, 7.0, 1.0]
-        );
-        assert_eq!(
-            runtime
-                .scene()
-                .entity(&original)
-                .unwrap()
-                .transform
-                .position,
-            [5.0, 2.0, 3.0]
-        );
     }
 }

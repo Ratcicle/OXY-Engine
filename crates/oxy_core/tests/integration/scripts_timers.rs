@@ -164,32 +164,16 @@ fn the_game_pause_holds_timers_and_removal_and_scene_changes_drop_them() {
     assert_eq!(rt.script_errors().count(), 0);
 }
 
-/// A level whose objects run scripts with timers, on_step and on_input, beside a graph that
-/// waits and restarts the scene on "reiniciar"; Esc pauses it.
+/// A level whose objects run scripts with timers, on_step and on_input; "reiniciar" restarts the
+/// scene and Esc pauses it.
 fn level() -> Project {
     let mut project = Project::new("Replay");
     for (action, key) in [("parar", "P"), ("reiniciar", "R")] {
         project.input_bindings.insert(action.into(), key.into());
     }
-    let scene_id = project.scenes[0].id.clone();
     let mut clock = clock_object();
     clock.scripts.push(ScriptRef::new("scripts/controle.luau"));
     clock.attributes.insert("Pausas".into(), Value::Number(0.));
-    let mut restart = Node::new("event.input", [0.; 2]);
-    restart
-        .params
-        .insert("action".into(), Value::Text("reiniciar".into()));
-    let mut reload = Node::new("action.scene", [0.; 2]);
-    reload
-        .params
-        .insert("scene".into(), Value::Text(scene_id.clone()));
-    clock.graph.edges.push(Edge {
-        from_node: restart.id.clone(),
-        from_port: "exec".into(),
-        to_node: reload.id.clone(),
-        to_port: "exec".into(),
-    });
-    clock.graph.nodes = vec![restart, reload];
     project.scenes[0].entities.push(clock);
     for i in 0..4 {
         let mut e = Entity::new(format!("Contador {i}"), None);
@@ -207,6 +191,8 @@ const CONTROL: &str = r#"local M = {}
 function M.on_input(self, action, phase)
     if action == "parar" and phase == "pressed" then
         self.attr.Registro ..= tostring(self:cancel(self.attr.Repetir)) .. " "
+    elseif action == "reiniciar" and phase == "pressed" then
+        scene.restart()
     end
 end
 function M.on_pause(self, paused)

@@ -3570,16 +3570,14 @@ pub fn run_with_images(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::qa;
 
-    fn project() -> (Project, Id, Id) {
+    fn project() -> (Project, Id) {
         let mut project = Project::new("Registros");
-        let mut entity = Entity::new("Porta", None);
-        let node = crate::graph::Node::new("debug.message", [0.; 2]);
-        let node_id = node.id.clone();
-        entity.graph.nodes.push(node);
+        let entity = Entity::new("Porta", None);
         let id = entity.id.clone();
         project.scenes[0].entities.push(entity);
-        (project, id, node_id)
+        (project, id)
     }
     /// A line the engine or a node wrote, as the runtime keeps it.
     fn line(text: impl Into<String>) -> LogLine {
@@ -3590,8 +3588,8 @@ mod tests {
     }
 
     #[test]
-    fn log_lines_name_their_object_and_node() {
-        let (project, id, node) = project();
+    fn log_lines_name_their_object() {
+        let (project, id) = project();
         let runtime = Runtime::new(&project, &project.start_scene).unwrap();
         let spawned = HashMap::new();
         let lookup = Lookup {
@@ -3599,23 +3597,6 @@ mod tests {
             source: &project,
             spawned: &spawned,
         };
-        let debug = log_entry(lookup, &[], 0.5, &line(format!("[{id} / {node}] Abriu")));
-        assert_eq!(debug.text, "Abriu");
-        assert_eq!(debug.object.as_ref().unwrap().name, "Porta");
-        assert_eq!(debug.node.as_ref().unwrap().operation, "debug.message");
-        let failure = log_entry(
-            lookup,
-            &[],
-            0.5,
-            &line(format!(
-                "Objeto {id} / nó {node}: Divisão por zero. Comportamento interrompido."
-            )),
-        );
-        assert_eq!(
-            failure.text,
-            "Divisão por zero. Comportamento interrompido."
-        );
-        assert_eq!(failure.node.unwrap().id, node);
         let character = log_entry(
             lookup,
             &[],
@@ -3662,7 +3643,7 @@ mod tests {
 
     #[test]
     fn inputs_for_a_running_game_count_from_its_clock() {
-        let (mut project, door, _) = project();
+        let (mut project, door) = project();
         let open = input_actions::create(&mut project, "Abrir porta", "O").unwrap();
         let inputs: Vec<InputEvent> = serde_json::from_value(serde_json::json!([
             {"type": "release", "at": 0.5, "action": "abrir porta"},
@@ -3735,17 +3716,60 @@ mod tests {
     }
 
     #[test]
-    fn copies_already_removed_keep_their_name_and_node() {
-        let (project, _, _) = project();
+    fn copies_already_removed_keep_their_name() {
+        let (project, _) = project();
         let runtime = Runtime::new(&project, &project.start_scene).unwrap();
         let copy = new_id();
-        let node = new_id();
         let spawned = HashMap::from([(copy.clone(), "Bala (cópia)".to_owned())]);
         let lookup = Lookup {
             runtime: &runtime,
             source: &project,
             spawned: &spawned,
         };
+        let entry = log_entry(
+            lookup,
+            &[],
+            0.5,
+            &line(format!("Personagem {copy}: sem chão")),
+        );
+        assert_eq!(entry.text, "Personagem Bala (cópia): sem chão");
+        assert_eq!(entry.object.unwrap().name, "Bala (cópia)");
+    }
+
+    /// The lines of the nodes, which go with them.
+    #[test]
+    fn node_lines_name_their_object_and_node() {
+        let (mut project, id) = project();
+        let node = crate::graph::Node::new("debug.message", [0.; 2]);
+        let node_id = node.id.clone();
+        project.scenes[0].entities[0].graph.nodes.push(node);
+        let runtime = Runtime::new(&project, &project.start_scene).unwrap();
+        let copy = new_id();
+        let spawned = HashMap::from([(copy.clone(), "Bala (cópia)".to_owned())]);
+        let lookup = Lookup {
+            runtime: &runtime,
+            source: &project,
+            spawned: &spawned,
+        };
+        let debug = log_entry(lookup, &[], 0.5, &line(format!("[{id} / {node_id}] Abriu")));
+        assert_eq!(debug.text, "Abriu");
+        assert_eq!(debug.object.as_ref().unwrap().name, "Porta");
+        assert_eq!(debug.node.as_ref().unwrap().operation, "debug.message");
+        let failure = log_entry(
+            lookup,
+            &[],
+            0.5,
+            &line(format!(
+                "Objeto {id} / nó {node_id}: Divisão por zero. Comportamento interrompido."
+            )),
+        );
+        assert_eq!(
+            failure.text,
+            "Divisão por zero. Comportamento interrompido."
+        );
+        assert_eq!(failure.node.unwrap().id, node_id);
+        // A copy already removed: its node comes from the step's traces.
+        let node = new_id();
         let traces = [NodeTrace {
             object: copy.clone(),
             name: "Bala (cópia)".into(),
@@ -3796,33 +3820,17 @@ mod tests {
 
     #[test]
     fn the_replay_check_names_where_the_copies_part_and_stops_there() {
-        use crate::graph::Node;
         // A Dado that writes a draw into its Valor every step.
         let mut project = Project::new("Dados");
         let mut die = Entity::new("Dado", None);
         die.attributes.insert("Valor".into(), Value::Number(0.));
         die.attributes.insert("Lado".into(), Value::Number(0.));
-        let step = Node::new("event.step", [0.; 2]);
-        let draw = Node::new("random.number", [0.; 2]);
-        let mut keep = Node::new("attribute.set", [0.; 2]);
-        keep.params
-            .insert("attribute".into(), Value::Text("Valor".into()));
-        let edge = |from: &Node, from_port: &str, to: &Node, to_port: &str| Edge {
-            from_node: from.id.clone(),
-            from_port: from_port.into(),
-            to_node: to.id.clone(),
-            to_port: to_port.into(),
-        };
-        die.graph.edges = vec![
-            edge(&step, "exec", &draw, "exec"),
-            edge(&draw, "exec", &keep, "exec"),
-            edge(&draw, "value", &keep, "value"),
-        ];
-        die.graph.nodes = vec![step, draw, keep];
+        qa::on(&mut die, "on_step", "self.attr.Valor = random.number(0, 1)");
         let die_id = die.id.clone();
         project.scenes[0].entities.push(die);
         let start = |seed| {
             let options = RuntimeOptions {
+                scripts: qa::sources(&project),
                 record: true,
                 seed,
                 ..Default::default()
@@ -4006,7 +4014,8 @@ mod tests {
 
     #[test]
     fn a_person_reads_names_where_the_log_has_ids() {
-        let (project, id, node) = project();
+        let (project, id) = project();
+        let node = new_id();
         let runtime = Runtime::new(&project, &project.start_scene).unwrap();
         let scene = &project.scenes[0];
         let gone = crate::document::new_id();

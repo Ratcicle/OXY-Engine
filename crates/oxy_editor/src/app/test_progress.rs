@@ -227,7 +227,7 @@ fn shown(value: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use oxy_core::graph::{Edge, Node};
+    use oxy_core::qa;
 
     /// The Console line of one write after a quiet second, if it changed anything.
     fn saved_line(
@@ -240,65 +240,40 @@ mod tests {
             .map(|saved| saved.text(project))
     }
 
-    /// A game whose start logic adds 1 to the saved Recorde, keyed by Fase when `keyed`, and
-    /// saves; Tentativas counts too, but is never saved.
+    /// A game whose script, as the scene starts, adds 1 to the saved Recorde, keyed by Fase, and
+    /// saves; Tentativas is written too, but never saved.
     fn counter() -> (Project, Id) {
         let mut project = Project::new("Contagem");
         let record = variables::create(&mut project, "Recorde", Value::Number(0.), true).unwrap();
-        let tries =
-            variables::create(&mut project, "Tentativas", Value::Number(0.), false).unwrap();
+        variables::create(&mut project, "Tentativas", Value::Number(0.), false).unwrap();
         let mut entity = Entity::new("Contador", None);
-        let node = |entity: &mut Entity, operation: &str, params: &[(&str, Value)]| {
-            let mut node = Node::new(operation, [0.; 2]);
-            for (key, value) in params {
-                node.params.insert((*key).into(), value.clone());
-            }
-            let id = node.id.clone();
-            entity.graph.nodes.push(node);
-            id
-        };
-        let wire = |entity: &mut Entity, from: &str, port: &str, to: &str, input: &str| {
-            entity.graph.edges.push(Edge {
-                from_node: from.into(),
-                from_port: port.into(),
-                to_node: to.into(),
-                to_port: input.into(),
-            });
-        };
-        let start = node(&mut entity, "event.scene_start", &[]);
-        let key = ("key", Value::Text("Fase".into()));
-        let variable = |id: &Id| ("variable", Value::Text(id.clone()));
-        let read = node(
+        qa::on(
             &mut entity,
-            "variable.get",
-            &[variable(&record), key.clone()],
+            "on_start",
+            "vars.set('Recorde', vars.get('Recorde', 'Fase') + 1, 'Fase')
+            vars.set('Tentativas', 5)
+            save.write()",
         );
-        let add = node(&mut entity, "math.binary", &[("b", Value::Number(1.))]);
-        let write = node(&mut entity, "variable.set", &[variable(&record), key]);
-        let count = node(
-            &mut entity,
-            "variable.set",
-            &[variable(&tries), ("value", Value::Number(5.))],
-        );
-        let save = node(&mut entity, "save.write", &[]);
-        wire(&mut entity, &start, "exec", &write, "exec");
-        wire(&mut entity, &read, "value", &add, "a");
-        wire(&mut entity, &add, "value", &write, "value");
-        wire(&mut entity, &write, "exec", &count, "exec");
-        wire(&mut entity, &count, "exec", &save, "exec");
         project.scenes[0].entities.push(entity);
         validate_project(&project).unwrap();
         (project, record)
     }
 
+    /// Jogar: a test of `project` that starts from what the earlier ones saved.
+    fn jogar(play: &PlaySession, project: &Project) -> Runtime {
+        let options = RuntimeOptions {
+            scripts: qa::sources(project),
+            ..play.options(7)
+        };
+        Runtime::with_options(project, &project.start_scene, options).unwrap()
+    }
+
     #[test]
     fn the_test_progress_survives_parar_and_jogar_until_cleared() {
         let (project, record) = counter();
-        let scene = project.start_scene.clone();
         let mut play = PlaySession::default();
         for expected in [1., 2., 3.] {
-            // Jogar: the test starts from what the earlier ones saved.
-            play.runtime = Some(Runtime::with_options(&project, &scene, play.options(7)).unwrap());
+            play.runtime = Some(jogar(&play, &project));
             assert_eq!(
                 play.take_saves(&project),
                 [format!(
@@ -324,7 +299,7 @@ mod tests {
         // A write that changes nothing has no line; Apagar progresso empties it.
         let unchanged = play.test_save.values.clone();
         assert_eq!(saved_line(&project, &play.test_save, &unchanged), None);
-        play.runtime = Some(Runtime::with_options(&project, &scene, play.options(7)).unwrap());
+        play.runtime = Some(jogar(&play, &project));
         play.runtime
             .as_mut()
             .unwrap()
@@ -340,8 +315,7 @@ mod tests {
     fn another_project_starts_without_the_test_progress() {
         let (project, record) = counter();
         let mut play = PlaySession::default();
-        let runtime = Runtime::with_options(&project, &project.start_scene, play.options(7));
-        play.runtime = Some(runtime.unwrap());
+        play.runtime = Some(jogar(&play, &project));
         play.seed = Some(7);
         play.capture = true;
         play.take_saves(&project);
@@ -409,11 +383,10 @@ mod tests {
     #[test]
     fn writes_show_at_most_one_line_a_second_and_none_is_lost() {
         let (mut project, record) = counter();
-        // Without the start logic: the test only writes what the test asks below.
+        // Without the script: the test only writes what the test asks below.
         project.scenes[0].entities.clear();
-        let scene = project.start_scene.clone();
         let mut play = PlaySession::default();
-        play.runtime = Some(Runtime::with_options(&project, &scene, play.options(7)).unwrap());
+        play.runtime = Some(jogar(&play, &project));
         let start = Instant::now();
         let at = |ms: u64| start + Duration::from_millis(ms);
         let frame = |play: &mut PlaySession, ms: u64, requests: Vec<SaveRequest>| {

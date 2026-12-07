@@ -8,8 +8,8 @@ use oxy_core::{
     document::*,
     editing, encoding,
     painting::PaintImage,
-    query,
-    runtime::Runtime,
+    qa, query,
+    script::ScriptRef,
 };
 use serde_json::{Value as Json, json};
 use std::path::{Path, PathBuf};
@@ -258,18 +258,13 @@ fn a_wav_sent_inline_is_found_by_its_header_and_reports_its_length() {
         project.asset(&imported.asset).unwrap().kind,
         AssetKind::Audio
     );
-    // A sound plays through action.sound; the node takes the new asset.
-    let applied = command::apply(
-        &mut project,
-        &scene,
-        &command::parse(&json!([
-            {"op": "create_entity", "kind": {"type": "group"}, "name": "Som"},
-            {"op": "add_node", "entity": "$0", "operation": "action.sound",
-             "params": {"asset": {"Text": imported.asset}}},
-        ]))
-        .unwrap(),
-    );
-    assert!(applied.is_ok(), "{applied:?}");
+    // A script plays it by its name.
+    let mut speaker = Entity::new("Som", None);
+    qa::on(&mut speaker, "on_start", "audio.play('Pulo curto')");
+    project.scene_mut(&scene).unwrap().entities.push(speaker);
+    let runtime = qa::runtime(&project);
+    let played: Vec<_> = runtime.sounds.iter().map(|s| &s.asset).collect();
+    assert_eq!(played, [&imported.asset], "{:?}", runtime.logs);
     let unnamed = request(json!({"data_base64": encoding::base64(&png(2, 2))})).unwrap();
     assert_eq!(unnamed.read().unwrap().name, "Imagem importada");
     let long = request(json!({"data_base64": data, "name": "a".repeat(200)})).unwrap();
@@ -341,17 +336,16 @@ fn a_wav_longer_than_the_game_plays_is_refused_warned_of_and_kept_from_the_expor
         !verified.errors.iter().any(|e| e.contains(limit)),
         "{verified:?}"
     );
-    command::apply(
-        &mut project,
-        &scene,
-        &command::parse(&json!([
-            {"op": "create_entity", "kind": {"type": "group"}, "name": "Som"},
-            {"op": "add_node", "entity": "$0", "operation": "action.sound",
-             "params": {"asset": {"Text": imported.asset}}},
-        ]))
-        .unwrap(),
+    // An object that attaches a script may play it by its name.
+    std::fs::create_dir_all(dir.join("scripts")).unwrap();
+    std::fs::write(
+        dir.join("scripts/som.luau"),
+        "local M = {}\nfunction M.on_start(self) audio.play('música') end\nreturn M\n",
     )
     .unwrap();
+    let mut speaker = Entity::new("Som", None);
+    speaker.scripts = vec![ScriptRef::new("scripts/som.luau")];
+    project.scene_mut(&scene).unwrap().entities.push(speaker);
     let check = oxy_core::export::check(&project, Some(&dir), &Default::default());
     assert_eq!(
         check.errors,
@@ -660,36 +654,16 @@ fn the_project_summary_lists_asset_paths_and_who_uses_them() {
 }
 
 #[test]
-fn the_runtime_counts_every_log_and_trace_it_writes() {
+fn the_runtime_counts_every_log_it_writes() {
     let mut project = editing::blank_project("Contagem", SceneKind::TwoD).unwrap();
-    let scene = project.start_scene.clone();
-    command::apply(
-        &mut project,
-        &scene,
-        &command::parse(&json!([
-            {"op": "create_entity", "kind": {"type": "group"}, "name": "Falante"},
-            {"op": "add_node", "entity": "$0", "operation": "event.scene_start"},
-            {"op": "add_node", "entity": "$0", "operation": "debug.message",
-             "params": {"message": {"Text": "Olá"}}},
-            {"op": "connect", "entity": "$0", "from_node": "$1", "from_port": "exec",
-             "to_node": "$2", "to_port": "exec"},
-        ]))
-        .unwrap(),
-    )
-    .unwrap();
-    let mut runtime = Runtime::new(&project, &scene).unwrap();
+    let mut speaker = Entity::new("Falante", None);
+    qa::on(&mut speaker, "on_start", "print('Olá')");
+    project.scenes[0].entities.push(speaker);
+    let mut runtime = qa::runtime(&project);
     assert_eq!(runtime.logs.len(), 1);
-    assert!(
-        runtime.logs[0].text.ends_with("] Olá"),
-        "{:?}",
-        runtime.logs
-    );
+    assert_eq!(runtime.logs[0].text, "Falante · Olá");
     assert_eq!(runtime.logs_written(), 1);
-    assert_eq!(runtime.traces_written(), runtime.traces.len() as u64);
-    assert!(runtime.traces_written() >= 2);
     // A host that clears or takes the lines keeps the count.
     runtime.logs.clear();
-    runtime.traces.clear();
     assert_eq!(runtime.logs_written(), 1);
-    assert!(runtime.traces_written() >= 2);
 }

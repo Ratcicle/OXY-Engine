@@ -7,6 +7,7 @@ use oxy_core::{
     character::CharacterConfig,
     document::*,
     graph::*,
+    qa,
     random::MAX_SEED,
     runtime::{ObjectComponent, Runtime, TransformPart, TransformSpace},
     save::SaveRequest,
@@ -136,6 +137,60 @@ fn direct_calls_draw_and_copy_as_the_nodes_do() {
     );
 }
 
+#[test]
+fn direct_calls_draw_and_copy_as_a_script_does() {
+    let mut project = Project::new("Gerador");
+    let mut coin = Entity::new("Moeda", Some(Primitive::Rectangle));
+    coin.transform.position = [1., 2., 0.];
+    let mut owner = Entity::new("Gerador", None);
+    owner.attributes.insert("Sorteio".into(), n(0.));
+    owner.attributes.insert("Cópia".into(), Value::Object(None));
+    qa::on(
+        &mut owner,
+        "on_start",
+        "self.attr.Sorteio = random.integer(1, 1000)
+        self.attr['Cópia'] = scene.get('Moeda'):clone({ offset = vector.create(3, -1, 0) })",
+    );
+    let script = owner.scripts[0].path.clone();
+    let (coin_id, owner_id) = (coin.id.clone(), owner.id.clone());
+    project.scenes[0].entities = vec![coin, owner];
+    validate_project(&project).unwrap();
+    let by_script = qa::runtime(&project);
+    assert!(by_script.logs.is_empty(), "{:?}", by_script.logs);
+    let attributes = &by_script.scene().entity(&owner_id).unwrap().attributes;
+    let Value::Object(Some(made)) = &attributes["Cópia"] else {
+        panic!("{attributes:?}");
+    };
+    // The same project without scripts, its operations called in the same order.
+    let mut quiet = project.clone();
+    quiet.scenes[0].entities[1].scripts.clear();
+    let start = || Runtime::new(&quiet, &quiet.start_scene).unwrap();
+    let draw = |rt: &mut Runtime, stream: &str| {
+        rt.script_random_number(&owner_id, &script, stream, 1., 1000., true)
+            .unwrap()
+    };
+    let mut direct = start();
+    let drawn = draw(&mut direct, "");
+    assert_eq!(attributes["Sorteio"], n(drawn));
+    let copied = direct
+        .script_spawn_copy(&coin_id, Vec3::new(3., -1., 0.), &owner_id, &script)
+        .unwrap();
+    assert_eq!(&copied, made);
+    let place = |rt: &Runtime| rt.scene().entity(&copied).unwrap().transform.position;
+    assert_eq!(place(&direct), [4., 1., 0.]);
+    assert_eq!(place(&by_script), [4., 1., 0.]);
+    // Each sequence has its own draws: the next one of a sequence differs from the first, and
+    // another sequence starts its own.
+    let next = draw(&mut direct, "");
+    let other = draw(&mut direct, "outra");
+    let mut again = start();
+    assert_eq!(draw(&mut again, "outra"), other);
+    assert_eq!(draw(&mut again, ""), drawn);
+    assert_eq!(draw(&mut again, ""), next);
+    again.set_random_seed(7.).unwrap();
+    assert_ne!((draw(&mut again, ""), draw(&mut again, "")), (drawn, next));
+}
+
 /// A 2D project with a Painel that has a number Vida, a text Nome and an object Alvo, a Caixa
 /// without collider, the game variable Pontos, saved between runs, and the WAV Bipe.
 fn panel() -> (Project, Id, Id) {
@@ -235,14 +290,17 @@ fn direct_calls_refuse_with_the_messages_of_the_nodes() {
     assert_eq!(rt.variable(&variable, ""), Some(&n(0.)));
 
     assert_eq!(
-        rt.random_number((&owner, "dado"), 5., 1., false),
+        rt.script_random_number(&owner, "dado", "", 5., 1., false),
         Err("Mínimo 5 maior que o máximo 1".into())
     );
     assert_eq!(
-        rt.random_number((&owner, "dado"), 1.2, 1.8, true),
+        rt.script_random_number(&owner, "dado", "", 1.2, 1.8, true),
         Err("Nenhum inteiro entre o mínimo 1.2 e o máximo 1.8".into())
     );
-    assert!(rt.random_number((&owner, "dado"), 0., 1., false).is_ok());
+    assert!(
+        rt.script_random_number(&owner, "dado", "", 0., 1., false)
+            .is_ok()
+    );
     refused(
         rt.set_random_seed(1.5),
         &format!("A semente precisa ser um inteiro de 0 a {MAX_SEED}; recebeu 1.5"),

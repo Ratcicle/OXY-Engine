@@ -16,34 +16,29 @@ const SOURCE: &str = "local M = {}\nfunction M.on_step(self)\n    self.attr.Pass
                       warn('cuidado')\n    elseif self.attr.Passos == 5 then\n        \
                       error('quebrou')\n    end\nend\nreturn M\n";
 
-/// "Porta" runs the script; "Placa" says "Olá" from a node when the scene starts and "Passo" on
-/// each step.
+const SIGN: &str = "scripts/placa.luau";
+const SIGN_SOURCE: &str = "local M = {}\nfunction M.on_start(self) print('Olá') end\nfunction \
+                           M.on_step(self) print('Passo') end\nreturn M\n";
+
+/// "Porta" counts its steps and fails at the fifth; "Placa" says "Olá" when the scene starts and
+/// "Passo" on each step.
 fn project() -> (Project, Id, Id) {
     let mut project = Project::new("Registros");
     let mut door = Entity::new("Porta", None);
     door.attributes.insert("Passos".into(), Value::Number(0.));
     door.scripts = vec![ScriptRef::new(PATH)];
     let mut sign = Entity::new("Placa", None);
-    for (event, message) in [("event.scene_start", "Olá"), ("event.step", "Passo")] {
-        let event = Node::new(event, [0.; 2]);
-        let mut say = Node::new("debug.message", [0.; 2]);
-        say.params
-            .insert("message".into(), Value::Text(message.into()));
-        sign.graph.edges.push(Edge {
-            from_node: event.id.clone(),
-            from_port: "exec".into(),
-            to_node: say.id.clone(),
-            to_port: "exec".into(),
-        });
-        sign.graph.nodes.extend([event, say]);
-    }
+    sign.scripts = vec![ScriptRef::new(SIGN)];
     let ids = (door.id.clone(), sign.id.clone());
     project.scenes[0].entities.extend([door, sign]);
     (project, ids.0, ids.1)
 }
 
 fn sources() -> Arc<ScriptSources> {
-    Arc::new(ScriptSources::from_texts([(PATH, SOURCE)]))
+    Arc::new(ScriptSources::from_texts([
+        (PATH, SOURCE),
+        (SIGN, SIGN_SOURCE),
+    ]))
 }
 
 fn find<'a>(logs: &'a [LogLine], text: &str) -> &'a LogLine {
@@ -89,15 +84,13 @@ fn log_lines_carry_their_level_time_and_object() {
     assert_eq!(failed.script.as_ref().map(|s| s.line), Some(8));
     assert!(failed.text.starts_with("Porta · "), "{}", failed.text);
 
-    // The nodes' lines keep their text, with the object's ID in it.
-    let started = find(&rt.logs, "] Olá");
+    let started = find(&rt.logs, "Placa · Olá");
     assert_eq!(
         (started.level, started.time, who(started)),
         (LogLevel::Log, 0., sign_named.clone())
     );
-    assert!(started.text.starts_with(&format!("[{sign} / ")));
-    assert!(started.script.is_none());
-    let stepped = find(&rt.logs, "] Passo");
+    assert_eq!(started.script.as_ref().map(|s| s.line), Some(2));
+    let stepped = find(&rt.logs, "Placa · Passo");
     assert_eq!(
         (stepped.level, stepped.time, who(stepped)),
         (LogLevel::Log, step(1), sign_named)
@@ -108,7 +101,10 @@ fn log_lines_carry_their_level_time_and_object() {
 fn a_script_that_does_not_load_is_an_error_from_no_object() {
     let (project, _, _) = project();
     let options = RuntimeOptions {
-        scripts: Arc::new(ScriptSources::from_texts([(PATH, "return 1 +")])),
+        scripts: Arc::new(ScriptSources::from_texts([
+            (PATH, "return 1 +"),
+            (SIGN, SIGN_SOURCE),
+        ])),
         ..Default::default()
     };
     let rt = Runtime::with_options(&project, &project.start_scene, options).unwrap();
@@ -144,6 +140,37 @@ fn the_time_of_a_line_is_the_one_the_simulation_reports() {
     for (written, reported) in written.iter().zip(&reported) {
         assert!((written - reported).abs() < 1e-4, "{written} ≠ {reported}");
     }
+}
+
+/// A node's line keeps its text, with the object's ID in it.
+#[test]
+fn a_message_of_a_node_carries_its_time_and_object() {
+    let mut project = Project::new("Nós");
+    let mut sign = Entity::new("Placa", None);
+    let step = Node::new("event.step", [0.; 2]);
+    let mut say = Node::new("debug.message", [0.; 2]);
+    say.params
+        .insert("message".into(), Value::Text("Passo".into()));
+    sign.graph.edges.push(Edge {
+        from_node: step.id.clone(),
+        from_port: "exec".into(),
+        to_node: say.id.clone(),
+        to_port: "exec".into(),
+    });
+    sign.graph.nodes.extend([step, say]);
+    let id = sign.id.clone();
+    project.scenes[0].entities.push(sign);
+    let mut rt = Runtime::new(&project, &project.start_scene).unwrap();
+    rt.advance(FIXED_DT, &InputFrame::default());
+    let line = find(&rt.logs, "] Passo");
+    assert!(line.text.starts_with(&format!("[{id} / ")));
+    assert_eq!(
+        (line.level, line.time),
+        (LogLevel::Log, f64::from(FIXED_DT))
+    );
+    assert!(line.script.is_none());
+    let object = line.object.as_ref().unwrap();
+    assert_eq!((object.id.as_str(), object.name.as_str()), (&*id, "Placa"));
 }
 
 /// A node that fails stops the object's behaviour; its line carries the object with the name it

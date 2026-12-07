@@ -389,6 +389,7 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use oxy_core::qa;
     use oxy_core::runtime::{FIXED_DT, InputFrame, LogObject};
     use oxy_core::script::{ScriptRef, ScriptSources};
 
@@ -411,9 +412,16 @@ mod tests {
         lines.iter().map(|line| line.text.as_str()).collect()
     }
 
-    /// A play test whose object "Falante" logs "Passo" every step: two logic actions and one
-    /// log line a step.
+    /// A play test whose object "Falante" prints "Passo" every step.
     fn chatty_test() -> Runtime {
+        let mut project = editing::blank_project("Console", SceneKind::TwoD).unwrap();
+        let mut speaker = Entity::new("Falante", None);
+        qa::on(&mut speaker, "on_step", "print('Passo')");
+        project.scenes[0].entities.push(speaker);
+        qa::runtime(&project)
+    }
+    /// `chatty_test` by nodes: two logic actions and one log line a step.
+    fn chatty_nodes() -> Runtime {
         let mut project = editing::blank_project("Console", SceneKind::TwoD).unwrap();
         let scene = project.start_scene.clone();
         oxy_core::command::apply(
@@ -638,29 +646,41 @@ mod tests {
 
     #[test]
     fn a_play_test_is_copied_once_past_the_runtimes_drains_clears_and_restarts() {
+        let feed = copied_once(chatty_test, "Falante · Passo");
+        assert!(feed.logic.is_empty(), "scripts have no logic lines");
+        // Past the nodes' 256 traces too, whose lines are kept apart.
+        let feed = copied_once(chatty_nodes, "Passo");
+        assert_eq!(
+            feed.logic.back().unwrap().source.as_ref().unwrap().name,
+            "Falante"
+        );
+    }
+
+    /// Copies tests made by `test`, which write `said` every step, as the editor does, and
+    /// checks that each line is copied once.
+    fn copied_once(test: fn() -> Runtime, said: &str) -> ConsoleFeed {
         let mut feed = ConsoleFeed::default();
-        let mut runtime = chatty_test();
+        let mut runtime = test();
         let frame = |runtime: &mut Runtime, feed: &mut ConsoleFeed| {
             runtime.advance(FIXED_DT, &InputFrame::default());
             feed.copy_test(runtime);
         };
-        // Copied every frame past the runtime's drains: 500 logs and 256 traces.
+        // Copied every frame past the runtime's drain at 500 logs.
         for _ in 0..600 {
             frame(&mut runtime, &mut feed);
         }
         let logs = runtime.logs_written();
-        assert!(logs > 500 && runtime.traces_written() > 256, "{logs}");
+        assert!(logs > 500, "{logs}");
         let game = texts(&feed, ConsoleOrigin::Jogo);
         assert_eq!(game.len() as u64, logs, "every log line, once");
-        assert!(game.iter().all(|text| *text == "Passo"), "{game:?}");
+        assert!(game.iter().all(|text| *text == said), "{game:?}");
         assert_eq!(
             feed.last_seq,
             logs + runtime.traces_written(),
             "every line copied once, none lost"
         );
-        assert_eq!(texts(&feed, ConsoleOrigin::Logica).len(), LOGIC_KEPT);
-        let logic = feed.logic.back().unwrap();
-        assert_eq!(logic.source.as_ref().unwrap().name, "Falante");
+        let logic = (runtime.traces_written() as usize).min(LOGIC_KEPT);
+        assert_eq!(texts(&feed, ConsoleOrigin::Logica).len(), logic);
         // Clearing the Console during the test (as clear_console does): the lines after it only.
         let seq = feed.last_seq;
         let (logs, traces) = (runtime.logs_written(), runtime.traces_written());
@@ -681,7 +701,7 @@ mod tests {
         );
         // A new test counts from zero; its lines come after the last one's.
         let seq = feed.last_seq;
-        let mut runtime = chatty_test();
+        let mut runtime = test();
         feed.new_test();
         for _ in 0..10 {
             frame(&mut runtime, &mut feed);
@@ -691,6 +711,7 @@ mod tests {
             runtime.logs_written() + runtime.traces_written()
         );
         assert!(runtime.logs_written() >= 9, "{}", runtime.logs_written());
+        feed
     }
 
     #[test]

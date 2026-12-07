@@ -2679,7 +2679,7 @@ mod native_perf;
 #[cfg(test)]
 mod play_tests {
     use super::*;
-    use oxy_core::graph::{Edge, Node};
+    use oxy_core::qa;
 
     /// A project in a new folder whose scene plays Bip, 50 ms long, as it starts.
     fn beeping() -> (Project, PathBuf) {
@@ -2697,25 +2697,15 @@ mod play_tests {
         }
         wav.finalize().unwrap();
         let mut project = Project::new("Som");
-        let asset = new_id();
         project.assets.push(Asset {
-            id: asset.clone(),
+            id: new_id(),
             name: "Bip".into(),
             path: "assets/bip.wav".into(),
             kind: AssetKind::Audio,
             model: None,
         });
         let mut speaker = Entity::new("Alto-falante", None);
-        let start = Node::new("event.scene_start", [0.; 2]);
-        let mut sound = Node::new("action.sound", [200., 0.]);
-        sound.params.insert("asset".into(), Value::Text(asset));
-        speaker.graph.edges.push(Edge {
-            from_node: start.id.clone(),
-            from_port: "exec".into(),
-            to_node: sound.id.clone(),
-            to_port: "exec".into(),
-        });
-        speaker.graph.nodes.extend([start, sound]);
+        qa::on(&mut speaker, "on_start", "audio.play('Bip')");
         project.scenes[0].entities.push(speaker);
         (project, root)
     }
@@ -2729,7 +2719,11 @@ mod play_tests {
             ..Default::default()
         };
         let jogar = |play: &mut PlaySession| {
-            play.runtime = Some(Runtime::with_options(&project, &scene, play.options(7)).unwrap());
+            let options = RuntimeOptions {
+                scripts: qa::sources(&project),
+                ..play.options(7)
+            };
+            play.runtime = Some(Runtime::with_options(&project, &scene, options).unwrap());
             assert!(play.update_audio(&root).is_empty());
             assert_eq!(play.mixer.voice_count(), 1);
         };

@@ -799,8 +799,8 @@ fn a_reload_runs_the_scripts_next_to_the_project() {
 #[test]
 fn a_reload_silences_the_old_run() {
     use oxy_core::{
-        document::{Asset, AssetKind, Entity, Value, new_id},
-        graph::{Edge, Node},
+        document::{Asset, AssetKind, Entity, new_id},
+        script::ScriptRef,
     };
     let folder = std::env::temp_dir().join(format!("oxy-player-sound-{}", new_id()));
     std::fs::create_dir_all(folder.join("assets")).unwrap();
@@ -817,25 +817,21 @@ fn a_reload_silences_the_old_run() {
     }
     wav.finalize().unwrap();
     let mut project = Project::new("Som");
-    let asset = new_id();
     project.assets.push(Asset {
-        id: asset.clone(),
+        id: new_id(),
         name: "Bip".into(),
         path: "assets/bip.wav".into(),
         kind: AssetKind::Audio,
         model: None,
     });
     let mut speaker = Entity::new("Alto-falante", None);
-    let start = Node::new("event.scene_start", [0.; 2]);
-    let mut sound = Node::new("action.sound", [200., 0.]);
-    sound.params.insert("asset".into(), Value::Text(asset));
-    speaker.graph.edges.push(Edge {
-        from_node: start.id.clone(),
-        from_port: "exec".into(),
-        to_node: sound.id.clone(),
-        to_port: "exec".into(),
-    });
-    speaker.graph.nodes.extend([start, sound]);
+    std::fs::create_dir_all(folder.join("scripts")).unwrap();
+    std::fs::write(
+        folder.join("scripts/som.luau"),
+        "local M = {}\nfunction M.on_start(self) audio.play('Bip') end\nreturn M\n",
+    )
+    .unwrap();
+    speaker.scripts = vec![ScriptRef::new("scripts/som.luau")];
     project.scenes[0].entities.push(speaker);
     let path = folder.join(persistence::PROJECT_FILE);
     persistence::save_project(&path, &project).unwrap();

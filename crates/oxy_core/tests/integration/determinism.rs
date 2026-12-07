@@ -5,40 +5,16 @@ use oxy_core::{
     animation::{AnimationEvent, Clip, Interpolation, Keyframe},
     character::{CameraRig, CharacterConfig},
     document::*,
-    graph::{Edge, Node},
     headless::{self, EventKind, SimulationReport, SimulationRequest},
     physics3d::{Collider3d, CollisionShape},
+    qa,
     runtime::{FIXED_DT, InputFrame, Runtime, StateDifference, StateDigest},
     surface::{PlatformMode, TranslationPlatform},
 };
 use serde_json::json;
 
-fn node(entity: &mut Entity, operation: &str, params: &[(&str, Value)]) -> Id {
-    let mut node = Node::new(operation, [0.; 2]);
-    for (key, value) in params {
-        node.params.insert((*key).into(), value.clone());
-    }
-    let id = node.id.clone();
-    entity.graph.nodes.push(node);
-    id
-}
-/// A link from `from`'s `from_port` (exec when it is a flow) to `to`'s `to_port`.
-fn wire(entity: &mut Entity, from: &str, from_port: &str, to: &str, to_port: &str) {
-    entity.graph.edges.push(Edge {
-        from_node: from.into(),
-        from_port: from_port.into(),
-        to_node: to.into(),
-        to_port: to_port.into(),
-    });
-}
-fn link(entity: &mut Entity, from: &str, to: &str) {
-    wire(entity, from, "exec", to, "exec");
-}
 fn text(value: &str) -> Value {
     Value::Text(value.into())
-}
-fn object(id: &str) -> Value {
-    Value::Object(Some(id.into()))
 }
 fn request(value: serde_json::Value) -> SimulationRequest {
     serde_json::from_value(value).unwrap()
@@ -60,32 +36,13 @@ fn character(name: &str, position: [f32; 3]) -> Entity {
     body.character3d = Some(CharacterConfig::default());
     body
 }
-/// Logic that writes `value` into `attribute` of `target`, adding one to `count` there too.
-fn tally(entity: &mut Entity, event: &str, target: &str, value: Value) {
-    let last = node(
-        entity,
-        "attribute.set",
-        &[
-            ("target", object(target)),
-            ("attribute", text("Último")),
-            ("value", value),
-        ],
-    );
-    let read = node(
-        entity,
-        "attribute.get",
-        &[("target", object(target)), ("attribute", text("Contagem"))],
-    );
-    let plus = node(entity, "math.binary", &[("b", Value::Number(1.))]);
-    let count = node(
-        entity,
-        "attribute.set",
-        &[("target", object(target)), ("attribute", text("Contagem"))],
-    );
-    link(entity, event, &last);
-    link(entity, &last, &count);
-    wire(entity, &read, "value", &plus, "a");
-    wire(entity, &plus, "value", &count, "value");
+/// Luau that writes `name` on the Placar as its Último and adds one to its Contagem.
+fn tally(name: &str) -> String {
+    format!(
+        "local board = scene.get('Placar')
+        board.attr['Último'] = '{name}'
+        board.attr.Contagem += 1"
+    )
 }
 fn scoreboard() -> Entity {
     let mut board = Entity::new("Placar", None);
@@ -100,7 +57,7 @@ fn scoreboard() -> Entity {
 fn replayed(project: &Project, value: serde_json::Value) -> SimulationReport {
     let mut asked = request(value);
     asked.check_replay = true;
-    let report = headless::simulate(project, &asked).unwrap();
+    let report = qa::simulate(project, &asked).unwrap();
     let replay = report.replay.as_ref().unwrap();
     assert!(replay.identical, "{replay:?}");
     assert_eq!(replay.first_difference, None);
@@ -108,6 +65,14 @@ fn replayed(project: &Project, value: serde_json::Value) -> SimulationReport {
         assert_eq!(replay.steps, (asked.seconds * 60.).round() as usize);
     }
     report
+}
+/// The state a run of `value` ends in, part by part.
+fn digest(project: &Project, value: serde_json::Value) -> StateDigest {
+    let scripts = qa::sources(project);
+    let (report, runtime) = headless::run_with_scripts(project, scripts, &request(value)).unwrap();
+    let errors = &report.script_errors;
+    assert!(errors.is_empty(), "a script failed: {errors:?}");
+    runtime.state_digest()
 }
 fn attribute(report: &SimulationReport, watched: usize, name: &str) -> Value {
     report.watched[watched]
@@ -142,66 +107,29 @@ fn coins() -> (Project, Id, Id) {
         is_trigger: true,
         ..Default::default()
     });
-    let touched = node(&mut coin, "event.area_enter", &[]);
-    let by_runner = node(
+    qa::on(
         &mut coin,
-        "condition.compare",
-        &[("b", object(&runner_id)), ("operator", text("=="))],
+        "on_area_enter",
+        "if other.name == 'Jogador' then self:destroy() end",
     );
-    let only = node(&mut coin, "condition.branch", &[]);
-    let gone = node(&mut coin, "action.remove", &[]);
-    wire(&mut coin, &touched, "context", &by_runner, "a");
-    wire(&mut coin, &by_runner, "result", &only, "condition");
-    link(&mut coin, &touched, &only);
-    wire(&mut coin, &only, "then", &gone, "exec");
     let mut maker = Entity::new("Gerador", None);
     let maker_id = maker.id.clone();
     maker.attributes.insert("Sorteio".into(), Value::Number(0.));
     maker.attributes.insert("Ruído".into(), Value::Number(0.));
-    let press = node(&mut maker, "event.input", &[("action", text("gerar"))]);
-    let draw = node(
+    qa::on(
         &mut maker,
-        "random.number",
-        &[("max", Value::Number(6.)), ("mode", text("integer"))],
+        "on_input",
+        "if action ~= 'gerar' or phase ~= 'pressed' then return end
+        local drawn = random.integer(0, 6)
+        self.attr.Sorteio = drawn
+        local side = if drawn >= 3 then 4 else -3
+        scene.get('Moeda'):clone({ offset = vector.create(side, -3.5, 0) })",
     );
-    let keep = node(
+    qa::on(
         &mut maker,
-        "attribute.set",
-        &[("attribute", text("Sorteio"))],
+        "on_step",
+        "self.attr['Ruído'] = random.number(-1, 1)",
     );
-    let high = node(
-        &mut maker,
-        "condition.compare",
-        &[("b", Value::Number(3.)), ("operator", text(">="))],
-    );
-    let side = node(&mut maker, "condition.branch", &[]);
-    let template = object(&coin.id);
-    let mut copy = |x: f64| {
-        node(
-            &mut maker,
-            "action.spawn",
-            &[
-                ("target", template.clone()),
-                ("x", Value::Number(x)),
-                ("y", Value::Number(-3.5)),
-            ],
-        )
-    };
-    let (right, left) = (copy(4.), copy(-3.));
-    link(&mut maker, &press, &draw);
-    link(&mut maker, &draw, &keep);
-    wire(&mut maker, &draw, "value", &keep, "value");
-    link(&mut maker, &keep, &side);
-    wire(&mut maker, &draw, "value", &high, "a");
-    wire(&mut maker, &high, "result", &side, "condition");
-    wire(&mut maker, &side, "then", &right, "exec");
-    wire(&mut maker, &side, "else", &left, "exec");
-    let step = node(&mut maker, "event.step", &[]);
-    let noise = node(&mut maker, "random.number", &[("min", Value::Number(-1.))]);
-    let write = node(&mut maker, "attribute.set", &[("attribute", text("Ruído"))]);
-    link(&mut maker, &step, &noise);
-    link(&mut maker, &noise, &write);
-    wire(&mut maker, &noise, "value", &write, "value");
     let scene = &mut project.scenes[0];
     scene.kind = SceneKind::TwoD;
     scene.entities = vec![floor, runner, coin, maker];
@@ -234,21 +162,17 @@ fn copies_draws_and_area_events_in_2d_replay_alike() {
         "{taken:?}"
     );
     assert_ne!(attribute(&report, 1, "Ruído"), Value::Number(0.));
-    // The function the tests and agents use answers the same.
-    assert_eq!(
-        headless::check_replay(&project, &request(asked)).unwrap(),
-        *report.replay.as_ref().unwrap()
-    );
 }
 
 const BODY: &str = "00000000-0000-4000-8000-000000000002";
 
 /// A bell that swings and rings at the same moment as any other bell, each ring writing its
 /// name on the Placar: the last name depends on the order of the rings.
-fn bell(name: &str, x: f32, board: &str) -> Entity {
+fn bell(name: &str, x: f32) -> Entity {
     let mut bell = Entity::new(name, Some(Primitive::Sphere));
     bell.transform.position = [x, 3., -6.];
     let mut clip = Clip::new("Balanço");
+    clip.play_on_start = true;
     clip.looping = true;
     clip.duration = 0.5;
     clip.events.push(AnimationEvent {
@@ -267,11 +191,8 @@ fn bell(name: &str, x: f32, board: &str) -> Entity {
             },
         );
     }
-    let start = node(&mut bell, "event.scene_start", &[]);
-    let play = node(&mut bell, "action.animation", &[("clip", text(&clip.id))]);
-    link(&mut bell, &start, &play);
-    let ring = node(&mut bell, "event.animation", &[("marker", text("Toque"))]);
-    tally(&mut bell, &ring, board, text(name));
+    let ring = format!("if marker == 'Toque' then\n{}\nend", tally(name));
+    qa::on(&mut bell, "on_marker", &ring);
     bell.clips.push(clip);
     bell
 }
@@ -311,15 +232,13 @@ fn course() -> (Project, Id) {
         binding_attribute: "Tempo".into(),
         ..Default::default()
     });
-    let step = node(&mut clock, "event.step", &[]);
-    let now = node(&mut clock, "time.read", &[]);
-    let format = node(&mut clock, "text.time", &[]);
-    let show = node(&mut clock, "attribute.set", &[("attribute", text("Tempo"))]);
-    link(&mut clock, &step, &show);
-    wire(&mut clock, &now, "time", &format, "seconds");
-    wire(&mut clock, &format, "text", &show, "value");
-    let first = bell("Sino A", -2., &board_id);
-    let second = bell("Sino B", 2., &board_id);
+    qa::on(
+        &mut clock,
+        "on_step",
+        "self.attr.Tempo = time.format(time.now(), 'mm:ss.cc')",
+    );
+    let first = bell("Sino A", -2.);
+    let second = bell("Sino B", 2.);
     let scene = &mut project.scenes[0];
     scene.kind = SceneKind::ThreeD;
     scene.entities = vec![floor, lift, body, camera, goal, board, clock, first, second];
@@ -346,7 +265,7 @@ fn a_3d_course_with_a_platform_bells_and_a_clock_replays_alike() {
     assert_eq!(clock.text.as_deref(), Some("00:02.00"));
 }
 
-/// Two 3D characters on a platform that the logic removes at 0.5 s, each writing its name on
+/// Two 3D characters on a platform that a script removes at 0.5 s, each writing its name on
 /// the Placar as it loses its support.
 fn falling_pair() -> (Project, Id) {
     let mut project = Project::new("Queda");
@@ -355,25 +274,19 @@ fn falling_pair() -> (Project, Id) {
     let mut bodies = Vec::new();
     for (name, x) in [("Primeiro", -1.5), ("Segundo", 1.5)] {
         let mut body = character(name, [x, 2.02, 0.]);
-        let left = node(&mut body, "event.character", &[("kind", text("leave"))]);
-        tally(&mut body, &left, &board_id, text(name));
+        let left = format!("if event.kind == 'leave' then\n{}\nend", tally(name));
+        qa::on(&mut body, "on_character", &left);
         bodies.push(body);
     }
     let platform = block("Plataforma", [6., 0.5, 6.], [0., 1.75, 0.]);
     let mut trigger = Entity::new("Gatilho", None);
-    let start = node(&mut trigger, "event.scene_start", &[]);
-    let wait = node(
+    qa::luau(
         &mut trigger,
-        "control.wait",
-        &[("seconds", Value::Number(0.5))],
+        "local M = {}
+        function M.on_start(self) self:after(0.5, M.remove) end
+        function M.remove(self) scene.get('Plataforma'):destroy() end
+        return M",
     );
-    let remove = node(
-        &mut trigger,
-        "action.remove",
-        &[("target", object(&platform.id))],
-    );
-    link(&mut trigger, &start, &wait);
-    link(&mut trigger, &wait, &remove);
     let scene = &mut project.scenes[0];
     scene.kind = SceneKind::ThreeD;
     scene.entities = vec![block("Chão", [40., 1., 40.], [0., -0.5, 0.])];
@@ -398,33 +311,26 @@ fn removing_a_platform_under_two_characters_replays_alike() {
     assert_eq!(attribute(&report, 0, "Último"), text("Segundo"));
 }
 
-/// A lift that its logic moves every step, with a runner riding it, and a fan that its logic
-/// turns in the world every step.
-fn logic_lift() -> Project {
-    let mut project = Project::new("Elevador da lógica");
+/// A lift that its script moves every step, with a runner riding it, and a fan that its script
+/// turns every step.
+fn scripted_lift() -> Project {
+    let mut project = Project::new("Elevador do script");
     let mut lift = block("Elevador", [6., 0.5, 6.], [0., 1.75, 0.]);
     lift.platform = Some(TranslationPlatform {
         mode: PlatformMode::Animation,
         ..Default::default()
     });
     let mut fan = block("Hélice", [2., 0.2, 0.2], [10., 3., 0.]);
-    for (entity, channel, value) in [
-        (&mut lift, "position", [0.02, 0., 0.01]),
-        (&mut fan, "rotation", [0., 3., 1.]),
-    ] {
-        let step = node(entity, "event.step", &[]);
-        let write = node(
-            entity,
-            "transform.write",
-            &[
-                ("channel", text(channel)),
-                ("mode", text("add")),
-                ("space", text("world")),
-                ("value", Value::Vector3(value)),
-            ],
-        );
-        link(entity, &step, &write);
-    }
+    qa::on(
+        &mut lift,
+        "on_step",
+        "self.position += vector.create(0.02, 0, 0.01)",
+    );
+    qa::on(
+        &mut fan,
+        "on_step",
+        "self.orientation = quat.multiply(quat.from_euler(0, 3, 1), self.orientation)",
+    );
     let mut body = character("Corredor", [0., 2.02, 0.]);
     body.id = BODY.into();
     let scene = &mut project.scenes[0];
@@ -439,8 +345,8 @@ fn logic_lift() -> Project {
 }
 
 #[test]
-fn a_lift_and_a_fan_that_logic_moves_replay_alike() {
-    let project = logic_lift();
+fn a_lift_and_a_fan_that_scripts_move_replay_alike() {
+    let project = scripted_lift();
     let report = replayed(
         &project,
         json!({"seconds": 2.0, "watch": [{"id": BODY, "fields": ["position", "character"]}]}),
@@ -463,6 +369,7 @@ fn turntable() -> Project {
         ..Default::default()
     });
     let mut clip = Clip::new("Giro");
+    clip.play_on_start = true;
     clip.looping = true;
     clip.duration = 4.;
     for quarter in 0..=4 {
@@ -477,9 +384,6 @@ fn turntable() -> Project {
             },
         );
     }
-    let start = node(&mut table, "event.scene_start", &[]);
-    let play = node(&mut table, "action.animation", &[("clip", text(&clip.id))]);
-    link(&mut table, &start, &play);
     table.clips.push(clip);
     let mut railing = block("Grade", [0.2, 1., 3.], [2.5, 0.75, 0.]);
     railing.parent = Some(table.id.clone());
@@ -534,21 +438,18 @@ fn a_turntable_passenger_replays_alike() {
 }
 
 /// A menu that opens the level after 0.3 s; the level draws a number, copies a Bloco and
-/// restarts itself through Cena atual every 0.25 s.
+/// restarts itself by the current scene's name every 0.25 s.
 fn restarting_level() -> Project {
     let mut project = Project::new("Fases");
     let mut level = Scene::new("Fase", SceneKind::TwoD);
-    let level_id = level.id.clone();
     let mut door = Entity::new("Porta", None);
-    let start = node(&mut door, "event.scene_start", &[]);
-    let wait = node(
+    qa::luau(
         &mut door,
-        "control.wait",
-        &[("seconds", Value::Number(0.3))],
+        "local M = {}
+        function M.on_start(self) self:after(0.3, M.open) end
+        function M.open(self) scene.change('Fase') end
+        return M",
     );
-    let open = node(&mut door, "action.scene", &[("scene", text(&level_id))]);
-    link(&mut door, &start, &wait);
-    link(&mut door, &wait, &open);
     project.scenes[0].kind = SceneKind::TwoD;
     project.scenes[0].entities.push(door);
     let mut brick = Entity::new("Bloco", Some(Primitive::Rectangle));
@@ -558,36 +459,17 @@ fn restarting_level() -> Project {
     master
         .attributes
         .insert("Sorteio".into(), Value::Number(0.));
-    let start = node(&mut master, "event.scene_start", &[]);
-    let draw = node(
+    qa::luau(
         &mut master,
-        "random.number",
-        &[("max", Value::Number(100.))],
+        "local M = {}
+        function M.on_start(self)
+            self.attr.Sorteio = random.number(0, 100)
+            scene.get('Bloco'):clone({ offset = vector.create(0, -2, 0) })
+            self:after(0.25, M.again)
+        end
+        function M.again(self) scene.change(scene.current()) end
+        return M",
     );
-    let keep = node(
-        &mut master,
-        "attribute.set",
-        &[("attribute", text("Sorteio"))],
-    );
-    let copy = node(
-        &mut master,
-        "action.spawn",
-        &[("target", object(&brick.id)), ("y", Value::Number(-2.))],
-    );
-    let wait = node(
-        &mut master,
-        "control.wait",
-        &[("seconds", Value::Number(0.25))],
-    );
-    let here = node(&mut master, "scene.current", &[]);
-    let again = node(&mut master, "action.scene", &[]);
-    link(&mut master, &start, &draw);
-    link(&mut master, &draw, &keep);
-    wire(&mut master, &draw, "value", &keep, "value");
-    link(&mut master, &keep, &copy);
-    link(&mut master, &copy, &wait);
-    link(&mut master, &wait, &again);
-    wire(&mut master, &here, "scene", &again, "scene");
     level.entities = vec![brick, master];
     project.scenes.push(level);
     project
@@ -613,7 +495,7 @@ fn the_state_hash_repeats_with_the_request_and_changes_with_the_draws() {
     let (project, _, _) = coins();
     let asked = running_and_making_coins(1.5);
     let hash = |value: serde_json::Value| {
-        let report = headless::simulate(&project, &request(value)).unwrap();
+        let report = qa::simulate(&project, &request(value)).unwrap();
         assert!(report.replay.is_none());
         report.state_hash
     };
@@ -629,18 +511,11 @@ fn the_state_hash_repeats_with_the_request_and_changes_with_the_draws() {
     let mut dice = Project::new("Dado");
     let mut die = Entity::new("Dado", None);
     die.attributes.insert("Valor".into(), Value::Number(0.));
-    let step = node(&mut die, "event.step", &[]);
-    let draw = node(&mut die, "random.number", &[]);
-    let keep = node(&mut die, "attribute.set", &[("attribute", text("Valor"))]);
-    link(&mut die, &step, &draw);
-    link(&mut die, &draw, &keep);
-    wire(&mut die, &draw, "value", &keep, "value");
+    qa::on(&mut die, "on_step", "self.attr.Valor = random.number(0, 1)");
     dice.scenes[0].kind = SceneKind::TwoD;
     dice.scenes[0].entities.push(die);
-    let state = |project: &Project, seed: u64| {
-        let asked = request(json!({"seconds": 0.5, "seed": seed}));
-        headless::run(project, &asked).unwrap().1.state_digest()
-    };
+    let state =
+        |project: &Project, seed: u64| digest(project, json!({"seconds": 0.5, "seed": seed}));
     let (zero, one) = (state(&dice, 0), state(&dice, 1));
     assert_eq!(
         zero.first_difference(&one),
@@ -654,7 +529,7 @@ fn the_state_hash_repeats_with_the_request_and_changes_with_the_draws() {
         part.unwrap().hash
     };
     assert_ne!(value(&zero), value(&one));
-    dice.scenes[0].entities[0].graph = Default::default();
+    dice.scenes[0].entities[0].scripts.clear();
     let (zero, one) = (state(&dice, 0), state(&dice, 1));
     assert_eq!(zero.parts.len(), one.parts.len());
     let differing: Vec<_> = zero
@@ -672,7 +547,7 @@ fn digests_name_the_object_and_the_part_where_two_runs_part() {
     let (project, runner, maker) = coins();
     let coin = project.scenes[0].entities[2].id.clone();
     let start = || {
-        let mut runtime = Runtime::new(&project, &project.start_scene).unwrap();
+        let mut runtime = qa::runtime(&project);
         for _ in 0..5 {
             runtime.advance(FIXED_DT, &InputFrame::default());
         }
@@ -715,71 +590,37 @@ fn digests_name_the_object_and_the_part_where_two_runs_part() {
     assert_eq!(difference(&taken), Some((coin, "exists".into())));
 }
 
-/// A radio that loops its music and the wind, turns the music down to half, stops the wind
-/// with a fade after 0.3 s and restarts the scene 0.3 s later.
+/// A radio that loops its music and the wind, turns the music down to its Volume (half), stops
+/// the wind with a fade after 0.3 s and restarts the scene 0.3 s later.
 fn radio() -> Project {
     let mut project = Project::new("Rádio");
-    let mut assets = Vec::new();
     for name in ["Trilha", "Vento"] {
-        let asset = Asset {
+        project.assets.push(Asset {
             id: new_id(),
             name: name.into(),
             path: format!("assets/{name}.wav"),
             kind: AssetKind::Audio,
             model: None,
-        };
-        assets.push(asset.id.clone());
-        project.assets.push(asset);
+        });
     }
     let mut radio = Entity::new("Rádio", None);
-    let start = node(&mut radio, "event.scene_start", &[]);
-    let music = node(
+    radio.attributes.insert("Volume".into(), Value::Number(0.5));
+    qa::luau(
         &mut radio,
-        "action.sound_loop",
-        &[("asset", text(&assets[0])), ("fade", Value::Number(1.))],
+        "local M = {}
+        function M.on_start(self)
+            audio.loop('Trilha', { fade = 1 })
+            audio.loop('Vento', { channel = 'effects' })
+            audio.set_volume('music', self.attr.Volume)
+            self:after(0.3, M.calm)
+        end
+        function M.calm(self)
+            audio.stop({ channel = 'effects', fade = 0.2 })
+            self:after(0.3, M.again)
+        end
+        function M.again(self) scene.restart() end
+        return M",
     );
-    let wind = node(
-        &mut radio,
-        "action.sound_loop",
-        &[("asset", text(&assets[1])), ("channel", text("effects"))],
-    );
-    let quieter = node(
-        &mut radio,
-        "action.volume",
-        &[("channel", text("music")), ("volume", Value::Number(0.5))],
-    );
-    let wait = node(
-        &mut radio,
-        "control.wait",
-        &[("seconds", Value::Number(0.3))],
-    );
-    let calm = node(
-        &mut radio,
-        "action.sound_stop",
-        &[("channel", text("effects")), ("fade", Value::Number(0.2))],
-    );
-    let again = node(
-        &mut radio,
-        "control.wait",
-        &[("seconds", Value::Number(0.3))],
-    );
-    let here = node(&mut radio, "scene.current", &[]);
-    let restart = node(&mut radio, "action.scene", &[]);
-    for pair in [
-        start,
-        music,
-        wind,
-        quieter,
-        wait,
-        calm,
-        again,
-        restart.clone(),
-    ]
-    .windows(2)
-    {
-        link(&mut radio, &pair[0], &pair[1]);
-    }
-    wire(&mut radio, &here, "scene", &restart, "scene");
     project.scenes[0].kind = SceneKind::TwoD;
     project.scenes[0].entities.push(radio);
     project
@@ -807,18 +648,11 @@ fn music_loops_and_volumes_replay_alike_and_are_part_of_the_state() {
         "{kinds:?}"
     );
     // Runs apart only in a volume differ first in the audio, before any object.
-    let state = |project: &Project| {
-        let asked = request(json!({"seconds": 0.1}));
-        headless::run(project, &asked).unwrap().1.state_digest()
-    };
+    let state = |project: &Project| digest(project, json!({"seconds": 0.1}));
     let mut quieter = project.clone();
-    let volume = quieter.scenes[0].entities[0]
-        .graph
-        .nodes
-        .iter_mut()
-        .find(|node| node.operation == "action.volume")
-        .unwrap();
-    volume.params.insert("volume".into(), Value::Number(0.25));
+    quieter.scenes[0].entities[0]
+        .attributes
+        .insert("Volume".into(), Value::Number(0.25));
     let (half, quarter) = (state(&project), state(&quieter));
     assert_eq!(
         half.first_difference(&quarter),
