@@ -86,9 +86,12 @@ impl Bench {
         read_pixels(&self.renderer, &self.rs)
     }
     /// `marked` is `plain` but for the marked piece, 35% darker past `area`. Both sides of the
-    /// area have to show.
-    fn compare(&self, what: &str, plain: &[u8], marked: &[u8], area: PixelBox) {
-        let (mut inside, mut outside, mut wrong) = (0, 0, 0);
+    /// area have to show. `bare` is `plain` without the edges: there the face the ray finds is
+    /// the one drawn. Under their edges the faces are drawn a little farther, the more the more
+    /// they slope, and at the far rim of a face a hidden one of the same piece may win a pixel;
+    /// what is darker there is told by the pixel of the image it shows, read in its colour.
+    fn compare(&self, what: &str, [bare, plain, marked]: [&[u8]; 3], area: PixelBox) {
+        let (mut inside, mut outside, mut wrong, mut hidden) = (0, 0, 0, 0);
         for y in 0..SIZE[1] {
             for x in 0..SIZE[0] {
                 let index = (y * SIZE[0] + x) as usize * 4;
@@ -104,9 +107,18 @@ impl Bench {
                     assert_eq!(before, now, "{what}");
                     continue;
                 }
-                let place = hit.uv.map(|uv| uv.clamp(0., 1.) * SIDE as f32);
-                // The ray and the triangle may round the line between two pixels apart.
-                if place.iter().any(|v| (v - v.round()).abs() < 0.02) {
+                let (place, doubt) = if before == &bare[index..index + 4] {
+                    // The ray and the triangle may round the line between two pixels apart.
+                    (hit.uv.map(|uv| uv.clamp(0., 1.) * SIDE as f32), 0.02)
+                } else {
+                    hidden += 1;
+                    // `painted` backwards, under the light the blue tells. The bytes round it
+                    // by less than a third of a pixel: between two pixels it tells neither.
+                    let light = f32::from(before[2]) / 200.;
+                    let pixel = |c: u8| (f32::from(c) / light - 90.) / 10. + 0.5;
+                    ([pixel(before[0]), pixel(before[1])], 0.15)
+                };
+                if place.iter().any(|v| (v - v.round()).abs() < doubt) {
                     continue;
                 }
                 let [u, v] = place.map(|v| v as u32);
@@ -124,6 +136,10 @@ impl Bench {
             }
         }
         assert!(inside > 200 && outside > 200, "{what}: {inside}, {outside}");
+        assert!(
+            hidden * 50 < inside + outside,
+            "{what}: {hidden} pixels of hidden faces"
+        );
         // The outline of a piece, where the ray and the triangle may disagree.
         assert!(
             wrong * 100 < inside + outside,
@@ -148,6 +164,7 @@ fn native_gpu_a_piece_is_darker_past_the_marked_area() {
             for piece in &mut bench.project.scenes[0].entities {
                 piece.material.nearest = nearest;
             }
+            let bare = bench.shot(Display::default(), None);
             for display in [Display::default(), edges] {
                 let what = format!("{kind:?}, {display:?}, nearest {nearest}");
                 let plain = bench.shot(display, None);
@@ -166,12 +183,12 @@ fn native_gpu_a_piece_is_darker_past_the_marked_area() {
                     image::ColorType::Rgba8,
                 )
                 .unwrap();
-                bench.compare(&what, &plain, &marked, area);
+                bench.compare(&what, [&bare, &plain, &marked], area);
                 // The area moves with no texture sent again.
                 let before = bench.renderer.stats();
                 let moved = PixelBox::new([0, 0], [7, 15]);
                 let shot = bench.shot(display, Some(moved));
-                bench.compare(&what, &plain, &shot, moved);
+                bench.compare(&what, [&bare, &plain, &shot], moved);
                 let after = bench.renderer.stats();
                 assert_eq!(after.texture_uploads, before.texture_uploads);
                 assert_eq!(after.uniform_uploads, before.uniform_uploads + 1);

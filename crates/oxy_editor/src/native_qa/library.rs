@@ -536,6 +536,8 @@ fn native_library_tree() {
                 Action::Wait(4),
                 Action::Check("lib12_icons"),
                 Action::Screenshot("library-icons.png"),
+                // Two clicks this soon after the one on Ícones would be a triple click.
+                Action::WaitSeconds(0.7),
                 Action::ClickControlWith("Recurso: Largada", Modifiers::NONE, 2),
                 Action::Wait(4),
                 Action::Check("lib12_locate"),

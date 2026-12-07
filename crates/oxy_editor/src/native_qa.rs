@@ -970,7 +970,8 @@ impl NativeQa {
                     )?;
                 }
                 // The parkour comes first among the examples; the two in nodes carry the seal
-                // "Nós (legado)" on their title line, the parkour none.
+                // "Nós (legado)" in their card, on the title line, the parkour none. In a
+                // narrow window two cards share a line.
                 let at = |label: &str| {
                     self.surface
                         .texts
@@ -993,11 +994,10 @@ impl NativeQa {
                         || (parkour.top() == sample.top() && parkour.left() < sample.left()),
                     "OXY Parkour não é o primeiro exemplo da tela inicial",
                 )?;
-                let on_line = |title: Rect| {
-                    seals.iter().any(|seal| {
-                        (seal.center().y - title.center().y).abs() < 4.
-                            && seal.left() > title.right()
-                    })
+                let card = |title: &str| {
+                    self.editor
+                        .qa_icon_rect(title)
+                        .ok_or(format!("Sem o cartão {title}"))
                 };
                 ensure(
                     seals.len() == 2,
@@ -1005,10 +1005,19 @@ impl NativeQa {
                 )?;
                 for title in ["Projeto de exemplo", "Laboratório 3D · movimento"] {
                     let rect = at(title).ok_or("Exemplo em nós ausente na tela inicial")?;
-                    ensure(on_line(rect), "Exemplo em nós sem o selo Nós (legado)")?;
+                    let card = card(title)?;
+                    ensure(
+                        seals.iter().any(|seal| {
+                            card.contains_rect(*seal)
+                                && (seal.center().y - rect.center().y).abs() < 4.
+                                && seal.left() > rect.right()
+                        }),
+                        "Exemplo em nós sem o selo Nós (legado)",
+                    )?;
                 }
+                let card = card("OXY Parkour")?;
                 ensure(
-                    !on_line(parkour),
+                    !seals.iter().any(|seal| card.intersects(*seal)),
                     "O OXY Parkour mostra o selo Nós (legado)",
                 )?;
                 Ok(())

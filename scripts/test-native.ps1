@@ -64,6 +64,7 @@ $checks += @(
     @('oxy_render','native_gpu_component_overlay_depth_and_cache'),
     @('oxy_render','native_gpu_capture_collider_view_and_free_cameras'),
     @('oxy_render','native_gpu_display_modes_edges_and_reference'),
+    @('oxy_render','native_gpu_a_piece_is_darker_past_the_marked_area'),
     @('oxy_mcp','native_screenshot_views_on_files')
 )
 $started = !$From

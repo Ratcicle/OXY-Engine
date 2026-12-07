@@ -1937,6 +1937,10 @@ impl NativeQa {
                     "A linha de status deveria dizer Gradiente · até a segunda cor",
                 )
             }
+            "est_gradient_colors" => ensure(
+                paint.color == RED && paint.second == TEXTURE_BASE,
+                &format!("Cores do gradiente: {:?} e {:?}", paint.color, paint.second),
+            ),
             // The image already shows it, and no step of the undo has it yet.
             "est_gradient_held" => {
                 ensure(
@@ -2019,7 +2023,9 @@ impl NativeQa {
                     "A linha de status deveria dizer o tamanho da área e o que fazer com ela",
                 )
             }
-            "est_area_on_piece" => self.area_on_piece("pintura-area-antes.png", "pintura-area.png"),
+            "est_area_on_piece" => {
+                self.area_on_piece("pintura-area-antes.png", "pintura-area-marcada.png")
+            }
             // The stroke came in and went out: only the pixels inside changed.
             "est_area_stroke" => {
                 tool(PaintTool::Brush)?;
@@ -3879,6 +3885,13 @@ fn native_estudio_painting_workflow() {
                 Action::Key(Key::D, false),
                 Action::Wait(3),
                 Action::Check("est_tool_gradient"),
+                // Since the Alt+click on the line both colours are red: one on the bare texture
+                // and X leave the gradient two to go between.
+                Action::ImageClick([0.5, 0.9], Modifiers::ALT),
+                Action::Wait(4),
+                Action::Key(Key::X, false),
+                Action::Wait(2),
+                Action::Check("est_gradient_colors"),
                 Action::Screenshot("pintura-gradiente.png"),
                 Action::Check("est_paint_mark"),
                 Action::ImageHold(gradient_from, gradient_to, Modifiers::NONE),
@@ -3915,7 +3928,7 @@ fn native_estudio_painting_workflow() {
                 Action::Release,
                 Action::Wait(3),
                 Action::Check("est_area_marked"),
-                Action::Screenshot("pintura-area.png"),
+                Action::Screenshot("pintura-area-marcada.png"),
                 Action::Check("est_area_on_piece"),
                 Action::Idle,
                 Action::Key(Key::B, false),
@@ -4510,10 +4523,13 @@ fn native_estudio_uv_workflow() {
                 Action::Wait(5),
                 Action::Check("est_uv_auto"),
                 Action::Screenshot("uv-auto.png"),
-                // Desdobrar on a painted pipe: the arrow opens the menu, a suggestion only sets
-                // the angle, and the click joins the walls at the size they had, with their
-                // painting, in one step of the undo.
+                // Desdobrar on a painted pipe, a piece the open model does not have: the arrow
+                // opens the menu, a suggestion only sets the angle, and the click joins the
+                // walls at the size they had, with their painting, in one step of the undo.
+                Action::Click("Voltar à cena"),
                 Action::SelectEntity("Cano"),
+                Action::Click("Estúdio"),
+                Action::ClickControl("UV"),
                 Action::Wait(4),
                 Action::Click("Visualização"),
                 Action::Click("Enquadrar seleção"),
