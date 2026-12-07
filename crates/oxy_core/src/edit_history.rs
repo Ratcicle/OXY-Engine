@@ -355,7 +355,7 @@ impl CommandHistory {
         self.amendment_restore = None;
         self.revision = 0;
         self.saved_revision = 0;
-        self.next_revision = 1;
+        // `next_revision` goes on: who kept the id of a command never finds it on another one.
         self.last_texture_changes.clear();
     }
     pub fn cancel(&mut self, project: &mut Project, images: &mut TextureCache) -> bool {
@@ -1098,6 +1098,24 @@ mod tests {
         let id = entity.id.clone();
         project.scenes[0].entities.push(entity);
         (project, TextureCache::default(), id)
+    }
+    #[test]
+    fn a_cleared_history_never_gives_an_id_again() {
+        let (mut project, mut cache, _) = setup();
+        let mut history = CommandHistory::new();
+        let mut step = |history: &mut CommandHistory| {
+            history.begin("Renomear", &project, &cache);
+            project.name.push('!');
+            assert!(history.commit(&project, &mut cache).unwrap());
+            history.last_command_id().unwrap()
+        };
+        let before = [step(&mut history), step(&mut history)];
+        history.clear();
+        assert!(!history.is_dirty());
+        assert_eq!(history.last_command_id(), None);
+        let after = [step(&mut history), step(&mut history)];
+        assert!(after.iter().all(|id| !before.contains(id)), "{after:?}");
+        assert!(history.is_dirty());
     }
     #[test]
     fn repeated_transform_edits_never_store_project_or_texture_snapshots() {

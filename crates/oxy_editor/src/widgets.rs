@@ -196,18 +196,20 @@ pub fn segmented_columns<T: PartialEq + Copy>(
     items: &[(T, &str)],
     width: f32,
 ) -> bool {
-    segmented_columns_sized(ui, current, items, width, theme::CONTROL_HEIGHT)
+    segmented_columns_sized(ui, current, items, &[], width, theme::CONTROL_HEIGHT)
 }
 
-/// [`segmented_columns`] with buttons `height` tall.
+/// [`segmented_columns`] with buttons `height` tall, each with the one of `tips` at its place as
+/// its hover text, when there is one.
 pub fn segmented_columns_sized<T: PartialEq + Copy>(
     ui: &mut Ui,
     current: &mut T,
     items: &[(T, &str)],
+    tips: &[&str],
     width: f32,
     height: f32,
 ) -> bool {
-    segmented_cells(ui, current, items, width, height, false)
+    segmented_cells(ui, current, items, tips, [width, height], false)
 }
 
 /// [`segmented_columns`] whose buttons share `width` by their labels: each takes its label's
@@ -219,7 +221,8 @@ pub fn segmented_fitted<T: PartialEq + Copy>(
     items: &[(T, &str)],
     width: f32,
 ) -> bool {
-    segmented_cells(ui, current, items, width, theme::CONTROL_HEIGHT, true)
+    let size = [width, theme::CONTROL_HEIGHT];
+    segmented_cells(ui, current, items, &[], size, true)
 }
 
 /// The label font of [`segmented_columns`] and [`segmented_fitted`].
@@ -255,8 +258,8 @@ fn segmented_cells<T: PartialEq + Copy>(
     ui: &mut Ui,
     current: &mut T,
     items: &[(T, &str)],
-    width: f32,
-    height: f32,
+    tips: &[&str],
+    [width, height]: [f32; 2],
     fitted: bool,
 ) -> bool {
     let size = Vec2::new(width, height + 2. * COLUMN_INSET);
@@ -281,9 +284,12 @@ fn segmented_cells<T: PartialEq + Copy>(
         column_rects(rect, items.len())
     };
     let mut changed = false;
-    for ((value, label), cell) in items.iter().zip(cells) {
+    for (index, ((value, label), cell)) in items.iter().zip(cells).enumerate() {
         let id = ui.id().with(("segmented_columns", *label));
-        let response = ui.interact(cell, id, Sense::click());
+        let mut response = ui.interact(cell, id, Sense::click());
+        if let Some(tip) = tips.get(index) {
+            response = response.on_hover_text(*tip);
+        }
         icons::register_qa(ui, label, cell);
         let active = *current == *value;
         response.widget_info(|| {

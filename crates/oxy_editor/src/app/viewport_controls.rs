@@ -460,6 +460,7 @@ impl Editor {
             ui,
             &mut self.view.studio_display,
             &STUDIO_DISPLAYS,
+            &[],
             VIEW_MENU_WIDTH,
             DISPLAY_BUTTON,
         );

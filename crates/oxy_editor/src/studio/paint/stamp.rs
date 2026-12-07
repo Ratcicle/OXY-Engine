@@ -154,7 +154,8 @@ impl Stamp {
 
 impl Studio {
     /// Whether a press with these keys marks the origin of the Carimbo. Alt picks a colour with
-    /// any tool, and AltGr holds it too.
+    /// any tool, also together with Ctrl. On a keyboard with AltGr, such as ABNT2, winit tells of
+    /// that key as no modifier at all: AltGr+click is a plain click, as with the other tools.
     pub(crate) fn marks_origin(&self, modifiers: Modifiers) -> bool {
         self.tool == PaintTool::Stamp && modifiers.ctrl && !modifiers.alt
     }

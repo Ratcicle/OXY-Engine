@@ -1438,8 +1438,10 @@ impl Editor {
         self.cancel_spatial_drag();
         self.finish_history(true);
         // A stroke still under the pointer ended with that step, and what it painted goes back:
-        // the next Shift+click has no line to draw from it.
+        // the next Shift+click has no line to draw from it, and the button does nothing more, on
+        // the piece either.
         self.studio.forget_stroke();
+        self.studio.stroke_blocked = true;
         // A step that moved files: what changed outside OXY is told first, and the walk then
         // follows the files OXY moves back. The test keeps the paths it started with.
         let files = self.history.next_has_files(redo);

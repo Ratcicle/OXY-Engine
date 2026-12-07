@@ -37,7 +37,7 @@ pub(crate) use options::{BANDS, KeptOptions, PaintOptions, THICKNESS};
 pub(crate) use options::{check, check_width, fold};
 use oxy_core::painting::{BrushShape, ShapeKind};
 use oxy_render::PickHit;
-pub(crate) use panel::{Canvas, press_modifiers, primary_press};
+pub(crate) use panel::{Canvas, press_event, primary_press};
 pub(crate) use resize::ResizeDialog;
 pub(crate) use shortcuts::{HELP as SHORTCUTS_HELP, list as shortcuts_list};
 pub(crate) use stamp::Stamp;
@@ -241,23 +241,28 @@ impl Editor {
             self.log(message);
         }
     }
+    /// Whether a click selects the face under it. With Alt it picks a colour, as with any tool.
+    pub(crate) fn paint_selecting(&self) -> bool {
+        self.studio.tool == PaintTool::Select && !self.studio.gesture.sample
+    }
     fn paint_pixels(&mut self, point: &PaintPoint) {
         let tool = self.studio.tool;
-        if tool == PaintTool::Select {
+        if self.paint_selecting() {
             return;
         }
         let Some(id) = self.texture_id() else { return };
         if !self.ensure_texture(&id) {
             return;
         }
-        if self.shared_texture_waits(&id) {
-            return;
-        }
+        // Reading a colour changes no texture, so a shared one does not have to wait.
         if tool == PaintTool::Sample || self.studio.gesture.sample {
             // The colour the person sees, a floating piece with it.
             if let Some(color) = self.shown_image(&id).map(|image| image.sample_uv(point.uv)) {
                 self.studio.color = color;
             }
+            return;
+        }
+        if self.shared_texture_waits(&id) {
             return;
         }
         // Drawn only in the texture panel, from one point to another (see `drag`).

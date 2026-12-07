@@ -849,6 +849,73 @@ fn row_25_a_shared_texture_that_waits_keeps_the_area_and_paints_nothing() {
     bench.stays("it waits");
 }
 
+impl Bench {
+    /// A click with these keys, on the texture or on the piece, takes the colour there and
+    /// changes nothing else.
+    fn picks_a_colour(&mut self, modifiers: Modifiers, on_piece: bool) {
+        let (at, [x, y]) = if on_piece {
+            let at = self.on_piece();
+            let uv = self.h.editor.studio.hover_uv.unwrap();
+            (at, self.image().uv_pixel(uv))
+        } else {
+            (self.at([50, 40]), [50, 40])
+        };
+        self.h.modifiers = modifiers;
+        self.click_at(at);
+        self.h.modifiers = Modifiers::NONE;
+        self.rest(1);
+        let picked = self.image().pixel(x, y);
+        assert_ne!(picked, COLOR);
+        assert_eq!(self.h.editor.qa_brush_color(), picked, "{on_piece}");
+        self.untouched("picking a colour");
+    }
+}
+
+#[test]
+fn a_colour_is_picked_from_a_shared_texture_that_waits() {
+    for (tool, modifiers) in [
+        (PaintTool::Sample, Modifiers::NONE),
+        (PaintTool::Brush, Modifiers::ALT),
+        (PaintTool::Select, Modifiers::ALT),
+    ] {
+        for on_piece in [false, true] {
+            let mut bench = Bench::with(|project| {
+                let other = project.scenes[0].entity_mut("Outra").unwrap();
+                other.material.texture = Some("um".into());
+            });
+            bench.h.editor.studio.tool = tool;
+            bench.rest(2);
+            bench.picks_a_colour(modifiers, on_piece);
+            assert!(bench.h.shows("Pintura pausada"), "{tool:?}");
+            assert_eq!(bench.h.editor.studio.shared_edit, None, "{tool:?}");
+            assert!(!bench.h.unsaved(), "{tool:?}");
+        }
+    }
+}
+
+#[test]
+fn alt_click_with_selecionar_faces_picks_a_colour_and_keeps_the_faces() {
+    for on_piece in [false, true] {
+        let mut bench = Bench::tool(PaintTool::Select);
+        let faces = bench.faces()[..3].to_vec();
+        bench.h.editor.select_mesh_faces(faces.clone());
+        bench.rest(1);
+        bench.picks_a_colour(Modifiers::ALT, on_piece);
+        assert_eq!(bench.h.editor.mesh_components().ids, faces);
+        // Without Alt the click selects, and paints nothing.
+        let at = if on_piece {
+            bench.on_piece()
+        } else {
+            bench.at([5, 5])
+        };
+        let color = bench.h.editor.qa_brush_color();
+        bench.click_at(at);
+        assert_eq!(bench.h.editor.mesh_components().ids.len(), 1);
+        assert_eq!(bench.h.editor.qa_brush_color(), color);
+        bench.untouched("selecting");
+    }
+}
+
 #[test]
 fn row_26_another_texture_or_none_drops_the_area() {
     let others: [(&str, Change); 3] = [

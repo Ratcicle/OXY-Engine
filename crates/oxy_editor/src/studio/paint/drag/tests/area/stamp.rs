@@ -442,6 +442,29 @@ fn the_keys_of_the_press_are_the_ones_that_count() {
 }
 
 #[test]
+fn a_ctrl_click_that_comes_whole_in_one_frame_marks() {
+    for on_piece in [false, true] {
+        let mut bench = Bench::stamping(false);
+        let (at, pixel) = if on_piece {
+            let at = bench.on_piece();
+            let uv = bench.h.editor.studio.hover_uv.unwrap();
+            (at, bench.start.uv_pixel(uv))
+        } else {
+            (bench.at([50, 40]), [50, 40])
+        };
+        bench.move_at(at);
+        bench.h.modifiers = CTRL;
+        let both = vec![bench.h.button(at, true), bench.h.button(at, false)];
+        bench.h.modifiers = Modifiers::NONE;
+        bench.h.frame(both);
+        bench.rest(2);
+        assert_ne!(pixel, [10, 10]);
+        assert_eq!(bench.origin(), Some(pixel), "{on_piece}");
+        bench.untouched("marking");
+    }
+}
+
+#[test]
 fn with_the_other_tools_ctrl_click_is_as_before() {
     let mut bench = Bench::stamping(false);
     bench.h.editor.studio.tool = PaintTool::Brush;
@@ -829,6 +852,46 @@ fn undo_and_save_in_the_middle_of_the_first_stroke() {
     bench.stamps([50, 14], [56, 20], ORIGIN, "all of it undone");
 }
 
+#[test]
+fn undo_in_the_middle_of_a_gesture_on_the_piece_leaves_nothing_after_it() {
+    for tool in [
+        PaintTool::Stamp,
+        PaintTool::Brush,
+        PaintTool::Eraser,
+        PaintTool::Fill,
+    ] {
+        for key in [Key::Z, Key::Y] {
+            let mut bench = Bench::stamping(false);
+            bench.h.editor.studio.tool = tool;
+            let at = bench.on_piece();
+            bench.press_at(at);
+            bench.move_at(at + vec2(12., 12.));
+            bench.move_at(at + vec2(24., 24.));
+            let what = format!("{tool:?} {key:?}");
+            let held = bench.image().clone();
+            assert!(held != bench.start, "{what}");
+            bench.command(key);
+            for by in [30., 36.] {
+                bench.move_at(at + Vec2::splat(by));
+            }
+            bench.release_at(at + Vec2::splat(36.));
+            if key == Key::Y {
+                // Nothing to redo: the stroke stops there, as on the texture.
+                assert_image!(bench.image(), &held, "{what}");
+                assert_eq!(bench.h.steps(), (1, false), "{what}");
+                bench.command(Key::Z);
+            }
+            bench.untouched_pixels();
+            // Still there to redo, and the next press paints.
+            bench.command(Key::Y);
+            assert_image!(bench.image(), &held, "{what}");
+            bench.command(Key::Z);
+            bench.h.editor.studio.tool = PaintTool::Stamp;
+            bench.stamps([50, 14], [56, 30], ORIGIN, &what);
+        }
+    }
+}
+
 impl Bench {
     fn untouched_pixels(&self) {
         assert_image!(self.image(), &self.start);
@@ -1058,6 +1121,23 @@ const OPTIONS: [&str; 5] = [
     "Só nas faces selecionadas",
 ];
 
+const MODE_TIPS: [(&str, &str); 2] = [
+    ("Alinhado", "A origem anda junto com o traço."),
+    ("Fixo", "Cada traço começa de novo no ponto marcado."),
+];
+
+impl Bench {
+    /// The pointer resting on the control `name` shows its hover text.
+    fn tells(&mut self, name: &str, tip: &str) {
+        let at = self.h.control(name).expect(name).center();
+        self.move_at(at);
+        for _ in 0..3 {
+            self.h.frame_after(1., Vec::new());
+        }
+        assert!(self.h.shows(tip), "{name}: {:?}", self.h.texts);
+    }
+}
+
 #[test]
 fn a_window_of_1440_shows_every_option_of_the_carimbo_without_the_colour() {
     let mut bench = Bench::stamp_with(|_| {});
@@ -1070,17 +1150,9 @@ fn a_window_of_1440_shows_every_option_of_the_carimbo_without_the_colour() {
     let lock = bench.h.control("Só nas faces selecionadas").unwrap();
     let menu = bench.h.control("Textura").unwrap();
     assert!(lock.max.x < menu.min.x, "{lock:?} {menu:?}");
-    let tells = |bench: &mut Bench, name: &str, tip: &str| {
-        let at = bench.h.control(name).expect(name).center();
-        bench.move_at(at);
-        for _ in 0..3 {
-            bench.h.frame_after(1., Vec::new());
-        }
-        assert!(bench.h.shows(tip), "{name}: {:?}", bench.h.texts);
-    };
-    tells(&mut bench, "Alinhado", "A origem anda junto com o traço.");
-    let fixed = "Cada traço começa de novo no ponto marcado.";
-    tells(&mut bench, "Fixo", fixed);
+    for (name, tip) in MODE_TIPS {
+        bench.tells(name, tip);
+    }
     // The room is the same, but there the name stays hidden too.
     bench.h.window = vec2(1900., 900.);
     bench.rest(5);
@@ -1111,6 +1183,9 @@ fn the_mode_is_chosen_on_the_row_and_in_the_menu_of_a_narrow_window() {
     bench.click("Opções");
     for text in OPTIONS {
         assert!(bench.h.shows(text), "{text}: {:?}", bench.h.texts);
+    }
+    for (name, tip) in MODE_TIPS {
+        bench.tells(name, tip);
     }
     bench.click("Alinhado");
     assert!(!bench.kept().stamp_fixed);

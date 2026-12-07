@@ -6,7 +6,7 @@ use crate::app::{Editor, Tab};
 pub use animation::AnimationState;
 pub(crate) use paint::{
     AGENT_CHANGED, BANDS, ClipboardKeys, CopiedPixels, FILE_CHANGED, FloatingPiece, KeptOptions,
-    THICKNESS, press_modifiers,
+    THICKNESS, press_event,
 };
 #[cfg(test)]
 pub(crate) use uv_editor::UvMode;
@@ -71,7 +71,8 @@ pub struct Studio {
     view: paint::TextureView,
     /// The UV tab: what a click selects, its two boxes, its points and its gesture.
     uv: uv_editor::UvState,
-    /// The current pointer gesture began while a menu was open, so it does not paint.
+    /// The button still held paints nothing more: its press closed a menu or marked the origin of
+    /// the Carimbo, or what it was doing was given up or undone. Each press starts over.
     pub(crate) stroke_blocked: bool,
     pub shared_edit: Option<Id>,
     pub hover_uv: Option<[f32; 2]>,

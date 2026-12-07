@@ -346,17 +346,17 @@ impl Editor {
         } else if painting {
             self.draw_paint_faces(ui, rect, scene);
             // A press that closes an open menu must not paint under it.
-            if ui.input(|i| i.pointer.primary_pressed()) && response.hovered() {
+            if response.hovered()
+                && let Some((at, modifiers)) = crate::studio::press_event(ui)
+            {
                 self.studio.stroke_blocked = egui::Popup::is_any_open(ui.ctx());
                 // Alt picks a colour and Shift draws a line, for the whole gesture.
-                let modifiers = crate::studio::press_modifiers(ui);
                 self.studio.begin_gesture(modifiers, false);
                 if !self.studio.stroke_blocked && self.studio.marks_origin(modifiers) {
                     // With the Carimbo, Ctrl marks where to copy from. The button still held
                     // does nothing more, on the piece or off it.
                     self.studio.stroke_blocked = true;
-                    let at = ui.input(|i| i.pointer.press_origin());
-                    let hit = at
+                    let hit = Some(at)
                         .filter(|at| !self.components_active() && self.viewport_free_at(rect, *at))
                         .and_then(|at| {
                             let at = [at.x - rect.min.x, at.y - rect.min.y];

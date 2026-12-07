@@ -740,8 +740,8 @@ fn tick(ui: &mut Ui, menu: bool, on: &mut bool, label: &str) -> egui::Response {
     response
 }
 
-/// A choice of Formas, Gradiente or Carimbo: side by side on the row, each with its hover text
-/// when there are `tips`, or in equal columns across the menu.
+/// A choice of Formas, Gradiente or Carimbo: side by side on the row, or in equal columns across
+/// the menu. Each has its hover text when there are `tips`.
 fn choice<T: PartialEq + Copy>(
     ui: &mut Ui,
     menu: bool,
@@ -751,7 +751,7 @@ fn choice<T: PartialEq + Copy>(
 ) {
     if menu {
         let height = theme::CONTROL_HEIGHT - 4.;
-        widgets::segmented_columns_sized(ui, current, items, MENU_WIDTH, height);
+        widgets::segmented_columns_sized(ui, current, items, tips, MENU_WIDTH, height);
     } else {
         widgets::segmented_named(ui, current, items, tips, false);
     }

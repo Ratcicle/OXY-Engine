@@ -285,20 +285,19 @@ pub(crate) fn primary_press(ui: &Ui, canvas: &Canvas, on_image: bool) -> Option<
         .flatten()
 }
 
-/// The keys held when the primary button went down in this frame. A slow frame may hold the key
-/// going up too.
-pub(crate) fn press_modifiers(ui: &Ui) -> egui::Modifiers {
+/// Where the primary button went down in this frame, and the keys held then. A slow frame may
+/// hold the button and the key going up too, when egui no longer tells where the press was.
+pub(crate) fn press_event(ui: &Ui) -> Option<(Pos2, egui::Modifiers)> {
     ui.input(|i| {
-        let press = i.events.iter().find_map(|event| match event {
+        i.events.iter().find_map(|event| match event {
             egui::Event::PointerButton {
+                pos,
                 button: egui::PointerButton::Primary,
                 pressed: true,
                 modifiers,
-                ..
-            } => Some(*modifiers),
+            } => Some((*pos, *modifiers)),
             _ => None,
-        });
-        press.unwrap_or(i.modifiers)
+        })
     })
 }
 
@@ -429,7 +428,7 @@ impl Editor {
         if let Some(at) = press {
             // A press that closes an open menu must not paint under it.
             self.studio.stroke_blocked = egui::Popup::is_any_open(ui.ctx());
-            let modifiers = press_modifiers(ui);
+            let modifiers = press_event(ui).map_or_else(Default::default, |(_, keys)| keys);
             self.studio.begin_gesture(modifiers, true);
             if !self.studio.stroke_blocked && self.studio.marks_origin(modifiers) {
                 // The button still held paints nothing, whatever the keys do.
