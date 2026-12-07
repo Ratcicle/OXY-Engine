@@ -3,8 +3,13 @@
 //! both give the same game. The two documents differ, and so does the state hash, so the runs
 //! are compared by what the game does: the bot's points, the runner's Etapa, Tempo, Quedas and
 //! Checkpoint atual over time, the movement and area events, the saves, the scene changes,
-//! the pauses, the game variables, the sounds and the interface at the end.
-use crate::parkour_example::{bot_path, fixture};
+//! the pauses, the game variables, the sounds and the interface at the end. What the one in
+//! Luau gives in each run is also kept in tests/fixtures/parkour-esperado.json, and its state at
+//! the finish line in `FINISH_STATE`: both stay when the nodes go.
+use crate::{
+    expected,
+    parkour_example::{bot_path, fixture},
+};
 use oxy_core::{
     document::Project,
     game_ui::UiState,
@@ -15,6 +20,11 @@ use oxy_core::{
 use serde_json::{Value as Json, json};
 use std::path::Path;
 use std::sync::Arc;
+
+/// The state of the parkour in Luau at the finish line. A change of what the parkour does, or of
+/// what the hash reads (the form of an object's document, for one), made on purpose updates it
+/// and says why; a refactor of the runtime leaves it as it is.
+const FINISH_STATE: &str = "7d9095c9c61ce382";
 
 fn graph() -> Project {
     persistence::load_project(&fixture()).unwrap()
@@ -58,6 +68,14 @@ fn both(request: Json) -> (SimulationReport, SimulationReport) {
     };
     let nodes = headless::simulate(&graph(), &plain).unwrap();
     (nodes, scripted(request))
+}
+
+/// Checks the run `name` against what it gave when it was kept, but for the text of the menu's
+/// footer (see `interface`).
+fn assert_kept(name: &str, scripted: &SimulationReport) {
+    let mut report = scripted.clone();
+    report.ui = interface(scripted);
+    expected::assert_kept("parkour-esperado.json", name, &report);
 }
 
 /// The replay and a VM made anew every 30 steps (and at drawn steps) stayed the same as the
@@ -151,6 +169,8 @@ fn course(seconds: u32, checks: bool) -> Json {
 fn the_parkour_in_luau_runs_the_course_as_the_graph_did() {
     let (nodes, scripted) = both(course(200, false));
     assert_same_game(&nodes, &scripted);
+    assert_kept("pista inteira", &scripted);
+    assert_eq!(scripted.state_hash, FINISH_STATE);
     let bot = scripted.bot.as_ref().unwrap();
     assert_eq!(bot.done_at, Some(58.55), "{:?}", bot.stuck);
     assert_eq!(bot.held_by, ["chegada"]);
@@ -215,6 +235,7 @@ fn the_falling_tiles_in_luau_keep_no_state_in_their_vm() {
     }));
     let bot = report.bot.as_ref().unwrap();
     assert!(bot.done_at.is_some(), "{:?}", bot.stuck);
+    assert_kept("ladrilhos que caem", &report);
     assert_eq!(report.watched.len(), 12);
     for tile in &report.watched {
         let seen: Vec<_> = tile.samples.iter().map(|s| s.visible).collect();
@@ -272,6 +293,7 @@ fn the_parkour_in_luau_answers_the_menus_pauses_falls_and_restarts_as_the_graph_
         "sample_every": 0.25
     }));
     assert_same_game(&nodes, &scripted);
+    assert_kept("menus, pausas, quedas e reinício", &scripted);
     assert_eq!(scripted.stopped_at.as_ref().unwrap().reason, "quit");
     assert_eq!(
         scripted
@@ -344,6 +366,7 @@ fn the_parkour_in_luau_ties_keeps_and_beats_the_record_as_the_graph_did() {
         request["check_vm_reset"] = checks.into();
         let (nodes, scripted) = both(request);
         assert_same_game(&nodes, &scripted);
+        assert_kept(&format!("chegada com recorde de {best} s"), &scripted);
         assert_eq!(result(&scripted), shown, "{best}");
         if checks {
             assert_keeps_no_state_in_its_vm(&scripted, 272);
@@ -354,6 +377,7 @@ fn the_parkour_in_luau_ties_keeps_and_beats_the_record_as_the_graph_did() {
     let after = |button: &str| json!([{ "type": "click", "at": 4.3, "entity": button }]);
     let (nodes, scripted) = both(race(json!({}), after("Menu do resultado")));
     assert_same_game(&nodes, &scripted);
+    assert_kept("chegada e volta ao menu", &scripted);
     let best = scripted
         .ui
         .iter()
@@ -362,5 +386,6 @@ fn the_parkour_in_luau_ties_keeps_and_beats_the_record_as_the_graph_did() {
     assert_eq!(best.text.as_deref(), Some("Melhor tempo 00:01.00"));
     let (nodes, scripted) = both(race(json!({}), after("Jogar de novo")));
     assert_same_game(&nodes, &scripted);
+    assert_kept("chegada e jogar de novo", &scripted);
     assert!(scripted.scene_changes.last().unwrap().reload);
 }

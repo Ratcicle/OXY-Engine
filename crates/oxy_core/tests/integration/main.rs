@@ -10,6 +10,7 @@ mod character3d;
 mod commands;
 mod conversion;
 mod determinism;
+mod expected;
 mod geometry;
 mod guide_recipes;
 mod guide_recipes_scripts;

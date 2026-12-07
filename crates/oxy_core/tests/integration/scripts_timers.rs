@@ -327,6 +327,76 @@ end
 return M
 "#;
 
+/// The same countdown with a wait that asks for the next one, as a chain of Esperar sem
+/// bloquear does.
+const CHAINED_COUNTDOWN: &str = r#"local M = {}
+function M.on_start(self)
+    M.show(self, 3)
+end
+function M.show(self, n)
+    self.attr.Aviso = n
+    if n >= 0 then
+        self:after(1, M.show, n - 1)
+    end
+end
+return M
+"#;
+
+/// The values `Aviso` takes on each object of `ids`, after the start and after each of 250 steps.
+fn countdowns(rt: &mut Runtime, ids: &[Id]) -> Vec<Vec<Value>> {
+    let mut seen: Vec<Vec<Value>> = vec![Vec::new(); ids.len()];
+    for n in 0..=250 {
+        if n > 0 {
+            step(rt, 1);
+        }
+        for (values, id) in seen.iter_mut().zip(ids) {
+            values.push(attribute(rt, id, "Aviso"));
+        }
+    }
+    seen
+}
+
+/// The steps where `values` changed, from the -1 of `counter`, and to what.
+fn changes(values: &[Value]) -> Vec<(usize, f64)> {
+    let mut last = -1.;
+    let mut found = Vec::new();
+    for (n, value) in values.iter().enumerate() {
+        let value = value.number().unwrap();
+        if value != last {
+            found.push((n, value));
+            last = value;
+        }
+    }
+    found
+}
+
+/// The steps of a 3-2-1 countdown, those the waits of a graph give (the test below): the first
+/// item of self:sequence runs on the next step, each other a second after the one before, and
+/// so does a wait asked for where another ended.
+#[test]
+fn countdowns_with_sequences_and_chained_waits_run_at_these_steps() {
+    let mut project = Project::new("Contagem");
+    let mut ids = Vec::new();
+    let files = [
+        ("scripts/contagem.luau", COUNTDOWN),
+        ("scripts/largada.luau", START_COUNTDOWN),
+        ("scripts/corrente.luau", CHAINED_COUNTDOWN),
+    ];
+    for (path, _) in files {
+        let mut e = counter(path);
+        e.scripts = vec![ScriptRef::new(path)];
+        ids.push(e.id.clone());
+        project.scenes[0].entities.push(e);
+    }
+    let mut rt = run(&project, &files);
+    let seen = countdowns(&mut rt, &ids);
+    assert_eq!(changes(&seen[0]), [(1, 3.), (60, 2.), (120, 1.), (180, 0.)]);
+    let start = [(0, 3.), (60, 2.), (120, 1.), (180, 0.), (240, -1.)];
+    assert_eq!(changes(&seen[1]), start);
+    assert_eq!(changes(&seen[2]), start);
+    assert_eq!(rt.script_errors().count(), 0);
+}
+
 /// A 3-2-1 countdown with self:sequence keeps the steps of the waits of a graph on the same
 /// project: item k waits (k-1) s from the call, the first as Esperar sem bloquear with 0 s
 /// waits (the next step). The countdown of the parkour, which sets the 3 at the start and then
@@ -358,55 +428,25 @@ fn a_sequence_keeps_the_steps_of_the_waits_of_an_equivalent_graph() {
     chain(&mut parkour, &flow.iter().collect::<Vec<_>>());
     let mut ported = counter("Script do parkour");
     ported.scripts = vec![ScriptRef::new("scripts/largada.luau")];
-    let ids: Vec<Id> = [&graph, &script, &parkour, &ported]
+    let mut chained = counter("Corrente");
+    chained.scripts = vec![ScriptRef::new("scripts/corrente.luau")];
+    let ids: Vec<Id> = [&graph, &script, &parkour, &ported, &chained]
         .iter()
         .map(|e| e.id.clone())
         .collect();
     project.scenes[0]
         .entities
-        .extend([graph, script, parkour, ported]);
+        .extend([graph, script, parkour, ported, chained]);
     let files = [
         ("scripts/contagem.luau", COUNTDOWN),
         ("scripts/largada.luau", START_COUNTDOWN),
+        ("scripts/corrente.luau", CHAINED_COUNTDOWN),
     ];
     let mut rt = run(&project, &files);
-    // Each object's value after the start and after each step, and the steps it changed at.
-    let mut seen: Vec<Vec<Value>> = vec![Vec::new(); 4];
-    for n in 0..=250 {
-        if n > 0 {
-            step(&mut rt, 1);
-        }
-        for (values, id) in seen.iter_mut().zip(&ids) {
-            values.push(attribute(&rt, id, "Aviso"));
-        }
-    }
-    let changes = |values: &[Value]| -> Vec<(usize, Value)> {
-        let mut last = Value::Number(-1.);
-        let mut found = Vec::new();
-        for (n, value) in values.iter().enumerate() {
-            if *value != last {
-                found.push((n, value.clone()));
-                last = value.clone();
-            }
-        }
-        found
-    };
+    let seen = countdowns(&mut rt, &ids);
     assert_eq!(seen[1], seen[0], "the sequence and its graph");
-    assert_eq!(
-        changes(&seen[1]),
-        [1, 60, 120, 180]
-            .into_iter()
-            .zip([3., 2., 1., 0.].map(Value::Number))
-            .collect::<Vec<_>>()
-    );
     assert_eq!(seen[3], seen[2], "the parkour's countdown and its port");
-    assert_eq!(
-        changes(&seen[3]),
-        [0, 60, 120, 180, 240]
-            .into_iter()
-            .zip([3., 2., 1., 0., -1.].map(Value::Number))
-            .collect::<Vec<_>>()
-    );
+    assert_eq!(seen[4], seen[2], "the parkour's countdown in chained waits");
     assert_eq!(rt.script_errors().count(), 0);
     let request: SimulationRequest = serde_json::from_value(json!({
         "seconds": 5, "check_replay": true, "actions": "none", "ui": false

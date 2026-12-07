@@ -2,8 +2,9 @@
 //! Porta com chave, Carta e energia, Ataque por marcador, Passagem entre cenas, Menu de pausa
 //! and Recorde salvo, with the objects and IDs of the node recipes and their logic in scripts.
 //! 02, 03 and 04 were built through the MCP, the others from the node projects by a one-off
-//! program (the graphs cleared, the scripts attached). Each plays as its node recipe does,
-//! repeats itself and keeps nothing in its VM.
+//! program (the graphs cleared, the scripts attached). Each plays as its node recipe does and as
+//! tests/fixtures/receitas-esperadas.json keeps it, repeats itself and keeps nothing in its VM.
+use crate::expected;
 use oxy_core::{
     command,
     document::{Layout, Project, Value, new_id},
@@ -124,10 +125,10 @@ fn script_recipes_are_projects_in_folders_with_the_objects_of_their_node_recipes
 /// What a person does in each recipe, as oxy_simulate takes it: press K twice, holding it the
 /// second time; walk into the door's area with the key and without it; click the card twice;
 /// attack three times; walk into the passage; pause, continue, restart and quit; reach the
-/// finish with no record, a slower one and a faster one. Each play comes with what its node
-/// run has to reach, so that a play missing its branch in both versions fails rather than
-/// comparing two runs that skipped it.
-fn plays() -> Vec<(&'static str, serde_json::Value, Expect)> {
+/// finish with no record, a slower one and a faster one. Each play has the name its results are
+/// kept under and what its runs have to reach, so that a play missing its branch in both
+/// versions fails rather than comparing two runs that skipped it.
+fn plays() -> Vec<(&'static str, &'static str, serde_json::Value, Expect)> {
     let walk = json!([
         { "type": "press", "at": 0, "action": "mover_direita" },
         { "type": "release", "at": 2, "action": "mover_direita" }
@@ -160,6 +161,7 @@ fn plays() -> Vec<(&'static str, serde_json::Value, Expect)> {
     vec![
         (
             MESSAGE,
+            "mensagem duas vezes",
             json!({
                 "seconds": 1.5,
                 "inputs": [
@@ -173,6 +175,7 @@ fn plays() -> Vec<(&'static str, serde_json::Value, Expect)> {
         ),
         (
             PASSAGE,
+            "passagem",
             json!({
                 "seconds": 2.5,
                 "inputs": walk,
@@ -183,6 +186,7 @@ fn plays() -> Vec<(&'static str, serde_json::Value, Expect)> {
         ),
         (
             PAUSE,
+            "pausar, continuar e reiniciar",
             json!({
                 "seconds": 3,
                 "inputs": [
@@ -215,6 +219,7 @@ fn plays() -> Vec<(&'static str, serde_json::Value, Expect)> {
         ),
         (
             PAUSE,
+            "pausar e sair",
             json!({
                 "seconds": 1.5,
                 "inputs": [
@@ -231,16 +236,28 @@ fn plays() -> Vec<(&'static str, serde_json::Value, Expect)> {
             },
         ),
         // No record, a slower one that falls and a faster one that stays.
-        (RECORD, record(None), saves_the_record),
-        (RECORD, record(Some(99.)), saves_the_record),
-        (RECORD, record(Some(0.5)), keeps_the_record),
+        (RECORD, "sem recorde", record(None), saves_the_record),
+        (
+            RECORD,
+            "recorde mais lento",
+            record(Some(99.)),
+            saves_the_record,
+        ),
+        (
+            RECORD,
+            "recorde mais rápido",
+            record(Some(0.5)),
+            keeps_the_record,
+        ),
         (
             DOOR,
+            "com a chave",
             json!({ "seconds": 2.5, "inputs": walk, "watch": door, "samples_at": [0.5, 1, 1.5, 2] }),
             no_check,
         ),
         (
             DOOR,
+            "sem a chave",
             json!({
                 "seconds": 2.5,
                 "setup": [{
@@ -257,6 +274,7 @@ fn plays() -> Vec<(&'static str, serde_json::Value, Expect)> {
         ),
         (
             CARD,
+            "carta duas vezes",
             json!({
                 "seconds": 1.5,
                 "inputs": [
@@ -273,6 +291,7 @@ fn plays() -> Vec<(&'static str, serde_json::Value, Expect)> {
         ),
         (
             ATTACK,
+            "três ataques",
             json!({
                 "seconds": 3.5,
                 "inputs": [
@@ -293,7 +312,7 @@ fn plays() -> Vec<(&'static str, serde_json::Value, Expect)> {
     ]
 }
 
-/// What a play's node run has to reach, checked before the A/B.
+/// What both runs of a play have to reach.
 type Expect = fn(&SimulationReport);
 
 fn no_check(_: &SimulationReport) {}
@@ -313,7 +332,7 @@ fn each_script_recipe_plays_as_its_node_recipe_repeats_itself_and_keeps_nothing_
     for (folder, _) in RECIPES {
         assert!(plays().iter().any(|(key, ..)| *key == folder), "{folder}");
     }
-    for (key, mut request, expect) in plays() {
+    for (key, name, mut request, expect) in plays() {
         request["actions"] = json!("none");
         request["check_replay"] = json!(true);
         request["check_vm_reset"] = json!(true);
@@ -336,6 +355,12 @@ fn each_script_recipe_plays_as_its_node_recipe_repeats_itself_and_keeps_nothing_
             scripted.script_errors.is_empty(),
             "{:?}",
             scripted.script_errors
+        );
+        expect(&scripted);
+        expected::assert_kept(
+            "receitas-esperadas.json",
+            &format!("{key}: {name}"),
+            &scripted,
         );
         let replay = scripted.replay.as_ref().unwrap();
         assert!(replay.identical, "{replay:?}");
