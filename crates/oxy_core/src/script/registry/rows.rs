@@ -563,12 +563,17 @@ pub static API: &[ApiFn] = &[
         doc: "Como o nó Criar cópia de objeto: a cópia fica no mesmo pai e no mesmo lugar do \
               original (`offset` a desloca nos eixos do pai; `position` a põe num lugar), com os \
               atributos, os scripts e a lógica dele; a memória dos scripts nasce com os valores \
-              declarados, e o `on_start` deles roda depois desta chamada. Os IDs da cópia saem \
-              deste objeto, deste script e de quantas cópias ele já fez: a mesma partida dá os \
+              declarados, e o `on_start` deles roda depois desta chamada. Um clipe com Tocar ao \
+              iniciar já toca na cópia, desde o começo: se ele move a cópia, ponha-a no lugar \
+              com `position` (onde ela começa o percurso) ou `offset` aqui na chamada, porque \
+              escrever `copia.position` depois para com erro. Os IDs da cópia saem deste objeto, deste script e de quantas cópias ele já fez: a mesma partida dá os \
               mesmos IDs.",
         help_en: "Copies the object and its hierarchy as it is now (action.spawn) and returns \
                   the copy; options offset or position, rotation, parent, attributes. The \
-                  copy's on_start runs after this call.",
+                  copy's on_start runs after this call. A clip with play_on_start already \
+                  plays on the copy, from its beginning: if it moves the copy, place it with \
+                  position (where its way begins) or offset in this call, since writing \
+                  copy.position afterwards is an error.",
         errors: &[
             "uma opção desconhecida, offset com position, ou um valor de outro tipo",
             "um atributo em `attributes` que a cópia não tem, ou de outro tipo (nada é criado)",
@@ -766,11 +771,17 @@ pub static API: &[ApiFn] = &[
               um modelo vale como o caminho do arquivo dele (`\"Pista/Torre.modelo.json\"`), que \
               muda quando o modelo vai para outra pasta. A cópia, com os nomes que os \
               objetos têm no modelo, vai para a raiz da cena (ou para `parent`), na posição \
-              salva no modelo (ou em `position`, nos eixos do pai); o `on_start` dos scripts dela roda depois desta chamada. Os IDs saem deste \
+              salva no modelo (ou em `position`, nos eixos do pai); o `on_start` dos scripts \
+              dela roda depois desta chamada. Um clipe com Tocar ao iniciar já toca na cópia, \
+              desde o começo: se ele move a raiz, ponha a cópia no lugar com `position` aqui na \
+              chamada, porque escrever `copia.position` depois para com erro. Os IDs saem deste \
               objeto, deste script e de quantas cópias ele já fez, como em `obj:clone`.",
         help_en: "Places a copy of a model of the project (by name, any case, else by its file \
                   as Pista/Torre.modelo.json) in the scene and returns its root; options \
-                  position, rotation, parent, attributes. Its on_start runs after this call.",
+                  position, rotation, parent, attributes. Its on_start runs after this call. A \
+                  clip with play_on_start already plays on the copy, from its beginning: if it \
+                  moves the root, place the copy with position in this call, since writing \
+                  copy.position afterwards is an error.",
         errors: &[
             "um modelo que o projeto não tem (o erro lista os modelos)",
             "um modelo de formas 2D numa cena 3D, ou o contrário",

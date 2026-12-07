@@ -2,12 +2,16 @@
 //!
 //! - `formato-1`: the Projeto de exemplo of 0.1 (scenes 2D and 3D, two images, a sound and a
 //!   model), without its nodes;
-//! - `formato-5`: pieces of the parkour as 0.6 shipped it (the runner, three blocks, a spinning
-//!   disc and a checkpoint; three sounds and two models), without their nodes;
+//! - `formato-5`: pieces of the parkour as 0.6 shipped it (the runner, three blocks, a disc
+//!   with the animation of its spin and a checkpoint; three sounds and two models), without their nodes;
+//! - `formato-6`: a room with two doors, in folders, as 0.7.2 writes it, with the empty `graph`
+//!   of each object: one sound, one model in its own file (a door of two pieces, with a clip and
+//!   a script), placed twice;
 //! - `com-nos`: small projects and models that have nodes, in the formats 1, 5 and 6.
 //!
 //! The first two open, convert and organize in folders; the last ones are for what OXY does with
 //! a project of nodes.
+use crate::conversion::{copy_of, files};
 use oxy_core::{
     document::{Entity, Layout, Project},
     headless::{self, SimulationReport, SimulationRequest},
@@ -26,9 +30,14 @@ pub(crate) fn fixture(name: &str) -> PathBuf {
         .join(name)
 }
 
-/// The runner of `formato-5` sprints over the gaps to the third block, with the disc spinning
-/// and the checkpoint's area further on.
+/// The runner of `formato-5` sprints over the gaps to the third block. The disc, further on,
+/// spins meanwhile: its animation, which nothing in the project plays, is marked Tocar ao
+/// iniciar here. The checkpoint's area is out of the runner's reach.
 fn play(project: &Project) -> SimulationReport {
+    let mut project = project.clone();
+    let objects = project.scenes.iter_mut().flat_map(|s| &mut s.entities);
+    let mut clips = objects.flat_map(|e| &mut e.clips);
+    clips.find(|c| c.name == "Giro").unwrap().play_on_start = true;
     let point = |z: f64| json!({ "at": [0., 0., z], "sprint": true, "jump": true });
     let request: SimulationRequest = serde_json::from_value(json!({
         "scene": "Pista",
@@ -40,7 +49,7 @@ fn play(project: &Project) -> SimulationReport {
             { "at": [0., 0., -29.5] }] }
     }))
     .unwrap();
-    headless::simulate(project, &request).unwrap()
+    headless::simulate(&project, &request).unwrap()
 }
 
 /// `saved`, the project of `formato-5` written another way, plays as the fixture does.
@@ -89,10 +98,47 @@ fn the_fixtures_with_nodes_have_them_in_a_scene_and_in_a_model() {
 
 #[test]
 fn the_other_old_projects_have_no_nodes() {
-    for name in ["formato-1", "formato-5"] {
+    for name in ["formato-1", "formato-5", "formato-6"] {
         let project = persistence::load_project(&fixture(name)).unwrap();
         let models = project.assets.iter().filter_map(|a| a.model.as_ref());
         let objects = project.scenes.iter().map(|s| &s.entities).chain(models);
         assert_eq!(nodes(objects.flatten()), (0, 0), "{name}");
     }
+}
+
+/// What the next format converts: the shape of the projects people have, without nodes.
+#[test]
+fn a_project_of_format_6_in_folders_opens_plays_and_is_written_as_it_was() {
+    let source = fixture("formato-6");
+    let before = files(&source);
+    assert_eq!(
+        before.keys().collect::<Vec<_>>(),
+        [
+            "Sala/Porta.modelo.json",
+            "Sala/Porta.wav",
+            "Sala/porta.luau",
+            "project.oxy.json"
+        ]
+    );
+    for (path, objects) in [("project.oxy.json", 5), ("Sala/Porta.modelo.json", 2)] {
+        let text = std::str::from_utf8(&before[path]).unwrap();
+        assert!(text.contains("\"schema_version\": 6"), "{path}");
+        assert_eq!(text.matches("\"graph\"").count(), objects, "{path}");
+    }
+    let root = copy_of(&source, "formato-6-em-pastas");
+    let (project, report) = persistence::open_project(&root).unwrap();
+    assert_eq!(project.layout, Layout::Tree);
+    assert!(report.lines().next().is_none(), "{report:?}");
+    let request = serde_json::from_value(json!({ "seconds": 1 })).unwrap();
+    let scripts = persistence::load_scripts(&root).unwrap();
+    let (report, rt) =
+        headless::run_with_scripts(&project, std::sync::Arc::new(scripts), &request).unwrap();
+    assert_eq!(rt.script_errors().count(), 0, "{:?}", rt.logs);
+    assert_eq!(report.sounds.len(), 2);
+    let doors = rt.scene().entities.iter().filter(|e| e.name == "Porta");
+    let heights: Vec<f32> = doors.map(|e| e.transform.position[1]).collect();
+    assert_eq!(heights, [2., 2.]);
+    persistence::save_project(&root, &project).unwrap();
+    assert_eq!(files(&root), before);
+    fs::remove_dir_all(root).unwrap();
 }

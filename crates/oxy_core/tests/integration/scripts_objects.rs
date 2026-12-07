@@ -423,6 +423,61 @@ return M
     );
 }
 
+#[test]
+fn first_hit_counts_in_the_events_activation_even_when_the_area_went_off() {
+    let mut area = object("Área");
+    area.collider = Some(Collider {
+        is_trigger: true,
+        ..Default::default()
+    });
+    area.attributes.insert("Espera".into(), Value::Bool(false));
+    let mut visitor = Entity::new("Caixa", None);
+    visitor.collider = Some(Collider::default());
+    let (area_id, visitor_id) = (area.id.clone(), visitor.id.clone());
+    let mut project = Project::new("Armadilha de um uso");
+    project.scenes[0].entities.extend([area, visitor]);
+    // A trap of one use: it goes off first and asks later.
+    let source = r#"local M = {}
+local function off_and_hit(self, label, other)
+    self.collider.enabled = false
+    local first, second = self:first_hit(other), self:first_hit(other)
+    self.attr.Resultado ..= label .. " " .. tostring(first) .. " " .. tostring(second) .. "; "
+end
+function M.on_area_enter(self, other)
+    if not self.attr.Espera then off_and_hit(self, "entrou", other) end
+end
+function M.on_area_exit(self, other) off_and_hit(self, "saiu", other) end
+function M.later(self, other) self.attr.Resultado ..= tostring(self:first_hit(other)) .. "; " end
+return M
+"#;
+    let mut rt = run(&project, &[(PATH, source)]);
+    let other = [Value::Object(Some(visitor_id.clone()))];
+    let mut expected = String::new();
+    for _ in 0..2 {
+        step(&mut rt, 2);
+        expected += "entrou true false; ";
+        assert_eq!(result(&rt, &area_id), expected);
+        // Out of the event, an area that is off hits nothing.
+        let later = rt.call_script(&area_id, PATH, "later", &other);
+        assert_eq!(later, ScriptCall::Done);
+        expected += "false; ";
+        assert_eq!(result(&rt, &area_id), expected);
+        // Back on, a new activation.
+        rt.set_component_enabled(&area_id, ObjectComponent::Collider, true)
+            .unwrap();
+    }
+    // The same for who leaves without having been hit in that activation.
+    rt.set_attribute(&area_id, "Espera", Value::Bool(true))
+        .unwrap();
+    step(&mut rt, 2);
+    assert_eq!(result(&rt, &area_id), expected);
+    let visitor = rt.scene_mut().entity_mut(&visitor_id).unwrap();
+    visitor.transform.position[0] = 10.;
+    step(&mut rt, 2);
+    assert_eq!(result(&rt, &area_id), expected + "saiu true false; ");
+    assert!(errors(&rt).is_empty(), "{:?}", rt.logs);
+}
+
 /// `from.from_port → to.to_port` in `e`'s graph.
 fn wire(e: &mut Entity, from: &Node, from_port: &str, to: &Node, to_port: &str) {
     e.graph.edges.push(Edge {

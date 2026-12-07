@@ -256,8 +256,8 @@ fn schema_4_file_is_kept_on_load_and_its_first_save_writes_6_with_a_backup() {
 
 #[test]
 fn schema_5_file_is_kept_on_load_and_its_first_save_writes_6_with_a_backup() {
-    // How a format-5 project runs after format 6 is pinned by the parkour's finish state
-    // (scripts_format.rs); here, what the files hold.
+    // How a format-5 project runs after format 6 is compared in scripts_format.rs, with the
+    // fixture formato-5; here, what the files hold.
     let project = spikes();
     // The file 0.6 saves for it: the same text, with the version it wrote.
     let current = serde_json::to_vec_pretty(&project).unwrap();

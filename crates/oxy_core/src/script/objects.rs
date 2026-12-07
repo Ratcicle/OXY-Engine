@@ -430,6 +430,9 @@ pub(crate) fn clone(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<Function> {
             let (owner, script) = copier(&s)?;
             let offset = placement.offset.unwrap_or(Vec3::ZERO);
             let root = runtime.script_spawn_copy(&id, offset, &owner, &script)?;
+            if placement.position.is_some() || placement.rotation.is_some() {
+                runtime.rewind_copy(&root);
+            }
             settle(&s, runtime, &root, placement, "clone")
         })?;
         Ok(object(key))

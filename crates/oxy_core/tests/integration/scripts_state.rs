@@ -1081,9 +1081,8 @@ return M
 }
 
 #[test]
-fn graph_projects_stay_as_they_were_under_the_check_of_a_vm_made_anew() {
-    let project =
-        persistence::load_project(&crate::old_formats::fixture("com-nos/formato-5")).unwrap();
+fn projects_without_scripts_stay_as_they_were_under_the_check_of_a_vm_made_anew() {
+    let project = persistence::load_project(&crate::old_formats::fixture("formato-5")).unwrap();
     let request = |vm: bool| -> SimulationRequest {
         serde_json::from_value(json!({
             "seconds": 8,

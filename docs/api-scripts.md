@@ -352,7 +352,7 @@ self:destroy()
 
 Copia o objeto e tudo o que está nele, como está agora, e devolve a cópia.
 
-Como o nó Criar cópia de objeto: a cópia fica no mesmo pai e no mesmo lugar do original (`offset` a desloca nos eixos do pai; `position` a põe num lugar), com os atributos, os scripts e a lógica dele; a memória dos scripts nasce com os valores declarados, e o `on_start` deles roda depois desta chamada. Os IDs da cópia saem deste objeto, deste script e de quantas cópias ele já fez: a mesma partida dá os mesmos IDs.
+Como o nó Criar cópia de objeto: a cópia fica no mesmo pai e no mesmo lugar do original (`offset` a desloca nos eixos do pai; `position` a põe num lugar), com os atributos, os scripts e a lógica dele; a memória dos scripts nasce com os valores declarados, e o `on_start` deles roda depois desta chamada. Um clipe com Tocar ao iniciar já toca na cópia, desde o começo: se ele move a cópia, ponha-a no lugar com `position` (onde ela começa o percurso) ou `offset` aqui na chamada, porque escrever `copia.position` depois para com erro. Os IDs da cópia saem deste objeto, deste script e de quantas cópias ele já fez: a mesma partida dá os mesmos IDs.
 
 - `options` (`SpawnOptions?`): `{ offset = v }` ou `{ position = v }`, e `rotation`, `parent` e `attributes`
 - Para com erro: uma opção desconhecida, offset com position, ou um valor de outro tipo; um atributo em `attributes` que a cópia não tem, ou de outro tipo (nada é criado); o objeto não existe mais.
@@ -475,7 +475,7 @@ end
 
 Põe uma cópia de um modelo da Biblioteca na cena e devolve a raiz dela.
 
-O nome do modelo vale sem diferenciar maiúsculas; um texto que não é o nome de um modelo vale como o caminho do arquivo dele (`"Pista/Torre.modelo.json"`), que muda quando o modelo vai para outra pasta. A cópia, com os nomes que os objetos têm no modelo, vai para a raiz da cena (ou para `parent`), na posição salva no modelo (ou em `position`, nos eixos do pai); o `on_start` dos scripts dela roda depois desta chamada. Os IDs saem deste objeto, deste script e de quantas cópias ele já fez, como em `obj:clone`.
+O nome do modelo vale sem diferenciar maiúsculas; um texto que não é o nome de um modelo vale como o caminho do arquivo dele (`"Pista/Torre.modelo.json"`), que muda quando o modelo vai para outra pasta. A cópia, com os nomes que os objetos têm no modelo, vai para a raiz da cena (ou para `parent`), na posição salva no modelo (ou em `position`, nos eixos do pai); o `on_start` dos scripts dela roda depois desta chamada. Um clipe com Tocar ao iniciar já toca na cópia, desde o começo: se ele move a raiz, ponha a cópia no lugar com `position` aqui na chamada, porque escrever `copia.position` depois para com erro. Os IDs saem deste objeto, deste script e de quantas cópias ele já fez, como em `obj:clone`.
 
 - `model` (`string`): o nome do modelo na Biblioteca, ou o caminho do arquivo dele
 - `options` (`SpawnOptions?`): `{ position = v }`, e `rotation`, `parent` e `attributes`
@@ -2945,7 +2945,7 @@ export type Object = {
     --- Como o nó Remover objeto. Os temporizadores, as mensagens e a memória dele vão junto. `self:destroy()` encerra a chamada em silêncio no próximo uso de `self`; o que vem antes vale.
     destroy: (self: Object) -> (),
     --- Copia o objeto e tudo o que está nele, como está agora, e devolve a cópia.
-    --- Como o nó Criar cópia de objeto: a cópia fica no mesmo pai e no mesmo lugar do original (`offset` a desloca nos eixos do pai; `position` a põe num lugar), com os atributos, os scripts e a lógica dele; a memória dos scripts nasce com os valores declarados, e o `on_start` deles roda depois desta chamada. Os IDs da cópia saem deste objeto, deste script e de quantas cópias ele já fez: a mesma partida dá os mesmos IDs.
+    --- Como o nó Criar cópia de objeto: a cópia fica no mesmo pai e no mesmo lugar do original (`offset` a desloca nos eixos do pai; `position` a põe num lugar), com os atributos, os scripts e a lógica dele; a memória dos scripts nasce com os valores declarados, e o `on_start` deles roda depois desta chamada. Um clipe com Tocar ao iniciar já toca na cópia, desde o começo: se ele move a cópia, ponha-a no lugar com `position` (onde ela começa o percurso) ou `offset` aqui na chamada, porque escrever `copia.position` depois para com erro. Os IDs da cópia saem deste objeto, deste script e de quantas cópias ele já fez: a mesma partida dá os mesmos IDs.
     clone: (self: Object, options: SpawnOptions?) -> Object,
     --- true só na primeira vez que `other` é atingido nesta ativação da área do objeto.
     --- A regra "Uma vez por ativação" do nó Aplicar dano, sem o dano: a área conta quem já atingiu até ser desligada e ligada de novo, e os acertos do grafo e dos scripts somam juntos. Em `on_area_enter` e `on_area_exit` da própria área, conta na ativação do evento, como o nó, mesmo que a área tenha desligado depois; fora deles, na ativação de agora, e uma área desligada dá false. O dano vira uma conta: `other.attr.Vida -= 25`.
@@ -3064,7 +3064,7 @@ export type ScriptObject<A, S> = {
     --- Como o nó Remover objeto. Os temporizadores, as mensagens e a memória dele vão junto. `self:destroy()` encerra a chamada em silêncio no próximo uso de `self`; o que vem antes vale.
     destroy: (self: ScriptObject<A, S>) -> (),
     --- Copia o objeto e tudo o que está nele, como está agora, e devolve a cópia.
-    --- Como o nó Criar cópia de objeto: a cópia fica no mesmo pai e no mesmo lugar do original (`offset` a desloca nos eixos do pai; `position` a põe num lugar), com os atributos, os scripts e a lógica dele; a memória dos scripts nasce com os valores declarados, e o `on_start` deles roda depois desta chamada. Os IDs da cópia saem deste objeto, deste script e de quantas cópias ele já fez: a mesma partida dá os mesmos IDs.
+    --- Como o nó Criar cópia de objeto: a cópia fica no mesmo pai e no mesmo lugar do original (`offset` a desloca nos eixos do pai; `position` a põe num lugar), com os atributos, os scripts e a lógica dele; a memória dos scripts nasce com os valores declarados, e o `on_start` deles roda depois desta chamada. Um clipe com Tocar ao iniciar já toca na cópia, desde o começo: se ele move a cópia, ponha-a no lugar com `position` (onde ela começa o percurso) ou `offset` aqui na chamada, porque escrever `copia.position` depois para com erro. Os IDs da cópia saem deste objeto, deste script e de quantas cópias ele já fez: a mesma partida dá os mesmos IDs.
     clone: (self: ScriptObject<A, S>, options: SpawnOptions?) -> Object,
     --- true só na primeira vez que `other` é atingido nesta ativação da área do objeto.
     --- A regra "Uma vez por ativação" do nó Aplicar dano, sem o dano: a área conta quem já atingiu até ser desligada e ligada de novo, e os acertos do grafo e dos scripts somam juntos. Em `on_area_enter` e `on_area_exit` da própria área, conta na ativação do evento, como o nó, mesmo que a área tenha desligado depois; fora deles, na ativação de agora, e uma área desligada dá false. O dano vira uma conta: `other.attr.Vida -= 25`.

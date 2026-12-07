@@ -140,31 +140,32 @@ fn adding_an_exit_listener_after_entry_preserves_occupancy() {
     other.id = "visitor".into();
     other.collider = Some(Collider::default());
     p.scenes[0].entities = vec![area, other];
-    // Another object, no area, has the script from the start; the area gets it later.
+    // Another object brings the script to the run and leaves before the first step: nothing
+    // hears exits while the visitor enters, and the area gets the script later.
     let mut spare = Entity::new("Reserva", None);
     spare.attributes.insert("Saiu".into(), Value::Bool(false));
     qa::on(&mut spare, "on_area_exit", "self.attr.Saiu = true");
-    let scripts = spare.scripts.clone();
+    let (spare_id, scripts) = (spare.id.clone(), spare.scripts.clone());
     p.scenes[0].entities.push(spare);
-    let mut r = qa::runtime(&p);
-    r.advance(FIXED_DT, &InputFrame::default());
-    r.scene_mut().entity_mut("area").unwrap().scripts = scripts;
-    r.advance(FIXED_DT, &InputFrame::default());
-    assert_eq!(
-        r.scene().entity("area").unwrap().attributes["Saiu"],
-        Value::Bool(false)
-    );
-    r.scene_mut()
-        .entity_mut("visitor")
-        .unwrap()
-        .transform
-        .position[0] = 10.;
-    r.advance(FIXED_DT, &InputFrame::default());
-    assert_eq!(
-        r.scene().entity("area").unwrap().attributes["Saiu"],
-        Value::Bool(true)
-    );
-    assert!(r.logs.is_empty(), "{:?}", r.logs);
+    // The area hears a step before the visitor leaves, or only in the step it leaves.
+    for steps_between in [1, 0] {
+        let mut r = qa::runtime(&p);
+        r.remove_object(&spare_id);
+        r.advance(FIXED_DT, &InputFrame::default());
+        r.scene_mut().entity_mut("area").unwrap().scripts = scripts.clone();
+        let left = |r: &oxy_core::runtime::Runtime| {
+            r.scene().entity("area").unwrap().attributes["Saiu"] == Value::Bool(true)
+        };
+        for _ in 0..steps_between {
+            r.advance(FIXED_DT, &InputFrame::default());
+        }
+        assert!(!left(&r));
+        let visitor = r.scene_mut().entity_mut("visitor").unwrap();
+        visitor.transform.position[0] = 10.;
+        r.advance(FIXED_DT, &InputFrame::default());
+        assert!(left(&r), "{steps_between}");
+        assert!(r.logs.is_empty(), "{:?}", r.logs);
+    }
 }
 #[test]
 fn event_owner_index_survives_same_length_reordering_removal_and_insertion() {

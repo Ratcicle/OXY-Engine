@@ -26,7 +26,7 @@ fn folder(label: &str) -> PathBuf {
 
 /// Every file under `root` but the hidden ones (OXY's own folder among them), by its path with
 /// `/`, with its bytes.
-fn files(root: &Path) -> BTreeMap<String, Vec<u8>> {
+pub(crate) fn files(root: &Path) -> BTreeMap<String, Vec<u8>> {
     let mut found = BTreeMap::new();
     let mut pending = vec![(root.to_owned(), String::new())];
     while let Some((folder, prefix)) = pending.pop() {
@@ -48,7 +48,7 @@ fn files(root: &Path) -> BTreeMap<String, Vec<u8>> {
 }
 
 /// A copy of the folder `from` in a new folder.
-fn copy_of(from: &Path, label: &str) -> PathBuf {
+pub(crate) fn copy_of(from: &Path, label: &str) -> PathBuf {
     let root = folder(label);
     for (path, bytes) in files(from) {
         let file = root.join(&path);

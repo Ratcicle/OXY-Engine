@@ -1,0 +1,197 @@
+{
+  "oxy": "modelo",
+  "schema_version": 6,
+  "id": "f2b8579a-44e8-49aa-b31e-59141bc52c34",
+  "entities": [
+    {
+      "id": "4bb4658b-177a-40bd-af4f-97c3b5cf2b74",
+      "name": "Porta",
+      "parent": null,
+      "transform": {
+        "position": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "pivot": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "primitive": "Cube",
+      "dimensions": [
+        1.5,
+        2.0,
+        0.2
+      ],
+      "segments": 24,
+      "material": {
+        "color": [
+          0.45,
+          0.7,
+          0.8,
+          1.0
+        ],
+        "texture": null,
+        "nearest": true
+      },
+      "visible": true,
+      "layer": 0,
+      "attributes": {
+        "Aberta": {
+          "Bool": false
+        }
+      },
+      "collider": null,
+      "controller": null,
+      "camera": null,
+      "ui": null,
+      "graph": {
+        "nodes": [],
+        "edges": []
+      },
+      "scripts": [
+        {
+          "path": "Sala/porta.luau"
+        }
+      ],
+      "clips": [
+        {
+          "id": "e285d2fe-7015-4cb5-a520-76eb4d3b4aa6",
+          "name": "Abrir",
+          "duration": 0.5,
+          "looping": false,
+          "tracks": [
+            {
+              "target": "4bb4658b-177a-40bd-af4f-97c3b5cf2b74",
+              "keyframes": [
+                {
+                  "time": 0.0,
+                  "transform": {
+                    "position": [
+                      0.0,
+                      0.0,
+                      0.0
+                    ],
+                    "rotation": [
+                      0.0,
+                      0.0,
+                      0.0
+                    ],
+                    "scale": [
+                      1.0,
+                      1.0,
+                      1.0
+                    ],
+                    "pivot": [
+                      0.0,
+                      0.0,
+                      0.0
+                    ]
+                  },
+                  "interpolation": "Linear"
+                },
+                {
+                  "time": 0.5,
+                  "transform": {
+                    "position": [
+                      0.0,
+                      2.0,
+                      0.0
+                    ],
+                    "rotation": [
+                      0.0,
+                      0.0,
+                      0.0
+                    ],
+                    "scale": [
+                      1.0,
+                      1.0,
+                      1.0
+                    ],
+                    "pivot": [
+                      0.0,
+                      0.0,
+                      0.0
+                    ]
+                  },
+                  "interpolation": "Linear"
+                }
+              ]
+            }
+          ],
+          "events": []
+        }
+      ],
+      "model_source": null
+    },
+    {
+      "id": "d7cdb0f1-0c35-461a-bdfb-c636f8a50dbe",
+      "name": "Maçaneta",
+      "parent": "4bb4658b-177a-40bd-af4f-97c3b5cf2b74",
+      "transform": {
+        "position": [
+          0.5,
+          0.0,
+          0.15
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "pivot": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "primitive": "Sphere",
+      "dimensions": [
+        0.2,
+        0.2,
+        0.2
+      ],
+      "segments": 24,
+      "material": {
+        "color": [
+          0.45,
+          0.7,
+          0.8,
+          1.0
+        ],
+        "texture": null,
+        "nearest": true
+      },
+      "visible": true,
+      "layer": 0,
+      "attributes": {},
+      "collider": null,
+      "controller": null,
+      "camera": null,
+      "ui": null,
+      "graph": {
+        "nodes": [],
+        "edges": []
+      },
+      "clips": [],
+      "model_source": null
+    }
+  ]
+}

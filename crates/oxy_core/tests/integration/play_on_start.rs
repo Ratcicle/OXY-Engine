@@ -164,6 +164,86 @@ fn copies_and_models_put_in_the_game_start_playing_too() {
     at(&|e| e.transform.position[0] == 6., 7.5, 1. / 60.);
 }
 
+/// `original` in a scene, and the copy of it that a script makes with `options` in the step
+/// number `steps`, right after that step.
+fn copied_at(original: &Entity, steps: u32, options: &str) -> (Runtime, Id) {
+    let mut maker = Entity::new("Fábrica", None);
+    maker.attributes.insert("Passos".into(), Value::Number(0.));
+    let name = &original.name;
+    qa::on(
+        &mut maker,
+        "on_step",
+        &format!(
+            "self.attr.Passos += 1\n\
+             if self.attr.Passos == {steps} then scene.find(\"{name}\"):clone({options}) end"
+        ),
+    );
+    let p = project(vec![original.clone(), maker]);
+    let before: Vec<Id> = p.scenes[0].entities.iter().map(|e| e.id.clone()).collect();
+    let mut rt = qa::runtime(&p);
+    for _ in 0..steps {
+        rt.advance(FIXED_DT, &InputFrame::default());
+    }
+    let mut made = rt.scene().entities.iter().map(|e| &e.id);
+    let copy = made.find(|id| !before.contains(id)).unwrap().clone();
+    (rt, copy)
+}
+
+#[test]
+fn a_copy_of_a_platform_on_its_way_starts_its_whole_way_at_the_position_asked() {
+    // Made early on the original's way, halfway or near its end, the copy is the same.
+    for steps in [1, 30, 55] {
+        let options = "{ position = vector.create(3, 10, 0) }";
+        let (mut rt, copy) = copied_at(&lift("Elevador"), steps, options);
+        let at = |rt: &Runtime| rt.scene().entity(&copy).unwrap().transform.position;
+        // The animations of a step come after its logic.
+        assert!(near(at(&rt)[1], 10. + FIXED_DT), "{steps}: {:?}", at(&rt));
+        half_a_second(&mut rt);
+        assert!(near(at(&rt)[1], 10.5 + FIXED_DT), "{steps}: {:?}", at(&rt));
+        assert_eq!(at(&rt)[0], 3.);
+    }
+}
+
+#[test]
+fn a_copy_of_a_spinning_platform_starts_turned_as_asked() {
+    // It goes from 20° to 110° about Y in a second, 2 m from the scene's origin.
+    let mut disc = Entity::new("Disco", Some(Primitive::Cube));
+    let mut spin = Clip::new("Giro");
+    spin.looping = true;
+    spin.play_on_start = true;
+    for (time, degrees) in [(0., 20f32), (1., 110.)] {
+        let mut transform = Transform::default();
+        transform.position[0] = 2.;
+        transform.rotation[1] = degrees.to_radians();
+        spin.insert_key(
+            &disc.id,
+            Keyframe {
+                time,
+                transform,
+                interpolation: Interpolation::Linear,
+            },
+        );
+    }
+    disc.clips = vec![spin];
+    for steps in [1, 30, 55] {
+        let options = "{ rotation = vector.create(0, 45, 0) }";
+        let (mut rt, copy) = copied_at(&disc, steps, options);
+        let turned = |rt: &Runtime, degrees: f32| {
+            let pose = &rt.scene().entity(&copy).unwrap().transform;
+            let expected = glam::Quat::from_rotation_y((degrees + 90. * FIXED_DT).to_radians());
+            assert!(
+                pose.quaternion().dot(expected).abs() > 0.99999,
+                "{steps}: {:?}, not {degrees}",
+                pose.rotation
+            );
+            assert!(near(pose.position[0], 2.), "{steps}: {:?}", pose.position);
+        };
+        turned(&rt, 45.);
+        half_a_second(&mut rt);
+        turned(&rt, 90.);
+    }
+}
+
 #[test]
 fn a_moving_platform_goes_by_itself_made_in_the_editor_by_command_or_duplicated() {
     let mut p = project(vec![]);
@@ -236,6 +316,15 @@ fn set_clip_marks_one_clip_and_a_replaced_one_keeps_its_mark() {
         "{error}"
     );
     assert_eq!(p, before);
+
+    // A file edited by hand may have two marked: a patch of something else goes on.
+    for clip in &mut p.scenes[0].entities.last_mut().unwrap().clips {
+        clip.play_on_start = true;
+    }
+    let batch = json!({"op": "update_entity", "entity": "Porta", "patch": {"visible": false}});
+    apply(&mut p, batch).unwrap();
+    let door = named(&p.scenes[0], "Porta");
+    assert!(!door.visible && door.clips.iter().all(|clip| clip.play_on_start));
 }
 
 #[test]

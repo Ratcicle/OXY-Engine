@@ -3,7 +3,7 @@
 use super::host::{LIMITS, Limits, Shared, api};
 use super::*;
 use crate::document::{Entity, Id, Project, Value};
-use crate::runtime::{FIXED_DT, InputFrame, Runtime, RuntimeOptions};
+use crate::runtime::{FIXED_DT, InputFrame, MAX_STEPS, Runtime, RuntimeOptions, StateDigest};
 use mlua::{LightUserData, Lua};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -296,6 +296,71 @@ fn the_step_budget_defers_script_tasks_in_their_order() {
         )]
     );
     assert_eq!(rt.disabled_scripts().count(), 0);
+}
+
+/// The work budget of scripts belongs to each fixed step, not to a frame: a game out of it does
+/// the same whether the frames take one step each or several, as at different frame rates.
+#[test]
+fn scripts_out_of_work_do_the_same_at_any_frame_rate() {
+    // Each call costs more than 20 of the 30 units of a step: two run and the others wait, so
+    // the calls pile up and each step starts with those left over.
+    let source = r#"local M = {}
+function M.on_step(self)
+    for i = 1, 19 do local _ = self.attr.Contagem end
+    self.attr.Contagem += 1
+    scene.get("Ordem").attr.Resultado ..= self.name
+end
+return M
+"#;
+    let mut objects: Vec<Entity> = ["A", "B", "C"]
+        .into_iter()
+        .map(|name| object(name, &[PATH]))
+        .collect();
+    let order = object("Ordem", &[]);
+    let order_id = order.id.clone();
+    objects.push(order);
+    let mut project = Project::new("Sem trabalho");
+    project.scenes[0].entities = objects;
+    let steps = 3 * MAX_STEPS;
+    let play = |per_frame: usize| -> (Vec<StateDigest>, String) {
+        let options = RuntimeOptions {
+            scripts: sources(&[(PATH, source)]),
+            ..Default::default()
+        };
+        let mut rt = Runtime::with_options(&project, &project.start_scene, options).unwrap();
+        rt.script_host().unwrap().set_limits(Limits {
+            step_units: 30,
+            ..LIMITS
+        });
+        let states = (0..steps / per_frame)
+            .map(|_| {
+                rt.advance(FIXED_DT * per_frame as f32, &InputFrame::default());
+                rt.state_digest()
+            })
+            .collect();
+        match attribute(&rt, &order_id, "Resultado") {
+            Value::Text(text) => (states, text),
+            other => panic!("{other:?}"),
+        }
+    };
+    let (one, order) = play(1);
+    // Two calls a step, each object in its turn.
+    assert_eq!(order, "ABC".repeat(steps)[..2 * steps]);
+    // Every part but the clock's, whose leftover of a frame (an f32) is not always zero after
+    // frames of several steps.
+    let parts = |digest: &StateDigest| {
+        let mut parts = digest.parts.clone();
+        parts.retain(|part| part.object.is_some() || part.name != "time");
+        parts
+    };
+    for per_frame in [2, MAX_STEPS] {
+        let (states, same) = play(per_frame);
+        assert_eq!(same, order, "{per_frame}");
+        for (i, state) in states.iter().enumerate() {
+            let step = per_frame * (i + 1);
+            assert_eq!(parts(state), parts(&one[step - 1]), "{per_frame}: {step}");
+        }
+    }
 }
 
 #[test]

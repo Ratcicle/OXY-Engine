@@ -4825,8 +4825,11 @@ fn apply_one(
             // no longer matches the new one. Once it stays behind, later patches add nothing.
             let matched = stale_geometry(e) == Some(false);
             *e = serde_json::from_value(value).map_err(|e| format!("Patch inválido: {e}"))?;
+            // A file edited by hand may mark two: the patches that leave its clips alone go on.
             let mut starting = e.clips.iter().filter(|clip| clip.play_on_start);
-            if let (Some(one), Some(other)) = (starting.next(), starting.next()) {
+            if patch.get("clips").is_some()
+                && let (Some(one), Some(other)) = (starting.next(), starting.next())
+            {
                 return Err(format!(
                     "Patch inválido: {} toca uma animação por vez, e só uma pode tocar ao iniciar \
                      (play_on_start); o patch deixa {} e {} marcadas",

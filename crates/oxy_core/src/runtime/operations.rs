@@ -6,8 +6,8 @@
 //! that a node needs differently (its parameter names, its activation) leaves that to the
 //! node. The layer is:
 //! - objects: `attribute`, `set_attribute`, `damage`, `first_hit`, `spawn_copy` (and
-//!   `script_spawn_copy`, `script_spawn_model`, `place_spawned`), `set_component_enabled`,
-//!   `logic_enabled`, `play_animation`, `animation_playing`, `object_surface`, `set_ui_text`,
+//!   `script_spawn_copy`, `script_spawn_model`, `rewind_copy`, `place_spawned`),
+//!   `set_component_enabled`, `logic_enabled`, `play_animation`, `animation_playing`, `object_surface`, `set_ui_text`,
 //!   `set_ui_color` (here), `remove_object` (`runtime.rs`) and `apply_surface`
 //!   (`movement_nodes/queries.rs`);
 //! - transforms (`transforms.rs`): `object_pose`, `world_rotation`, `write_transform`;
@@ -392,6 +392,28 @@ impl Runtime {
         self.play_starting_animations(Some(&descendants));
         self.start_copied_scripts(&descendants);
         Ok(root)
+    }
+
+    /// Puts the root of a copy just made where the clip that started on it (Tocar ao iniciar)
+    /// begins. A copy of an object on its way is made halfway, and its clip takes it back to
+    /// the beginning: from there, `place_spawned` puts the beginning where it is asked, whenever
+    /// the copy is made. A model's root is at rest, and goes by its rest, as in the editor.
+    pub fn rewind_copy(&mut self, root: &str) {
+        if !self.entity(root).is_some_and(animated) {
+            return;
+        }
+        // The last in scene order, as `advance_animations` leaves it.
+        let start = self.scene().entities.iter().rev().find_map(|owner| {
+            let player = self.animations.get(&owner.id).filter(|p| p.playing)?;
+            let clip = owner.clips.iter().find(|clip| clip.id == player.clip_id)?;
+            let track = clip.tracks.iter().find(|track| track.target == root)?;
+            crate::animation::sample_track(track, 0.)
+        });
+        if let (Some(start), Some(e)) = (start, self.entity_mut(root)) {
+            let pivot = e.transform.pivot;
+            e.transform = start;
+            e.transform.pivot = pivot;
+        }
     }
 
     /// Moves the root of a copy just made under `parent`, to `position` in its parent's axes

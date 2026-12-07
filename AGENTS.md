@@ -12,7 +12,7 @@ Para quem trabalha no código da OXY Engine, pessoa ou agente de IA: como compil
   ./scripts/cargo.ps1 test --workspace --lib --bins --tests
   ```
 
-  O `--lib --bins --tests` roda os mesmos testes que o `test --workspace` sozinho, sem ligar os 11 exemplos a cada mudança; o clippy com `--all-targets` já confere que eles compilam.
+  O `--lib --bins --tests` roda os mesmos testes que o `test --workspace` sozinho, sem ligar os exemplos a cada mudança; o clippy com `--all-targets` já confere que eles compilam.
 
 - Para rodar só uma parte, filtre no workspace inteiro (`--workspace` com `--lib` ou `--test integration` e o filtro), nunca com `-p oxy_core`: com um pacote só, as dependências têm outras features, e o cargo compila e guarda uma segunda cópia de tudo (139 s na primeira vez).
 - Os testes de integração do `oxy_core` são um binário só: um arquivo novo vai em `crates/oxy_core/tests/integration/<arquivo>.rs`, com a linha `mod <arquivo>;` no `main.rs` da pasta, e roda com `./scripts/cargo.ps1 test --workspace --test integration <arquivo>::`. Eles dividem o processo: cada teste usa uma pasta temporária própria (com `new_id()`) e nenhum mexe em variáveis de ambiente nem na pasta atual.
