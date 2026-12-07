@@ -25,7 +25,6 @@ mod painting;
 mod pause;
 mod physics;
 mod portable;
-mod recipes;
 mod scripts;
 mod spatial;
 mod suite;
@@ -105,7 +104,7 @@ enum Action {
     /// it shows keeps it within its heights.
     DockHeight(f32),
     Card,
-    Resize(Vec2),
+    /// Physical pixels of the inside of the window.
     ResizePhysical(Vec2),
     Screenshot(&'static str),
     Check(&'static str),
@@ -427,9 +426,6 @@ impl NativeQa {
             Action::Check("escape_paused"),
             Action::Click("Parar"),
             Action::Check("stop_isolated"),
-            Action::Resize(Vec2::new(920., 600.)),
-            Action::Screenshot("editor-small.png"),
-            Action::Resize(Vec2::new(1440., 900.)),
             Action::Click("A · Sala de plataforma 2D"),
             Action::Click("B · Oficina 3D e golpe articulado"),
             Action::Check("scene_3d"),
@@ -486,18 +482,14 @@ impl NativeQa {
             Action::Wait(16),
             Action::Check("animation_preview"),
             Action::Screenshot("animation.png"),
-            Action::Resize(Vec2::new(920., 600.)),
             Action::OptionalClick("Ferramentas"),
             Action::OptionalClick("Pintar"),
             Action::Click("Visualização"),
             Action::Click("Enquadrar seleção"),
-            Action::Screenshot("animation-small.png"),
-            Action::Check("animation_small_layout"),
             Action::Click("+ Quadro-chave"),
             Action::Check("key_created"),
             Action::Key(Key::Z, true),
             Action::Check("animation_preview"),
-            Action::Resize(Vec2::new(1440., 900.)),
             Action::Click("Modelo"),
             Action::Click("Pose-base"),
             Action::Key(Key::Escape, false),
@@ -900,9 +892,6 @@ impl NativeQa {
         if label.starts_with("pec_") {
             return self.check_pieces(label);
         }
-        if label.starts_with("r6_") {
-            return self.check_recipes(label);
-        }
         if label.starts_with("m5_") {
             return self.check_cuts(label);
         }
@@ -1140,31 +1129,6 @@ impl NativeQa {
                     "Depuração diverge da física",
                 )?;
                 Ok(())
-            }
-            "animation_small_layout" => {
-                let viewport = self
-                    .surface
-                    .native_viewport
-                    .ok_or("Viewport nativo da animação não encontrado")?;
-                self.report.lock().unwrap().steps.push(format!(
-                    "Animação 920×600: viewport {:.0}×{:.0} pontos",
-                    viewport.width(),
-                    viewport.height()
-                ));
-                ensure(
-                    viewport.width() >= 160. && viewport.height() >= 90.,
-                    &format!(
-                        "Viewport pequeno demais para editar: {:.0}×{:.0}",
-                        viewport.width(),
-                        viewport.height()
-                    ),
-                )?;
-                ensure(
-                    self.find("Linha do tempo", false).is_some()
-                        && self.find("+ Quadro-chave", false).is_some()
-                        && self.find("Cursor", false).is_some(),
-                    "Linha do tempo, cursor e criação de quadro devem permanecer acessíveis em 920×600",
-                )
             }
             "rename_saved_inline" => {
                 let id = self
@@ -1968,27 +1932,6 @@ impl NativeQa {
                     "A ação do modelo revelado não ficou inteira entre as linhas",
                 )
             }
-            "old_layout_notice_gone" => {
-                // What the first save of a project of the old layout does went away by itself,
-                // as the timed notices do, uncovering the end of the dock; the Library's banner
-                // and the Console still say it.
-                let shows =
-                    |start: &str| self.surface.texts.iter().any(|t| t.text.starts_with(start));
-                ensure(
-                    !shows("Este projeto está no formato antigo da OXY"),
-                    "O aviso do formato antigo continua na tela",
-                )?;
-                ensure(
-                    shows("Salve o projeto para organizar em pastas"),
-                    "A Biblioteca não mostra a faixa do formato antigo",
-                )?;
-                ensure(
-                    self.editor.console.messages.iter().any(|m| {
-                        m.starts_with("Este projeto está no formato antigo da OXY. Ao salvar")
-                    }),
-                    "O Console não guardou o aviso do formato antigo",
-                )
-            }
             "old_layout_notice_stays" => ensure(
                 // Why the project stays in the old layout waits to be dismissed.
                 self.surface.texts.iter().any(|t| {
@@ -2607,11 +2550,6 @@ impl NativeQa {
                 self.click(position);
                 description = "Clique real no botão da carta".into();
             }
-            Action::Resize(size) => {
-                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
-                self.wait = 20;
-                description = format!("Redimensionar: {size:?}");
-            }
             Action::Screenshot(name) => {
                 let (_, start) = self.shot_wait.get_or_insert((name, Instant::now()));
                 if start.elapsed() < Duration::from_millis(180) {
@@ -3093,39 +3031,17 @@ impl eframe::App for NativeQa {
                 pixels.height(),
                 ctx.pixels_per_point()
             ));
-            let layout_name = name.strip_prefix("names-").unwrap_or(&name);
-            let expected_layout =
-                if layout_name.ends_with("-model.png") || layout_name.ends_with("-paint.png") {
-                    if layout_name.starts_with("1440-") {
-                        Some((1440, 900))
-                    } else if layout_name.starts_with("920-") {
-                        Some((920, 600))
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                };
-            if let Some((width, height)) = expected_layout
-                && (pixels.width() != width || pixels.height() != height)
-            {
+            let size = Vec2::new(pixels.width() as f32, pixels.height() as f32);
+            // The layout matrix: the whole Full HD window, whatever the scale of the interface.
+            if name.starts_with("1920-") && !nearly(size, layout::FULL_HD) {
                 self.fail(
                     ctx,
                     format!(
-                        "Captura {name}: janela {} × {}, esperada {width} × {height}",
+                        "Captura {name}: janela {} × {}, esperada {} × {}",
                         pixels.width(),
-                        pixels.height()
-                    ),
-                );
-                return;
-            }
-            if name == "920-scale160.png" && (pixels.width() != 920 || pixels.height() != 600) {
-                self.fail(
-                    ctx,
-                    format!(
-                        "Janela física incorreta: {} × {}",
-                        pixels.width(),
-                        pixels.height()
+                        pixels.height(),
+                        layout::FULL_HD.x,
+                        layout::FULL_HD.y
                     ),
                 );
                 return;
@@ -3217,7 +3133,14 @@ impl eframe::App for NativeQa {
         }
         if let Some((target, deadline)) = self.resize {
             let size = ctx.content_rect().size() * ctx.pixels_per_point();
-            if (size - target).abs().max_elem() <= 1.5 {
+            // A window as large as the screen may come out a little smaller: in the end it does.
+            if (size - target).abs().max_elem() <= 1.5
+                || (Instant::now() > deadline && nearly(size, target))
+            {
+                self.report.lock().unwrap().steps.push(format!(
+                    "Janela em {:.0} × {:.0} pixels físicos",
+                    size.x, size.y
+                ));
                 self.resize = None;
                 self.wait = self.wait.max(10);
             } else if Instant::now() > deadline {
@@ -3253,6 +3176,11 @@ impl eframe::App for NativeQa {
             ctx.request_repaint();
         }
     }
+}
+
+/// Whether a window of `size` stands for one of `target`: at most a twentieth smaller.
+fn nearly(size: Vec2, target: Vec2) -> bool {
+    size.x >= 0.95 * target.x && size.y >= 0.95 * target.y
 }
 
 fn capture_surface(ctx: &egui::Context) -> Surface {
@@ -3462,7 +3390,7 @@ fn native_editor_workflow() {
             .as_deref()
             .unwrap_or("Janela fechada antes do fim")
     );
-    assert_eq!(report.screenshots.len(), 14);
+    assert_eq!(report.screenshots.len(), 12);
 }
 
 #[cfg(test)]

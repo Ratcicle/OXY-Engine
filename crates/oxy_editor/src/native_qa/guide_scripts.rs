@@ -157,6 +157,21 @@ impl NativeQa {
                     return Err("As Propriedades não mostram a linha de area_da_porta.luau".into());
                 }
             }
+            // The player walked to the door with the key: it opened, in the copy.
+            "gs7_door" => {
+                let runtime = self.editor.play.runtime.as_ref();
+                let runtime = runtime.ok_or("Runtime não iniciou")?;
+                let opened = runtime
+                    .scene()
+                    .entity("02000000-0000-4000-8000-0000000000d3")
+                    .is_some_and(|e| !e.visible && !e.collider.as_ref().unwrap().enabled);
+                if !opened {
+                    return Err(format!(
+                        "A porta da receita não abriu; logs {:?}",
+                        runtime.logs.iter().map(|l| &l.text).collect::<Vec<_>>()
+                    ));
+                }
+            }
             _ => return Err(format!("Verificação do Guia desconhecida: {label}")),
         }
         Ok(())
@@ -238,7 +253,7 @@ fn native_guide_scripts() {
                 Action::Screenshot("guide-recipe-copy.png"),
                 Action::Click("Jogar"),
                 Action::HoldSeconds(Key::D, 2.),
-                Action::Check("r6_door"),
+                Action::Check("gs7_door"),
                 Action::Click("Parar"),
             ]);
             Ok(Box::new(qa))

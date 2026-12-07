@@ -30,9 +30,9 @@ impl NativeQa {
                 }
                 self.base = Some(self.editor.state.clone());
             }
-            "ux_scale_100" | "ux_scale_160" | "ux_scale_80" => {
-                let expected = if label == "ux_scale_160" {
-                    1.6
+            "ux_scale_100" | "ux_scale_125" | "ux_scale_80" => {
+                let expected = if label == "ux_scale_125" {
+                    1.25
                 } else if label == "ux_scale_80" {
                     0.8
                 } else {
@@ -125,19 +125,18 @@ fn native_ux_m1_workflow() {
                 Action::Click("Criar projeto"),
                 Action::Check("ux_new_3d"),
                 Action::Click("Interface: 100%"),
-                Action::Click("160%"),
+                Action::Click("125%"),
                 Action::Check("ux_scale_100"),
                 Action::Screenshot("pending-scale.png"),
                 Action::Click("Cancelar"),
                 Action::Check("ux_scale_100"),
                 Action::Click("Interface: 100%"),
-                Action::Click("160%"),
+                Action::Click("125%"),
                 Action::Click("Aplicar"),
-                Action::Check("ux_scale_160"),
-                Action::Screenshot("1440-scale160.png"),
-                Action::ResizePhysical(Vec2::new(920., 600.)),
-                Action::Click("Interface: 160%"),
-                Action::Screenshot("920-scale160.png"),
+                Action::Check("ux_scale_125"),
+                Action::Screenshot("scale125.png"),
+                Action::Click("Interface: 125%"),
+                Action::Screenshot("preferences-scale125.png"),
                 Action::Click("80%"),
                 Action::Click("Aplicar"),
                 Action::Check("ux_scale_80"),
@@ -148,7 +147,7 @@ fn native_ux_m1_workflow() {
                 Action::Check("ux_viewport"),
                 Action::Key(Key::C, false),
                 Action::Check("ux_refusal"),
-                Action::Screenshot("refusal-920.png"),
+                Action::Screenshot("refusal.png"),
                 Action::Idle,
                 Action::Click("Ações da cena"),
                 Action::Click("Duplicar cena"),

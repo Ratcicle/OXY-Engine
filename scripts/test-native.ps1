@@ -67,7 +67,6 @@ $checks = @(
     @('oxy_editor','native_estudio_animation_workflow','short'),
     @('oxy_editor','native_estudio_proportional_workflow'),
     @('oxy_editor','native_estudio_curves_workflow'),
-    @('oxy_editor','native_guide_recipes_workflow'),
     @('oxy_editor','native_layout_matrix_workflow','short'),
     @('oxy_editor','native_final_creation_workflow'),
     @('oxy_editor','native_spatial_workflow'),

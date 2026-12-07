@@ -128,12 +128,11 @@ impl MovementPlayerQa {
                 }
                 self.paused_time = rt.time;
                 self.wait = 10;
-                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(920., 600.)));
                 ctx.set_zoom_factor(1.2);
             }
             6 => {
                 if !rt.paused || rt.time != self.paused_time {
-                    return Err("Pausa/redimensionamento avançou simulação".into());
+                    return Err("Pausa/mudança de escala avançou simulação".into());
                 }
                 self.resume(ctx)?;
             }
@@ -157,7 +156,7 @@ impl MovementPlayerQa {
                 let mut report = self.report.lock().unwrap();
                 report.done = true;
                 report.screenshot = true;
-                report.steps.push("R restaurou checkpoint por nós; Escape/Retomar, 920×600 a 120%, arquivo reaberto intacto. RawInput isolado, sem certificar mouse físico.".into());
+                report.steps.push("R restaurou checkpoint por nós; Escape/Retomar, interface a 120%, arquivo reaberto intacto. RawInput isolado, sem certificar mouse físico.".into());
                 self.finished = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }

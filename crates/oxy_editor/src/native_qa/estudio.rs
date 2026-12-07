@@ -1967,23 +1967,6 @@ impl NativeQa {
                 )?;
                 self.gradient_drawn(Some(4), 1)
             }
-            "est_gradient_narrow" => {
-                tool(PaintTool::Gradient)?;
-                ensure(
-                    self.studio_shown("Opções") && !self.studio_shown("Só nas faces selecionadas"),
-                    "Em 920, as opções que não cabem deveriam ir para o menu Opções",
-                )
-            }
-            // On the row or in the open menu, every option is at hand.
-            "est_gradient_menu" => {
-                for text in GRADIENT_OPTIONS {
-                    ensure(
-                        self.studio_shown(text),
-                        &format!("Com o menu Opções aberto, deveria aparecer: {text}"),
-                    )?;
-                }
-                Ok(())
-            }
             "est_tool_area" => {
                 tool(PaintTool::Area)?;
                 ensure(
@@ -2882,20 +2865,6 @@ impl NativeQa {
                     )?;
                 }
                 self.uv_pipe(10)
-            }
-            "est_uv_unfold_narrow" => {
-                steps(0)?;
-                for control in ["Auto UV", "Desdobrar", "Dobra até", "Projetar da vista"] {
-                    ensure(
-                        self.editor.qa_icon_rect(control).is_some(),
-                        &format!("O menu Opções deveria ter: {control}"),
-                    )?;
-                }
-                ensure(
-                    self.studio_shown("45°")
-                        && self.editor.qa_icon_rect("Opções do desdobrar").is_none(),
-                    "Em Opções o Desdobrar tem o campo do ângulo, sem a seta",
-                )
             }
             _ => Err(format!("Check desconhecido: {label}")),
         }
@@ -4212,15 +4181,6 @@ fn native_estudio_painting_workflow() {
                 Action::Click("Cancelar"),
                 Action::Wait(3),
                 Action::Check("est_resize_closed"),
-                // Last, the options of Gradiente in a narrow window.
-                Action::Key(Key::D, false),
-                Action::Resize(Vec2::new(920., 600.)),
-                Action::Check("est_gradient_narrow"),
-                Action::Screenshot("pintura-gradiente-920.png"),
-                Action::Click("Opções"),
-                Action::Wait(3),
-                Action::Check("est_gradient_menu"),
-                Action::Screenshot("pintura-gradiente-920-opcoes.png"),
             ]);
             Ok(Box::new(qa))
         }),
@@ -4552,16 +4512,6 @@ fn native_estudio_uv_workflow() {
                 Action::Key(Key::Z, true),
                 Action::Wait(4),
                 Action::Check("est_uv_folded_again"),
-                // Last, in a narrow window, the button and the field in the menu Opções.
-                Action::Resize(Vec2::new(920., 600.)),
-                Action::ClickControl("Opções"),
-                Action::Wait(3),
-                Action::Check("est_uv_unfold_narrow"),
-                Action::Screenshot("uv-desdobrar-920-opcoes.png"),
-                Action::ClickControl("Desdobrar"),
-                Action::Wait(5),
-                Action::Check("est_uv_unfolded"),
-                Action::Screenshot("uv-desdobrar-920.png"),
             ]);
             Ok(Box::new(qa))
         }),

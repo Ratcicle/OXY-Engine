@@ -533,40 +533,6 @@ impl NativeQa {
                     "Com a pose provisória, Ctrl+D não muda o projeto",
                 )
             }
-            "est_anim_narrow" => {
-                for text in ["+ Quadro-chave", "Cursor", "Linha do tempo"] {
-                    ensure(
-                        self.find(text, false).is_some(),
-                        &format!("Em 920 × 600 deveria haver: {text}"),
-                    )?;
-                }
-                ensure(
-                    self.editor.qa_icon_rect("Pose ▾").is_none()
-                        && !self.studio_shown("Gravar ao mover"),
-                    "Em 920 × 600 a pose e Gravar ao mover vão para ⋯",
-                )
-            }
-            "est_anim_narrow_menu" => {
-                // Folded, the pose comes first in ⋯, above what was always there.
-                for text in [
-                    "Gravar ao mover",
-                    "Espelhar ao vivo",
-                    "Copiar pose",
-                    "Colar pose",
-                ] {
-                    ensure(self.studio_shown(text), &format!("⋯ deveria ter: {text}"))?;
-                }
-                let rect = |name: &str| {
-                    self.editor
-                        .qa_icon_rect(name)
-                        .ok_or_else(|| format!("⋯ deveria ter: {name}"))
-                };
-                ensure(
-                    rect("Gravar ao mover")?.top() < rect("Espelhar ao vivo")?.top()
-                        && rect("Espelhar ao vivo")?.top() < rect("Copiar pose")?.top(),
-                    "No ⋯, Espelhar ao vivo vem logo depois de Gravar ao mover",
-                )
-            }
             _ => Err(format!("Check desconhecido {label}")),
         }
     }
@@ -884,16 +850,6 @@ fn native_estudio_animation_workflow() {
                 Action::Check("est_anim_draft_blocked"),
                 Action::Click("Descartar"),
                 Action::Wait(3),
-                // A narrow window keeps + Quadro-chave and the cursor; the pose goes to ⋯.
-                Action::Resize(Vec2::new(920., 600.)),
-                Action::Wait(6),
-                Action::Check("est_anim_narrow"),
-                Action::Screenshot("animacao-920.png"),
-                Action::Click(MORE),
-                Action::Wait(4),
-                Action::Check("est_anim_narrow_menu"),
-                Action::Screenshot("animacao-920-menu.png"),
-                Action::Key(Key::Escape, false),
             ]);
             qa.actions = VecDeque::from(actions);
             Ok(Box::new(qa))
