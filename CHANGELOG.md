@@ -23,6 +23,7 @@ Resumo de cada versão. Os relatórios completos, com testes, capturas e mediç�
 - **Console:** um script que escreve centenas de linhas num passo não apaga mais, de uma vez, as linhas de antes; as gravações do progresso no teste não enchem a lista; e as linhas dos nós mostram o nome do objeto, também no **F3** do jogo, no lugar do ID.
 - **Scripts:** o evento do `on_character` tem todos os campos nos tipos do VS Code, com os mesmos nomes de `obj.character` (`own_velocity`, `horizontal_velocity`, `support_point` e `support_normal`), e diz em `contact_point` e `contact_normal` onde o personagem encostou de lado. Os nomes antigos continuam valendo. Os erros de atributo e os avisos da recarga dizem como criar o que falta.
 - **Projetos grandes e versões:** salvar um arquivo que a OXY não conseguiria ler de novo é recusado antes de gravar, com o que mais pesa, e há um aviso a partir da metade do limite. Um projeto salvo por uma OXY mais nova diz isso, em português, e pede para atualizar.
+- **Janela:** o editor abre maximizado. Restaurar a janela a deixa com 1440 × 900.
 - **Janelas estreitas:** textos, botões e títulos que cobriam uns aos outros ou saíam do painel agora cabem ou são cortados com reticências, e os painéis voltam à largura de antes quando a janela cresce.
 - **Para agentes:**
   - **Erros de script:** o `oxy_simulate`, o `oxy_status`, o `oxy_play` e o `oxy_console` trazem o `traceback` (arquivo, linha e função de cada nível) e o `original`, a mensagem do Luau em inglês. Uma função local que o compilador embutiu não tem nível próprio.
