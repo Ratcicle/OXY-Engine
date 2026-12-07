@@ -117,7 +117,7 @@ Cada jogo constrói sistemas que o seguinte reaproveita. Combate, IA e animaçã
    **0.7.2** (lançada em 30/11/2026): os atritos que um agente encontrou ao montar uma pistola pintada e animada só pelo MCP, nas capturas, na seleção, nas leituras, nas mensagens, no Arredondar e nos comandos de textura e de curva.
 
    Decidido em 10/11/2026: os pacotes 2 a 6 entram antes da rede, nesta ordem.
-7. **0.7.3: pendências guardadas.** Decidida em 30/11/2026, antes do Mundo, com o que entra combinado no mesmo dia, depois de um mapa de cada pendência no código. Tudo fica no formato `schema_version 6`.
+7. **0.7.3: pendências guardadas** (feita em 07/12/2026 e pronta para lançar; o resumo está no [CHANGELOG](../CHANGELOG.md)). Decidida em 30/11/2026, antes do Mundo, com o que entra combinado no mesmo dia, depois de um mapa de cada pendência no código. Tudo ficou no formato `schema_version 6`, e entrou tudo o que estava na lista:
    - **Para os agentes, sem tela nova:**
      - mensagens dos recursos de vários jogadores sem citar versão ("chega com a rede e vários jogadores");
      - consertos: recusar o salvamento de um projeto acima do limite de leitura, mensagem clara para um projeto salvo por uma OXY mais nova, trava de escrita que espera e diz quem a segura;
@@ -139,6 +139,13 @@ Cada jogo constrói sistemas que o seguinte reaproveita. Combate, IA e animaçã
    - **Para a 0.8:** "Tocar ao iniciar" nas animações e a seção de scripts no Desempenho.
    - **Para a 0.9, no desenho de animação do jogo:** canais separados e aceleração por trecho, junto com a mistura de animações; e o inspetor da memória dos scripts na tela.
    - **Fase seguinte do Estúdio, sem versão:** o Arredondar em faixas para os vértices e os cantos com três ou mais arestas (a saída continua sendo arredondar em duas operações), as costuras salvas com a ferramenta de costura e o gráfico de curvas com alças.
+
+   **Ficou de fora, visto durante o trabalho (07/12/2026):**
+   - **Para a 0.8:** as faces novas da extrusão na densidade das faces de onde saem, e o pincel redondo sem pontas nas bordas do traço.
+   - **Pintura, sem versão:** área que não seja um retângulo, como a varinha; carimbo de outra textura ou de um PNG pronto; colar uma imagem copiada em outro programa; preencher com a cor do fundo o lugar de onde as faces saem; e mais espaço para o Ctrl+Z e mais velocidade nas texturas de 2048×2048.
+   - **UV, sem versão:** no desdobrar dos agentes, a maior densidade que cabe como padrão e a face maior de cada ilha em pixels inteiros; e um aviso de UVs sobrepostas depois de unir peças ou criar uma textura.
+   - **Modelos, sem versão:** um botão na Biblioteca para importar um modelo de outro projeto, e importar de novo atualizando o que já veio, sem copiar as mesmas texturas.
+   - **Scripts, sem versão:** recusar já na conferência uma função anônima num temporizador, e mostrar as funções locais na pilha do erro.
 8. **0.8: Mundo.** Terreno, luz e partículas, decididos em 08/11/2026 e trazidos para antes do jogo em 30/11/2026. Ferramentas genéricas, para cenários abertos e fechados:
    - **terreno em volume:** um cubo gigante escavado vira caverna, e um volume cheio até a altura do chão vira terreno aberto, com a mesma ferramenta;
    - **pincel de terreno:** esculpir e modificar o terreno (elevar, afundar, suavizar, achatar e pintar material), em várias formas e tamanhos, com desfazer por pincelada e operável por agentes pelo MCP;
