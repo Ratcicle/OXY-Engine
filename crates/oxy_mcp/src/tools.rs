@@ -2326,7 +2326,7 @@ on a paused test. stop, resume and input work only on a test you play (driven_by
 on the person's; pause and inspect work on any. While a test runs, edits are refused. The answer is the new play state, as in oxy_status (driven_by, \
 advancing, queued_until, time, script_errors…; after stop, the errors the test had when it \
 stopped); start may add warnings, what the test goes on without. Game time goes on only while advancing is true (the person \
-opening Lógica, for one, pauses the test). Play in real time differs from run to run; check \
+opening a dialog, for one, pauses the test). Play in real time differs from run to run; check \
 results that must repeat with oxy_simulate. inspect answers {entity, time, state?, truncated?, \
 script_time?} as oxy_simulate's, the cost since start or reload.";
 

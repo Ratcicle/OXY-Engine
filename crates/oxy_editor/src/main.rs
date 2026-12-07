@@ -1,10 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod app;
-mod graph_ui;
 mod labels;
 #[cfg(test)]
 mod native_qa;
 mod studio;
+mod value_editors;
 mod widgets;
 pub(crate) use oxy_render::theme;
 

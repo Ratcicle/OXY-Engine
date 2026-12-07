@@ -223,8 +223,7 @@ impl Editor {
     }
     pub(super) fn navigation_blocked(&self, ctx: &egui::Context) -> bool {
         self.home.visible
-            || !matches!(self.tab, Tab::Scene | Tab::Studio)
-            || self.showing_game()
+            || self.playing()
             || self.scene().kind != SceneKind::ThreeD
             || self.play.capture
             || self.modeling.creation.is_some()
@@ -241,10 +240,10 @@ impl Editor {
             || self.pending.is_some()
             || self.library.dialog_open()
             || self.spatial.fit.is_some()
-            || self.logic_ui.inputs
-            || self.logic_ui.variables_open()
-            || self.logic_ui.guide
-            || crate::graph_ui::text_input_active(ctx)
+            || self.game_dialogs.inputs
+            || self.game_dialogs.variables_open()
+            || self.game_dialogs.guide
+            || oxy_render::input::text_input_active(ctx)
             || egui::Popup::is_any_open(ctx)
             || ctx.memory(|m| m.top_modal_layer().is_some())
     }

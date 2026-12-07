@@ -193,7 +193,7 @@ pub fn script_recipes() -> &'static [ScriptRecipe] {
         ScriptRecipe {
             key: "01-primeira-mensagem",
             title: "Primeira mensagem",
-            setup: "Um retângulo, o Objeto responsável, anexa o script mensagem.luau. Em Lógica › Ações de entrada, a ação Mostrar mensagem está ligada a K; o script a recebe pelo nome que a tabela mostra.",
+            setup: "Um retângulo, o Objeto responsável, anexa o script mensagem.luau. Em Projeto › Ações de entrada, a ação Mostrar mensagem está ligada a K; o script a recebe pelo nome que a tabela mostra.",
             script: "on_input recebe o nome da ação e a fase: \"pressed\" ao apertar, \"released\" ao soltar. Quando Mostrar mensagem é apertada, print escreve a frase no Console, com o nome do objeto e a linha do script. Soltar a tecla não faz nada.",
             expected: "Clique Jogar, capture a entrada e pressione K: cada pressionamento registra Minha primeira ação funciona! no Console, com o nome do objeto e a linha do script que a escreveu. Manter K apertado não repete a mensagem.",
             bytes: script_recipe!("01-primeira-mensagem"),

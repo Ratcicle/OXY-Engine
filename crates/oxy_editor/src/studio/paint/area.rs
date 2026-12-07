@@ -312,9 +312,9 @@ impl Editor {
         }
     }
     /// Drops the area once the selected piece shows another texture, or none, or the image is of
-    /// another size. An image out of the memory for now, as with Lógica on screen, is still the
-    /// same one: its size counts when it is read again. Floating pixels are followed first: they
-    /// land on the texture they were over.
+    /// another size. An image out of the memory for now is still the same one: its size counts
+    /// when it is read again. Floating pixels are followed first: they land on the texture they
+    /// were over.
     pub(crate) fn follow_paint_area(&mut self) {
         self.follow_paint_piece();
         if self.paint_piece_floats() {

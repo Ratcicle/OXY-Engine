@@ -317,12 +317,12 @@ impl Area {
                  seguem), o cursor do mouse e sair do jogo."
             }
             Self::Variables => {
-                "As variáveis do jogo do projeto (Lógica > Variáveis do jogo), pelo nome, e o \
+                "As variáveis do jogo do projeto (Projeto > Variáveis do jogo), pelo nome, e o \
                  progresso salvo: as variáveis marcadas como salvas entre partidas. Elas guardam \
                  o valor quando a cena reinicia."
             }
             Self::Input => {
-                "As ações de entrada do projeto (Lógica > Ações de entrada), pelo nome, e os \
+                "As ações de entrada do projeto (Projeto > Ações de entrada), pelo nome, e os \
                  eixos do passo. É a entrada do jogador que controla o objeto: hoje, o único \
                  jogador; o argumento `player` chega com a rede e vários jogadores."
             }

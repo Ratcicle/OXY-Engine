@@ -28,7 +28,6 @@ impl NativeQa {
         };
         for forbidden in [
             "Pai (opção avançada)",
-            "Lógica",
             "Animação",
             "Salvar hierarquia como modelo",
             "Duplicar",

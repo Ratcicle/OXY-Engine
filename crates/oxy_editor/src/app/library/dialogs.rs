@@ -959,7 +959,7 @@ fn several_body(
                     Kind::Image => Icon::Sprite,
                     Kind::Sound => Icon::Sound,
                     Kind::Model => Icon::Cube,
-                    Kind::Script => Icon::Logic,
+                    Kind::Script => Icon::Script,
                 };
                 widgets::reference_row(ui, icon, &item.name, &detail);
             }

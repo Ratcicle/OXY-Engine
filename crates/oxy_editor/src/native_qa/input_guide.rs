@@ -1,9 +1,13 @@
 use super::*;
+
+/// The recipe the flow opens as a copy.
+const RECIPE: &str = "01-primeira-mensagem";
+
 impl NativeQa {
     pub(super) fn check_input_guide(&mut self, label: &str) -> Result<(), String> {
         match label {
             "m2_recipe" => {
-                let original = oxy_core::guide::first_recipe()?;
+                let (original, _) = oxy_core::guide_recipes::load_script_recipe(RECIPE)?;
                 if self.editor.state.project != original {
                     return Err("Receita não abriu os dados originais".into());
                 }
@@ -17,44 +21,34 @@ impl NativeQa {
                 }
                 self.base = Some(self.editor.state.clone());
             }
-            "m2_binding" => {
+            "m2_renamed" | "m2_binding" => {
                 let before = &self.base.as_ref().ok_or("Sem referência")?.project;
+                let project = &self.editor.state.project;
                 let id = before.input_bindings.keys().next().unwrap();
-                if self
-                    .editor
-                    .state
-                    .project
-                    .input_bindings
-                    .get(id)
-                    .map(String::as_str)
-                    != Some("L")
-                    || self
-                        .editor
-                        .state
-                        .project
-                        .input_labels
-                        .get(id)
-                        .map(String::as_str)
-                        != Some("Mensagem local")
+                let (name, key) = if label == "m2_renamed" {
+                    ("Mensagem local", "K")
+                } else {
+                    ("Mostrar mensagem", "L")
+                };
+                if project.input_labels.get(id).map(String::as_str) != Some(name)
+                    || project.input_bindings.get(id).map(String::as_str) != Some(key)
                 {
-                    return Err("Ação não foi renomeada/remapeada".into());
+                    return Err(format!("A ação não ficou {name}, na tecla {key}"));
                 }
-                if before.scenes != self.editor.state.project.scenes {
-                    return Err("Renomear ação alterou os IDs ou grafos".into());
+                if before.scenes != project.scenes {
+                    return Err("Editar a ação alterou a cena".into());
                 }
             }
-            "m2_refused" => {
+            "m2_delete_asked" => {
+                let visible = |text: &str| self.surface.texts.iter().any(|t| t.text == text);
                 if self.editor.state.project.input_bindings.len() != 1
-                    || !self
-                        .surface
-                        .texts
-                        .iter()
-                        .any(|t| t.text.contains("Altere estes vínculos"))
+                    || !visible("Excluir a ação? Estes scripts a usam:")
+                    || !visible("mensagem.luau, linha 7")
                 {
-                    return Err("Exclusão de ação referenciada não foi bloqueada".into());
+                    return Err("A exclusão não listou o script que usa a ação".into());
                 }
             }
-            "m2_pressed" | "m2_released" | "m2_held" => {
+            "m2_pressed" => {
                 let rt = self
                     .editor
                     .play
@@ -66,17 +60,8 @@ impl NativeQa {
                     .iter()
                     .filter(|l| l.text.contains("Minha primeira ação funciona!"))
                     .count();
-                if (label == "m2_held" && count < 2) || (label != "m2_held" && count != 1) {
+                if count != 1 {
                     return Err(format!("{label}: {count} mensagens"));
-                }
-                let times: Vec<_> = rt
-                    .traces
-                    .iter()
-                    .filter(|t| t.operation == "debug.message")
-                    .map(|t| t.time)
-                    .collect();
-                if times.windows(2).any(|t| t[1] - t[0] < 0.016) {
-                    return Err("Evento de manter repetido no mesmo passo".into());
                 }
             }
             _ => return Err(format!("Verificação desconhecida: {label}")),
@@ -85,7 +70,7 @@ impl NativeQa {
     }
 }
 #[test]
-#[ignore = "Real native WGPU guide, binding and three input modes; RawInput only"]
+#[ignore = "Real native WGPU guide from the home screen, a recipe and its input action; RawInput only"]
 #[cfg(target_os = "windows")]
 fn native_input_guide_workflow() {
     use winit::platform::windows::EventLoopBuilderExtWindows;
@@ -98,7 +83,7 @@ fn native_input_guide_workflow() {
         persist_window: false,
         renderer: eframe::Renderer::Wgpu,
         viewport: egui::ViewportBuilder::default()
-            .with_title("OXY Engine — QA lógica e guia")
+            .with_title("OXY Engine — QA guia e ações de entrada")
             .with_inner_size([1440., 900.])
             .with_active(false),
         event_loop_builder: Some(Box::new(|b| {
@@ -107,7 +92,7 @@ fn native_input_guide_workflow() {
         ..Default::default()
     };
     eframe::run_native(
-        "OXY Engine — QA lógica e guia",
+        "OXY Engine — QA guia e ações de entrada",
         options,
         Box::new(move |cc| {
             let mut qa = NativeQa::new(
@@ -121,49 +106,38 @@ fn native_input_guide_workflow() {
                 Action::Click("Guia"),
                 Action::Screenshot("guide-first.png"),
                 Action::Idle,
-                Action::Scroll("Guia", -3000.),
-                Action::Click("Primeiro comportamento"),
+                Action::Click("Primeira mensagem"),
+                Action::Wait(4),
                 Action::Click("Abrir cópia da receita: primeira mensagem"),
+                Action::Wait(30),
                 Action::Check("m2_recipe"),
-                Action::Click("Ações de entrada"),
+                Action::Click("Projeto"),
+                Action::Click("Ações de entrada…"),
+                Action::Wait(4),
+                // The script asks for the action by its name: renamed, and back.
                 Action::Click("Mostrar mensagem"),
                 Action::Key(Key::A, true),
                 Action::Text("Mensagem local"),
+                Action::Key(Key::Enter, false),
+                Action::Check("m2_renamed"),
+                Action::Click("Mensagem local"),
+                Action::Key(Key::A, true),
+                Action::Text("Mostrar mensagem"),
                 Action::Key(Key::Enter, false),
                 Action::Click("K"),
                 Action::Click("L"),
                 Action::Check("m2_binding"),
                 Action::Click("Excluir ação"),
-                Action::Check("m2_refused"),
+                Action::Wait(4),
+                Action::Check("m2_delete_asked"),
                 Action::Screenshot("input-actions.png"),
                 Action::Click("Cancelar exclusão"),
                 Action::Click("Fechar ações de entrada"),
-                Action::SelectNode("Ação de entrada"),
                 Action::Click("Jogar"),
                 Action::Hold(Key::L, 40),
                 Action::Wait(20),
                 Action::Check("m2_pressed"),
                 Action::Click("Parar"),
-                Action::Click("Pressionar"),
-                Action::Click("Manter"),
-                Action::Click("Jogar"),
-                Action::Hold(Key::L, 40),
-                Action::Wait(20),
-                Action::Check("m2_held"),
-                Action::Click("Parar"),
-                Action::Click("Manter"),
-                Action::Click("Soltar"),
-                Action::Click("Jogar"),
-                Action::Hold(Key::L, 40),
-                Action::Wait(20),
-                Action::Check("m2_released"),
-                Action::Click("Parar"),
-                Action::Click("Guia"),
-                Action::Click("Buscar assunto, função ou nó"),
-                Action::Text("Esperar"),
-                Action::Click("Esperar sem bloquear"),
-                Action::Screenshot("guide-node.png"),
-                Action::Key(Key::Escape, false),
             ]);
             Ok(Box::new(qa))
         }),

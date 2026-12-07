@@ -591,8 +591,7 @@ impl Editor {
         }
     }
     pub(super) fn studio_view_shortcuts(&mut self, ctx: &egui::Context) {
-        if self.tab != Tab::Studio || self.showing_game() || self.scene().kind != SceneKind::ThreeD
-        {
+        if self.tab != Tab::Studio || self.playing() || self.scene().kind != SceneKind::ThreeD {
             return;
         }
         match ctx.input(studio_view_key) {

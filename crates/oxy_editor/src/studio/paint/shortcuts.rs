@@ -222,7 +222,7 @@ impl Editor {
     pub(crate) fn painting_shown(&self) -> bool {
         self.tab == crate::app::Tab::Studio
             && self.studio.tab == crate::studio::StudioTab::Paint
-            && !self.showing_game()
+            && !self.playing()
     }
     /// Whether the Pintura tab shows with Selecionar área in use.
     pub(crate) fn marks_area(&self) -> bool {

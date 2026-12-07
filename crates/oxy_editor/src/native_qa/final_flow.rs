@@ -84,7 +84,7 @@ impl NativeQa {
                     "camera_z" => ("Posição", "Z ", "4"),
                     _ => ("Rotação °", "X ", "-14"),
                 };
-                let anchor = self.find(row, false).ok_or("Campo da câmera não visível")?;
+                let anchor = self.find(row).ok_or("Campo da câmera não visível")?;
                 let point = self
                     .surface
                     .texts
@@ -414,6 +414,13 @@ impl NativeQa {
                 {
                     return Err("Animação não gravou duas poses distintas".into());
                 }
+                let mut starting = e.clips.iter().filter(|clip| clip.play_on_start);
+                if starting
+                    .next()
+                    .is_none_or(|clip| clip.name != "Giro rígido")
+                {
+                    return Err("Tocar ao iniciar não marcou Giro rígido".into());
+                }
                 self.base = Some(self.editor.state.clone());
             }
             "f7_runtime" => {
@@ -620,21 +627,14 @@ fn native_final_creation_workflow() {
                 Action::Key(Key::E, false),
                 Action::GizmoZ,
                 Action::Click("+ Quadro-chave"),
+                // It starts with the scene, in the editor's test and in the player's flow.
+                Action::ClickControl("Tocar ao iniciar"),
+                Action::Wait(2),
                 Action::Check("f7_animation"),
                 Action::Screenshot("tube-rigid-animation.png"),
                 Action::Click("Modelo"),
                 Action::Click("Pose-base"),
                 Action::Key(Key::Escape, false),
-                Action::Click("Lógica"),
-                Action::Click("Ao iniciar cena"),
-                Action::Click("Buscar nó…"),
-                Action::Text("animação"),
-                Action::Click("Reproduzir animação"),
-                Action::DragNode("Reproduzir animação"),
-                Action::Click("Escolha…"),
-                Action::Click("Instância articulada · Giro rígido"),
-                Action::ConnectPorts,
-                Action::Screenshot("tube-animation-graph.png"),
                 Action::Click("Cena"),
                 Action::Click("+ Objeto"),
                 Action::Click("Câmera"),

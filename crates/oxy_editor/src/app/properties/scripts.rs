@@ -220,7 +220,7 @@ impl Editor {
             if loose {
                 crate::widgets::hint(
                     ui,
-                    "Nenhum script anexado declara estes atributos. Eles continuam valendo para a lógica em nós.",
+                    "Nenhum script anexado declara estes atributos. Outros scripts ainda podem lê-los.",
                 );
             }
             for name in names {

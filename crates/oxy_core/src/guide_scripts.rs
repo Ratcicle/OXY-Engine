@@ -1,11 +1,11 @@
 //! The Guide's section on scripts (design §6.7, piece 5): the pages that teach a person, or an
 //! agent, to write a script; the reference of the API, made from its registry as
-//! docs/api-scripts.md is; and the search of the whole Guide (scripts first, the nodes after).
+//! docs/api-scripts.md is; and the search of the whole Guide.
 //! Every code block of a page is a whole script, kept in `guide_scripts/`, that a test loads and
 //! runs.
+use crate::guide_recipes;
 use crate::script::generate::{self, GuideEntry, GuidePage};
-use crate::script::registry::{self, Area};
-use crate::{graph, guide, guide_recipes};
+use crate::script::registry::Area;
 use std::sync::LazyLock;
 
 /// A piece of a page. In its texts, a name in backticks reads as code and `**text**` stands out.
@@ -98,14 +98,14 @@ static PAGES: [Page; 4] = [
                  Há três lugares, e quem escolhe é quem lê o valor.",
             ),
             Block::Text(
-                "**Atributo** (`self.attr.Vida`): o que outro objeto, a interface ou um grafo de \
-                 nós leem. Aparece nas Propriedades; o script declara os que espera em \
+                "**Atributo** (`self.attr.Vida`): o que outro script, outro objeto ou a interface \
+                 leem. Aparece nas Propriedades; o script declara os que espera em \
                  `Modulo.attributes`, e anexá-lo cria os que faltam.",
             ),
             Block::Text(
                 "**Variável do jogo** (`vars.get`, `vars.set`): o que vale para o jogo inteiro e \
                  continua quando a cena muda ou recomeça, como pontos ou um recorde. Ela se cria \
-                 em Lógica › Variáveis do jogo; as marcadas como Salva entre partidas vão para o \
+                 em Projeto › Variáveis do jogo; as marcadas como Salva entre partidas vão para o \
                  progresso com `save.write()`.",
             ),
             Block::Text(
@@ -265,19 +265,6 @@ pub fn call_name(entry: &GuideEntry) -> &str {
     &signature[..end]
 }
 
-/// The nodes that do what the row does, by their labels.
-pub fn node_labels(entry: &GuideEntry) -> Vec<&'static str> {
-    let ids = registry::find(entry.name).map_or(&[][..], |f| f.nodes);
-    ids.iter()
-        .map(|id| {
-            graph::registry()
-                .iter()
-                .find(|op| op.id == *id)
-                .map_or(*id, |op| op.label)
-        })
-        .collect()
-}
-
 /// What the search finds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Found {
@@ -287,10 +274,6 @@ pub enum Found {
     ScriptRecipe(&'static str),
     /// A row of the reference, by its area and name.
     Function { area: Area, name: &'static str },
-    /// A recipe in nodes, by its key.
-    Recipe(&'static str),
-    /// A node, by its operation.
-    Node(&'static str),
 }
 
 /// `text` as the search compares it: in lowercase, without accents.
@@ -369,20 +352,13 @@ static SUBJECTS: LazyLock<Vec<Subject>> = LazyLock::new(|| {
             );
         }
     }
-    for recipe in guide_recipes::recipes() {
-        add(Found::Recipe(recipe.key), recipe.title, &[recipe.setup]);
-    }
-    for topic in guide::topics() {
-        let op = topic.operation;
-        add(Found::Node(op.id), op.label, &[op.category, topic.purpose]);
-    }
     subjects
 });
 
 /// What the Guide has on `query`, without regard to case or accents: the pages of Scripts, the
-/// recipes in script, the rows of the API (by name, `after`, `self:after` or `teleport`, and by
-/// the help), the recipes in nodes and the nodes, in that order; the rows whose names have the
-/// query come before those whose help has it. Nothing for an empty query.
+/// recipes in script and the rows of the API (by name, `after`, `self:after` or `teleport`, and
+/// by the help), in that order; the rows whose names have the query come before those whose help
+/// has it. Nothing for an empty query.
 pub fn search(query: &str) -> Vec<Found> {
     let query = fold(query.trim());
     if query.is_empty() {
@@ -400,8 +376,6 @@ pub fn search(query: &str) -> Vec<Found> {
                 Found::ScriptRecipe(_) => 1,
                 Found::Function { .. } if named => 2,
                 Found::Function { .. } => 3,
-                Found::Recipe(_) => 4,
-                Found::Node(_) => 5,
             };
             Some((rank, subject.found))
         })
@@ -413,7 +387,7 @@ pub fn search(query: &str) -> Vec<Found> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::script::registry::{API, ApiKind, View};
+    use crate::script::registry::{self, API, ApiKind, View};
     use std::collections::BTreeSet;
 
     #[test]
@@ -627,7 +601,6 @@ mod tests {
         let (page, after) = entry("Object:after").unwrap();
         assert_eq!(page.area, Area::Timers);
         assert_eq!(call_name(after), "obj:after");
-        assert_eq!(node_labels(after), ["Esperar sem bloquear"]);
         let call = |name| call_name(entry(name).unwrap().1);
         assert_eq!(call("Character:teleport"), "obj.character:teleport");
         assert_eq!(call("Object.position"), "obj.position");
@@ -635,11 +608,10 @@ mod tests {
         assert_eq!(call("attributes"), "Modulo.attributes");
         assert_eq!(call("time.dt"), "time.dt");
         assert_eq!(call("audio.play"), "audio.play");
-        assert!(node_labels(entry("Object:cancel").unwrap().1).is_empty());
     }
 
     #[test]
-    fn the_search_finds_pages_recipes_functions_by_name_and_help_and_nodes() {
+    fn the_search_finds_pages_recipes_and_functions_by_name_and_help() {
         assert!(search("  ").is_empty());
         let functions = |query: &str| -> Vec<&'static str> {
             search(query)
@@ -659,28 +631,14 @@ mod tests {
             area: Area::Timers,
             name: "Object:after"
         }));
-        let teleport = search("teleport");
-        assert!(teleport.contains(&Found::Function {
+        assert!(search("teleport").contains(&Found::Function {
             area: Area::Character,
             name: "Character:teleport"
         }));
-        let node = graph::registry()
-            .iter()
-            .find(|op| op.label == "Teleportar com segurança")
-            .unwrap();
-        assert!(teleport.contains(&Found::Node(node.id)));
-        // Rows come before nodes, as the Guide lists them.
-        let at = |found: &Found| teleport.iter().position(|f| f == found).unwrap();
-        assert!(
-            at(&Found::Function {
-                area: Area::Character,
-                name: "Character:teleport"
-            }) < at(&Found::Node(node.id))
-        );
         // By the help in Portuguese, without regard to case or accents.
         assert!(functions("ATRAVESSA A RECARGA").contains(&"Object:after"));
         assert!(functions("memoria deste script").contains(&"Object.state"));
-        // Pages and recipes, both kinds.
+        // Pages and recipes.
         assert_eq!(
             search("guardar valores")[0],
             Found::Page("onde-guardar-valores")
@@ -688,8 +646,8 @@ mod tests {
         assert!(search("girar.luau").contains(&Found::Page("primeiro-script")));
         let door = search("porta com chave");
         assert_eq!(door[0], Found::ScriptRecipe("02-porta-com-chave"));
-        assert!(door.contains(&Found::Recipe("02-porta-com-chave")));
-        assert!(search("Esperar sem bloquear").contains(&Found::Node("control.wait")));
+        // What only the nodes' Guide had.
+        assert!(search("control.wait").is_empty() && search("Mensagem de diagnóstico").is_empty());
         assert!(search("zzzz nada").is_empty());
     }
 

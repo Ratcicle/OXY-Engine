@@ -459,37 +459,6 @@ impl Editor {
                     );
                     ui.painter().galley(at, galley, color);
                 }
-                // In Lógica, objects with a graph show how many nodes it has.
-                let nodes = if self.tab == Tab::Logic {
-                    e.graph.nodes.len()
-                } else {
-                    0
-                };
-                if nodes > 0 {
-                    badge += 34.;
-                    let color = if selected {
-                        theme::ACCENT_BRIGHT
-                    } else {
-                        theme::TEXT_MUTED
-                    };
-                    let left = rect.right() - badge;
-                    icons::paint(
-                        ui,
-                        Rect::from_center_size(
-                            egui::pos2(left + 9., rect.center().y),
-                            Vec2::splat(12.),
-                        ),
-                        Icon::Logic,
-                        color,
-                    );
-                    ui.painter().text(
-                        egui::pos2(left + 18., rect.center().y),
-                        egui::Align2::LEFT_CENTER,
-                        nodes.to_string(),
-                        egui::FontId::proportional(11.),
-                        color,
-                    );
-                }
                 let name_rect = Rect::from_min_max(
                     egui::pos2(rect.left() + 22., rect.top()),
                     egui::pos2(rect.right() - badge, rect.bottom()),
@@ -546,25 +515,20 @@ impl Editor {
             self.begin_rename();
             ui.close();
         }
-        for (label, tab, sub) in [
-            ("Abrir no Estúdio", Tab::Studio, StudioTab::Model),
-            ("Editar animações", Tab::Studio, StudioTab::Animation),
-            ("Editar lógica", Tab::Logic, StudioTab::Model),
+        for (label, sub) in [
+            ("Abrir no Estúdio", StudioTab::Model),
+            ("Editar animações", StudioTab::Animation),
         ] {
             if ui.button(label).clicked() {
                 self.select(Some(id.into()));
-                if tab == Tab::Studio {
-                    self.studio.focus = Some(id.into());
-                }
-                self.set_tab(tab);
+                self.studio.focus = Some(id.into());
+                self.set_tab(Tab::Studio);
                 self.studio.tab = sub;
                 self.studio.owner = Some(id.into());
                 if sub == StudioTab::Animation {
                     self.open_animation_for(id);
                 }
-                if tab == Tab::Studio {
-                    self.frame_selection();
-                }
+                self.frame_selection();
                 ui.close();
             }
         }

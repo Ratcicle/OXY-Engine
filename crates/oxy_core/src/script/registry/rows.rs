@@ -123,7 +123,7 @@ pub static API: &[ApiFn] = &[
                 "action",
                 "string",
                 NameKind::Action,
-                "o nome da ação, como em Lógica > Ações de entrada",
+                "o nome da ação, como em Projeto > Ações de entrada",
             ),
             param(
                 "phase",
@@ -3553,7 +3553,7 @@ pub static API: &[ApiFn] = &[
         returns: "()",
         summary: "Salva o progresso: os valores de agora das variáveis salvas entre partidas.",
         doc: "Como Salvar progresso, com os valores das chaves: a próxima partida começa com \
-              eles. As variáveis que não são salvas entre partidas (Lógica > Variáveis do jogo) \
+              eles. As variáveis que não são salvas entre partidas (Projeto > Variáveis do jogo) \
               ficam de fora.",
         help_en: "Saves the progress: the current values of the variables kept between runs \
                   (save.write).",
@@ -3609,7 +3609,7 @@ pub static API: &[ApiFn] = &[
             "action",
             "string",
             NameKind::Action,
-            "o nome da ação, como em Lógica > Ações de entrada",
+            "o nome da ação, como em Projeto > Ações de entrada",
         )],
         returns: "boolean",
         summary: "Se a ação de entrada foi apertada neste passo.",
@@ -3639,7 +3639,7 @@ pub static API: &[ApiFn] = &[
             "action",
             "string",
             NameKind::Action,
-            "o nome da ação, como em Lógica > Ações de entrada",
+            "o nome da ação, como em Projeto > Ações de entrada",
         )],
         returns: "boolean",
         summary: "Se a ação de entrada está segura neste passo.",
@@ -3665,7 +3665,7 @@ pub static API: &[ApiFn] = &[
             "action",
             "string",
             NameKind::Action,
-            "o nome da ação, como em Lógica > Ações de entrada",
+            "o nome da ação, como em Projeto > Ações de entrada",
         )],
         returns: "boolean",
         summary: "Se a ação de entrada foi solta neste passo.",

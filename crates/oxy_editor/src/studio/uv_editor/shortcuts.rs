@@ -113,7 +113,7 @@ impl Editor {
     pub(crate) fn uv_shown(&self) -> bool {
         self.tab == crate::app::Tab::Studio
             && self.studio.tab == crate::studio::StudioTab::Uv
-            && !self.showing_game()
+            && !self.playing()
     }
     /// The keys of the UV tab. The caller keeps them from text fields, dialogs and the
     /// navigation of the view.

@@ -3,7 +3,7 @@
 //! the folders with their counts, and the files OXY does not use, by folder. Pure, so the rules
 //! (tree order, counts, filters, the search, the states, the texts) are tested without a window.
 use oxy_core::{
-    document::{AssetKind, Id, Layout, Project, Value},
+    document::{AssetKind, Id, Layout, Project},
     edit_history::FileOp,
     journal::Journal,
     names,
@@ -236,6 +236,8 @@ pub(crate) struct ScriptFacts {
     pub(crate) sounds: Vec<(String, u32)>,
     /// The names of the models it gives with a literal text, each with its line.
     pub(crate) models: Vec<(String, u32)>,
+    /// Where it names a game variable or an input action with a literal text.
+    pub(crate) game: Vec<oxy_core::script::Reference>,
 }
 
 /// What the Library is made from.
@@ -552,8 +554,6 @@ struct Uses {
     images: BTreeMap<Id, BTreeSet<Id>>,
     /// How many times each model is placed (each placement's root).
     placed: BTreeMap<Id, usize>,
-    /// The objects whose logic names each asset (a sound a node plays), by name.
-    nodes: BTreeMap<Id, Vec<String>>,
     /// How many objects attach each script.
     scripts: BTreeMap<String, usize>,
 }
@@ -599,16 +599,6 @@ impl Uses {
                         .is_none_or(|parent| placed.get(parent) != Some(&model.as_str()))
                 {
                     *uses.placed.entry(model.clone()).or_default() += 1;
-                }
-                for node in &entity.graph.nodes {
-                    for value in node.params.values() {
-                        if let Value::Text(id) = value {
-                            let names = uses.nodes.entry(id.clone()).or_default();
-                            if !names.contains(&entity.name) {
-                                names.push(entity.name.clone());
-                            }
-                        }
-                    }
                 }
                 for script in &entity.scripts {
                     *uses.scripts.entry(script.path.clone()).or_default() += 1;
@@ -719,21 +709,18 @@ impl Library {
                     n => count(n, "colocado", "colocados"),
                 },
                 Kind::Sound => {
-                    let mut by: Vec<String> =
-                        uses.nodes.get(&asset.id).cloned().unwrap_or_default();
                     let wanted = asset.name.trim().to_lowercase();
-                    by.extend(
-                        sources
-                            .scripts
-                            .iter()
-                            .filter(|(_, facts)| {
-                                facts
-                                    .sounds
-                                    .iter()
-                                    .any(|(s, _)| s.trim().to_lowercase() == wanted)
-                            })
-                            .map(|(path, _)| file_name(path).to_owned()),
-                    );
+                    let by: Vec<String> = sources
+                        .scripts
+                        .iter()
+                        .filter(|(_, facts)| {
+                            facts
+                                .sounds
+                                .iter()
+                                .any(|(s, _)| s.trim().to_lowercase() == wanted)
+                        })
+                        .map(|(path, _)| file_name(path).to_owned())
+                        .collect();
                     if by.is_empty() {
                         "não usado".to_owned()
                     } else {
@@ -1030,7 +1017,6 @@ mod tests {
     use oxy_core::{
         document::{Asset, Entity, Primitive},
         fs_ops::Stamp,
-        graph::Node,
         project_tree::TreeFile,
         script::ScriptRef,
     };
@@ -1078,10 +1064,6 @@ mod tests {
         let scene = &mut project.scenes[0];
         let mut jogador = Entity::new("Jogador", Some(Primitive::Cube));
         jogador.material.texture = Some("pedra".into());
-        let mut beep = Node::new("action.sound", [0.; 2]);
-        beep.params
-            .insert("asset".into(), Value::Text("bipe".into()));
-        jogador.graph.nodes.push(beep);
         jogador.scripts = vec![ScriptRef::new("Pista/contagem.luau")];
         scene.entities.push(jogador);
         for n in 0..12 {
@@ -1138,7 +1120,13 @@ mod tests {
                     ..ScriptFacts::default()
                 },
             ),
-            ("Menu/menu.luau".to_owned(), ScriptFacts::default()),
+            (
+                "Menu/menu.luau".to_owned(),
+                ScriptFacts {
+                    sounds: vec![("Bipe".into(), 5)],
+                    ..ScriptFacts::default()
+                },
+            ),
         ])
     }
 
@@ -1229,7 +1217,7 @@ mod tests {
         assert_eq!(
             rows(&pista),
             [
-                ("Bipe", "tocado por Jogador e checkpoint.luau"),
+                ("Bipe", "tocado por menu.luau e checkpoint.luau"),
                 ("contagem", "1 objeto · 1 erro"),
                 ("Ladrilho que cai", "12 colocados"),
                 ("Largada", "não usado"),

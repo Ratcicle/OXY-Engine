@@ -117,7 +117,7 @@ impl Editor {
     pub(crate) fn person_editing(&self, ctx: &egui::Context) -> bool {
         self.history.is_pending()
             || ctx.input(|i| i.pointer.any_down())
-            || crate::graph_ui::text_input_active(ctx)
+            || oxy_render::input::text_input_active(ctx)
     }
     /// Applies an agent's batch as one undo step and answers with [`command::report`], as the
     /// MCP server does on files. On failure nothing changes.

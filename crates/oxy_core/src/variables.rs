@@ -82,9 +82,22 @@ pub fn type_name(value: &Value) -> &'static str {
     }
 }
 
+/// The type of `value` as people read it: "Número", "Texto"…
+pub fn type_label(value: &Value) -> &'static str {
+    match value {
+        Value::Number(_) => "Número",
+        Value::Text(_) => "Texto",
+        Value::Bool(_) => "Booleano",
+        Value::Object(_) => "Objeto",
+        Value::Vector2(_) => "Vetor2",
+        Value::Vector3(_) => "Vetor3",
+        Value::Surface(_) => "Superfície física",
+    }
+}
+
 /// The type of `value` in a sentence: "número", "texto"…
 pub fn kind(value: &Value) -> String {
-    graph::value_type(value).label().to_lowercase()
+    type_label(value).to_lowercase()
 }
 
 /// How reports name a value of a variable: its name, or "name · key" for a key's value.

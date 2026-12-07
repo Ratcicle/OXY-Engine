@@ -1,6 +1,5 @@
-//! The Console panel: the editor's messages, the agents', the test's log and its last logic
-//! actions, each marked by where it came from (Editor, Agente, Jogo, Lógica, Script). A
-//! script's lines (what it prints, its errors, the reloads) carry the Script mark or say what
+//! The Console panel: the editor's messages, the agents' and the test's log, each marked by
+//! where it came from (Editor, Agente, Jogo, Script). A script's lines (what it prints, its errors, the reloads) carry the Script mark or say what
 //! failed, with the file and line as a link that opens the code tab there; an error a script
 //! repeats is told once by the runtime and shows how many times it happened, and a script's
 //! lines that repeat one after the other show once with their count. "Mostrar" picks which
@@ -17,7 +16,6 @@ pub(crate) enum Mark {
     Editor,
     Agente,
     Jogo,
-    Logica,
     Script,
     Erro,
     Aviso,
@@ -29,7 +27,6 @@ impl Mark {
             Self::Editor => "Editor",
             Self::Agente => "Agente",
             Self::Jogo => "Jogo",
-            Self::Logica => "Lógica",
             Self::Script => "Script",
             Self::Erro => "Erro",
             Self::Aviso => "Aviso",
@@ -41,7 +38,7 @@ impl Mark {
             Self::Editor => theme::TEXT_MUTED,
             Self::Agente => Color32::from_rgb(190, 160, 240),
             Self::Jogo => theme::SUCCESS,
-            Self::Logica | Self::Script => theme::ACCENT_BRIGHT,
+            Self::Script => theme::ACCENT_BRIGHT,
             Self::Erro => Color32::from_rgb(240, 154, 154),
             Self::Aviso => theme::WARNING,
         }
@@ -56,17 +53,15 @@ pub(crate) enum Show {
     Scripts,
     Problems,
     Game,
-    Logic,
     Editor,
     Agents,
 }
 
-const SHOWS: [(Show, &str); 7] = [
+const SHOWS: [(Show, &str); 6] = [
     (Show::All, "Tudo"),
     (Show::Scripts, "Scripts"),
     (Show::Problems, "Erros e avisos"),
     (Show::Game, "Jogo"),
-    (Show::Logic, "Lógica"),
     (Show::Editor, "Editor"),
     (Show::Agents, "Agente"),
 ];
@@ -106,7 +101,6 @@ impl Row {
             Show::Scripts => self.script,
             Show::Problems => matches!(self.mark, Mark::Erro | Mark::Aviso),
             Show::Game => self.mark == Mark::Jogo,
-            Show::Logic => self.mark == Mark::Logica,
             Show::Editor => self.mark == Mark::Editor,
             Show::Agents => self.mark == Mark::Agente,
         }
@@ -219,8 +213,7 @@ pub(crate) fn grouped(rows: Vec<Row>) -> Vec<Row> {
 }
 
 /// The Console's rows: the editor's `messages` (those also in `warnings` are warnings), then
-/// the log of the test `runtime`, whose script errors are among `errors`, and its last logic
-/// actions.
+/// the log of the test `runtime`, whose script errors are among `errors`.
 pub(crate) fn rows(
     messages: &[String],
     warnings: &HashSet<&str>,
@@ -233,17 +226,6 @@ pub(crate) fn rows(
         .collect();
     if let Some(rt) = runtime {
         rows.extend(rt.logs.iter().map(|line| log_row(line, runtime, errors)));
-        let operations = oxy_core::graph::registry();
-        for trace in rt.traces.iter().rev().take(5).rev() {
-            let operation = operations
-                .iter()
-                .find(|op| op.id == trace.operation)
-                .map_or("Ação não reconhecida", |op| op.label);
-            rows.push(Row::new(
-                Mark::Logica,
-                format!("{:.3} s · {} · {operation}", trace.time, trace.name),
-            ));
-        }
     }
     grouped(rows)
 }
@@ -283,7 +265,7 @@ impl Editor {
         });
     }
 
-    /// Editor messages, game logs and the last logic actions, each marked by its source.
+    /// Editor messages and game logs, each marked by its source.
     /// Messages that also became notices are shown as warnings; a script line's link opens
     /// the code tab at it.
     pub(crate) fn console_body(&mut self, ui: &mut egui::Ui) {

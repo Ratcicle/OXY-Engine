@@ -319,7 +319,7 @@ impl Editor {
                     RichText::new(
                         "Este projeto foi feito numa versão antiga da OXY, em que os arquivos \
                          tinham nomes de código. Ao salvar, a OXY dá a cada arquivo o nome que \
-                         aparece na Biblioteca e o põe numa pasta. Os objetos, os scripts e os nós \
+                         aparece na Biblioteca e o põe numa pasta. Os objetos e os scripts \
                          continuam funcionando: nada muda dentro do jogo.",
                     )
                     .size(12.5)

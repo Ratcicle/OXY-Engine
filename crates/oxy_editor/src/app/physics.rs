@@ -378,13 +378,13 @@ impl Editor {
         filter: &mut oxy_core::physics3d::CollisionFilter,
     ) {
         crate::widgets::sub_section(ui, "collision_groups", "Grupos de colisão", |ui| {
-            crate::graph_ui::collision_filter_picker(
+            crate::value_editors::collision_filter_picker(
                 ui,
                 &mut filter.category,
                 &self.state.project,
                 "Pertence aos grupos…",
             );
-            crate::graph_ui::collision_filter_picker(
+            crate::value_editors::collision_filter_picker(
                 ui,
                 &mut filter.mask,
                 &self.state.project,
@@ -651,7 +651,7 @@ impl Editor {
                     toggle_row(
                         ui,
                         "Entrada automática",
-                        "Lê as ações de movimento sozinho. Desative para enviar intenção e pulos por nós.",
+                        "Lê as ações de movimento sozinho. Desative para enviar intenção e pulos por script.",
                         &mut config.automatic_input,
                     );
                     let reference = match config.reference {
@@ -1356,10 +1356,7 @@ impl Editor {
                         }
                     }
                 });
-                crate::widgets::hint(
-                    ui,
-                    "Jogar/Retomar captura o mouse. Esc ou abrir a Lógica libera a entrada.",
-                );
+                crate::widgets::hint(ui, "Jogar/Retomar captura o mouse. Esc libera a entrada.");
             },
         );
         drop(menu);

@@ -429,8 +429,7 @@ impl NativeQa {
     }
 
     /// The checks of the code tab's flow: opened from the script's menu and from a Console error, the
-    /// line asked for highlighted, a reload while it shows, the file deleted, and the seal of a
-    /// graph of nodes.
+    /// line asked for highlighted, a reload while it shows, and the file deleted.
     fn check_code_view(&mut self, label: &str) -> Result<(), String> {
         let visible = |text: &str| self.surface.texts.iter().any(|t| t.text == text);
         let starts = |text: &str| self.surface.texts.iter().any(|t| t.text.starts_with(text));
@@ -543,16 +542,6 @@ impl NativeQa {
             "sc7_view_deleted" => {
                 if !state.is_some_and(|(_, _, deleted)| deleted) || !visible("Arquivo excluído") {
                     return Err("A aba não disse que o arquivo foi excluído".into());
-                }
-            }
-            "sc7_view_seal" => {
-                if !visible("Nós (legado)") {
-                    return Err("A Lógica não mostra o selo Nós (legado) no grafo".into());
-                }
-            }
-            "sc7_view_no_seal" => {
-                if visible("Nós (legado)") {
-                    return Err("O selo Nós (legado) apareceu num objeto sem nós".into());
                 }
             }
             _ => return Err(format!("Verificação do código desconhecida: {label}")),
@@ -827,7 +816,7 @@ fn native_scripts_card() {
 }
 
 #[test]
-#[ignore = "Real native WGPU code tab, Console script lines and the Nós (legado) seal; RawInput only"]
+#[ignore = "Real native WGPU code tab and Console script lines; RawInput only"]
 #[cfg(target_os = "windows")]
 fn native_scripts_viewer() {
     use winit::platform::windows::EventLoopBuilderExtWindows;
@@ -841,18 +830,6 @@ fn native_scripts_viewer() {
     // A 0.7 project, in folders: opening one of the old layout leaves its notice up until it is
     // dismissed, over the right end of the dock, where the Console puts its links.
     project.layout = Layout::Tree;
-    let scene = project.start_scene.clone();
-    // A tile whose logic is a node that waits for a click, which the test never gives.
-    oxy_core::command::apply(
-        &mut project,
-        &scene,
-        &oxy_core::command::parse(&serde_json::json!([
-            {"op": "create_entity", "kind": {"type": "group"}, "name": "Ladrilho"},
-            {"op": "add_node", "entity": "$0", "operation": "event.click"},
-        ]))
-        .unwrap(),
-    )
-    .unwrap();
     let mut door = oxy_core::document::Entity::new("Porta", None);
     door.scripts = vec![oxy_core::script::ScriptRef::new(DOOR)];
     project.scenes[0].entities.push(door);
@@ -922,14 +899,6 @@ fn native_scripts_viewer() {
                 Action::Click("Arquivo excluído"),
                 Action::Check("sc7_view_deleted"),
                 Action::Screenshot("viewer-deleted.png"),
-                Action::SelectEntity("Ladrilho"),
-                Action::Click("Lógica"),
-                Action::Wait(4),
-                Action::Check("sc7_view_seal"),
-                Action::Screenshot("viewer-seal.png"),
-                Action::SelectEntity("Porta"),
-                Action::Wait(4),
-                Action::Check("sc7_view_no_seal"),
             ]);
             Ok(Box::new(qa))
         }),
@@ -946,5 +915,5 @@ fn native_scripts_viewer() {
     std::fs::write(output.join("native-scripts-viewer.txt"), &text).unwrap();
     let _ = std::fs::remove_dir_all(&root);
     assert!(report.done && report.error.is_none(), "{text}");
-    assert_eq!(report.screenshots.len(), 6, "{text}");
+    assert_eq!(report.screenshots.len(), 5, "{text}");
 }

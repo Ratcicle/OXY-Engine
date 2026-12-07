@@ -672,7 +672,7 @@ fn the_origin_waits_for_its_texture_and_its_size() {
         ),
         (
             "another tab",
-            |b| b.h.editor.set_tab(Tab::Logic),
+            |b| b.h.editor.set_tab(Tab::Scene),
             |b| b.h.editor.set_tab(Tab::Studio),
         ),
     ];

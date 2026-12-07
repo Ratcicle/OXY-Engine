@@ -2754,7 +2754,7 @@ mod tests {
         height
     }
 
-    /// Collapsing the dock (the Studio and the Lógica start so) must not lose its height: a
+    /// Collapsing the dock (the Studio starts so) must not lose its height: a
     /// reveal in the Library, such as Salvar hierarquia como modelo, opens it as it was, not at
     /// the least height, where the old layout's banner and the chips leave no row.
     #[test]

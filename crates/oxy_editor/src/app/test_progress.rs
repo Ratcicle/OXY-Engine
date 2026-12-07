@@ -220,7 +220,7 @@ fn shown(value: &Value) -> String {
         Value::Number(n) => number(*n),
         Value::Vector2(v) => vector(v),
         Value::Vector3(v) => vector(v),
-        other => logic::value_text(other),
+        other => game_dialogs::value_text(other),
     }
 }
 

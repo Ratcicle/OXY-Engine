@@ -848,7 +848,7 @@ impl Editor {
 /// a modal (the help of the modelling, the unsaved-changes dialog) or an open popup (a menu, the
 /// Visualização popover with the picture's opacity). The drawing leaves the keys to it.
 pub(super) fn keys_taken(ctx: &egui::Context) -> bool {
-    crate::graph_ui::text_input_active(ctx)
+    oxy_render::input::text_input_active(ctx)
         || ctx.memory(|m| m.top_modal_layer().is_some())
         || egui::Popup::is_any_open(ctx)
 }

@@ -61,7 +61,7 @@ impl NativeQa {
                 }
             }
             "l7_guide" => {
-                if self.find("Fechar guia", false).is_none() {
+                if self.find("Fechar guia").is_none() {
                     return Err("Guia não oferece saída visível".into());
                 }
             }

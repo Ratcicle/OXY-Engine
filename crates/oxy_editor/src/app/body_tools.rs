@@ -112,7 +112,7 @@ impl Editor {
         };
         let editable = !self.navigation.active
             && !self.play.capture
-            && !crate::graph_ui::text_input_active(ui.ctx())
+            && !oxy_render::input::text_input_active(ui.ctx())
             && !egui::Popup::is_any_open(ui.ctx())
             && self.pending_preferences.is_none()
             && self.pending.is_none()

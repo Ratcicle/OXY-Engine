@@ -768,25 +768,6 @@ mod tests {
         )
         .unwrap();
         assert!(!shown.contains(bullet.as_str()), "{shown}");
-        // The Console's panel names it the same way.
-        let rows = super::super::console_panel::rows(
-            &[],
-            &HashSet::new(),
-            Some(&runtime),
-            &Default::default(),
-        );
-        let logic_rows: Vec<&str> = rows
-            .iter()
-            .filter(|r| r.mark == super::super::console_panel::Mark::Logica)
-            .map(|r| r.text.as_str())
-            .collect();
-        assert_eq!(logic_rows.len(), 3, "{logic_rows:?}");
-        assert!(
-            logic_rows
-                .iter()
-                .all(|text| text.contains(" · Bala · ") && !text.contains(bullet.as_str())),
-            "{logic_rows:?}"
-        );
     }
 
     #[test]

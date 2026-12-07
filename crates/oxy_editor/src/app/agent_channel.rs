@@ -391,12 +391,12 @@ impl Editor {
             },
             "mouse_captured": self.play.capture
                 && !self.play.unfocused
-                && self.showing_game()
+                && self.playing()
                 && runtime.wants_relative_mouse(),
             // What the game asks, whoever plays: a person's cursor would be free.
             "cursor_free": !runtime.wants_relative_mouse(),
             // Game time goes on only while the game view is drawn.
-            "advancing": self.showing_game() && !runtime.paused,
+            "advancing": self.playing() && !runtime.paused,
             "scene": {"id": runtime.scene_id(), "name": runtime.scene().name},
             "time": runtime.time,
             "seed": self.play.seed,
@@ -449,7 +449,6 @@ impl Editor {
                     "mode": match self.tab {
                         Tab::Scene => "scene",
                         Tab::Studio => "studio",
-                        Tab::Logic => "logic",
                     },
                     "selection": self.selection.ids,
                     "busy": self.agent_busy(),
@@ -591,13 +590,13 @@ impl Editor {
             "screenshot" => {
                 self.agent_scene(params)?;
                 let colliders = params["colliders"].as_bool() == Some(true);
-                let own = if self.showing_game() {
+                let own = if self.playing() {
                     oxy_render::Display::default()
                 } else {
                     self.studio_display()
                 };
                 let display = display_asked(params, own)?;
-                let (pixels, size) = if colliders || display.is_some() || self.showing_game() {
+                let (pixels, size) = if colliders || display.is_some() || self.playing() {
                     self.agent_capture(ctx.pixels_per_point(), colliders, display)?
                 } else {
                     self.renderer.read_pixels(&self.render_state)?
@@ -607,7 +606,7 @@ impl Editor {
                     "png_base64": oxy_core::encoding::base64(&png),
                     "width": size[0],
                     "height": size[1],
-                    "view": if self.showing_game() { "game" } else { "editor_viewport" },
+                    "view": if self.playing() { "game" } else { "editor_viewport" },
                     "colliders": colliders,
                     "display": display.map(|asked| json!({
                         "mode": asked.mode.name(),
@@ -640,7 +639,7 @@ impl Editor {
         let size = self.renderer.target_size();
         let root = self.root();
         let show_disabled = self.view.show_disabled_colliders;
-        if self.showing_game()
+        if self.playing()
             && let Some(runtime) = &self.play.runtime
         {
             self.renderer.show_grid = false;

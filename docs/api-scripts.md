@@ -47,7 +47,7 @@ Uma ação de entrada foi apertada ou solta.
 
 Chega a todos os objetos cujos scripts definem a função.
 
-- `action` (`string`): o nome da ação, como em Lógica > Ações de entrada
+- `action` (`string`): o nome da ação, como em Projeto > Ações de entrada
 - `phase` (`"pressed" | "released"`): "pressed" ao apertar, "released" ao soltar
 - A conferência avisa de uma ação de entrada que o projeto não tem.
 - Nós: Ação de entrada (event.input).
@@ -2241,7 +2241,7 @@ end
 
 ## Variáveis e progresso
 
-As variáveis do jogo do projeto (Lógica > Variáveis do jogo), pelo nome, e o progresso salvo: as variáveis marcadas como salvas entre partidas. Elas guardam o valor quando a cena reinicia.
+As variáveis do jogo do projeto (Projeto > Variáveis do jogo), pelo nome, e o progresso salvo: as variáveis marcadas como salvas entre partidas. Elas guardam o valor quando a cena reinicia.
 
 ### `vars.get(name: string, key: string?): any`
 
@@ -2282,7 +2282,7 @@ vars.set("Pontos", 10)
 
 Salva o progresso: os valores de agora das variáveis salvas entre partidas.
 
-Como Salvar progresso, com os valores das chaves: a próxima partida começa com eles. As variáveis que não são salvas entre partidas (Lógica > Variáveis do jogo) ficam de fora.
+Como Salvar progresso, com os valores das chaves: a próxima partida começa com eles. As variáveis que não são salvas entre partidas (Projeto > Variáveis do jogo) ficam de fora.
 
 - Nós: Salvar progresso (save.write).
 - Em rede: J (do jogador). Desde a 0.7.0.
@@ -2322,7 +2322,7 @@ end
 
 ## Entrada
 
-As ações de entrada do projeto (Lógica > Ações de entrada), pelo nome, e os eixos do passo. É a entrada do jogador que controla o objeto: hoje, o único jogador; o argumento `player` chega com a rede e vários jogadores.
+As ações de entrada do projeto (Projeto > Ações de entrada), pelo nome, e os eixos do passo. É a entrada do jogador que controla o objeto: hoje, o único jogador; o argumento `player` chega com a rede e vários jogadores.
 
 ### `input.pressed(action: string): boolean`
 
@@ -2330,7 +2330,7 @@ Se a ação de entrada foi apertada neste passo.
 
 Como Ler ação de entrada (Pressionada): verdadeiro só no passo em que a tecla desce. Lê sem consumir: outros scripts, o grafo e o personagem veem o mesmo. O nome vale sem diferenciar maiúsculas; um segundo argumento, o jogador, chega com a rede e hoje é um erro.
 
-- `action` (`string`): o nome da ação, como em Lógica > Ações de entrada
+- `action` (`string`): o nome da ação, como em Projeto > Ações de entrada
 - Para com erro: uma ação que o projeto não tem (o erro lista as ações); um segundo argumento (o jogador chega com a rede).
 - A conferência avisa de uma ação de entrada que o projeto não tem.
 - Nós: Ler ação de entrada (input.read).
@@ -2350,7 +2350,7 @@ Se a ação de entrada está segura neste passo.
 
 Como Ler ação de entrada (Mantida), com as regras de `input.pressed`.
 
-- `action` (`string`): o nome da ação, como em Lógica > Ações de entrada
+- `action` (`string`): o nome da ação, como em Projeto > Ações de entrada
 - Para com erro: uma ação que o projeto não tem (o erro lista as ações); um segundo argumento (o jogador chega com a rede).
 - A conferência avisa de uma ação de entrada que o projeto não tem.
 - Nós: Ler ação de entrada (input.read).
@@ -2370,7 +2370,7 @@ Se a ação de entrada foi solta neste passo.
 
 Como Ler ação de entrada (Solta): verdadeiro só no passo em que a tecla sobe, com as regras de `input.pressed`.
 
-- `action` (`string`): o nome da ação, como em Lógica > Ações de entrada
+- `action` (`string`): o nome da ação, como em Projeto > Ações de entrada
 - Para com erro: uma ação que o projeto não tem (o erro lista as ações); um segundo argumento (o jogador chega com a rede).
 - A conferência avisa de uma ação de entrada que o projeto não tem.
 - Nós: Ler ação de entrada (input.read).

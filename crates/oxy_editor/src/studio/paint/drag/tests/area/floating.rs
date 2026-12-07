@@ -618,9 +618,8 @@ fn row_19_the_other_tabs_of_the_studio_land_it() {
 
 #[test]
 fn rows_21_and_22_the_other_modes_and_a_test_land_it() {
-    let changes: [(&str, Change); 4] = [
+    let changes: [(&str, Change); 3] = [
         ("Cena", |b| b.h.editor.set_tab(Tab::Scene)),
-        ("Lógica", |b| b.h.editor.set_tab(Tab::Logic)),
         ("a test", |b| {
             let scene = b.h.editor.scene_id.clone();
             b.h.editor.start_with(&scene, Driver::Person).unwrap();
@@ -638,6 +637,53 @@ fn rows_21_and_22_the_other_modes_and_a_test_land_it() {
         // A landed image was never saved: it does not leave the memory.
         bench.h.editor.state.images.evict_clean();
         assert_image!(bench.image(), &moved, "{what}");
+    }
+}
+
+/// Ações de entrada and Variáveis do jogo edit the project from inside the Pintura: the piece
+/// lands as they open, so Ctrl+Z undoes what the dialog changed first, and then the move.
+#[test]
+fn the_dialogs_of_the_projeto_menu_land_it_before_their_own_steps() {
+    let dialogs: [(Change, [&str; 3]); 2] = [
+        (
+            |b| {
+                b.click_text("Projeto");
+                b.click_text("Ações de entrada…");
+            },
+            ["Nome da nova ação", "Criar ação", "Fechar ações de entrada"],
+        ),
+        (
+            |b| {
+                b.click_text("Projeto");
+                b.click_text("Variáveis do jogo…");
+            },
+            [
+                "Nome da nova variável",
+                "Criar variável",
+                "Fechar variáveis do jogo",
+            ],
+        ),
+    ];
+    for (open, [hint, create, close]) in dialogs {
+        let mut bench = Bench::only_lands(create, Bench::floating(), open);
+        let moved = bench.moved();
+        let project = bench.h.editor.state.project.clone();
+        bench.click_text(hint);
+        bench.h.frame(vec![Event::Text("Pontos".into())]);
+        bench.click_text(create);
+        let at = bench.h.control(close).expect(close).center();
+        bench.click_at(at);
+        bench.rest(20);
+        assert_ne!(bench.h.editor.state.project, project, "{create}");
+        assert_eq!(bench.h.steps(), (2, false), "{create}");
+        bench.command(Key::Z);
+        bench.rest(2);
+        assert_eq!(bench.h.editor.state.project, project, "{create}");
+        assert_image!(bench.image(), &moved, "{create}");
+        assert_eq!(bench.h.undo_label(), Some(MOVE_STEP), "{create}");
+        bench.command(Key::Z);
+        bench.rest(2);
+        assert_image!(bench.image(), &bench.start, "{create}");
     }
 }
 

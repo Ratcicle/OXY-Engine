@@ -96,11 +96,10 @@ mostra o script, só para leitura, e um erro de script no Console abre a linha q
 falhou. Um script salvo durante o teste é recarregado sem parar o teste.
 Biblioteca: as pastas reais do projeto; renomear, mover e excluir ali mudam os
 arquivos no disco, e Ctrl+Z desfaz.
-Lógica: os nós continuam funcionando, com o selo Nós (legado); selecione um objeto,
-adicione nós pelo catálogo e ligue saídas a entradas.
-Guia (ou Ajuda > Guia, F1): aprenda a escrever scripts, consulte a API e os nós e abra
-cópias das receitas editáveis, sete em script e catorze em nós, disponíveis offline
-dentro do executável.
+Projeto: Ações de entrada escolhe as teclas do jogo, e Variáveis do jogo guarda os
+valores que valem para o jogo inteiro e o progresso salvo.
+Guia (Ajuda > Guia, ou F1): aprenda a escrever scripts, consulte a API e abra cópias
+das sete receitas editáveis, disponíveis offline dentro do executável.
 Estúdio: em Modelagem, crie formas e edite faces/arestas/vértices; em Pintura e
 Animação, pinte e anime peças rígidas. Soltar a alça aplica a edição; Esc
 cancela o gesto inteiro. Última operação ajusta o mesmo comando. Shift+U cria

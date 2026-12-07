@@ -1051,7 +1051,7 @@ impl Editor {
                 || i.key_down(egui::Key::CloseBracket)
         });
         // A radius being typed is saved once its field lets go.
-        if held || crate::graph_ui::text_input_active(ctx) {
+        if held || oxy_render::input::text_input_active(ctx) {
             return;
         }
         self.modeling.proportional.unsaved = false;

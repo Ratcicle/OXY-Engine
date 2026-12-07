@@ -779,7 +779,7 @@ declare vars: {
 
 declare save: {
     --- Salva o progresso: os valores de agora das variáveis salvas entre partidas.
-    --- Como Salvar progresso, com os valores das chaves: a próxima partida começa com eles. As variáveis que não são salvas entre partidas (Lógica > Variáveis do jogo) ficam de fora.
+    --- Como Salvar progresso, com os valores das chaves: a próxima partida começa com eles. As variáveis que não são salvas entre partidas (Projeto > Variáveis do jogo) ficam de fora.
     write: () -> (),
     --- Apaga o progresso salvo e volta as variáveis salvas ao valor inicial.
     --- Como Apagar progresso: as chaves delas também somem.

@@ -788,16 +788,14 @@ fn row_20_moving_islands_with_the_painting_keeps_the_area() {
 }
 
 #[test]
-fn row_21_cena_and_logica_keep_the_area() {
+fn row_21_the_cena_keeps_the_area() {
     let mut bench = Bench::marked_bench();
-    for tab in [Tab::Scene, Tab::Logic] {
-        bench.h.editor.set_tab(tab);
-        bench.stays("the mode");
-    }
-    // There the image may leave the memory; it is read again, the same, on the way back.
+    bench.h.editor.set_tab(Tab::Scene);
+    bench.stays("the mode");
+    // An image out of the memory between two frames is read again, the same.
     let budget = bench.h.editor.state.images.budget_bytes();
     bench.h.editor.state.images.set_budget(0);
-    bench.h.editor.state.images.evict_clean();
+    bench.h.editor.state.images.pin_only([]).unwrap();
     assert!(!bench.h.editor.state.images.contains_key("um"));
     bench.stays("an image out of the memory");
     bench.h.editor.state.images.set_budget(budget);
@@ -931,7 +929,7 @@ fn row_26_another_texture_or_none_drops_the_area() {
     let places: [(&str, Change); 4] = [
         ("Pintura", |_| {}),
         ("Modelagem", |b| b.h.editor.studio.tab = StudioTab::Model),
-        ("Lógica", |b| b.h.editor.set_tab(Tab::Logic)),
+        ("Cena", |b| b.h.editor.set_tab(Tab::Scene)),
         ("a test", |b| {
             let scene = b.h.editor.scene_id.clone();
             b.h.editor.start_with(&scene, Driver::Agent).unwrap();

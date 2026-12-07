@@ -203,8 +203,8 @@ impl ScriptStatus {
     }
 
     /// Compiles every script of `sources` whose text changed since the last check, for the
-    /// Library: whether it compiles, and the sounds it plays by name. A script that cannot be
-    /// read, an `attached` one in a folder that cannot be read included, is listed with why.
+    /// Library and the dialogs on the whole game: whether it compiles, and what it names with
+    /// literal texts. A script that cannot be read, an `attached` one in a folder that cannot be read included, is listed with why.
     fn check_files(&mut self, sources: &ScriptSources, attached: &BTreeSet<String>) {
         let mut facts = BTreeMap::new();
         for (path, file) in &sources.files {
@@ -219,10 +219,11 @@ impl ScriptStatus {
                     match script::check(path, &file.text) {
                         Ok(checked) => {
                             for reference in checked.references {
-                                let cited = (reference.name, reference.line);
+                                use script::NameKind::{Action, Model, Sound, Variable};
                                 match reference.kind {
-                                    script::NameKind::Sound => found.sounds.push(cited),
-                                    script::NameKind::Model => found.models.push(cited),
+                                    Sound => found.sounds.push((reference.name, reference.line)),
+                                    Model => found.models.push((reference.name, reference.line)),
+                                    Variable | Action => found.game.push(reference),
                                     _ => {}
                                 }
                             }
@@ -269,6 +270,31 @@ impl ScriptStatus {
                 (path.clone(), found)
             })
             .collect()
+    }
+
+    /// Where the scripts of the folder name each game variable and input action of `project`
+    /// with a literal text, by the ID of the item, as the runtime would find it: each script,
+    /// line and function once. From the last check: nothing is compiled.
+    pub(crate) fn citations(&self, project: &Project) -> BTreeMap<Id, Vec<script::Citation>> {
+        let names = script::ProjectNames::new(project, []);
+        let mut found: BTreeMap<Id, Vec<script::Citation>> = BTreeMap::new();
+        for (path, (_, facts)) in &self.facts {
+            for reference in &facts.game {
+                let Some(script::Found::Id(id)) = names.find(reference) else {
+                    continue;
+                };
+                let citation = script::Citation {
+                    path: path.clone(),
+                    line: reference.line,
+                    function: reference.function.clone(),
+                };
+                let listed = found.entry(id).or_default();
+                if !listed.contains(&citation) {
+                    listed.push(citation);
+                }
+            }
+        }
+        found
     }
 
     /// How many scripts the Library lists: those [`Self::library_facts`] has and the attached

@@ -77,19 +77,12 @@ pub enum Icon {
     FitWidth,
     Ghost,
     Trail,
-    // Logic: node categories and the Lógica toolbar.
-    Bolt,
-    Data,
-    Branch,
-    Action,
-    Flow,
     Game,
-    Keyboard,
-    Variables,
+    /// Curly braces: a script, as its { } mark.
+    Script,
     Book,
     Check,
     Minus,
-    Logic,
     Close,
     Trash,
     // Home screen.
@@ -1234,74 +1227,6 @@ fn draw(ui: &Ui, r: Rect, icon: Icon, color: Color32) {
                 Stroke::new(1.6, color),
             ));
         }
-        Icon::Bolt => {
-            p.add(egui::Shape::closed_line(
-                vec![
-                    at(0.6, 0.04),
-                    at(0.16, 0.56),
-                    at(0.46, 0.56),
-                    at(0.38, 0.96),
-                    at(0.84, 0.42),
-                    at(0.54, 0.42),
-                ],
-                Stroke::new(1.3, color),
-            ));
-        }
-        Icon::Data => {
-            use std::f32::consts::{PI, TAU};
-            let ellipse = |y: f32, from: f32, to: f32| -> Vec<Pos2> {
-                (0..=16)
-                    .map(|i| {
-                        let a = from + (to - from) * i as f32 / 16.;
-                        at(0.5 + 0.38 * a.cos(), y + 0.13 * a.sin())
-                    })
-                    .collect()
-            };
-            p.add(egui::Shape::closed_line(
-                ellipse(0.22, 0., TAU),
-                Stroke::new(1.3, color),
-            ));
-            for y in [0.5, 0.78] {
-                p.add(egui::Shape::line(
-                    ellipse(y, 0., PI),
-                    Stroke::new(1.3, color),
-                ));
-            }
-            line(at(0.12, 0.22), at(0.12, 0.78));
-            line(at(0.88, 0.22), at(0.88, 0.78));
-        }
-        Icon::Branch => {
-            line(at(0.5, 0.95), at(0.5, 0.55));
-            for x in [0.14, 0.86] {
-                p.arrow(
-                    at(0.5, 0.55),
-                    at(x, 0.1) - at(0.5, 0.55),
-                    Stroke::new(1.3, color),
-                );
-            }
-        }
-        Icon::Action => {
-            p.rect_stroke(
-                Rect::from_min_max(at(0.08, 0.08), at(0.92, 0.92)),
-                3.,
-                Stroke::new(1.3, color),
-                egui::StrokeKind::Inside,
-            );
-            p.add(egui::Shape::closed_line(
-                vec![at(0.4, 0.3), at(0.7, 0.5), at(0.4, 0.7)],
-                Stroke::new(1.3, color),
-            ));
-        }
-        Icon::Flow => {
-            line(at(0.14, 0.1), at(0.14, 0.9));
-            for y in [0.2, 0.5, 0.8] {
-                p.arrow(
-                    at(0.14, y),
-                    at(0.92, y) - at(0.14, y),
-                    Stroke::new(1.3, color),
-                );
-            }
-        }
         Icon::Game => {
             // A gamepad drawn on a 14-unit grid: body and grips, a cross and a button.
             let unit = |x: f32, y: f32| at(x / 14., y / 14.);
@@ -1323,19 +1248,7 @@ fn draw(ui: &Ui, r: Rect, icon: Icon, color: Color32) {
             line(unit(3.4, 6.9), unit(5.2, 6.9));
             p.circle_filled(unit(9.8, 6.8), r.width() * 0.08, color);
         }
-        Icon::Keyboard => {
-            p.rect_stroke(
-                Rect::from_min_max(at(0.04, 0.22), at(0.96, 0.8)),
-                2.,
-                Stroke::new(1.3, color),
-                egui::StrokeKind::Inside,
-            );
-            for x in [0.24, 0.41, 0.58, 0.75] {
-                p.circle_filled(at(x, 0.42), 0.9, color);
-            }
-            line(at(0.3, 0.62), at(0.7, 0.62));
-        }
-        Icon::Variables => {
+        Icon::Script => {
             // Curly braces on a 16-unit grid; the right one mirrors the left.
             let left = [
                 (5.5, 2.5),
@@ -1367,20 +1280,6 @@ fn draw(ui: &Ui, r: Rect, icon: Icon, color: Color32) {
             ));
             p.add(egui::Shape::closed_line(
                 vec![at(0.5, 0.22), at(0.94, 0.12), at(0.94, 0.8), at(0.5, 0.9)],
-                Stroke::new(1.3, color),
-            ));
-        }
-        Icon::Logic => {
-            for rect in [
-                Rect::from_min_max(at(0.04, 0.12), at(0.4, 0.42)),
-                Rect::from_min_max(at(0.6, 0.58), at(0.96, 0.88)),
-            ] {
-                p.rect_stroke(rect, 1.5, Stroke::new(1.3, color), egui::StrokeKind::Inside);
-            }
-            p.add(egui::epaint::CubicBezierShape::from_points_stroke(
-                [at(0.4, 0.27), at(0.62, 0.27), at(0.38, 0.73), at(0.6, 0.73)],
-                false,
-                Color32::TRANSPARENT,
                 Stroke::new(1.3, color),
             ));
         }

@@ -60,6 +60,7 @@ mod operations;
 mod painting;
 mod parkour;
 mod parkour_luau;
+mod pause_menu;
 mod physics3d;
 mod physics_authoring;
 mod pieces;

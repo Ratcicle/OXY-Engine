@@ -3,7 +3,7 @@
 //! Espelhar ao vivo on ([`super::mirror_live`]), the partner's key is written in the same
 //! gesture, and without Gravar ao mover the partner gets a provisional pose too.
 use super::mirror_live::{self, LiveMirror};
-use crate::{app::Editor, graph_ui::text_input_active};
+use crate::app::Editor;
 use oxy_core::{
     animation::{
         Clip, SAME_INSTANT,
@@ -381,7 +381,7 @@ impl Editor {
         let state = &self.studio.animation;
         if (state.record.is_some() || state.mirror.is_some())
             && !ctx.input(|i| i.pointer.any_down())
-            && !text_input_active(ctx)
+            && !oxy_render::input::text_input_active(ctx)
         {
             self.studio.animation.record = None;
             self.studio.animation.mirror = None;

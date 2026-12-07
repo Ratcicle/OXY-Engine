@@ -9,11 +9,7 @@ use egui::{Align, Layout, RichText, UiBuilder};
 const FOCUS_PAUSE: &str = "Pausado porque a OXY perdeu o foco. Para seguir jogando enquanto usa \
     outra janela, ligue em Preferências do editor › Teste.";
 
-const MODES: [(Tab, &str); 3] = [
-    (Tab::Scene, "Cena"),
-    (Tab::Studio, "Estúdio"),
-    (Tab::Logic, "Lógica"),
-];
+const MODES: [(Tab, &str); 2] = [(Tab::Scene, "Cena"), (Tab::Studio, "Estúdio")];
 
 /// The texts of the save status beside its dot.
 const SAVE_STATUSES: [&str; 3] = ["Não salvo", "Sem arquivo", "Salvo"];
@@ -53,7 +49,7 @@ impl Editor {
     pub(crate) fn compact_layout(ctx: &egui::Context) -> bool {
         ctx.content_rect().width() < 800. || ctx.content_rect().height() < 490.
     }
-    /// Changes the work mode. Logic pauses a running test; the Studio waits for Stop.
+    /// Changes the work mode. The Studio waits for Parar.
     pub(crate) fn switch_tab(&mut self, tab: Tab) {
         if tab == self.tab {
             return;
@@ -61,9 +57,6 @@ impl Editor {
         if self.playing() && tab == Tab::Studio {
             self.warn("Pare o teste para editar no Estúdio.");
             return;
-        }
-        if self.playing() && tab == Tab::Logic {
-            self.pause();
         }
         self.set_tab(tab);
         self.cancel_camera_drag();
@@ -121,6 +114,15 @@ impl Editor {
             if ui.button("Exportar jogo…").clicked() {
                 ui.close();
                 self.open_export();
+            }
+            ui.separator();
+            if ui.button("Ações de entrada…").clicked() {
+                self.open_input_actions();
+                ui.close();
+            }
+            if ui.button("Variáveis do jogo…").clicked() {
+                self.open_variables();
+                ui.close();
             }
             ui.separator();
             if ui.button("Importar PNG…").clicked() {

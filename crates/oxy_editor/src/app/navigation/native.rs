@@ -315,7 +315,6 @@ impl Qa {
                         self.editor.start();
                         self.game_block = true;
                     }
-                    "logic" => self.editor.tab = Tab::Logic,
                     "capture" => self.editor.play.capture = true,
                     "focus" => self.focused = false,
                     "outside" => self
@@ -579,7 +578,7 @@ fn native_navigation_v033() {
                 }]),
                 Step::Check("zoom"),
             ]);
-            for label in ["modal", "text", "game", "logic", "capture", "model", "menu"] {
+            for label in ["modal", "text", "game", "capture", "model", "menu"] {
                 steps.extend([Step::Block(label), Step::Check("blocked"), Step::Clear]);
             }
             for label in ["focus", "outside", "tab"] {

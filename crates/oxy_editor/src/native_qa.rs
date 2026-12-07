@@ -108,9 +108,6 @@ enum Action {
     ResizePhysical(Vec2),
     Screenshot(&'static str),
     Check(&'static str),
-    DragNode(&'static str),
-    SelectNode(&'static str),
-    ConnectPorts,
     Paint,
     PaintFace {
         new: bool,
@@ -230,11 +227,9 @@ struct TextTarget {
 struct Surface {
     direct_handle: Option<Pos2>,
     texts: Vec<TextTarget>,
-    canvas: Option<Rect>,
     png: Option<Rect>,
     native_viewport: Option<Rect>,
     pixels_per_point: f32,
-    ports: Vec<Pos2>,
     /// Content of the open modal dialog: egui sends clicks only there and to its popups.
     modal: Option<Rect>,
     gizmo_x: Option<Pos2>,
@@ -248,21 +243,9 @@ struct Surface {
     screen: Option<Rect>,
 }
 
-/// The middle of the text `label` names on `surface` (only on the logic canvas with
-/// `only_canvas`; `logic` when the Lógica tab shows). An open modal receives the clicks, so its
-/// controls win over the same text behind it, whatever its geometry. Logic nodes repeat
-/// parameter values that the inspector edits: a control outside the graph wins over the same
-/// text drawn on the canvas. Then the highest one wins.
-fn pick_text(surface: &Surface, label: &str, only_canvas: bool, logic: bool) -> Option<Pos2> {
-    let in_canvas = |target: &TextTarget| {
-        surface
-            .canvas
-            .is_some_and(|canvas| canvas.contains(target.rect.center()))
-    };
-    // The modal's own controls are never the graph's, even drawn over it.
-    let on_canvas = |target: &TextTarget| {
-        logic && (surface.modal.is_none() || target.behind_modal) && in_canvas(target)
-    };
+/// The middle of the text `label` names on `surface`. An open modal receives the clicks, so its
+/// controls win over the same text behind it, whatever its geometry; then the highest one wins.
+fn pick_text(surface: &Surface, label: &str) -> Option<Pos2> {
     surface
         .texts
         .iter()
@@ -275,10 +258,9 @@ fn pick_text(surface: &Surface, label: &str, only_canvas: bool, logic: bool) -> 
                     .or_else(|| text.strip_suffix(" · 3D"))
                     == Some(label)
         })
-        .filter(|target| !only_canvas || in_canvas(target))
         .min_by(|a, b| {
-            (a.behind_modal, !only_canvas && on_canvas(a))
-                .cmp(&(b.behind_modal, !only_canvas && on_canvas(b)))
+            a.behind_modal
+                .cmp(&b.behind_modal)
                 .then(a.rect.top().total_cmp(&b.rect.top()))
         })
         .map(|target| target.rect.center())
@@ -394,31 +376,19 @@ impl NativeQa {
             Action::Check("gizmo_moved"),
             Action::Key(Key::Z, true),
             Action::Check("gizmo_undo"),
-            Action::Click("Lógica"),
-            Action::Screenshot("graph-empty.png"),
-            Action::Click("Ao iniciar cena"),
-            Action::Click("Buscar nó…"),
-            Action::Text("Mensagem"),
-            Action::Click("Mensagem de diagnóstico"),
-            Action::DragNode("Mensagem de diagnóstico"),
-            Action::ConnectPorts,
-            Action::Check("graph_connected"),
-            Action::Click("Validar"),
-            Action::Screenshot("graph.png"),
-            Action::Key(Key::Delete, false),
-            Action::Check("node_deleted"),
-            Action::Key(Key::Z, true),
-            Action::Check("node_undo"),
-            Action::Click("Cena"),
             Action::Check("play_baseline"),
             Action::Click("Jogar"),
             Action::Check("playing"),
             Action::Hold(Key::D, 24),
             Action::Check("game_moved"),
             Action::Screenshot("game.png"),
-            Action::Click("Lógica"),
+            // A dialog of the Projeto menu pauses the test and gives the input back.
+            Action::Click("Projeto"),
+            Action::Click("Variáveis do jogo…"),
+            Action::Wait(4),
             Action::Check("left_game_paused"),
-            Action::Click("Cena"),
+            Action::Click("Fechar variáveis do jogo"),
+            Action::Wait(4),
             Action::Check("return_still_paused"),
             Action::Click("Retomar"),
             Action::Check("playing"),
@@ -628,18 +598,11 @@ impl NativeQa {
             Action::Check("clip_duplicated"),
             Action::Key(Key::S, true),
             Action::Check("saved_roundtrip"),
-            Action::Click("Cena"),
-            Action::Click("Nova cena"),
-            Action::Click("B · Oficina 3D e golpe articulado"),
-            Action::SelectEntity("Boneco · modelo por peças"),
-            Action::Click("Estúdio"),
-            Action::Click("Animação"),
-            Action::Check("clip_reference_baseline"),
             Action::Context("Animação em edição"),
             Action::Click("Excluir animação"),
-            Action::Check("clip_reference_blocked"),
-            Action::Screenshot("animation-reference.png"),
-            Action::Click("Entendi"),
+            Action::Check("clip_deleted"),
+            Action::Key(Key::Z, true),
+            Action::Check("clip_duplicated"),
             Action::Click("Cena"),
             Action::Idle,
         ]);
@@ -760,19 +723,9 @@ impl NativeQa {
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
-    fn find(&self, label: &str, canvas: bool) -> Option<Pos2> {
-        pick_text(
-            &self.surface,
-            label,
-            canvas,
-            self.editor.tab == crate::app::Tab::Logic,
-        )
-        .or_else(|| {
-            (!canvas)
-                .then(|| self.editor.qa_icon_rect(label))
-                .flatten()
-                .map(|r| r.center())
-        })
+    fn find(&self, label: &str) -> Option<Pos2> {
+        pick_text(&self.surface, label)
+            .or_else(|| self.editor.qa_icon_rect(label).map(|r| r.center()))
     }
 
     fn click(&mut self, position: Pos2) {
@@ -973,10 +926,6 @@ impl NativeQa {
                     parkour.top() < sample.top()
                         || (parkour.top() == sample.top() && parkour.left() < sample.left()),
                     "OXY Parkour não é o primeiro exemplo da tela inicial",
-                )?;
-                ensure(
-                    at("Nós (legado)").is_none(),
-                    "A tela inicial mostra o selo Nós (legado)",
                 )?;
                 Ok(())
             }
@@ -1208,7 +1157,6 @@ impl NativeQa {
                 ensure(
                     self.find(
                         "Este recurso ainda está em uso. Remova os vínculos antes de excluí-lo.",
-                        false,
                     )
                     .is_some(),
                     "Biblioteca deve explicar bloqueio e listar os vínculos",
@@ -1569,28 +1517,17 @@ impl NativeQa {
                     "Duplicar animação deve preservar quadros/eventos em novo ID",
                 )
             }
-            "clip_reference_baseline" => {
-                // A node of the model plays each of its animations.
-                let owner = self.editor.studio.owner.clone();
-                let model = owner.and_then(|id| self.editor.scene_mut().entity_mut(&id));
-                let model = model.ok_or("Proprietário de clip ausente")?;
-                for clip in &model.clips {
-                    let mut play = oxy_core::graph::Node::new("action.animation", [0.; 2]);
-                    let id = oxy_core::document::Value::Text(clip.id.clone());
-                    play.params.insert("clip".into(), id);
-                    model.graph.nodes.push(play);
-                }
-                self.base = Some(self.editor.state.clone());
-                Ok(())
-            }
-            "clip_reference_blocked" => {
+            "clip_deleted" => {
+                let owner = self
+                    .editor
+                    .studio
+                    .owner
+                    .as_deref()
+                    .and_then(|id| self.editor.scene().entity(id))
+                    .ok_or("Modelo ausente")?;
                 ensure(
-                    self.base.as_ref() == Some(&self.editor.state),
-                    "Excluir animação referenciada não pode alterar projeto",
-                )?;
-                ensure(
-                    self.find("Animação em uso", false).is_some(),
-                    "A exclusão bloqueada deve explicar as referências ao usuário",
+                    owner.clips.len() == 2,
+                    "Excluir animação deveria tirar só a animação escolhida",
                 )
             }
             "created" => {
@@ -1600,28 +1537,6 @@ impl NativeQa {
                 )?;
                 self.created = self.editor.selected.clone();
                 ensure(self.created.is_some(), "Objeto criado não selecionado")
-            }
-            "graph_connected" | "node_undo" => {
-                let entity = self
-                    .editor
-                    .scene()
-                    .entity(self.created.as_deref().ok_or("Objeto de QA ausente")?)
-                    .ok_or("Objeto removido")?;
-                ensure(
-                    entity.graph.nodes.len() == 2 && entity.graph.edges.len() == 1,
-                    "Conexão normal de portas deve produzir 2 nós / 1 aresta",
-                )
-            }
-            "node_deleted" => {
-                let entity = self
-                    .editor
-                    .scene()
-                    .entity(self.created.as_deref().ok_or("Objeto de QA ausente")?)
-                    .ok_or("Delete excluiu o objeto inteiro")?;
-                ensure(
-                    entity.graph.nodes.len() == 1 && entity.graph.edges.is_empty(),
-                    "Delete deve excluir só o nó selecionado",
-                )
             }
             "play_baseline" | "gizmo_baseline" | "animation_baseline" => {
                 self.base = Some(self.editor.state.clone());
@@ -1741,7 +1656,7 @@ impl NativeQa {
                 )
             }
             "playing" => ensure(
-                self.editor.showing_game()
+                self.editor.playing()
                     && self.editor.play.capture
                     && self
                         .editor
@@ -1994,7 +1909,7 @@ impl NativeQa {
                     .editor
                     .qa_icon_rect(to)
                     .map(|rect| rect.center())
-                    .or_else(|| self.find(to, false))
+                    .or_else(|| self.find(to))
                     .ok_or_else(|| format!("Destino do arrasto ausente: {to}"))?;
                 self.drag_hold(source, target);
                 description = format!("Arrastar e segurar: {from} → {to}");
@@ -2014,7 +1929,7 @@ impl NativeQa {
                     .editor
                     .qa_icon_rect(to)
                     .map(|rect| rect.center())
-                    .or_else(|| self.find(to, false))
+                    .or_else(|| self.find(to))
                     .ok_or_else(|| format!("Destino do arquivo ausente: {to}"))?;
                 self.hover_file(file, target)?;
                 description = format!("Arquivo de fora sobre a janela: {file} → {to}");
@@ -2318,7 +2233,7 @@ impl NativeQa {
                 let point = if matches!(action, Action::ContextEntity(_)) {
                     self.entity_position(label)
                 } else {
-                    self.find(label, false)
+                    self.find(label)
                 }
                 .ok_or_else(|| format!("Alvo de menu de contexto ausente: {label}"))?;
                 self.click_with(point, PointerButton::Secondary, Modifiers::NONE);
@@ -2330,14 +2245,14 @@ impl NativeQa {
                     .ok_or_else(|| format!("Origem de DnD ausente: {from}"))?;
                 let target = self
                     .entity_position(to)
-                    .or_else(|| self.find(to, false))
+                    .or_else(|| self.find(to))
                     .ok_or_else(|| format!("Destino de DnD ausente: {to}"))?;
                 self.drag(source, target);
                 description = format!("Arrastar hierarquia: {from} → {to}");
             }
             Action::EditValue(label, value) => {
                 let anchor = self
-                    .find(label, false)
+                    .find(label)
                     .ok_or_else(|| format!("Rótulo do campo ausente: {label}"))?;
                 let point = self
                     .surface
@@ -2366,7 +2281,7 @@ impl NativeQa {
             }
             Action::Scroll(label, delta) | Action::ScrollAt(label, delta) => {
                 let anchor = self
-                    .find(label, false)
+                    .find(label)
                     .ok_or_else(|| format!("Área para rolagem não encontrada: {label}"))?;
                 self.events.push_back(vec![Event::PointerMoved(
                     anchor
@@ -2397,8 +2312,7 @@ impl NativeQa {
                     .project
                     .asset(id)
                     .ok_or("Recurso selecionado ausente")?;
-                self.find("Biblioteca", false)
-                    .ok_or("Biblioteca não visível")?;
+                self.find("Biblioteca").ok_or("Biblioteca não visível")?;
                 let row = self
                     .editor
                     .qa_icon_rect(&format!("Recurso: {}", asset.name))
@@ -2408,7 +2322,7 @@ impl NativeQa {
                 description = "Abrir o menu da linha da própria textura na Biblioteca".into();
             }
             Action::Click(label) | Action::OptionalClick(label) => {
-                let Some(position) = self.find(label, false) else {
+                let Some(position) = self.find(label) else {
                     if matches!(action, Action::OptionalClick(_)) {
                         self.actions.pop_front();
                         return Ok(false);
@@ -2609,31 +2523,6 @@ impl NativeQa {
                     }]);
                 }
                 description = "Arrasto real pela alça da operação, sem confirmação extra".into();
-            }
-            Action::SelectNode(label) => {
-                let point = self.find(label, true).ok_or("Nó não visível no grafo")?;
-                self.click(point);
-                description = format!("Selecionar nó: {label}");
-            }
-            Action::DragNode(label) => {
-                let from = self
-                    .find(label, true)
-                    .ok_or("Título do nó não está visível no canvas")?;
-                self.drag(from, from + Vec2::new(200., 140.));
-                description = "Arrastar nó pelo título".into();
-            }
-            Action::ConnectPorts => {
-                let mut ports = self.surface.ports.clone();
-                ports.sort_by(|a, b| a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x)));
-                if ports.len() != 3 {
-                    return Err(format!(
-                        "Esperadas 3 portas de execução visíveis; encontradas {}",
-                        ports.len()
-                    ));
-                }
-                self.click(ports[0]);
-                self.click(ports[1]);
-                description = "Conectar saída e entrada pelas portas visuais".into();
             }
             Action::PaintFace { new, image } => {
                 let (old_face, new_face) = self.paint_faces.ok_or("Faces de teste ausentes")?;
@@ -3231,11 +3120,6 @@ fn capture_surface(ctx: &egui::Context) -> Surface {
                     inspect(shape, clip, in_modal, surface);
                 }
             }
-            // The logic canvas is behind any modal: a dialog's own frames of that fill (the
-            // segmented controls') are not it.
-            egui::Shape::Rect(rect) if rect.fill == crate::theme::BG_BASE && !in_modal => {
-                surface.canvas = Some(rect.rect.intersect(clip))
-            }
             egui::Shape::Rect(rect)
                 if rect.fill == crate::theme::AXIS_X && (rect.rect.width() - 9.).abs() < 0.1 =>
             {
@@ -3256,14 +3140,6 @@ fn capture_surface(ctx: &egui::Context) -> Surface {
                 if circle.fill == Color32::WHITE && (circle.radius - 6.).abs() < 0.1 =>
             {
                 surface.gizmo_uniform = Some(circle.center);
-            }
-            // Execution ports of logic nodes are white arrows.
-            egui::Shape::Path(path) if path.fill == Color32::WHITE && path.points.len() == 3 => {
-                let sum = path
-                    .points
-                    .iter()
-                    .fold(Vec2::ZERO, |sum, p| sum + p.to_vec2());
-                surface.ports.push((sum / 3.).to_pos2());
             }
             egui::Shape::Circle(circle)
                 if circle.fill == crate::theme::AXIS_Z && (circle.radius - 6.).abs() < 0.1 =>
@@ -3305,9 +3181,6 @@ fn capture_surface(ctx: &egui::Context) -> Surface {
     }
     for shape in front_shapes {
         inspect(&shape.shape, shape.clip_rect, true, &mut surface);
-    }
-    if let Some(canvas) = surface.canvas {
-        surface.ports.retain(|point| canvas.contains(*point));
     }
     surface
 }
@@ -3393,7 +3266,7 @@ fn native_editor_workflow() {
             .as_deref()
             .unwrap_or("Janela fechada antes do fim")
     );
-    assert_eq!(report.screenshots.len(), 12);
+    assert_eq!(report.screenshots.len(), 9);
 }
 
 #[cfg(test)]
@@ -3409,9 +3282,8 @@ mod pick_tests {
         }
     }
 
-    /// Preferências do editor over the Lógica at 920 × 600 and 80%: the logic toolbar's zoom
-    /// reads 100% under the dialog, inside its rectangle, and the dialog's Escala chip sits in a
-    /// frame painted as the canvas is; the chip is what a click on 100% means.
+    /// Preferências do editor at 920 × 600 and 80%, over a view that shows 100% too: the
+    /// dialog's Escala chip is what a click on 100% means, though the other text is higher.
     #[test]
     fn the_modal_s_control_wins_over_the_same_text_under_it() {
         let surface = Surface {
@@ -3420,41 +3292,21 @@ mod pick_tests {
                 text("100%", [730., 128.4], [755., 138.4], false),
                 text("Restaurar 100%", [660., 855.9], [755., 865.9], false),
             ],
-            canvas: Some(Rect::from_min_max([0., 40.].into(), [1150., 750.].into())),
             modal: Some(Rect::from_min_max([330., 57.].into(), [820., 693.].into())),
             ..Default::default()
         };
-        assert_eq!(
-            pick_text(&surface, "100%", false, true),
-            Some(Pos2::new(742.5, 133.4))
-        );
+        assert_eq!(pick_text(&surface, "100%"), Some(Pos2::new(742.5, 133.4)));
     }
 
-    /// Without a modal, a control outside the graph wins over the same text on the canvas, and
-    /// then the highest one.
     #[test]
-    fn without_a_modal_the_graph_loses_then_the_highest_wins() {
+    fn without_a_modal_the_highest_text_wins() {
         let surface = Surface {
             texts: vec![
-                text("Andar", [100., 50.], [140., 60.], false),
-                text("Andar", [1200., 300.], [1240., 310.], false),
                 text("Andar", [1200., 400.], [1240., 410.], false),
+                text("Andar", [100., 50.], [140., 60.], false),
             ],
-            canvas: Some(Rect::from_min_max([0., 40.].into(), [1100., 800.].into())),
             ..Default::default()
         };
-        assert_eq!(
-            pick_text(&surface, "Andar", false, true),
-            Some(Pos2::new(1220., 305.))
-        );
-        assert_eq!(
-            pick_text(&surface, "Andar", true, true),
-            Some(Pos2::new(120., 55.))
-        );
-        // Off the Lógica, the canvas is no reason to lose.
-        assert_eq!(
-            pick_text(&surface, "Andar", false, false),
-            Some(Pos2::new(120., 55.))
-        );
+        assert_eq!(pick_text(&surface, "Andar"), Some(Pos2::new(120., 55.)));
     }
 }

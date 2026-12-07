@@ -1,5 +1,5 @@
 use super::*;
-use oxy_core::document::{Asset, AssetKind, Entity, Layout, Primitive, Project, Value};
+use oxy_core::document::{Asset, AssetKind, Entity, Layout, Primitive, Project};
 
 /// The project of the Library's flow, its name as the root of the PASTAS column.
 const NAME: &str = "Pastas QA";
@@ -487,10 +487,7 @@ fn native_library_tree() {
             model: None,
         });
     }
-    let mut porta = Entity::new("Porta", None);
-    let mut sound = oxy_core::graph::Node::new("action.sound", [0.; 2]);
-    sound.params.insert("asset".into(), Value::Text(largada));
-    porta.graph.nodes.push(sound);
+    let porta = Entity::new("Porta", None);
     let mut chao = Entity::new("Chão", Some(Primitive::Cube));
     chao.material.texture = Some(pedra);
     project.scenes[0].entities.extend([porta, chao]);

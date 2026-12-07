@@ -7,13 +7,13 @@ mod console_feed;
 mod console_panel;
 mod diagnostics;
 mod export;
+mod game_dialogs;
 #[cfg(test)]
 pub(crate) mod headless;
 mod hierarchy;
 pub(crate) use hierarchy::entity_icon;
 mod home;
 mod library;
-mod logic;
 pub(crate) mod model_update;
 mod modeling;
 #[cfg(test)]
@@ -42,8 +42,8 @@ pub(crate) use spatial_tools::Tool;
 pub(crate) use viewport::frame_camera;
 
 use crate::{
-    graph_ui::{GraphView, object_picker, value_editor},
     studio::{AGENT_CHANGED, FloatingPiece, Studio, StudioTab},
+    value_editors::{object_picker, value_editor},
 };
 use egui::{Color32, Pos2, Rect, Sense, Vec2};
 use glam::Vec3;
@@ -73,7 +73,6 @@ pub struct Snapshot {
 pub enum Tab {
     Scene,
     Studio,
-    Logic,
 }
 /// Tabs of the bottom dock.
 #[derive(Clone, Copy, PartialEq)]
@@ -86,9 +85,9 @@ pub(crate) enum DockTab {
 }
 /// Bottom dock shared by the Library, the Console and the notice history.
 pub(crate) struct Dock {
-    /// Open state per work mode (Cena, Estúdio, Lógica). The Scene keeps the Library at
-    /// hand; the Studio and Logic start collapsed to give their work area the room.
-    open: [bool; 3],
+    /// Open state per work mode (Cena, Estúdio). The Scene keeps the Library at hand; the
+    /// Studio starts collapsed to give its work area the room.
+    open: [bool; 2],
     pub(crate) tab: DockTab,
 }
 #[derive(Clone, Copy, PartialEq, Default)]
@@ -307,7 +306,7 @@ impl PlaySession {
         input
     }
     /// Plays what the test asked for and follows its pauses; what went wrong, for the Console.
-    /// Also called when the test pauses, since the Logic tab does not draw the game.
+    /// Also called when the test pauses.
     pub(crate) fn update_audio(&mut self, root: &Path) -> Vec<String> {
         if let Some(runtime) = &mut self.runtime {
             self.mixer.update(runtime, root);
@@ -388,10 +387,9 @@ enum Transition {
     Home,
     Create(String, SceneKind),
     Open(PathBuf),
-    Recipe(PathBuf),
-    /// A copy of a recipe in script, opened in the Cena with the first object that runs a script
+    /// A copy of a recipe of the Guide, opened in the Cena with the first object that runs a script
     /// selected, whose Properties show it.
-    ScriptRecipe(PathBuf),
+    Recipe(PathBuf),
     Close,
 }
 
@@ -408,7 +406,7 @@ pub struct Editor {
     scene_dialog: Option<scenes::SceneDialog>,
     /// Exportar jogo and an agent's export.
     export: export::ExportUi,
-    logic_ui: logic::LogicUi,
+    game_dialogs: game_dialogs::GameDialogs,
     modeling: modeling::ModelState,
     physics_ui: physics::PhysicsUi,
     pub(crate) camera_tools: camera_tools::CameraTools,
@@ -438,7 +436,6 @@ pub struct Editor {
     pub(crate) hierarchy_ui: HierarchyUi,
     pub tab: Tab,
     pub studio: Studio,
-    graph: GraphView,
     pub renderer: Renderer,
     render_state: eframe::egui_wgpu::RenderState,
     context: egui::Context,
@@ -541,7 +538,6 @@ impl Editor {
         match self.tab {
             Tab::Scene => 0,
             Tab::Studio => 1,
-            Tab::Logic => 2,
         }
     }
     /// Whether the bottom dock is expanded in the current work mode.
@@ -559,10 +555,6 @@ impl Editor {
     /// A play test exists (running or paused).
     pub(crate) fn playing(&self) -> bool {
         self.play.runtime.is_some()
-    }
-    /// The central area shows the game: a test exists and Logic is not open.
-    pub(crate) fn showing_game(&self) -> bool {
-        self.playing() && self.tab != Tab::Logic
     }
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         crate::theme::apply(&cc.egui_ctx);
@@ -592,7 +584,7 @@ impl Editor {
             new_project: None,
             scene_dialog: None,
             export: Default::default(),
-            logic_ui: Default::default(),
+            game_dialogs: Default::default(),
             modeling: Default::default(),
             physics_ui: Default::default(),
             camera_tools: Default::default(),
@@ -612,7 +604,6 @@ impl Editor {
             hierarchy_ui: Default::default(),
             tab: Tab::Scene,
             studio,
-            graph: GraphView::default(),
             renderer: Renderer::new(&rs),
             render_state: rs,
             context: cc.egui_ctx.clone(),
@@ -625,7 +616,7 @@ impl Editor {
             },
             console_feed: Default::default(),
             dock: Dock {
-                open: [true, false, false],
+                open: [true, false],
                 tab: DockTab::Library,
             },
             frame: FrameStats {
@@ -719,7 +710,6 @@ impl Editor {
         self.hierarchy_ui.last_object_click = None;
         self.tab = Tab::Scene;
         self.studio = Studio::with(self.preferences.paint);
-        self.graph = GraphView::default();
         self.scene_id = self.state.project.start_scene.clone();
         self.camera = CameraState::for_scene(self.scene());
         self.history.clear();
@@ -1216,15 +1206,6 @@ impl Editor {
                 let opened = self.open_with_recent(path, false);
                 if !self.home.visible {
                     self.home.example_copy = true;
-                    self.tab = Tab::Logic;
-                    self.select(self.scene().entities.first().map(|e| e.id.clone()));
-                }
-                opened
-            }
-            Transition::ScriptRecipe(path) => {
-                let opened = self.open_with_recent(path, false);
-                if !self.home.visible {
-                    self.home.example_copy = true;
                     self.tab = Tab::Scene;
                     let scripted = self
                         .scene()
@@ -1643,9 +1624,6 @@ impl Editor {
     /// give it to the person, with their mouse and keyboard; an agent's resume to the agent.
     /// Inputs an agent sent and the game has not reached yet are dropped, and keys held let go.
     pub(crate) fn resume_for(&mut self, driver: Driver) {
-        if self.tab == Tab::Logic {
-            self.set_tab(Tab::Scene);
-        }
         self.play.driver = driver;
         self.play.capture = driver == Driver::Person;
         self.play.agent_clicks.clear();
@@ -1795,7 +1773,6 @@ impl Editor {
         let stamp = std::mem::take(&mut self.studio.stamp);
         self.studio = Studio::with(self.preferences.paint);
         self.studio.stamp = stamp;
-        self.graph = GraphView::default();
     }
 
     pub fn import(&mut self, kind: AssetKind) {
@@ -2137,7 +2114,7 @@ impl eframe::App for Editor {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let frame_started = Instant::now();
         self.frame.started = frame_started;
-        if !self.play.capture || !self.showing_game() {
+        if !self.play.capture || !self.playing() {
             oxy_render::input::release_cursor(ctx);
         }
         self.frame.interval_ms = self.frame.last_frame.elapsed().as_secs_f32() * 1000.;
@@ -2165,7 +2142,7 @@ impl eframe::App for Editor {
             self.home_ui(ctx);
             self.project_dialogs(ctx);
             self.preferences_ui(ctx);
-            self.logic_dialogs(ctx);
+            self.game_dialogs_ui(ctx);
             self.notices_ui(ctx);
             return;
         }
@@ -2258,9 +2235,9 @@ impl eframe::App for Editor {
             || self.scene_dialog.is_some()
             || self.export.is_open()
             || self.pending.is_some()
-            || self.logic_ui.inputs
-            || self.logic_ui.variables_open()
-            || self.logic_ui.guide
+            || self.game_dialogs.inputs
+            || self.game_dialogs.variables_open()
+            || self.game_dialogs.guide
             || self.library.dialog_open()
             || self.script_drop.dialog_open()
             || self.studio.resizing();
@@ -2282,7 +2259,7 @@ impl eframe::App for Editor {
             && !self.navigation.active
             && !self.play.capture
             && ctx.input(|i| i.focused && !i.pointer.any_down())
-            && !crate::graph_ui::text_input_active(ctx)
+            && !oxy_render::input::text_input_active(ctx)
             && ctx.memory(|m| m.top_modal_layer().is_none())
         {
             self.studio_view_shortcuts(ctx);
@@ -2291,7 +2268,7 @@ impl eframe::App for Editor {
             && !self.navigation.active
             && !self.play.capture
             && ctx.input(|i| i.focused)
-            && !crate::graph_ui::text_input_active(ctx)
+            && !oxy_render::input::text_input_active(ctx)
             && !self.mesh_shortcuts(ctx)
         {
             if ctx.input(|i| i.key_pressed(egui::Key::F1)) {
@@ -2342,11 +2319,7 @@ impl eframe::App for Editor {
             if self.library_focused() && !dragging {
                 // The last click was in the Library: its items take the keys.
                 self.library_keys(ctx);
-            } else if self.tab != Tab::Logic
-                && !dragging
-                && !self.playing()
-                && (!animation || self.hierarchy_ui.focus)
-            {
+            } else if !dragging && !self.playing() && (!animation || self.hierarchy_ui.focus) {
                 if ctx.input(|i| i.key_pressed(egui::Key::Delete)) {
                     self.delete();
                 }
@@ -2372,16 +2345,12 @@ impl eframe::App for Editor {
             }
             if !angle
                 && !self.paint_area_escape(ctx)
-                && matches!(self.tab, Tab::Scene | Tab::Studio)
                 && ctx.input(|i| i.key_pressed(egui::Key::Escape))
                 && !self.cancel_spatial_drag()
             {
                 self.set_spatial_tool(Tool::Object);
             }
-            if matches!(self.tab, Tab::Scene | Tab::Studio)
-                && !dragging
-                && ctx.input(|i| i.modifiers.is_none())
-            {
+            if !dragging && ctx.input(|i| i.modifiers.is_none()) {
                 if ctx.input(|i| i.key_pressed(egui::Key::C)) {
                     self.set_spatial_tool(Tool::Collider);
                 }
@@ -2414,7 +2383,7 @@ impl eframe::App for Editor {
         self.script_drop_begin(ctx);
         self.curve_step();
         self.toolbar(ctx);
-        if !self.play.capture || !self.showing_game() {
+        if !self.play.capture || !self.playing() {
             oxy_render::input::release_cursor(ctx);
         }
         self.status_bar(ctx);
@@ -2426,45 +2395,29 @@ impl eframe::App for Editor {
         };
         let animation = self.tab == Tab::Studio && self.studio.tab == StudioTab::Animation;
         let dock = !animation && (!compact || panel == CompactPanel::Library);
-        match self.tab {
-            Tab::Scene | Tab::Studio => {
-                if !compact || (panel == CompactPanel::Hierarchy && !animation) {
-                    self.hierarchy(ctx);
-                }
-                if !compact || panel == CompactPanel::Properties {
-                    if animation {
-                        self.animation_properties_panel(ctx);
-                    } else {
-                        self.properties(ctx);
-                    }
-                }
-                // Side panels first: the dock then spans only the central column.
-                if dock {
-                    self.dock(ctx);
-                }
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    if self.showing_game() {
-                        self.game(ui, dt);
-                    } else if self.tab == Tab::Studio {
-                        self.studio_ui(ui, dt);
-                    } else {
-                        self.viewport(ui, false);
-                    }
-                });
-            }
-            Tab::Logic => {
-                if !compact || panel == CompactPanel::Hierarchy {
-                    self.hierarchy(ctx);
-                }
-                if !compact || panel == CompactPanel::Properties {
-                    self.logic_properties_panel(ctx);
-                }
-                if dock {
-                    self.dock(ctx);
-                }
-                egui::CentralPanel::default().show(ctx, |ui| self.logic_view(ui));
+        if !compact || (panel == CompactPanel::Hierarchy && !animation) {
+            self.hierarchy(ctx);
+        }
+        if !compact || panel == CompactPanel::Properties {
+            if animation {
+                self.animation_properties_panel(ctx);
+            } else {
+                self.properties(ctx);
             }
         }
+        // Side panels first: the dock then spans only the central column.
+        if dock {
+            self.dock(ctx);
+        }
+        egui::CentralPanel::default().show(ctx, |ui| {
+            if self.playing() {
+                self.game(ui, dt);
+            } else if self.tab == Tab::Studio {
+                self.studio_ui(ui, dt);
+            } else {
+                self.viewport(ui, false);
+            }
+        });
         self.script_drop_end(ctx);
         self.camera_preview_window(ctx);
         self.library_dialogs(ctx);
@@ -2475,7 +2428,7 @@ impl eframe::App for Editor {
         self.project_dialogs(ctx);
         self.export_dialog(ctx);
         self.preferences_ui(ctx);
-        self.logic_dialogs(ctx);
+        self.game_dialogs_ui(ctx);
         self.mesh_help(ctx);
         self.mesh_creation_dialog(ctx);
         self.texture_size_dialog(ctx);
@@ -2496,7 +2449,7 @@ impl eframe::App for Editor {
             self.save_requested = false;
             self.save();
         }
-        self.was_typing = crate::graph_ui::text_input_active(ctx);
+        self.was_typing = oxy_render::input::text_input_active(ctx);
         if !ctx.input(|i| i.pointer.any_down()) && !self.was_typing {
             self.finish_history(true);
         } else if self.was_typing && !self.history.is_pending() {
@@ -2512,22 +2465,19 @@ impl eframe::App for Editor {
             self.log(error);
             self.notice_last(false);
         }
-        let active_textures: Vec<Id> = if matches!(self.tab, Tab::Scene | Tab::Studio) {
-            self.selected
-                .as_deref()
-                .and_then(|id| self.scene().entity(id))
-                .map(|e| {
-                    e.material
-                        .texture
-                        .iter()
-                        .chain(e.ui.iter().filter_map(|u| u.texture.as_ref()))
-                        .cloned()
-                        .collect()
-                })
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
+        let active_textures: Vec<Id> = self
+            .selected
+            .as_deref()
+            .and_then(|id| self.scene().entity(id))
+            .map(|e| {
+                e.material
+                    .texture
+                    .iter()
+                    .chain(e.ui.iter().filter_map(|u| u.texture.as_ref()))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
         if let Err(error) = self
             .state
             .images
@@ -2541,7 +2491,7 @@ impl eframe::App for Editor {
         // stopped test included; frames come back to let it.
         let sounding = self.play.mixer.rest_when_quiet();
         if let Some(delay) = diagnostics::repaint_delay(
-            self.play.runtime.as_ref().is_some_and(|r| !r.paused) && self.showing_game(),
+            self.play.runtime.as_ref().is_some_and(|r| !r.paused),
             self.studio.playing
                 && self.tab == Tab::Studio
                 && self.studio.tab == StudioTab::Animation,

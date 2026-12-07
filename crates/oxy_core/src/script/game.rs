@@ -142,7 +142,7 @@ pub(super) fn no_player(player: &LuaValue, function: &str) -> Result<(), String>
     }
 }
 
-/// The input action `name` names, by its name in Lógica > Ações de entrada (any case) or its
+/// The input action `name` names, by its name in Projeto > Ações de entrada (any case) or its
 /// ID; one the project lacks is refused with the nearest name and the names it has, and a name
 /// several actions share without their IDs, which the editor never shows.
 fn action(project: &Project, name: &str, function: &str) -> Result<Id, String> {
@@ -155,7 +155,7 @@ fn action(project: &Project, name: &str, function: &str) -> Result<Id, String> {
     if sharing > 1 && !project.input_bindings.contains_key(name) {
         return Err(format!(
             "{function}: há {sharing} ações de entrada chamadas \"{name}\"; renomeie uma delas em \
-             Lógica > Ações de entrada"
+             Projeto > Ações de entrada"
         ));
     }
     if let Some(id) =
@@ -171,7 +171,7 @@ fn action(project: &Project, name: &str, function: &str) -> Result<Id, String> {
     if names.is_empty() {
         return Err(format!(
             "{function}: a ação de entrada \"{name}\" não existe: o projeto não tem ações (crie \
-             em Lógica > Ações de entrada)"
+             em Projeto > Ações de entrada)"
         ));
     }
     let hint = closest(name, names.iter().map(String::as_str))

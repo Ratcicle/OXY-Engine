@@ -403,7 +403,7 @@ fn lacking(kind: NameKind) -> (&'static str, &'static str) {
         ),
         NameKind::Variable => (
             "Variáveis",
-            "o projeto não tem variáveis do jogo (crie em Lógica > Variáveis do jogo)",
+            "o projeto não tem variáveis do jogo (crie em Projeto > Variáveis do jogo)",
         ),
         NameKind::Attribute => ("Atributos", "nenhum objeto do projeto tem atributos"),
         NameKind::Scene => ("Cenas", "o projeto não tem cenas"),
@@ -413,7 +413,7 @@ fn lacking(kind: NameKind) -> (&'static str, &'static str) {
         ),
         NameKind::Action => (
             "Ações",
-            "o projeto não tem ações de entrada (crie em Lógica > Ações de entrada)",
+            "o projeto não tem ações de entrada (crie em Projeto > Ações de entrada)",
         ),
         NameKind::Clip => ("Clipes", "nenhum objeto do projeto tem clipes"),
         NameKind::Marker => ("Marcadores", "os clipes do projeto não têm marcadores"),

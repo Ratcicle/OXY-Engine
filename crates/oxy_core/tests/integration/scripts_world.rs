@@ -961,7 +961,7 @@ fn the_game_pause_cursor_quitting_saved_progress_and_input_read_and_act() {
     assert_eq!(
         refused(&mut rt, &id, "acao_dupla"),
         "input.pressed: há 2 ações de entrada chamadas \" esquivar \"; renomeie uma delas em \
-         Lógica > Ações de entrada"
+         Projeto > Ações de entrada"
     );
     for function in ["jogador", "jogador_eixo"] {
         let said = refused(&mut rt, &id, function);

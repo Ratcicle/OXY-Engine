@@ -395,8 +395,8 @@ impl Editor {
             }
             widgets::hint(
                 ui,
-                "O jogo emite este evento ao passar pelo instante. Use Marcador de animação na \
-                 Lógica para reagir a ele.",
+                "O jogo emite este evento ao passar pelo instante. Um script reage a ele em \
+                 on_marker.",
             );
             ui.horizontal(|ui| {
                 let width = ((ui.available_width() - ui.spacing().item_spacing.x) / 2.).max(40.);

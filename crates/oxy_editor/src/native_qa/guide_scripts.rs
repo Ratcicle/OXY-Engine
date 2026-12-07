@@ -2,9 +2,9 @@ use super::*;
 use oxy_core::guide_scripts;
 
 impl NativeQa {
-    /// The checks of the Guia's flow: it opens at Primeiro script with Scripts, the recipes in
-    /// script and the reference over the nodes (legacy), the reference's pages and search, and a
-    /// recipe in script opened as a copy with its script.
+    /// The checks of the Guia's flow: it opens at Primeiro script with Scripts, the recipes and
+    /// the reference, without a word of the nodes; the reference's pages and search; and a recipe
+    /// opened as a copy with its script.
     pub(super) fn check_guide_scripts(&mut self, label: &str) -> Result<(), String> {
         let visible = |text: &str| self.surface.texts.iter().any(|t| t.text == text);
         let starts = |text: &str| self.surface.texts.iter().any(|t| t.text.starts_with(text));
@@ -21,7 +21,6 @@ impl NativeQa {
                 if topic != Some("") {
                     return Err(format!("O Guia abriu em {topic:?}, não em Primeiro script"));
                 }
-                // Its title, in the modal: the Lógica's Guia button stays painted behind it.
                 if self.surface.modal.is_none()
                     || !self
                         .surface
@@ -36,7 +35,7 @@ impl NativeQa {
                     "Seu primeiro script",
                     "Primeiro script",
                     "return Girar",
-                    "Buscar assunto, função ou nó",
+                    "Buscar assunto ou função",
                     total.as_str(),
                 ] {
                     if !visible(text) {
@@ -51,20 +50,8 @@ impl NativeQa {
                 if order.iter().any(Option::is_none) || !order.is_sorted() {
                     return Err(format!("A lista do Guia não está na ordem: {order:?}"));
                 }
-            }
-            "gs7_legacy" => {
-                for text in [
-                    "NÓS (LEGADO)",
-                    "Primeiro comportamento",
-                    "Receitas em nós",
-                    "Nós por categoria",
-                ] {
-                    if !visible(text) {
-                        return Err(format!("O fim da lista do Guia não mostra {text}"));
-                    }
-                }
-                if top("Receitas em nós") < top("NÓS (LEGADO)") {
-                    return Err("Os nós (legado) não ficam embaixo do título amarelo".into());
+                if starts("NÓS") || starts("Receitas em nós") {
+                    return Err("O Guia ainda fala dos nós".into());
                 }
             }
             "gs7_timers" => {
@@ -74,7 +61,6 @@ impl NativeQa {
                 for text in [
                     "REFERÊNCIA DA API",
                     "5 funções",
-                    "Esperar sem bloquear",
                     "Em rede: do objeto dono",
                     "self:after(2, M.fechar)",
                 ] {
@@ -87,11 +73,7 @@ impl NativeQa {
                 }
             }
             "gs7_search" => {
-                for text in [
-                    "RESULTADOS",
-                    "obj.character:teleport",
-                    "Teleportar com segurança",
-                ] {
+                for text in ["RESULTADOS", "obj.character:teleport"] {
                     if !visible(text) {
                         return Err(format!("A busca por teleport não mostra {text}"));
                     }
@@ -119,9 +101,6 @@ impl NativeQa {
                     if !visible(text) {
                         return Err(format!("A receita em script não mostra {text}"));
                     }
-                }
-                if visible("Ver a mesma receita em nós") || visible("CONEXÕES E VALORES") {
-                    return Err("A receita em script mostra a versão em nós".into());
                 }
             }
             "gs7_copy" => {
@@ -212,22 +191,15 @@ fn native_guide_scripts() {
         Box::new(move |cc| {
             let mut qa = NativeQa::new(cc, path, artifacts, shared);
             qa.actions = VecDeque::from([
-                Action::Click("Lógica"),
-                Action::Click("Guia"),
+                Action::Key(Key::F1, false),
                 Action::Wait(4),
                 Action::Check("gs7_first"),
                 Action::Screenshot("guide-first-script.png"),
-                Action::Scroll("Guia", -3000.),
-                Action::Wait(20),
-                Action::Check("gs7_legacy"),
-                Action::Screenshot("guide-legacy.png"),
-                Action::Scroll("Guia", 3000.),
-                Action::Wait(20),
                 Action::Click("Temporizadores"),
                 Action::Wait(4),
                 Action::Check("gs7_timers"),
                 Action::Screenshot("guide-timers.png"),
-                Action::Click("Buscar assunto, função ou nó"),
+                Action::Click("Buscar assunto ou função"),
                 Action::Text("teleport"),
                 Action::Wait(4),
                 Action::Check("gs7_search"),
@@ -271,5 +243,5 @@ fn native_guide_scripts() {
     std::fs::write(output.join("native-guide-scripts.txt"), &text).unwrap();
     let _ = std::fs::remove_dir_all(&root);
     assert!(report.done && report.error.is_none(), "{text}");
-    assert_eq!(report.screenshots.len(), 6, "{text}");
+    assert_eq!(report.screenshots.len(), 5, "{text}");
 }

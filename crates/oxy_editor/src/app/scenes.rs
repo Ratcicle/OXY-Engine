@@ -248,13 +248,11 @@ impl Editor {
                             .project
                             .scene(id)
                             .map_or((String::new(), 0), |s| (s.name.clone(), s.entities.len()));
-                        let references = editing::scene_references(&self.state.project, id);
                         let start = id == &self.state.project.start_scene;
-                        let free = !start && references.is_empty();
-                        let title = if free {
-                            format!("Excluir “{name}”?")
-                        } else {
+                        let title = if start {
                             format!("Não é possível excluir “{name}”")
+                        } else {
+                            format!("Excluir “{name}”?")
                         };
                         cancel = widgets::dialog_header(ui, &title);
                         if start {
@@ -263,30 +261,16 @@ impl Editor {
                                 "Esta é a cena inicial do jogo. Escolha outra cena inicial \
                                  em Ações da cena antes de excluí-la.",
                             );
-                        } else if !references.is_empty() {
-                            widgets::hint(
-                                ui,
-                                "Estes nós levam para esta cena. Mude o destino deles antes \
-                                 de excluir:",
-                            );
-                            ui.add_space(4.);
-                            egui::ScrollArea::vertical()
-                                .max_height(180.)
-                                .show(ui, |ui| {
-                                    for reference in &references {
-                                        reference_row(ui, reference);
-                                    }
-                                });
                         } else {
                             widgets::hint(ui, &leaving_text(objects));
                         }
                         widgets::dialog_footer(ui, |ui| {
-                            if free {
+                            if start {
+                                cancel |= widgets::secondary_button(ui, "Fechar").clicked();
+                            } else {
                                 confirm =
                                     widgets::danger_button(ui, "Excluir cena", true).clicked();
                                 cancel |= widgets::secondary_button(ui, "Cancelar").clicked();
-                            } else {
-                                cancel |= widgets::secondary_button(ui, "Fechar").clicked();
                             }
                         });
                     }
@@ -481,16 +465,6 @@ fn kind_row(
         Color32::from_rgb(240, 240, 242),
     );
     response
-}
-
-/// One logic node that points at a scene, from "scope → object → action".
-fn reference_row(ui: &mut egui::Ui, reference: &str) {
-    let parts: Vec<_> = reference.split(" → ").collect();
-    let (object, detail) = match parts.as_slice() {
-        [scope, object, action] => (*object, format!("{scope} · {action}")),
-        _ => (reference, String::new()),
-    };
-    widgets::reference_row(ui, Icon::Logic, object, &detail);
 }
 
 #[cfg(test)]

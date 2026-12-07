@@ -1367,7 +1367,7 @@ pub fn keep_width<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     result
 }
 
-/// The Properties panel at the right, the same one in Cena, Lógica and the Estúdio: they share
+/// The Properties panel at the right, the same one in Cena and the Estúdio: they share
 /// the width the person gives it, so none of them may widen it. `add` is laid out through
 /// [`keep_width`]; a scroll area inside should wrap its own content in it too, or its bar ends
 /// up past the panel's edge.

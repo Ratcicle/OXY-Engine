@@ -4,11 +4,8 @@ use super::*;
 use crate::{theme, widgets};
 use oxy_core::{
     command::{self, Command, ParamValue},
-    graph,
-    input_actions::Use,
     variables::{self, GameVariable},
 };
-use std::collections::HashSet;
 
 const TYPE_WIDTH: f32 = 96.;
 const VALUE_WIDTH: f32 = 92.;
@@ -73,9 +70,6 @@ fn kind_index(value: &Value) -> usize {
         .iter()
         .position(|kind| std::mem::discriminant(kind) == std::mem::discriminant(value))
         .unwrap_or(0)
-}
-fn kind_label(value: &Value) -> &'static str {
-    graph::value_type(value).label()
 }
 fn bool_label(on: bool) -> &'static str {
     if on { "Verdadeiro" } else { "Falso" }
@@ -145,48 +139,12 @@ fn expected(like: &Value) -> &'static str {
     }
 }
 
-/// Where a variable is used, short: the scenes, then the objects, with the node count when
-/// an object has more than one; "não usada" without uses.
-fn uses_summary(uses: &[Use]) -> String {
-    if uses.is_empty() {
+/// The scripts that name a variable, short; "não usada" when none does.
+fn uses_summary(cited: &[Citation]) -> String {
+    if cited.is_empty() {
         return "não usada".into();
     }
-    let mut scopes: Vec<&str> = Vec::new();
-    let mut names: Vec<&str> = Vec::new();
-    let mut objects = HashSet::new();
-    for found in uses {
-        if !scopes.contains(&found.scope.as_str()) {
-            scopes.push(&found.scope);
-        }
-        if !names.contains(&found.name.as_str()) {
-            names.push(&found.name);
-        }
-        objects.insert((found.scope.as_str(), found.entity.as_str()));
-    }
-    let mut summary = format!("{} → {}", scopes.join(", "), names.join(", "));
-    if uses.len() > objects.len() {
-        summary.push_str(&format!(" ({} nós)", uses.len()));
-    }
-    summary
-}
-
-/// The nodes that use a variable, one line per object: "Cena → Objeto → Nó, Nó".
-fn uses_detail(uses: &[Use]) -> Vec<String> {
-    let mut objects: Vec<(&Use, Vec<&str>)> = Vec::new();
-    for found in uses {
-        let label = graph::definition(&found.role).map_or(found.role.as_str(), |d| d.label);
-        match objects
-            .iter_mut()
-            .find(|(first, _)| first.scope == found.scope && first.entity == found.entity)
-        {
-            Some((_, labels)) => labels.push(label),
-            None => objects.push((found, vec![label])),
-        }
-    }
-    objects
-        .into_iter()
-        .map(|(found, labels)| format!("{} → {} → {}", found.scope, found.name, labels.join(", ")))
-        .collect()
+    library::model::listed(&citing_scripts(cited))
 }
 
 /// Column widths for the room the table has: Usada por and the Sim/Não beside the switch
@@ -257,10 +215,10 @@ fn kind_choice(ui: &mut egui::Ui, kind: &mut usize, salt: &str) -> bool {
     let before = *kind;
     egui::ComboBox::from_id_salt(salt)
         .width(ui.available_width())
-        .selected_text(kind_label(&kinds()[*kind]))
+        .selected_text(variables::type_label(&kinds()[*kind]))
         .show_ui(ui, |ui| {
             for (index, value) in kinds().iter().enumerate() {
-                ui.selectable_value(kind, index, kind_label(value));
+                ui.selectable_value(kind, index, variables::type_label(value));
             }
         });
     *kind != before
@@ -293,8 +251,8 @@ impl Editor {
                     widgets::hint(
                         ui,
                         "Valem para o jogo inteiro e continuam valendo quando a cena muda. As \
-                         marcadas como salvas voltam na próxima partida, depois de um nó Salvar \
-                         progresso.",
+                         marcadas como salvas voltam na próxima partida, depois que um script \
+                         salva o progresso com save.write().",
                     );
                     ui.add_space(6.);
                     let columns = Columns::new(ui.available_width());
@@ -315,9 +273,11 @@ impl Editor {
                         titles.push(("Usada por", width));
                     }
                     column_titles(ui, &titles);
+                    let citations = self.script_status.citations(&self.state.project);
                     for variable in self.state.project.variables.clone() {
+                        let cited = citations.get(&variable.id).map_or(&[][..], Vec::as_slice);
                         ui.push_id(&variable.id, |ui| {
-                            self.variable_row(ui, &variable, &columns);
+                            self.variable_row(ui, &variable, cited, &columns);
                         });
                     }
                     if self.state.project.variables.is_empty() {
@@ -326,7 +286,7 @@ impl Editor {
                             "Nenhuma variável do jogo ainda. Crie a primeira abaixo.",
                         );
                     }
-                    if let Some(error) = &self.logic_ui.variables.error {
+                    if let Some(error) = &self.game_dialogs.variables.error {
                         ui.add_space(2.);
                         widgets::callout(ui, true, error);
                     }
@@ -336,9 +296,9 @@ impl Editor {
                     widgets::hint(
                         ui,
                         "Tipos: Número, Texto, Booleano, Vetor2 e Vetor3; vetores levam ponto e \
-                         vírgula entre os números, como 0; 1.5; 0. Com uma chave nos nós Ler e \
-                         Alterar variável do jogo, a mesma variável guarda um valor para cada \
-                         chave, por exemplo um por cena.",
+                         vírgula entre os números, como 0; 1.5; 0. Com uma chave em vars.get e \
+                         vars.set, a mesma variável guarda um valor para cada chave, por exemplo \
+                         um por cena.",
                     );
                     ui.add_space(6.);
                     self.test_progress(ui);
@@ -352,7 +312,7 @@ impl Editor {
         let close = close || response.should_close();
         // A name or value being typed applies once its field lets go, or as the dialog closes.
         let typing = self
-            .logic_ui
+            .game_dialogs
             .variables
             .draft
             .as_ref()
@@ -361,13 +321,18 @@ impl Editor {
             self.commit_variable_draft();
         }
         if close {
-            self.logic_ui.variables.open = false;
-            self.logic_ui.variables.remove = None;
-            self.logic_ui.variables.error = None;
+            self.game_dialogs.variables.open = false;
+            self.game_dialogs.variables.remove = None;
+            self.game_dialogs.variables.error = None;
         }
     }
-    fn variable_row(&mut self, ui: &mut egui::Ui, variable: &GameVariable, columns: &Columns) {
-        let uses = variables::uses(&self.state.project, &variable.id);
+    fn variable_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        variable: &GameVariable,
+        cited: &[Citation],
+        columns: &Columns,
+    ) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = GAP;
             cell(ui, columns.name, |ui| {
@@ -405,21 +370,21 @@ impl Editor {
             });
             if let Some(width) = columns.used {
                 cell(ui, width, |ui| {
-                    let color = if uses.is_empty() {
+                    let color = if cited.is_empty() {
                         theme::TEXT_MUTED
                     } else {
                         Color32::from_rgb(168, 168, 174)
                     };
                     let label = ui.add(
                         egui::Label::new(
-                            egui::RichText::new(uses_summary(&uses))
+                            egui::RichText::new(uses_summary(cited))
                                 .size(12.)
                                 .color(color),
                         )
                         .truncate(),
                     );
-                    if !uses.is_empty() {
-                        label.on_hover_text(uses_detail(&uses).join("\n"));
+                    if !cited.is_empty() {
+                        label.on_hover_text(citation_lines(cited).join("\n"));
                     }
                 });
             }
@@ -430,13 +395,14 @@ impl Editor {
                 delete.rect,
             );
             if delete.clicked() {
-                self.logic_ui.variables.remove = Some(variable.id.clone());
+                self.game_dialogs.variables.remove = Some(variable.id.clone());
             }
         });
-        if self.logic_ui.variables.remove.as_deref() != Some(variable.id.as_str()) {
+        if self.game_dialogs.variables.remove.as_deref() != Some(variable.id.as_str()) {
             return;
         }
-        // Deleting asks in place, under its own row; a variable in use lists its nodes.
+        // Deleting asks in place, under its own row, listing the scripts that use the variable:
+        // the calls that name it would stop with an error.
         egui::Frame::new()
             .fill(Color32::from_rgb(46, 39, 24))
             .stroke(egui::Stroke::new(1., Color32::from_rgb(74, 61, 34)))
@@ -444,59 +410,51 @@ impl Editor {
             .inner_margin(egui::Margin::symmetric(12, 10))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                if uses.is_empty() {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "Excluir a variável {}? Nenhum nó a usa.",
-                                variable.name
-                            ))
-                            .size(12.5)
-                            .color(WARNING_TEXT),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let confirm = widgets::secondary_button(
-                                ui,
-                                egui::RichText::new("Excluir variável")
-                                    .color(Color32::from_rgb(240, 160, 160)),
-                            );
-                            icons::register_qa(ui, "Confirmar exclusão da variável", confirm.rect);
-                            if widgets::secondary_button(ui, "Cancelar").clicked() {
-                                self.logic_ui.variables.remove = None;
-                            }
-                            if confirm.clicked()
-                                && self.apply_variable_command(Command::DeleteVariable {
-                                    variable: variable.id.clone(),
-                                })
-                            {
-                                self.logic_ui.variables.remove = None;
-                            }
-                        });
-                    });
+                let question = if cited.is_empty() {
+                    format!("Excluir a variável {}? Nenhum script a usa.", variable.name)
                 } else {
-                    ui.label(
-                        egui::RichText::new("Altere estes nós antes de excluir a variável:")
-                            .size(12.5)
-                            .color(WARNING_TEXT),
-                    );
+                    format!(
+                        "Excluir a variável {}? Estes scripts a usam:",
+                        variable.name
+                    )
+                };
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(question).size(12.5).color(WARNING_TEXT));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let confirm = widgets::secondary_button(
+                            ui,
+                            egui::RichText::new("Excluir variável")
+                                .color(Color32::from_rgb(240, 160, 160)),
+                        );
+                        icons::register_qa(ui, "Confirmar exclusão da variável", confirm.rect);
+                        if widgets::secondary_button(ui, "Cancelar").clicked() {
+                            self.game_dialogs.variables.remove = None;
+                        }
+                        if confirm.clicked()
+                            && self.apply_variable_command(Command::DeleteVariable {
+                                variable: variable.id.clone(),
+                            })
+                        {
+                            self.game_dialogs.variables.remove = None;
+                        }
+                    });
+                });
+                for line in citation_lines(cited) {
                     ui.add(
                         egui::Label::new(
-                            egui::RichText::new(uses_detail(&uses).join("; "))
+                            egui::RichText::new(line)
                                 .size(12.)
                                 .color(Color32::from_rgb(201, 184, 142)),
                         )
                         .wrap(),
                     );
-                    if widgets::secondary_button(ui, "Cancelar exclusão").clicked() {
-                        self.logic_ui.variables.remove = None;
-                    }
                 }
             });
     }
     /// A row's name or initial value: typed into a draft, applied as one command when the
     /// field lets go.
     fn draft_field(&mut self, ui: &mut egui::Ui, variable: &GameVariable, field: Field) {
-        let state = &mut self.logic_ui.variables;
+        let state = &mut self.game_dialogs.variables;
         let draft = state
             .draft
             .as_mut()
@@ -515,7 +473,7 @@ impl Editor {
             draft.text = text;
         } else if response.has_focus() {
             self.commit_variable_draft();
-            self.logic_ui.variables.draft = Some(Draft {
+            self.game_dialogs.variables.draft = Some(Draft {
                 variable: variable.id.clone(),
                 field,
                 text,
@@ -524,7 +482,7 @@ impl Editor {
         }
     }
     fn commit_variable_draft(&mut self) {
-        let Some(draft) = self.logic_ui.variables.draft.take() else {
+        let Some(draft) = self.game_dialogs.variables.draft.take() else {
             return;
         };
         let Some(variable) = variables::get(&self.state.project, &draft.variable).cloned() else {
@@ -583,7 +541,7 @@ impl Editor {
         ) {
             Ok(_) => {
                 self.finish_history(true);
-                self.logic_ui.variables.error = None;
+                self.game_dialogs.variables.error = None;
                 self.warn_script_names(names, &[oxy_core::script::NameKind::Variable]);
                 true
             }
@@ -598,11 +556,11 @@ impl Editor {
     fn refuse_variable_edit(&mut self, message: String) {
         let message = format!("{}.", message.trim_end().trim_end_matches('.'));
         self.log(message.clone());
-        self.logic_ui.variables.error = Some(message);
+        self.game_dialogs.variables.error = Some(message);
     }
     fn new_variable_row(&mut self, ui: &mut egui::Ui, columns: &Columns) {
         let mut create = false;
-        let state = &mut self.logic_ui.variables;
+        let state = &mut self.game_dialogs.variables;
         let ready = !state.name.trim().is_empty();
         let button = |ui: &mut egui::Ui| {
             ui.add_enabled_ui(ready, |ui| widgets::secondary_button(ui, "Criar variável"))
@@ -660,7 +618,7 @@ impl Editor {
         if !create {
             return;
         }
-        let state = &self.logic_ui.variables;
+        let state = &self.game_dialogs.variables;
         let like = kinds()[state.kind].clone();
         let Some(value) = parse_value(&state.value, &like) else {
             let message = format!("O valor inicial precisa ser {}", expected(&like));
@@ -673,13 +631,13 @@ impl Editor {
             persistent: state.persistent,
         };
         if self.apply_variable_command(command) {
-            let state = &mut self.logic_ui.variables;
+            let state = &mut self.game_dialogs.variables;
             state.name.clear();
             state.value = value_text(&kinds()[state.kind]);
             state.persistent = false;
         }
     }
-    /// What Salvar progresso recorded in this editor session's tests, with Apagar progresso do
+    /// The progress the scripts saved in this editor session's tests, with Apagar progresso do
     /// teste.
     fn test_progress(&mut self, ui: &mut egui::Ui) {
         let saved = self.play.test_save.exists;
@@ -711,7 +669,7 @@ impl Editor {
                 });
                 widgets::hint(
                     ui,
-                    "O que Salvar progresso gravou nos testes desta sessão do editor. O próximo \
+                    "O progresso que os scripts salvaram nos testes desta sessão do editor. O próximo \
                      Jogar começa daqui. O jogo exportado guarda o próprio progresso, em \
                      %APPDATA%\\OXY Engine\\Jogos.",
                 );
@@ -815,43 +773,35 @@ mod tests {
     }
 
     #[test]
-    fn uses_read_by_scene_and_object_with_node_counts_only_when_they_add() {
-        let found = |scope: &str, entity: &str, name: &str, role: &str| Use {
-            scope: scope.into(),
-            entity: entity.into(),
-            name: name.into(),
-            role: role.into(),
-            model: None,
+    fn uses_read_by_script_with_their_lines_on_hover() {
+        let cited = |path: &str, line: u32| Citation {
+            path: path.into(),
+            line,
+            function: "vars.get".into(),
         };
         assert_eq!(uses_summary(&[]), "não usada");
-        assert!(uses_detail(&[]).is_empty());
-        let one = [found("Menu", "a", "Botão Continuar", "variable.get")];
-        assert_eq!(uses_summary(&one), "Menu → Botão Continuar");
-        let two_objects = [
-            found("Fase 1", "b", "Cronômetro", "variable.set"),
-            found("Fase 1", "c", "Linha de chegada", "variable.get"),
-        ];
-        assert_eq!(
-            uses_summary(&two_objects),
-            "Fase 1 → Cronômetro, Linha de chegada"
-        );
+        assert!(citation_lines(&[]).is_empty());
+        let one = [cited("Pista/checkpoint.luau", 12)];
+        assert_eq!(uses_summary(&one), "checkpoint.luau");
+        assert_eq!(citation_lines(&one), ["Pista/checkpoint.luau, linha 12"]);
+        // One script counts once, whatever lines name the variable; the bytecode may carry none.
         let shared = [
-            found("Fase 1", "c", "Linha de chegada", "variable.get"),
-            found("Fase 1", "c", "Linha de chegada", "variable.set"),
-            found("Fase 2", "d", "Linha de chegada", "variable.get"),
-            found("Fase 2", "d", "Linha de chegada", "variable.set"),
+            cited("Pista/checkpoint.luau", 20),
+            cited("Menu/menu.luau", 0),
+            cited("Pista/checkpoint.luau", 12),
+            cited("Pista/checkpoint.luau", 31),
+            cited("Pista/checkpoint.luau", 12),
         ];
+        assert_eq!(uses_summary(&shared), "menu.luau e checkpoint.luau");
         assert_eq!(
-            uses_summary(&shared),
-            "Fase 1, Fase 2 → Linha de chegada (4 nós)"
-        );
-        assert_eq!(
-            uses_detail(&shared),
+            citation_lines(&shared),
             [
-                "Fase 1 → Linha de chegada → Ler variável do jogo, Alterar variável do jogo",
-                "Fase 2 → Linha de chegada → Ler variável do jogo, Alterar variável do jogo",
+                "Menu/menu.luau",
+                "Pista/checkpoint.luau, linhas 12, 20 e 31"
             ]
         );
+        let many = ["a.luau", "b.luau", "c.luau", "d.luau"].map(|path| cited(path, 1));
+        assert_eq!(uses_summary(&many), "a.luau, b.luau e mais 2");
     }
 
     #[test]
