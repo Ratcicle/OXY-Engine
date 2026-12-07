@@ -7,11 +7,14 @@ use oxy_core::{
     painting::{PaintImage, mask::face_runs},
     studio::uv::SMALLER,
 };
+use std::collections::HashSet;
 
 /// The step of the undo.
-const STEP: &str = "Desdobrar UV";
-/// How far the size of a face may be from that of the selection, as a fraction of it, and still
-/// be the same.
+pub(crate) const STEP: &str = "Desdobrar UV";
+/// What everything Desdobrar tells in the corner starts with.
+const TOLD: &str = "Desdobrar: ";
+/// How far the size of a face may be from that of the selection, and its painting be scaled in
+/// any direction, as a fraction, and still be the same.
 const SAME_SIZE: f64 = 0.02;
 /// Up to how many percent of difference the size is told as the same, and from how many percent
 /// smaller the note is a warning.
@@ -19,7 +22,7 @@ const SAME_PERCENT: u32 = 2;
 const WARN_PERCENT: u32 = 15;
 
 /// What a Desdobrar did, for the note, the warning and the line of the Console. "Size" is the
-/// pixels of the texture for each unit of the piece, of the selected faces.
+/// pixels of the texture for each unit of the piece laid flat, of the selected faces.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Outcome {
     angle: u8,
@@ -33,9 +36,13 @@ struct Outcome {
     size: [Option<f32>; 2],
     /// Mover a pintura junto asked for the size of before, and it did not fit.
     shrunk: bool,
-    /// With Mover a pintura junto, the faces that were at another size and whose painting was
-    /// stretched.
+    /// With Mover a pintura junto, some face showed more than one colour before.
+    painted: bool,
+    /// With Mover a pintura junto, the faces whose painting was stretched, in some direction.
     stretched: usize,
+    /// Every one of those was at another size than the selection: none was only wider or taller
+    /// on the texture than it is on the piece.
+    other_size: bool,
 }
 
 /// What the corner of the window shows.
@@ -95,7 +102,12 @@ impl Outcome {
             let fitted = agree(self.islands[1], "cabia", "cabiam");
             return Told::Warning(format!(
                 "Desdobrar: {counts}, mas {percent}% {smaller}, porque no tamanho de hoje não \
-                 {fitted}; a pintura foi esticada junto. Ctrl+Z desfaz."
+                 {fitted}{}. Ctrl+Z desfaz.",
+                if self.painted {
+                    "; a pintura foi esticada junto"
+                } else {
+                    ""
+                }
             ));
         }
         if let Some((percent @ WARN_PERCENT.., true)) = change {
@@ -104,20 +116,18 @@ impl Outcome {
                  ângulo menor ou uma textura maior devolve o tamanho."
             ));
         }
-        match self.stretched {
-            0 => {}
-            1 => {
-                return Told::Warning(format!(
-                    "Desdobrar: {counts}, no mesmo tamanho, mas 1 face que estava noutro tamanho \
-                     teve a pintura esticada: confira na textura."
-                ));
-            }
-            faces => {
-                return Told::Warning(format!(
-                    "Desdobrar: {counts}, no mesmo tamanho, mas {faces} faces que estavam noutro \
-                     tamanho tiveram a pintura esticada: confira na textura."
-                ));
-            }
+        if self.stretched > 0 {
+            let faces = self.stretched;
+            let which = match (faces, self.other_size) {
+                (1, true) => "face que estava noutro tamanho teve",
+                (_, true) => "faces que estavam noutro tamanho tiveram",
+                (1, false) => "face teve",
+                (_, false) => "faces tiveram",
+            };
+            return Told::Warning(format!(
+                "Desdobrar: {counts}, no mesmo tamanho, mas {faces} {which} a pintura esticada: \
+                 confira na textura."
+            ));
         }
         if self.same_islands {
             return Told::Note(format!("Desdobrar: {}", self.none_joined()));
@@ -169,28 +179,18 @@ fn shown(size: f32) -> String {
     }
 }
 
-/// The faces of `faces` whose size on `image` is not `today`, and that show more than one colour
-/// there: at another size, their painting is stretched. A face of one colour looks the same at
-/// any size.
-fn odd_painted_faces(
+/// The faces of `faces` that show more than one colour of `image`: a face of one colour looks the
+/// same however it is stretched.
+fn painted_faces(
     mesh: &EditableMesh,
     faces: &[ComponentId],
     image: &PaintImage,
-    today: f32,
-) -> usize {
-    let size = [image.width, image.height];
-    let odd: std::collections::HashSet<ComponentId> = uv::texel_densities(mesh, faces, size)
-        .into_iter()
-        .filter(|(_, density)| (density / f64::from(today) - 1.).abs() > SAME_SIZE)
-        .map(|(face, _)| face)
-        .collect();
-    if odd.is_empty() {
-        return 0;
-    }
-    face_runs(mesh, size)
+) -> HashSet<ComponentId> {
+    let wanted: HashSet<ComponentId> = faces.iter().copied().collect();
+    face_runs(mesh, [image.width, image.height])
         .unwrap_or_default()
         .into_iter()
-        .filter(|(face, _)| odd.contains(face))
+        .filter(|(face, _)| wanted.contains(face))
         .filter(|(_, runs)| {
             let mut colors = runs
                 .iter()
@@ -198,7 +198,30 @@ fn odd_painted_faces(
             let first = colors.next();
             colors.any(|color| Some(color) != first)
         })
-        .count()
+        .map(|(face, _)| face)
+        .collect()
+}
+
+/// How many of the faces of `painted` have their painting stretched when `before`, with its
+/// faces at the size `today`, becomes `after`, and whether every one of them was at another size.
+fn stretched_faces(
+    [before, after]: [&EditableMesh; 2],
+    painted: &HashSet<ComponentId>,
+    size: [u32; 2],
+    today: f32,
+) -> (usize, bool) {
+    let painted: Vec<ComponentId> = painted.iter().copied().collect();
+    let other = |ratio: f64| (ratio - 1.).abs() > SAME_SIZE;
+    let resized: HashSet<ComponentId> = uv::laid_densities(before, &painted, size)
+        .into_iter()
+        .filter(|(_, density)| other(density / f64::from(today)))
+        .map(|(face, _)| face)
+        .collect();
+    let reshaped = uv::stretches(before, after, &painted, size)
+        .into_iter()
+        .filter(|(face, scales)| !resized.contains(face) && scales.iter().any(|s| other(*s)))
+        .count();
+    (resized.len() + reshaped, reshaped == 0)
 }
 
 impl Editor {
@@ -211,17 +234,23 @@ impl Editor {
             self.warn(why);
             return;
         }
-        // What the last one told is not of this one.
-        self.retire_notices("Desdobrar: ");
+        // What the last one told is not of this one, nor is what it was refused with.
+        self.retire_unfold_notices();
+        if let Some(why) = self.studio.uv.unfold_refused.take() {
+            self.retire_notices(&why);
+        }
         let angle = self.unfold_angle();
         let carry = self.studio.uv.checks.carry;
-        let odd = if carry { self.uv_odd_faces() } else { 0 };
+        let painted = if carry {
+            self.uv_painted_faces()
+        } else {
+            HashSet::new()
+        };
         let mut outcome = None;
         let mut smaller = false;
-        let mut moved = false;
-        let done = self.uv_edit(STEP, |mesh, selected, size| {
+        let done = self.uv_try_edit(STEP, |mesh, selected, size| {
             let faces = &selected.faces;
-            let before = uv::texel_density(mesh, faces, size);
+            let before = uv::laid_density(mesh, faces, size);
             let degrees = f64::from(angle);
             let today = before.filter(|_| carry);
             let layout = match today {
@@ -231,24 +260,38 @@ impl Editor {
             .layout;
             let reduced = layout.wanted.is_some_and(|wanted| layout.density < wanted);
             // Faces put back where they were, to the rounding of a measured size: no step.
-            moved = !uv::same_places(mesh, &layout.mesh);
+            let moved = !uv::same_places(mesh, &layout.mesh);
             let after = if moved { layout.mesh } else { mesh.clone() };
             let was = uv::islands_among(mesh, faces);
             let is = uv::islands_among(&after, faces);
+            let (stretched, other_size) = match today.filter(|_| moved) {
+                Some(today) => stretched_faces([mesh, &after], &painted, size, today),
+                None => (0, true),
+            };
             smaller = today.is_none() && reduced;
             outcome = Some(Outcome {
                 angle,
                 faces: faces.len(),
                 islands: [was.len(), is.len()],
                 same_islands: was == is,
-                size: [before, uv::texel_density(&after, faces, size)],
+                size: [before, uv::laid_density(&after, faces, size)],
                 shrunk: today.is_some() && reduced && moved,
-                stretched: if moved { odd } else { 0 },
+                painted: !painted.is_empty(),
+                stretched,
+                other_size,
             });
             Ok(after)
         });
-        // Refused, by the layout or by what it moves: already told.
-        let Some(outcome) = outcome.filter(|_| done || !moved) else {
+        let done = match done {
+            Ok(done) => done,
+            // By the layout or by what it moves.
+            Err(why) => {
+                self.warn(why.clone());
+                self.studio.uv.unfold_refused = Some(why);
+                return;
+            }
+        };
+        let Some(outcome) = outcome else {
             return;
         };
         match outcome.told() {
@@ -264,17 +307,20 @@ impl Editor {
             self.log(SMALLER);
         }
     }
-    /// How many of the selected faces are painted at another size than the selection.
-    fn uv_odd_faces(&mut self) -> usize {
-        let (Ok(mesh), Some((texture, size))) = (self.model_source(), self.uv_image()) else {
-            return 0;
+    /// Takes off the screen what the last Desdobrar told: it was made again, or undone.
+    pub(crate) fn retire_unfold_notices(&mut self) {
+        self.retire_notices(TOLD);
+    }
+    /// The selected faces whose painting a stretch would change.
+    fn uv_painted_faces(&mut self) -> HashSet<ComponentId> {
+        let (Ok(mesh), Some((texture, _))) = (self.model_source(), self.uv_image()) else {
+            return HashSet::new();
         };
         let selected = self.uv_selected(&mesh);
-        let today = uv::texel_density(&mesh, &selected.faces, size);
-        let (Some(today), Some(image)) = (today, self.state.images.get(&texture)) else {
-            return 0;
-        };
-        odd_painted_faces(&mesh, &selected.faces, image, today)
+        let image = self.state.images.get(&texture);
+        image.map_or_else(HashSet::new, |image| {
+            painted_faces(&mesh, &selected.faces, image)
+        })
     }
 }
 

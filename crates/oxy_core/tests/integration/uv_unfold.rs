@@ -812,6 +812,157 @@ fn within_a_density_that_does_not_fit_the_largest_below_it_is_taken() {
     }
 }
 
+/// Unfolds `faces` again at the size they measure, as the editor does on each click.
+fn again(mesh: &EditableMesh, size: [u32; 2], angle: f64) -> uv::Unfolded {
+    let faces = face_ids(mesh);
+    let today = uv::laid_density(mesh, &faces, size).unwrap();
+    uv::unfold_layout_within(mesh, &faces, size, today, angle, &[]).unwrap()
+}
+
+/// `count` flat rectangles apart from one another, of sides from 0.3 to 2.3 drawn from `seed`.
+fn plates(count: usize, seed: u64) -> EditableMesh {
+    let mut state = seed;
+    let mut side = || {
+        // SplitMix64.
+        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        0.3 + ((z ^ (z >> 31)) >> 40) as f32 / (1u64 << 24) as f32 * 2.
+    };
+    let mut data = MeshData::default();
+    for plate in 0..count {
+        let (wide, tall, x) = (side(), side(), plate as f32 * 3.);
+        let corners = [[0., 0.], [0., tall], [wide, tall], [wide, 0.]]
+            .map(|[across, up]| Corner {
+                vertex: data.add_vertex(Vec3::new(x + across, up, 0.)).unwrap(),
+                uv: [0., 0.],
+                normal: None,
+            })
+            .to_vec();
+        data.add_face(corners).unwrap();
+    }
+    data.complete_edges().unwrap();
+    EditableMesh::new(data).unwrap()
+}
+
+#[test]
+fn faces_unfolded_again_at_the_size_they_measure_stay_where_they_are() {
+    // At a size that fits and at one that does not: the largest that fits may end an island
+    // right past a whole pixel.
+    for (count, side, seeds) in [(30, 512, 40), (90, 512, 30), (240, 256, 10), (240, 1024, 6)] {
+        let size = [side, side];
+        for seed in 0..seeds {
+            let mesh = plates(count, seed);
+            let faces = face_ids(&mesh);
+            let room = f64::from(side) / (count as f64).sqrt();
+            for most in [room as f32 * 0.31, room as f32 * 4.] {
+                let mut laid = uv::unfold_layout_within(&mesh, &faces, size, most, 36., &[])
+                    .unwrap()
+                    .layout;
+                assert!(laid.density <= most);
+                // Not a tenth of a percent is given up for it where the size fits.
+                assert!(laid.wanted == Some(most) || laid.density > most * 0.999);
+                for click in 0..3 {
+                    let next = again(&laid.mesh, size, 36.).layout;
+                    let what = format!("{count} on {side}, {seed}, {most}: click {click}");
+                    assert!(uv::same_places(&laid.mesh, &next.mesh), "{what}");
+                    assert_eq!(next.wanted, Some(next.density), "{what}");
+                    laid = next;
+                }
+            }
+        }
+    }
+    // A ball on the largest image.
+    let ball = primitives::generate(Primitive::Sphere, 16, Parameters::default()).unwrap();
+    let first = again(&ball, [8192, 8192], 20.).layout.mesh;
+    assert!(uv::same_places(
+        &first,
+        &again(&first, [8192, 8192], 20.).layout.mesh
+    ));
+}
+
+/// A floor of 6 by 6 squares with its vertices up or down by as much as `bump`: most faces are
+/// folded.
+fn bumpy(bump: f32) -> EditableMesh {
+    let mut data = MeshData::default();
+    let vertices: Vec<ComponentId> = (0..49)
+        .map(|at| {
+            let (x, z) = (at % 7, at / 7);
+            let up = [0., 1., -1., 0., 1., 0., -1.][(x * 3 + z * z * 2 + x * z) % 7] * bump;
+            data.add_vertex(Vec3::new(x as f32, up, z as f32)).unwrap()
+        })
+        .collect();
+    for at in 0..36 {
+        let first = at / 6 * 7 + at % 6;
+        let corners = [first, first + 7, first + 8, first + 1].map(|vertex| Corner {
+            vertex: vertices[vertex],
+            uv: [0., 0.],
+            normal: None,
+        });
+        data.add_face(corners.to_vec()).unwrap();
+    }
+    data.complete_edges().unwrap();
+    EditableMesh::new(data).unwrap()
+}
+
+#[test]
+fn folded_faces_measure_the_size_they_were_laid_out_at() {
+    let size = [512, 512];
+    for bump in [0., 0.1, 0.3, 0.6] {
+        let mesh = bumpy(bump);
+        let faces = face_ids(&mesh);
+        let folded = mesh.prepared().folded.len();
+        assert_eq!(folded > 18, bump > 0., "{folded} at {bump}");
+        let laid = unfolded(&mesh, &faces, size, Some(40.), 36., &[])
+            .layout
+            .mesh;
+        for (_, density) in uv::laid_densities(&laid, &faces, size) {
+            assert!((density - 40.).abs() < 1e-2, "{density} at {bump}");
+        }
+        // Over the area of the bent face the size reads smaller, each time a little more.
+        let real = uv::texel_density(&laid, &faces, size).unwrap();
+        assert_eq!(real < 39.95, bump > 0.1, "{real} at {bump}");
+        let next = again(&laid, size, 36.).layout;
+        assert!(uv::same_places(&laid, &next.mesh), "at {bump}");
+    }
+}
+
+#[test]
+fn a_stretch_is_told_by_direction_and_not_by_area() {
+    let cube = shape(Primitive::Cube);
+    let faces = face_ids(&cube);
+    let size = [512, 256];
+    let one = uv::UvSelection::from_faces(&cube, &faces[..1]);
+    let told = |after: &EditableMesh| {
+        let found = uv::stretches(&cube, after, &faces, size);
+        assert_eq!(found.len(), 6);
+        for (_, [least, most]) in &found[1..] {
+            assert!((least - 1.).abs() < 1e-5 && (most - 1.).abs() < 1e-5);
+        }
+        found[0].1
+    };
+    let near = |found: [f64; 2], expected: [f64; 2]| {
+        let off = DVec2::from(found) - DVec2::from(expected);
+        assert!(off.abs().max_element() < 1e-4, "{found:?} {expected:?}");
+    };
+    near(told(&cube), [1., 1.]);
+    // Moved, turned and mirrored, the picture is the same.
+    let half = uv::scale(&cube, &one, Vec2::splat(0.5), None, size).unwrap();
+    near(told(&half), [0.5, 0.5]);
+    let smaller = uv::UvSelection::from_faces(&half, &faces[..1]);
+    let turned = uv::rotate(&half, &smaller, 0.5, None, size).unwrap();
+    near(told(&turned), [0.5, 0.5]);
+    let mirrored = uv::mirror(&turned, &smaller, uv::Flip::Horizontal, None, size).unwrap();
+    near(told(&mirrored), [0.5, 0.5]);
+    // Narrower in one direction, whichever it is.
+    let thin = uv::scale(&cube, &one, Vec2::new(0.5, 1.), None, size).unwrap();
+    near(told(&thin), [0.5, 1.]);
+    // A face with no size on the image had no picture to stretch.
+    let flat = plates(2, 1);
+    assert_eq!(uv::stretches(&flat, &flat, &face_ids(&flat), size), []);
+}
+
 #[test]
 fn within_a_density_only_what_fits_at_none_is_refused() {
     let ball = ball();

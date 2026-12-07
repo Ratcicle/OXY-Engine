@@ -27,7 +27,9 @@ const OPENED: Outcome = Outcome {
     same_islands: false,
     size: [Some(1746.), Some(1727.)],
     shrunk: false,
+    painted: false,
     stretched: 0,
+    other_size: true,
 };
 
 #[track_caller]
@@ -141,6 +143,7 @@ fn what_did_not_fit_at_the_size_of_today_is_a_warning_whatever_the_percent() {
         islands,
         size: [Some(100.), Some(after)],
         shrunk: true,
+        painted: true,
         // Whatever was stretched besides, this is the reason.
         stretched: 4,
         ..OPENED
@@ -155,6 +158,17 @@ fn what_did_not_fit_at_the_size_of_today_is_a_warning_whatever_the_percent() {
         shrunk([3, 1], 99.8),
         "Desdobrar: 3 ilhas viraram 1, mas 1% menor, porque no tamanho de hoje não cabia; a \
          pintura foi esticada junto. Ctrl+Z desfaz.",
+    );
+    // With no painting nothing was stretched with the faces.
+    let plain = Outcome {
+        painted: false,
+        stretched: 0,
+        ..shrunk([6, 6], 73.)
+    };
+    warning(
+        plain,
+        "Desdobrar: continuam 6 ilhas, mas 27% menores, porque no tamanho de hoje não cabiam. \
+         Ctrl+Z desfaz.",
     );
     let alone = Outcome {
         same_islands: true,
@@ -193,6 +207,28 @@ fn painted_faces_that_were_at_another_size_are_a_warning() {
         alone,
         "Desdobrar: continuam 10 ilhas, no mesmo tamanho, mas 2 faces que estavam noutro tamanho \
          tiveram a pintura esticada: confira na textura.",
+    );
+}
+
+#[test]
+fn painting_stretched_at_the_same_size_does_not_tell_of_another() {
+    let stretched = |stretched: usize| Outcome {
+        islands: [4, 6],
+        size: [Some(104.), Some(104.)],
+        painted: true,
+        stretched,
+        other_size: false,
+        ..OPENED
+    };
+    warning(
+        stretched(6),
+        "Desdobrar: 4 ilhas viraram 6, no mesmo tamanho, mas 6 faces tiveram a pintura esticada: \
+         confira na textura.",
+    );
+    warning(
+        stretched(1),
+        "Desdobrar: 4 ilhas viraram 6, no mesmo tamanho, mas 1 face teve a pintura esticada: \
+         confira na textura.",
     );
 }
 
@@ -490,6 +526,10 @@ impl Bench {
     fn says(&self, text: &str) -> bool {
         self.h.texts.iter().any(|drawn| drawn == text)
     }
+    /// The notice is in Avisos.
+    fn kept(&self, text: &str) -> bool {
+        self.h.notices().any(|kept| kept == text)
+    }
     /// The last lines of the Console.
     fn console(&self, lines: usize) -> Vec<String> {
         let mut last: Vec<String> = (self.h.editor.console.messages.iter().rev())
@@ -692,12 +732,65 @@ fn on_a_full_texture_the_faces_shrink_and_the_editor_says_why() {
     bench.undo();
     assert_eq!(bench.mesh().data(), mesh.data());
     assert!(bench.image() == image);
-    // Made again with another angle, what the last one told is not left over the new note.
+    // The warning asked for that undo: it goes with it, and stays in Avisos, read.
+    assert!(!bench.says(warning) && bench.kept(warning));
+    assert_eq!(bench.h.editor.unread_notices(), 0);
+    // Made again without an undo, what the last one told is not left over the new note.
+    bench.redo();
+    bench.undo();
+    bench.click("Desdobrar");
+    assert!(bench.says(warning));
     bench.h.editor.set_unfold_angle(20);
     bench.click("Desdobrar");
-    assert!(bench.says("Desdobrar: nenhuma face se juntou; as vizinhas dobram mais que 20°."));
+    assert!(
+        bench.says("Desdobrar: 1 ilha virou 2, no mesmo tamanho."),
+        "{:?}",
+        bench.h.texts
+    );
     assert!(!bench.says(warning));
-    assert_eq!(bench.h.steps(), (0, false));
+}
+
+#[test]
+fn the_undo_of_another_step_leaves_the_warning() {
+    let size = [32, 66];
+    let mesh = laid(&screen(&[90.]), size, 32.);
+    let mut bench = Bench::new(mesh, pattern(size));
+    bench.h.editor.set_unfold_angle(100);
+    bench.click("Desdobrar");
+    let warning = "porque no tamanho de hoje não cabia";
+    let shown = |bench: &Bench| bench.h.texts.iter().any(|text| text.contains(warning));
+    assert!(shown(&bench));
+    bench.h.key(Key::H, Modifiers::NONE);
+    assert_eq!(bench.h.undo_label(), Some("Espelhar UV"));
+    bench.undo();
+    assert_eq!(bench.h.undo_label(), Some("Desdobrar UV"));
+    assert!(shown(&bench));
+    bench.undo();
+    assert!(!shown(&bench));
+}
+
+#[test]
+fn what_it_was_refused_with_leaves_the_screen_on_the_next_one() {
+    // Forty squares that join nothing, with no place on the image yet: all do not fit, one does.
+    let mesh = screen(&[8.; 39]);
+    let mut bench = Bench::new(mesh.clone(), pattern([8, 8]));
+    bench.h.editor.set_unfold_angle(0);
+    bench.click("Desdobrar");
+    let refused = bench.console(1).remove(0);
+    assert!(
+        refused.starts_with("Não há espaço livre na textura para essas faces"),
+        "{refused}"
+    );
+    // Fewer faces, as it asks for: the note is not hidden under the refusal.
+    bench.select(&ids(&mesh)[..1]);
+    assert!(bench.says(&refused));
+    bench.click("Desdobrar");
+    assert!(!bench.says(&refused) && bench.kept(&refused));
+    assert!(
+        bench.says("Desdobrar: nenhuma face se juntou; só uma está selecionada."),
+        "{:?}",
+        bench.h.texts
+    );
 }
 
 #[test]
@@ -932,6 +1025,139 @@ fn the_keys_typed_in_the_field_are_not_those_of_the_tab() {
 }
 
 #[test]
+fn the_menu_of_the_arrow_is_ready_for_a_number() {
+    let mesh = folded_screen();
+    let mut bench = Bench::new(mesh.clone(), pattern([128, 96]));
+    // Typed right after the arrow, digit by digit, with their keys.
+    let mut typed = |digits: [(Key, &str); 2]| {
+        bench.click(ANGLE_MENU);
+        assert!(bench.h.keyboard_on_control() && bench.menu_open());
+        for (key, digit) in digits {
+            let press = bench.h.key_event(key, true);
+            bench.h.frame(vec![press, Event::Text(digit.into())]);
+            let release = bench.h.key_event(key, false);
+            bench.h.frame(vec![release]);
+        }
+        bench.h.key(Key::Enter, Modifiers::NONE);
+        bench.rest(1);
+        assert!(bench.menu_open() && !bench.h.keyboard_on_control());
+        assert_eq!(bench.h.editor.qa_uv().unwrap().mode, UvMode::Face);
+        bench.click(ANGLE_MENU);
+        assert!(!bench.menu_open());
+        bench.angle()
+    };
+    assert_eq!(typed([(Key::Num3, "3"), (Key::Num0, "0")]), 30);
+    assert_eq!(typed([(Key::Num2, "2"), (Key::Num1, "1")]), 21);
+    assert_eq!(bench.h.steps(), (0, false));
+    // What an edit left with Esc had typed does not come back.
+    bench.click(ANGLE_MENU);
+    bench.type_text("77");
+    bench.h.key(Key::Escape, Modifiers::NONE);
+    bench.rest(1);
+    assert!(!bench.menu_open());
+    bench.click(ANGLE_MENU);
+    assert!(
+        bench.says("21°") && !bench.says("77"),
+        "{:?}",
+        bench.h.texts
+    );
+    bench.click("Desdobrar");
+    assert_eq!(bench.angle(), 21);
+}
+
+#[test]
+fn with_the_angle_on_the_screen_no_key_is_of_the_tab_nor_of_the_piece() {
+    let mesh = folded_screen();
+    let mut bench = Bench::new(mesh.clone(), pattern([128, 96]));
+    let pieces = bench.h.editor.scene().entities.len();
+    let first = ids(&mesh)[0];
+    bench.select(&[first]);
+    for narrow in [false, true] {
+        if narrow {
+            bench.h.window = vec2(920., 600.);
+            bench.rest(3);
+        }
+        bench.click(if narrow { "Opções" } else { ANGLE_MENU });
+        if !narrow {
+            // Confirmed: the menu stays, and the keyboard is out of the field.
+            bench.h.key(Key::Enter, Modifiers::NONE);
+            bench.rest(1);
+        }
+        assert!(!bench.h.keyboard_on_control());
+        for (key, modifiers) in [
+            (Key::ArrowUp, Modifiers::NONE),
+            (Key::R, Modifiers::NONE),
+            (Key::H, Modifiers::NONE),
+            (Key::Num3, Modifiers::NONE),
+            (Key::Delete, Modifiers::NONE),
+            (Key::D, Modifiers::COMMAND | Modifiers::CTRL),
+            (Key::A, Modifiers::COMMAND | Modifiers::CTRL),
+        ] {
+            bench.h.key(key, modifiers);
+            assert_eq!(bench.h.editor.scene().entities.len(), pieces, "{key:?}");
+            assert_eq!(bench.mesh().data(), mesh.data(), "{key:?} {narrow}");
+            let uv = bench.h.editor.qa_uv().unwrap();
+            assert_eq!((uv.mode, uv.faces), (UvMode::Face, vec![first]), "{key:?}");
+        }
+        assert_eq!(bench.h.steps(), (0, false));
+        assert!(bench.h.control(ANGLE).is_some(), "the menu is still open");
+        bench.h.key(Key::Escape, Modifiers::NONE);
+        bench.rest(1);
+        assert!(bench.h.control(ANGLE).is_none(), "Esc closed the menu");
+    }
+    // With the menu closed they are the tab's again, and Ctrl+Z works with it open.
+    bench.h.key(Key::H, Modifiers::NONE);
+    assert_eq!(bench.h.undo_label(), Some("Espelhar UV"));
+    bench.click("Opções");
+    bench.undo();
+    assert_eq!(bench.h.steps(), (0, false));
+}
+
+#[test]
+fn a_click_on_the_piece_that_closes_a_menu_selects_nothing() {
+    let mesh = primitives::generate(Primitive::Cube, 8, Default::default()).unwrap();
+    let faces = ids(&mesh);
+    let mut bench = Bench::new(laid(&mesh, [256, 256], 64.), plain([256, 256]));
+    let selected = |bench: &mut Bench| bench.h.editor.qa_uv().unwrap().faces;
+    let click = |bench: &mut Bench, at: egui::Pos2, at_once: bool| {
+        bench.h.frame(vec![Event::PointerMoved(at)]);
+        let (down, up) = (bench.h.button(at, true), bench.h.button(at, false));
+        if at_once {
+            bench.h.frame(vec![down, up]);
+        } else {
+            bench.h.frame(vec![down]);
+            bench.h.frame(vec![up]);
+        }
+        // Not the first half of a double click.
+        bench.h.frame_after(1., Vec::new());
+    };
+    // Where the piece is in the view, right of the texture.
+    let canvas = bench.control("Imagem da textura");
+    bench.select(&[]);
+    let at = (200..700)
+        .step_by(40)
+        .flat_map(|y| (0..8).map(move |x| (x, y)))
+        .map(|(x, y)| egui::pos2(canvas.right() + 20. + x as f32 * 40., y as f32))
+        .find(|at| {
+            click(&mut bench, *at, false);
+            !selected(&mut bench).is_empty()
+        })
+        .expect("the piece is in the view");
+    for at_once in [false, true] {
+        bench.select(&faces);
+        bench.click(ANGLE_MENU);
+        bench.type_text("45");
+        click(&mut bench, at, at_once);
+        assert!(!bench.menu_open());
+        assert_eq!(selected(&mut bench), faces, "at once: {at_once}");
+        assert_eq!(bench.angle(), 45);
+        // The next click is one on the piece.
+        click(&mut bench, at, at_once);
+        assert_eq!(selected(&mut bench).len(), 1, "at once: {at_once}");
+    }
+}
+
+#[test]
 fn in_a_narrow_window_the_button_and_the_field_are_a_line_of_opcoes() {
     let mesh = folded_screen();
     let mut bench = Bench::new(mesh.clone(), pattern([128, 96]));
@@ -1037,6 +1263,95 @@ fn painted_faces_of_several_sizes_are_told_and_plain_ones_are_not() {
 }
 
 #[test]
+fn painting_stretched_in_one_direction_is_told_too() {
+    // The ready-made shapes on a texture of twice the size, as Tamanho da textura leaves them:
+    // their faces are wider or taller on it than on the piece, at about one size.
+    let size = [512, 512];
+    for (primitive, told) in [
+        (
+            Primitive::Cube,
+            "Desdobrar: 4 ilhas viraram 6, no mesmo tamanho, mas 6 faces tiveram a pintura \
+             esticada: confira na textura.",
+        ),
+        (
+            Primitive::Cylinder,
+            "Desdobrar: 3 ilhas viraram 10, no mesmo tamanho, mas 10 faces tiveram a pintura \
+             esticada: confira na textura.",
+        ),
+    ] {
+        let mesh = primitives::generate(primitive, 8, Default::default()).unwrap();
+        let mut data = mesh.data().clone();
+        for corner in data.faces.iter_mut().flat_map(|face| &mut face.corners) {
+            corner.uv = corner.uv.map(|at| at * 0.5);
+        }
+        let mesh = EditableMesh::new(data).unwrap();
+        for painted in [true, false] {
+            let image = if painted { pattern(size) } else { plain(size) };
+            let mut bench = Bench::new(mesh.clone(), image);
+            bench.click("Desdobrar");
+            assert_eq!(bench.says(told), painted, "{:?}", bench.console(2));
+            assert_eq!(bench.h.editor.unread_notices(), usize::from(painted));
+            // Unfolded, they are as they are on the piece: turned and moved, nothing stretches.
+            bench.h.editor.set_unfold_angle(100);
+            bench.click("Desdobrar");
+            assert_eq!(bench.h.steps(), (2, false));
+            assert!(
+                !bench.h.texts.iter().any(|text| text.contains("esticada")),
+                "{:?}",
+                bench.console(2)
+            );
+        }
+    }
+}
+
+#[test]
+fn folded_faces_keep_their_size_click_after_click() {
+    // Two bent squares and a flat one, in a row.
+    let mesh = quads(
+        &[
+            [0., 0., 0.],
+            [0., 0., 1.],
+            [1., 0.4, 0.],
+            [1., 0., 1.],
+            [2., 0., 0.],
+            [2., 0.4, 1.],
+            [3., 0., 0.],
+            [3., 0.4, 1.],
+        ],
+        &[[0, 1, 3, 2], [2, 3, 5, 4], [4, 5, 7, 6]],
+    );
+    assert!(mesh.prepared().folded.len() >= 2);
+    let size = [128, 128];
+    let image = pattern(size);
+    let mut bench = Bench::new(laid(&mesh, size, 30.), image.clone());
+    for _ in 0..3 {
+        bench.click("Desdobrar");
+        assert_eq!(bench.h.steps(), (0, false));
+        assert!(bench.image() == image);
+        assert_eq!(bench.h.editor.unread_notices(), 0, "{:?}", bench.console(2));
+        assert!(bench.console(1)[0].ends_with("3 ilhas, a 30 pixels por unidade da peça."));
+    }
+}
+
+#[test]
+fn a_fresh_cube_is_told_smaller_and_not_stretched() {
+    // Its atlas fills the image: the six faces, square as they are, do not fit at that size.
+    let mut bench = Bench::of(
+        vec![Entity::new("Novo", Some(Primitive::Cube))],
+        plain([256, 256]),
+    );
+    bench.click("Desdobrar");
+    let last = bench.console(2);
+    assert!(
+        last[0].ends_with(" porque no tamanho de hoje não cabiam. Ctrl+Z desfaz."),
+        "{last:?}"
+    );
+    assert!(bench.says(&last[0]));
+    let any = |texts: &[String]| texts.iter().any(|text| text.contains("esticada"));
+    assert!(!any(&bench.h.texts) && !any(&last));
+}
+
+#[test]
 fn a_fresh_shape_raises_no_warning_of_painting() {
     for primitive in [Primitive::Cylinder, Primitive::Sphere, Primitive::Cone] {
         let bench = || {
@@ -1050,6 +1365,7 @@ fn a_fresh_shape_raises_no_warning_of_painting() {
         let last = bench.console(2);
         assert!(last[1].starts_with("Desdobrar em Nova: "), "{last:?}");
         assert!(!last[0].contains("noutro tamanho"), "{last:?}");
+        assert!(!last[0].contains("esticada"), "{last:?}");
         // The shape became a mesh in the same step.
         assert_eq!(bench.h.steps(), (1, false));
         bench.undo();

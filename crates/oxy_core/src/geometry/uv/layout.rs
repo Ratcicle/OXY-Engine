@@ -1,7 +1,7 @@
 //! Automatic UVs: faces laid flat on the image at their real size, in the room that is free.
 use super::{
-    MIN_FACE_AREA, face_triangles, image_area, pixel, pixels, project::chosen, replaced,
-    unfold::unfold,
+    MIN_FACE_AREA, face_triangles, image_area, islands::same_places, pixel, pixels,
+    project::chosen, replaced, unfold::unfold,
 };
 use crate::{
     geometry::{ComponentId, EditableMesh, Triangle, atlas},
@@ -41,9 +41,12 @@ const NARROWING: usize = 8;
 /// image each try takes a while, and the answer is the largest density found to fit by then.
 const NARROWING_TIME: Duration = Duration::from_millis(500);
 
-/// How far, as a fraction of itself, a density measured on a piece ([`texel_density`]) may be
+/// How far, as a fraction of itself, a density measured on a piece ([`laid_density`]) may be
 /// from the one its faces were laid out at: the rounding of their UVs, with room to spare.
 const MEASURED: f64 = 1e-5;
+
+/// How many times [`settled`] brings a density down, by two hundred-thousandths at most each.
+const SETTLING: usize = 16;
 
 /// A density as the refusals write it, with the decimal comma.
 fn shown(density: f32) -> String {
@@ -82,6 +85,40 @@ pub fn texel_densities(
     faces: &[ComponentId],
     image_size: [u32; 2],
 ) -> Vec<(ComponentId, f64)> {
+    densities_by(mesh, faces, image_size, |_, triangles| {
+        real_area(mesh, triangles)
+    })
+}
+
+/// [`texel_densities`] over the area each face has laid flat, as [`unfold_layout`] lays it: a
+/// folded face on the plane it is closest to, where it is smaller than it is on the piece. So a
+/// face laid out at a density measures that density, folded or not.
+pub fn laid_densities(
+    mesh: &EditableMesh,
+    faces: &[ComponentId],
+    image_size: [u32; 2],
+) -> Vec<(ComponentId, f64)> {
+    let normals = &mesh.prepared().face_normals;
+    densities_by(mesh, faces, image_size, |place, triangles| {
+        let normal = normals[place].as_dvec3().normalize_or(DVec3::Y);
+        let (across, up) = upright(normal);
+        let corners = &mesh.data().faces[place].corners;
+        image_area(triangles, |corner| {
+            let vertex = mesh.position(corners[corner].vertex);
+            let at = vertex.expect("Validated vertex").as_dvec3();
+            DVec2::new(at.dot(across), at.dot(up))
+        })
+    })
+}
+
+/// The densities of `faces`, with `real` giving the area on the piece of the face at a place in
+/// it, from its triangles.
+fn densities_by(
+    mesh: &EditableMesh,
+    faces: &[ComponentId],
+    image_size: [u32; 2],
+    real: impl Fn(usize, &[Triangle]) -> f64,
+) -> Vec<(ComponentId, f64)> {
     let Ok(size) = pixels(image_size) else {
         return Vec::new();
     };
@@ -96,7 +133,7 @@ pub fn texel_densities(
             let shown = image_area(triangles[index], |corner| {
                 pixel(&face.corners[corner], size)
             });
-            let real = real_area(mesh, triangles[index]);
+            let real = real(index, triangles[index]);
             (shown >= MIN_FACE_AREA && real > NO_REAL_AREA)
                 .then(|| (face.id, (shown / real).sqrt()))
         })
@@ -111,10 +148,21 @@ pub fn texel_density(
     faces: &[ComponentId],
     image_size: [u32; 2],
 ) -> Option<f32> {
-    let mut densities: Vec<f64> = texel_densities(mesh, faces, image_size)
-        .into_iter()
-        .map(|(_, density)| density)
-        .collect();
+    median(texel_densities(mesh, faces, image_size))
+}
+
+/// [`texel_density`] of faces laid flat: the median of their [`laid_densities`]. The same, to
+/// rounding, where no face is folded.
+pub fn laid_density(
+    mesh: &EditableMesh,
+    faces: &[ComponentId],
+    image_size: [u32; 2],
+) -> Option<f32> {
+    median(laid_densities(mesh, faces, image_size))
+}
+
+fn median(densities: Vec<(ComponentId, f64)>) -> Option<f32> {
+    let mut densities: Vec<f64> = densities.into_iter().map(|(_, density)| density).collect();
     densities.sort_by(f64::total_cmp);
     let middle = densities.len() / 2;
     match densities.len() {
@@ -348,17 +396,19 @@ pub fn unfold_layout(
 
 /// [`unfold_layout`] at `most` pixels per unit of the piece or, when the islands do not fit at
 /// it, at the largest density below it that fits; never above it, nor at the density of the
-/// faces left out. For faces that keep the size they have: `most` is their [`texel_density`].
+/// faces left out. For faces that keep the size they have: `most` is their [`laid_density`].
 ///
 /// Where they fit, the UVs are those [`unfold_layout`] gives for that density, to the bit. The
-/// one exception is the rounding of a measured density: one that ends an island under a
-/// hundred-thousandth of its length past a whole pixel is brought down to end it on the pixel,
-/// so faces laid out on whole pixels do not ask for one more each time they are measured.
+/// one exception is the rounding of a measured density: one that ends an island under two
+/// hundred-thousandths of its length past a whole pixel is brought down to end it on the pixel,
+/// so faces laid out here ask for the same pixels, and go back to the same places, when they
+/// are measured and laid out again.
 ///
 /// Where they do not, the density is narrowed down as the one a refusal of [`unfold_layout`]
-/// offers, to under a twentieth of a percent (and for no longer than [`NARROWING_TIME`]), and
-/// [`AutoLayout::wanted`], `most`, is larger than [`AutoLayout::density`]. Refused only when
-/// no density fits, besides what [`unfold_layout`] refuses of the angle and the seams.
+/// offers, to under a twentieth of a percent (and for no longer than [`NARROWING_TIME`]), then
+/// brought down in the same way, and [`AutoLayout::wanted`], `most`, is larger than
+/// [`AutoLayout::density`]. Refused only when no density fits, besides what [`unfold_layout`]
+/// refuses of the angle and the seams.
 pub fn unfold_layout_within(
     mesh: &EditableMesh,
     faces: &[ComponentId],
@@ -419,10 +469,10 @@ impl Aim {
     }
 }
 
-/// `density`, measured on the piece, without the rounding that would end an island of `groups`
-/// a hair past a whole pixel and take the next one: the largest one not above it that ends
-/// each such island on the pixel.
-fn unrounded(groups: &[Group], density: f64) -> f64 {
+/// `density` without what would end an island of `groups` past a whole pixel by up to `within`
+/// of its length, and take the next one: the largest density not above it that ends each such
+/// island on the pixel.
+fn unrounded(groups: &[Group], density: f64, within: f64) -> f64 {
     groups
         .iter()
         .flat_map(|group| group.extent.to_array())
@@ -430,10 +480,25 @@ fn unrounded(groups: &[Group], density: f64) -> f64 {
             let length = extent * density;
             let whole = length.floor();
             let past = length - whole;
-            (whole >= 1. && past > PIXEL_ROUNDING && past <= length * MEASURED)
+            (whole >= 1. && past > PIXEL_ROUNDING && past <= length * within)
                 .then(|| whole / extent)
         })
         .fold(density, f64::min)
+}
+
+/// `density`, brought down until no island of `groups` ends past a whole pixel by so little that
+/// the density, measured later on the piece, could ask for another number of pixels: by twice
+/// [`MEASURED`] or less. As it is when there are so many islands that one always does.
+fn settled(groups: &[Group], density: f64) -> f64 {
+    let mut at = density;
+    for _ in 0..SETTLING {
+        let next = unrounded(groups, at, MEASURED * 2.);
+        if next == at {
+            return at;
+        }
+        at = next;
+    }
+    density
 }
 
 /// Lays out on the image the islands `group` makes of the places of `faces` in the piece, as
@@ -513,16 +578,54 @@ fn lay_out(
         .map(|group| group.extent.x * group.extent.y)
         .sum();
     let fill = (free as f64 / area.max(NO_REAL_AREA)).sqrt();
+    let laid = |density: f64, corners: &[[u32; 2]]| {
+        let moved: Vec<(usize, usize, DVec2)> = groups
+            .iter()
+            .zip(corners)
+            .flat_map(|(group, corner)| {
+                let origin = DVec2::new(f64::from(corner[0]), f64::from(corner[1]));
+                group.faces.iter().flat_map(move |(face, laid)| {
+                    laid.iter()
+                        .enumerate()
+                        .map(move |(index, at)| (*face, index, origin + *at * density))
+                })
+            })
+            .collect();
+        replaced(mesh, size, &moved)
+    };
+    // A density that fits, settled. In the rare case the smaller islands find no room, as it is.
+    let settle = |(density, corners)| {
+        let lower = settled(&groups, density);
+        if lower < density
+            && let Some(corners) = place(lower)
+        {
+            return (lower, corners);
+        }
+        (density, corners)
+    };
     let (wanted, found) = match aim {
         Aim::Exact(density) => {
             let exact = f64::from(density);
             (Some(density), place(exact).map(|corners| (exact, corners)))
         }
         Aim::Within(most) => {
-            let today = unrounded(&groups, f64::from(most));
+            let today = unrounded(&groups, f64::from(most), MEASURED);
             match place(today) {
-                Some(corners) => (Some(today as f32), Some((today, corners))),
-                None => (Some(most), largest_below(&place, &fit, today, fill)),
+                Some(corners) => {
+                    // Faces already where this puts them stay there, without settling again.
+                    let stay = settled(&groups, today) == today
+                        || laid(today, &corners).is_ok_and(|after| same_places(mesh, &after));
+                    let found = if stay {
+                        (today, corners)
+                    } else {
+                        settle((today, corners))
+                    };
+                    (Some(found.0 as f32), Some(found))
+                }
+                None => {
+                    let below = largest_below(&place, &fit, today, fill);
+                    (Some(most), below.map(settle))
+                }
             }
         }
         Aim::Rest => match texel_density(mesh, &rest, image_size) {
@@ -621,21 +724,9 @@ fn lay_out(
             shown(asked)
         ));
     };
-    let moved: Vec<(usize, usize, DVec2)> = groups
-        .iter()
-        .zip(&corners)
-        .flat_map(|(group, corner)| {
-            let origin = DVec2::new(f64::from(corner[0]), f64::from(corner[1]));
-            group.faces.iter().flat_map(move |(face, laid)| {
-                laid.iter()
-                    .enumerate()
-                    .map(move |(index, at)| (*face, index, origin + *at * density))
-            })
-        })
-        .collect();
     Ok((
         AutoLayout {
-            mesh: replaced(mesh, size, &moved)?,
+            mesh: laid(density, &corners)?,
             density: density as f32,
             wanted,
         },

@@ -1460,6 +1460,7 @@ impl Editor {
         // What the step moves, which the Library and the code tab follow once it is done.
         let moved = self.history.next_files(redo).to_vec();
         let undone = self.history.last_command_id().filter(|_| !redo);
+        let unfolded = !redo && self.history.undo_label() == Some(crate::studio::UNFOLD_STEP);
         let root = self.project_root();
         let loose = if redo {
             self.loose_missing()
@@ -1496,6 +1497,10 @@ impl Editor {
             if let Some(step) = undone {
                 // The Carimbo starts at its mark again once the stroke that tied them is gone.
                 self.studio.stamp.step_undone(step);
+            }
+            if unfolded {
+                // Its warning asks for this undo, and a second one would take another step.
+                self.retire_unfold_notices();
             }
             if !moved.is_empty() {
                 self.follow_moves(&moved, !redo);
@@ -2321,12 +2326,15 @@ impl eframe::App for Editor {
             // The keys of the UV tab, in the same way. There R turns the selection a quarter
             // and Ctrl+A selects on the image; both keep their meaning everywhere else.
             let mapping = self.uv_shown() && !self.library_focused();
-            if mapping && ctx.memory(|m| m.top_modal_layer().is_none()) {
+            // With Dobra até on the screen a number typed, an arrow or Delete are for it, even
+            // with the keyboard out of its field.
+            let angle = self.uv_angle_shown();
+            if mapping && !angle && ctx.memory(|m| m.top_modal_layer().is_none()) {
                 self.uv_shortcuts(ctx);
             }
             // With a shape, a gradient or an area being dragged no key edits the project, nor
             // changes the tool of the view: the edit would go into the step of the drag.
-            let dragging = self.paint_dragging();
+            let dragging = self.paint_dragging() || angle;
             if self.library_focused() && !dragging {
                 // The last click was in the Library: its items take the keys.
                 self.library_keys(ctx);
@@ -2358,7 +2366,8 @@ impl eframe::App for Editor {
                     self.selected = self.selection.ids.last().cloned();
                 }
             }
-            if !self.paint_area_escape(ctx)
+            if !angle
+                && !self.paint_area_escape(ctx)
                 && matches!(self.tab, Tab::Scene | Tab::Studio)
                 && ctx.input(|i| i.key_pressed(egui::Key::Escape))
                 && !self.cancel_spatial_drag()

@@ -10,7 +10,7 @@ pub(crate) use paint::{
 };
 #[cfg(test)]
 pub(crate) use uv_editor::UvMode;
-pub(crate) use uv_editor::{UNFOLD_ANGLE, UNFOLD_ANGLES};
+pub(crate) use uv_editor::{UNFOLD_ANGLE, UNFOLD_ANGLES, UNFOLD_STEP};
 
 use oxy_core::document::{Entity, Id, Scene};
 use oxy_core::painting::StrokeMask;

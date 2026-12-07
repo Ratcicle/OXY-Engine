@@ -187,6 +187,9 @@ pub(crate) struct Angle {
     pub(crate) draft: Option<u8>,
     /// Whether the field is still being edited.
     editing: bool,
+    /// Whether the field is on the screen in this frame, and whether it was in the last one.
+    pub(crate) shown: bool,
+    was_shown: bool,
 }
 impl Angle {
     pub(crate) fn new(kept: u8, draft: Option<u8>) -> Self {
@@ -194,7 +197,13 @@ impl Angle {
             kept,
             draft,
             editing: false,
+            shown: false,
+            was_shown: false,
         }
+    }
+    /// With the field on the screen, or not, in the last frame.
+    pub(crate) fn after(self, was_shown: bool) -> Self {
+        Self { was_shown, ..self }
     }
     /// The angle Desdobrar would use now.
     pub(crate) fn now(self) -> u8 {
@@ -219,9 +228,23 @@ fn typed_angle(text: &str) -> Option<f64> {
     typed.is_finite().then(|| typed.round())
 }
 
+/// Selects all of the number of the field `id`, which reads `text` when nothing was typed.
+fn select_number(ui: &Ui, id: egui::Id, text: &str) {
+    let typed = ui.data(|data| data.get_temp::<String>(id));
+    let count = typed.as_deref().unwrap_or(text).chars().count();
+    let all = egui::text::CCursorRange::two(
+        egui::text::CCursor::default(),
+        egui::text::CCursor::new(count),
+    );
+    let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+    state.cursor.set_char_range(Some(all));
+    state.store(ui.ctx(), id);
+}
+
 /// Dobra até and its field, with the hover text `tip`, off while `refused` tells why Desdobrar
-/// is. A number typed counts once the edit ends; Esc leaves the field without it.
-fn angle_field(ui: &mut Ui, angle: &mut Angle, tip: &str, refused: Option<&str>) {
+/// is. With `focus` the field takes the keyboard when it comes to the screen. A number typed
+/// counts once the edit ends; Esc leaves the field without it.
+fn angle_field(ui: &mut Ui, angle: &mut Angle, tip: &str, refused: Option<&str>, focus: bool) {
     ui.spacing_mut().item_spacing.x = 4.;
     ui.label(
         RichText::new(ANGLE)
@@ -242,7 +265,8 @@ fn angle_field(ui: &mut Ui, angle: &mut Angle, tip: &str, refused: Option<&str>)
             .range(UNFOLD_ANGLES)
             .speed(1.)
             .max_decimals(0)
-            .suffix("°")
+            // Not a suffix, which the field drops while it has the keyboard.
+            .custom_formatter(|angle, _| format!("{angle}°"))
             .custom_parser(|text| {
                 let typed = typed_angle(text);
                 unread.set(typed.is_none());
@@ -257,6 +281,18 @@ fn angle_field(ui: &mut Ui, angle: &mut Angle, tip: &str, refused: Option<&str>)
     // it had on the way there.
     if unread.get() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         angle.draft = None;
+    }
+    // A new menu is first measured, invisible: there the field cannot take the keyboard yet.
+    angle.shown = ui.is_visible();
+    let text = format!("{}°", angle.now());
+    if focus && angle.shown && !angle.was_shown {
+        // What an edit left with Esc had typed is not for this one.
+        ui.data_mut(|data| data.remove::<String>(response.id));
+        response.request_focus();
+        select_number(ui, response.id, &text);
+    } else if response.clicked() && angle.draft.is_none() {
+        // Until something is typed a click selects the number, whoever gave it the keyboard.
+        select_number(ui, response.id, &text);
     }
     angle.editing = response.has_focus() || response.dragged();
     response
@@ -287,12 +323,12 @@ fn unfold_button(ui: &mut Ui, angle: &mut Angle, carry: bool, refused: Option<&s
         .clicked()
 }
 
-/// The menu of the arrow: the field, the suggestions, each of which sets the angle and closes
-/// the menu, and what Mover a pintura junto changes.
+/// The menu of the arrow: the field, ready for a number to be typed, the suggestions, each of
+/// which sets the angle and closes the menu, and what Mover a pintura junto changes.
 fn angle_menu(ui: &mut Ui, angle: &mut Angle, carry: bool) {
     ui.set_width(ANGLE_MENU_WIDTH);
     widgets::menu_label(ui, Tool::Unfold.label());
-    ui.horizontal(|ui| angle_field(ui, angle, ANGLE_TIP, None));
+    ui.horizontal(|ui| angle_field(ui, angle, ANGLE_TIP, None, true));
     ui.separator();
     for (degrees, good_for) in SUGGESTIONS {
         let chosen = angle.now() == degrees;
@@ -378,7 +414,7 @@ fn control(
         .clicked();
     if tool == Tool::Unfold {
         ui.add_enabled_ui(refused.is_none(), |ui| {
-            angle_field(ui, angle, ANGLE_TIP_NARROW, refused);
+            angle_field(ui, angle, ANGLE_TIP_NARROW, refused, false);
         });
     }
     clicked

@@ -252,6 +252,10 @@ impl Headless {
     pub(crate) fn uploaded(&self, id: egui::TextureId) -> Option<&egui::ColorImage> {
         self.uploads.get(&id).map(|pixels| &**pixels)
     }
+    /// The notices in Avisos, read or not.
+    pub(crate) fn notices(&self) -> impl Iterator<Item = &str> {
+        self.editor.notices.texts()
+    }
     /// Whether the editor has something to save.
     pub(crate) fn unsaved(&self) -> bool {
         self.editor.dirty()

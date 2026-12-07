@@ -30,6 +30,7 @@ pub(crate) use shortcuts::{HELP as SHORTCUTS_HELP, list as shortcuts_list};
 use std::{borrow::Cow, sync::Arc};
 use toolbar::Tool;
 pub(crate) use toolbar::{UNFOLD_ANGLE, UNFOLD_ANGLES};
+pub(crate) use unfold::STEP as UNFOLD_STEP;
 
 /// The steps of the undo the UV tab makes.
 const MOVE: &str = "Mover UV";
@@ -68,6 +69,12 @@ pub(crate) struct UvState {
     draft: card::Draft,
     /// The angle being typed in Dobra até.
     angle_draft: Option<u8>,
+    /// Dobra até was on the screen in the last frame, in the menu of the arrow or in Opções.
+    angle_shown: bool,
+    /// What the last Desdobrar was refused with, to take off the screen on the next one.
+    unfold_refused: Option<String>,
+    /// The button went down with a menu open: the click that closes it is not one on the piece.
+    menu_pressed: bool,
     status: Option<Status>,
 }
 impl UvState {
@@ -77,6 +84,7 @@ impl UvState {
         self.points_on = None;
         self.draft = None;
         self.angle_draft = None;
+        self.angle_shown = false;
         self.status = None;
     }
 }
@@ -256,25 +264,31 @@ impl Editor {
         label: &str,
         edit: impl FnOnce(&EditableMesh, &Selected, [u32; 2]) -> Result<EditableMesh, String>,
     ) -> bool {
-        if let Some(why) = self.uv_locked() {
-            self.warn(why);
-            return false;
-        }
-        self.cancel_uv_gesture();
-        let (Ok(mesh), Some((_, size))) = (self.model_source(), self.uv_image()) else {
-            return false;
-        };
-        let selected = self.uv_selected(&mesh);
-        let done = edit(&mesh, &selected, size).and_then(|after| {
-            if uv::changed_faces(&mesh, &after).is_empty() {
-                return Ok(false);
-            }
-            self.commit_uv(label, &mesh, after).map(|()| true)
-        });
-        done.unwrap_or_else(|why| {
+        self.uv_try_edit(label, edit).unwrap_or_else(|why| {
             self.warn(why);
             false
         })
+    }
+    /// [`Self::uv_edit`], with the refusal for the caller to tell.
+    fn uv_try_edit(
+        &mut self,
+        label: &str,
+        edit: impl FnOnce(&EditableMesh, &Selected, [u32; 2]) -> Result<EditableMesh, String>,
+    ) -> Result<bool, String> {
+        if let Some(why) = self.uv_locked() {
+            return Err(why.into());
+        }
+        self.cancel_uv_gesture();
+        let (Ok(mesh), Some((_, size))) = (self.model_source(), self.uv_image()) else {
+            return Ok(false);
+        };
+        let selected = self.uv_selected(&mesh);
+        let after = edit(&mesh, &selected, size)?;
+        if uv::changed_faces(&mesh, &after).is_empty() {
+            return Ok(false);
+        }
+        self.commit_uv(label, &mesh, after)?;
+        Ok(true)
     }
     /// Puts an edit of the UVs of the selected piece into the document, as one step of the
     /// undo named `label`: the piece takes the UVs of `after`, an edit of `before`, and with
@@ -597,6 +611,15 @@ impl Editor {
             self.uv_set_faces(select::combined(&selected.faces, &target, how));
         }
     }
+    /// Whether the click now on the 3D view closed a menu: its press found one open.
+    pub(crate) fn uv_click_closed_menu(&self) -> bool {
+        self.studio.uv.menu_pressed
+    }
+    /// Whether Dobra até is on the screen: the keys are for it, also out of its field, and not
+    /// for the selection of the image nor for the piece.
+    pub(crate) fn uv_angle_shown(&self) -> bool {
+        self.uv_shown() && self.studio.uv.angle_shown
+    }
     /// Whether the piece in the 3D view lights its selected faces: in the modes of faces.
     pub(crate) fn uv_lights_faces(&self) -> bool {
         self.studio.uv.mode != UvMode::Point
@@ -628,10 +651,13 @@ impl Editor {
             place.and_then(|place| refusals[place])
         };
         let mut checks = self.studio.uv.checks;
-        let mut angle = toolbar::Angle::new(self.unfold_angle(), self.studio.uv.angle_draft);
+        let uv = &self.studio.uv;
+        let mut angle =
+            toolbar::Angle::new(self.unfold_angle(), uv.angle_draft).after(uv.angle_shown);
         let clicked = toolbar::row(&mut left, &mut checks, &mut angle, &refused);
         self.studio.uv.checks = checks;
         self.studio.uv.angle_draft = angle.draft;
+        self.studio.uv.angle_shown = angle.shown;
         self.set_unfold_angle(angle.kept);
         match clicked {
             Some(Tool::Rotate) => self.uv_rotate_quarter(),
@@ -654,6 +680,11 @@ impl Editor {
         }
         self.uv_follow();
         self.studio.uv.status = None;
+        // Before the menus of the row are drawn: the release that closes one closes it there,
+        // before the view is asked about the click.
+        if ui.input(|i| i.pointer.primary_pressed()) {
+            self.studio.uv.menu_pressed = egui::Popup::is_any_open(ui.ctx());
+        }
         self.uv_toolbar(ui);
         if self.selected.is_none() {
             self.viewport(ui, true);

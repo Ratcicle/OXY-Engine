@@ -333,7 +333,7 @@ impl Editor {
             if self.uv_lights_faces() {
                 self.draw_paint_faces(ui, rect, scene);
             }
-            if response.clicked() && !egui::Popup::is_any_open(ui.ctx()) {
+            if response.clicked() && !self.uv_click_closed_menu() {
                 match pick.as_ref() {
                     Some(hit) if self.selected.as_ref() == Some(&hit.entity) => {
                         self.uv_piece_click(hit.face, hit.uv, ui.input(|i| i.modifiers));
