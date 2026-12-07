@@ -96,6 +96,7 @@ mod scripts_tree;
 mod scripts_types;
 mod scripts_world;
 mod simulation;
+mod simulation_nodes;
 mod step_budget;
 mod studio_commands;
 mod studio_curve_commands;

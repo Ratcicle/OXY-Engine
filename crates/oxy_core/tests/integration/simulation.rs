@@ -7,56 +7,55 @@ use oxy_core::{
     character::{CameraRig, CharacterConfig},
     command,
     document::*,
-    graph::{Edge, Node},
-    headless::{self, Actions, EventKind, SimulationReport, SimulationRequest},
+    headless::{self, EventKind, SimulationReport, SimulationRequest},
     physics3d::{Collider3d, CollisionShape},
+    qa,
     random::MAX_SEED,
     runtime::{FIXED_DT, InputFrame, MAX_STEPS, Runtime, RuntimeOptions, StateDifference},
+    script::ScriptSources,
     surface::{PlatformMode, TranslationPlatform},
     variables,
 };
 use serde_json::json;
-use std::collections::{BTreeMap, HashSet};
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::Arc,
+};
 
-fn node(entity: &mut Entity, operation: &str, params: &[(&str, Value)]) -> Id {
-    let mut node = Node::new(operation, [0.; 2]);
-    for (key, value) in params {
-        node.params.insert((*key).into(), value.clone());
-    }
-    let id = node.id.clone();
-    entity.graph.nodes.push(node);
-    id
+/// Runs `body` on `entity` when the input action `action`, by the name people read ("Pular"),
+/// is pressed.
+fn on_press(entity: &mut Entity, action: &str, body: &str) {
+    let pressed = format!("if action == '{action}' and phase == 'pressed' then\n{body}\nend");
+    qa::on(entity, "on_input", &pressed);
 }
-fn link(entity: &mut Entity, from: &str, to: &str) {
-    entity.graph.edges.push(Edge {
-        from_node: from.into(),
-        from_port: "exec".into(),
-        to_node: to.into(),
-        to_port: "exec".into(),
-    });
+/// Runs `body` on `entity` `seconds` of game time after its scene starts.
+fn after(entity: &mut Entity, seconds: f64, body: &str) {
+    qa::luau(
+        entity,
+        &format!(
+            "local M = {{}}
+            function M.on_start(self) self:after({seconds}, M.later) end
+            function M.later(self)
+                {body}
+            end
+            return M"
+        ),
+    );
 }
-/// A data link, e.g. an event's "context" into an action's "target".
-fn wire(entity: &mut Entity, from: &str, from_port: &str, to: &str, to_port: &str) {
-    entity.graph.edges.push(Edge {
-        from_node: from.into(),
-        from_port: from_port.into(),
-        to_node: to.into(),
-        to_port: to_port.into(),
-    });
-}
-fn text(value: &str) -> Value {
-    Value::Text(value.into())
-}
-fn request(value: serde_json::Value) -> SimulationRequest {
+pub fn request(value: serde_json::Value) -> SimulationRequest {
     serde_json::from_value(value).unwrap()
 }
-fn run(project: &Project, value: serde_json::Value) -> SimulationReport {
+pub fn run(project: &Project, value: serde_json::Value) -> SimulationReport {
     let before = project.clone();
-    let report = headless::simulate(project, &request(value)).unwrap();
+    let report = qa::simulate(project, &request(value)).unwrap();
     assert_eq!(*project, before, "the simulation runs on a copy");
     report
 }
-fn near(a: f64, b: f64) -> bool {
+/// `run` with the runtime at the end, of a project whose scripts fail on purpose.
+fn run_with_errors(project: &Project, value: serde_json::Value) -> (SimulationReport, Runtime) {
+    headless::run_with_scripts(project, qa::sources(project), &request(value)).unwrap()
+}
+pub fn near(a: f64, b: f64) -> bool {
     (a - b).abs() < 0.05
 }
 
@@ -72,26 +71,16 @@ fn menu_and_level() -> (Project, Id) {
     let mut level = Scene::new("Fase", SceneKind::TwoD);
     let level_id = level.id.clone();
     let mut menu = Entity::new("Menu", None);
-    let start = node(&mut menu, "event.scene_start", &[]);
-    let wait = node(&mut menu, "control.wait", &[("seconds", Value::Number(1.))]);
-    let open = node(&mut menu, "action.scene", &[("scene", text(&level_id))]);
-    link(&mut menu, &start, &wait);
-    link(&mut menu, &wait, &open);
+    after(&mut menu, 1., "scene.change('Fase')");
     project.scenes[0].entities.push(menu);
     let mut hero = Entity::new("Herói", None);
-    let jump = node(&mut hero, "event.input", &[("action", text("pular"))]);
-    let jumped = node(&mut hero, "debug.message", &[("message", text("pulou"))]);
-    link(&mut hero, &jump, &jumped);
-    let release = node(
+    on_press(&mut hero, "Pular", "print('pulou')");
+    qa::on(
         &mut hero,
-        "event.input",
-        &[("action", text("segurar")), ("mode", text("released"))],
+        "on_input",
+        "if action == 'segurar' and phase == 'released' then print('soltou') end",
     );
-    let released = node(&mut hero, "debug.message", &[("message", text("soltou"))]);
-    link(&mut hero, &release, &released);
-    let restart = node(&mut hero, "event.input", &[("action", text("reiniciar"))]);
-    let reload = node(&mut hero, "action.scene", &[("scene", text(&level_id))]);
-    link(&mut hero, &restart, &reload);
+    on_press(&mut hero, "reiniciar", "scene.change('Fase')");
     level.entities.push(hero);
     project.scenes.push(level);
     (project, level_id)
@@ -138,10 +127,18 @@ fn inputs_survive_scene_changes_and_reloads_are_reported() {
         .map(|l| (l.text.as_str(), l.time))
         .collect();
     assert_eq!(logs.len(), 3, "{logs:?}");
-    assert!(logs[0].0 == "soltou" && near(logs[0].1, 1.5), "{logs:?}");
-    assert!(logs[1].0 == "pulou" && near(logs[1].1, 2.0), "{logs:?}");
-    assert!(logs[2].0 == "pulou" && near(logs[2].1, 3.0), "{logs:?}");
-    assert_eq!(report.logs[1].object.as_ref().unwrap().name, "Herói");
+    assert!(
+        logs[0].0 == "Herói · soltou" && near(logs[0].1, 1.5),
+        "{logs:?}"
+    );
+    assert!(
+        logs[1].0 == "Herói · pulou" && near(logs[1].1, 2.0),
+        "{logs:?}"
+    );
+    assert!(
+        logs[2].0 == "Herói · pulou" && near(logs[2].1, 3.0),
+        "{logs:?}"
+    );
     assert_eq!(report.final_scene, level);
 
     let stop = run(
@@ -160,7 +157,8 @@ fn inputs_survive_scene_changes_and_reloads_are_reported() {
 }
 
 /// A 2D scene where "reiniciar" plays "Bip" and then restarts the scene; with `on_start`, the
-/// scene does the same as it starts, so it restarts itself until the work budget runs out.
+/// scene does the same as it starts, so it restarts itself until the scripts' work in the step
+/// runs out; each start spends 1,000 operations of it, so some 100 starts take it all.
 fn beep_then_restart(on_start: bool) -> Project {
     let mut project = Project::new("Som e reinício");
     project
@@ -175,25 +173,14 @@ fn beep_then_restart(on_start: bool) -> Project {
     });
     let scene = &mut project.scenes[0];
     scene.kind = SceneKind::TwoD;
-    let scene_id = scene.id.clone();
     let mut control = Entity::new("Controle", None);
-    let event = if on_start {
-        node(&mut control, "event.scene_start", &[])
+    let body = "audio.play('Bip') scene.restart()";
+    if on_start {
+        let spend = format!("for _ = 1, 1000 do time.now() end {body}");
+        qa::on(&mut control, "on_start", &spend);
     } else {
-        node(
-            &mut control,
-            "event.input",
-            &[("action", text("reiniciar"))],
-        )
-    };
-    let beep = node(
-        &mut control,
-        "action.sound",
-        &[("asset", text("00000000-0000-4000-8000-0000000000b1"))],
-    );
-    let restart = node(&mut control, "action.scene", &[("scene", text(&scene_id))]);
-    link(&mut control, &event, &beep);
-    link(&mut control, &beep, &restart);
+        on_press(&mut control, "reiniciar", body);
+    }
     scene.entities.push(control);
     project
 }
@@ -202,7 +189,7 @@ fn beep_then_restart(on_start: bool) -> Project {
 fn a_sound_played_right_before_a_scene_change_is_kept() {
     // The hosts (editor, player) take the sounds after the step that changed scene.
     let project = beep_then_restart(false);
-    let mut runtime = Runtime::new(&project, &project.start_scene).unwrap();
+    let mut runtime = qa::runtime(&project);
     let press = InputFrame {
         pressed: ["reiniciar".to_owned()].into(),
         ..Default::default()
@@ -237,14 +224,14 @@ fn a_sound_played_right_before_a_scene_change_is_kept() {
         "{sounds:?}"
     );
 
-    // A scene that restarts itself as it starts runs until the work budget of the step runs
+    // A scene that restarts itself as it starts runs until the scripts' work in the step runs
     // out. The beep that started the loop is heard, and at most the one of the scene running at
     // the end; those of the scenes that started and ended within the step are not.
     let project = beep_then_restart(true);
-    let mut runtime = Runtime::new(&project, &project.start_scene).unwrap();
+    let mut runtime = qa::runtime(&project);
     for update in 0..4 {
         // The host takes the sounds once per update (a frame of up to MAX_STEPS steps, each
-        // with its own budget and so its own two beeps at most).
+        // with its own work and so its own two beeps at most).
         let starts = std::mem::take(&mut runtime.scene_starts);
         let sounds = std::mem::take(&mut runtime.sounds);
         assert!(
@@ -262,19 +249,13 @@ fn every_sound_of_a_step_is_kept() {
     let mut project = beep_then_restart(false);
     let control = &mut project.scenes[0].entities[0];
     // "reiniciar" plays 20 beeps and no longer restarts.
-    control.graph.nodes.truncate(1);
-    control.graph.edges.clear();
-    let mut previous = control.graph.nodes[0].id.clone();
-    for _ in 0..20 {
-        let beep = node(
-            control,
-            "action.sound",
-            &[("asset", text("00000000-0000-4000-8000-0000000000b1"))],
-        );
-        link(control, &previous, &beep);
-        previous = beep;
-    }
-    let mut runtime = Runtime::new(&project, &project.start_scene).unwrap();
+    control.scripts.clear();
+    on_press(
+        control,
+        "reiniciar",
+        "for _ = 1, 20 do audio.play('Bip') end",
+    );
+    let mut runtime = qa::runtime(&project);
     let press = InputFrame {
         pressed: ["reiniciar".to_owned()].into(),
         ..Default::default()
@@ -305,28 +286,6 @@ fn audio(project: &mut Project, name: &str) -> Id {
     });
     id
 }
-/// A Tocar em loop of `asset` on `channel`.
-fn looping(entity: &mut Entity, asset: &str, channel: &str, volume: f64, fade: f64) -> Id {
-    node(
-        entity,
-        "action.sound_loop",
-        &[
-            ("asset", text(asset)),
-            ("channel", text(channel)),
-            ("volume", Value::Number(volume)),
-            ("fade", Value::Number(fade)),
-        ],
-    )
-}
-/// Logic `entity` runs on input `action`: `nodes` in a row.
-fn on_input(entity: &mut Entity, action: &str, nodes: &[Id]) {
-    let event = node(entity, "event.input", &[("action", text(action))]);
-    let mut previous = event;
-    for next in nodes {
-        link(entity, &previous, next);
-        previous = next.clone();
-    }
-}
 /// The sound entries of a report as JSON, without their times.
 fn sound_entries(report: &SimulationReport) -> Vec<serde_json::Value> {
     report
@@ -348,32 +307,31 @@ fn soundtrack() -> (Project, Id) {
     for (action, key) in [("reiniciar", "R"), ("seguir", "S"), ("baixar", "B")] {
         project.input_bindings.insert(action.into(), key.into());
     }
-    let track = audio(&mut project, "Trilha");
-    let boss = audio(&mut project, "Chefe");
-    let wind = audio(&mut project, "Vento");
+    for name in ["Trilha", "Chefe", "Vento"] {
+        audio(&mut project, name);
+    }
     let mut final_scene = Scene::new("Chefão", SceneKind::TwoD);
     let final_id = final_scene.id.clone();
     let mut arena = Entity::new("Arena", None);
-    let start = node(&mut arena, "event.scene_start", &[]);
-    let music = looping(&mut arena, &boss, "music", 1., 2.);
-    link(&mut arena, &start, &music);
+    qa::on(
+        &mut arena,
+        "on_start",
+        "audio.loop('Chefe', { channel = 'music', fade = 2 })",
+    );
     final_scene.entities.push(arena);
     let scene = &mut project.scenes[0];
     scene.kind = SceneKind::TwoD;
     let mut control = Entity::new("Controle", None);
-    let start = node(&mut control, "event.scene_start", &[]);
-    let music = looping(&mut control, &track, "music", 0.8, 1.);
-    let wind = looping(&mut control, &wind, "effects", 0.5, 0.);
-    link(&mut control, &start, &music);
-    link(&mut control, &music, &wind);
-    let restart = node(&mut control, "action.scene", &[]);
-    let current = node(&mut control, "scene.current", &[]);
-    wire(&mut control, &current, "scene", &restart, "scene");
-    on_input(&mut control, "reiniciar", &[restart]);
-    let next = node(&mut control, "action.scene", &[("scene", text(&final_id))]);
-    on_input(&mut control, "seguir", &[next]);
-    let quieter = looping(&mut control, &track, "music", 0.4, 0.);
-    on_input(&mut control, "baixar", &[quieter]);
+    qa::on(
+        &mut control,
+        "on_start",
+        "audio.loop('Trilha', { channel = 'music', volume = 0.8, fade = 1 })
+        audio.loop('Vento', { channel = 'effects', volume = 0.5 })",
+    );
+    on_press(&mut control, "reiniciar", "scene.restart()");
+    on_press(&mut control, "seguir", "scene.change('Chefão')");
+    let quieter = "audio.loop('Trilha', { channel = 'music', volume = 0.4 })";
+    on_press(&mut control, "baixar", quieter);
     scene.entities.push(control);
     project.scenes.push(final_scene);
     validate_project(&project).unwrap();
@@ -384,7 +342,7 @@ fn soundtrack() -> (Project, Id) {
 fn the_music_goes_on_through_restarts_and_another_track_crossfades() {
     let (project, boss_scene) = soundtrack();
     let [track, boss, wind] = [0, 1, 2].map(|i| project.assets[i].id.clone());
-    let mut runtime = Runtime::new(&project, &project.start_scene).unwrap();
+    let mut runtime = qa::runtime(&project);
     let press = |runtime: &mut Runtime, action: &str| {
         let frame = InputFrame {
             pressed: [action.to_owned()].into(),
@@ -504,7 +462,7 @@ fn the_music_goes_on_through_restarts_and_another_track_crossfades() {
         stopped.reason == "sound" && near(stopped.time, 1.0),
         "{stopped:?}"
     );
-    let error = headless::simulate(
+    let error = qa::simulate(
         &project,
         &request(json!({"seconds": 1.0, "until": {"sound": "Sirene"}})),
     )
@@ -523,17 +481,13 @@ fn stops_pick_the_channel_and_volumes_last_the_whole_run() {
     ] {
         project.input_bindings.insert(action.into(), key.into());
     }
-    let track = audio(&mut project, "Trilha");
+    audio(&mut project, "Trilha");
     let wind = audio(&mut project, "Vento");
-    let rain = audio(&mut project, "Chuva");
+    audio(&mut project, "Chuva");
     let mut next = Scene::new("Opções", SceneKind::TwoD);
-    let next_id = next.id.clone();
     // The next scene reads the volumes into attributes.
     let mut panel = Entity::new("Painel", None);
-    let start = node(&mut panel, "event.scene_start", &[]);
-    let read = node(&mut panel, "audio.read", &[]);
-    let mut previous = start;
-    for (attribute, output) in [
+    for (attribute, channel) in [
         ("Geral", "master"),
         ("Música", "music"),
         ("Efeitos", "effects"),
@@ -541,81 +495,38 @@ fn stops_pick_the_channel_and_volumes_last_the_whole_run() {
         panel
             .attributes
             .insert(attribute.into(), Value::Number(-1.));
-        let set = node(
-            &mut panel,
-            "attribute.set",
-            &[("attribute", text(attribute))],
-        );
-        wire(&mut panel, &read, output, &set, "value");
-        link(&mut panel, &previous, &set);
-        previous = set;
+        let read = format!("self.attr['{attribute}'] = audio.volume('{channel}')");
+        qa::on(&mut panel, "on_start", &read);
     }
     let panel_id = panel.id.clone();
     next.entities.push(panel);
     let scene = &mut project.scenes[0];
     scene.kind = SceneKind::TwoD;
     let mut control = Entity::new("Controle", None);
-    let start = node(&mut control, "event.scene_start", &[]);
-    let music = looping(&mut control, &track, "music", 1., 0.);
-    let wind_loop = looping(&mut control, &wind, "effects", 1., 0.);
-    let rain_loop = looping(&mut control, &rain, "effects", 1., 0.);
-    let music_volume = node(
+    // A volume out of range is kept within 0 and 1.
+    qa::on(
         &mut control,
-        "action.volume",
-        &[("channel", text("music")), ("volume", Value::Number(0.25))],
+        "on_start",
+        "audio.loop('Trilha', { channel = 'music' })
+        audio.loop('Vento', { channel = 'effects' })
+        audio.loop('Chuva', { channel = 'effects' })
+        audio.set_volume('music', 0.25)
+        audio.set_volume('master', 0.5)
+        audio.set_volume('effects', 1.5)",
     );
-    let master = node(
-        &mut control,
-        "action.volume",
-        &[("volume", Value::Number(0.5))],
-    );
-    // A volume from the input, out of range, is kept within 0 and 1.
-    let effects = node(
-        &mut control,
-        "action.volume",
-        &[("channel", text("effects"))],
-    );
-    let loud = node(
-        &mut control,
-        "value.number",
-        &[("value", Value::Number(1.5))],
-    );
-    wire(&mut control, &loud, "value", &effects, "volume");
-    for (from, to) in [
-        (&start, &music),
-        (&music, &wind_loop),
-        (&wind_loop, &rain_loop),
-        (&rain_loop, &music_volume),
-        (&music_volume, &master),
-        (&master, &effects),
+    for (action, body) in [
+        ("chuva", "audio.stop({ sound = 'Chuva', fade = 0.5 })"),
+        ("efeitos", "audio.stop({ channel = 'effects' })"),
+        ("musica", "audio.stop({ channel = 'music' })"),
+        ("seguir", "scene.change('Opções')"),
     ] {
-        link(&mut control, from, to);
+        on_press(&mut control, action, body);
     }
-    let stop_rain = node(
-        &mut control,
-        "action.sound_stop",
-        &[("asset", text(&rain)), ("fade", Value::Number(0.5))],
-    );
-    on_input(&mut control, "chuva", &[stop_rain]);
-    let stop_effects = node(
-        &mut control,
-        "action.sound_stop",
-        &[("channel", text("effects"))],
-    );
-    on_input(&mut control, "efeitos", &[stop_effects]);
-    let stop_music = node(
-        &mut control,
-        "action.sound_stop",
-        &[("channel", text("music"))],
-    );
-    on_input(&mut control, "musica", &[stop_music]);
-    let open = node(&mut control, "action.scene", &[("scene", text(&next_id))]);
-    on_input(&mut control, "seguir", &[open]);
     scene.entities.push(control);
     project.scenes.push(next);
     validate_project(&project).unwrap();
 
-    let mut runtime = Runtime::new(&project, &project.start_scene).unwrap();
+    let mut runtime = qa::runtime(&project);
     let press = |runtime: &mut Runtime, action: &str| {
         let frame = InputFrame {
             pressed: [action.to_owned()].into(),
@@ -638,7 +549,7 @@ fn stops_pick_the_channel_and_volumes_last_the_whole_run() {
     assert!(runtime.audio().music.is_some());
     press(&mut runtime, "musica");
     assert!(runtime.audio().music.is_none());
-    // The volumes go on in the next scene, where Ler volumes reads them.
+    // The volumes go on in the next scene, where audio.volume reads them.
     press(&mut runtime, "seguir");
     press(&mut runtime, "nada");
     assert_eq!(runtime.audio().settings, settings);
@@ -691,14 +602,13 @@ fn effect_loops_stop_at_32_with_an_error() {
         .map(|i| audio(&mut project, &format!("Som {i}")))
         .collect();
     let mut band = Entity::new("Banda", None);
-    let mut previous = node(&mut band, "event.scene_start", &[]);
-    for asset in &assets {
-        let next = looping(&mut band, asset, "effects", 1., 0.);
-        link(&mut band, &previous, &next);
-        previous = next;
-    }
+    qa::on(
+        &mut band,
+        "on_start",
+        "for i = 0, 32 do audio.loop('Som ' .. i, { channel = 'effects' }) end",
+    );
     project.scenes[0].entities.push(band);
-    let runtime = Runtime::new(&project, &project.start_scene).unwrap();
+    let runtime = qa::runtime(&project);
     assert_eq!(runtime.audio().loops.len(), 32);
     assert!(!runtime.audio().loops.contains_key(&assets[32]));
     assert!(
@@ -718,38 +628,29 @@ fn a_scene_left_within_the_step_leaves_its_effect_loops_out_of_the_report() {
     // the wind ended unheard.
     let mut project = Project::new("Passagem");
     project.input_bindings.insert("jogar".into(), "J".into());
-    let track = audio(&mut project, "Trilha");
-    let wind = audio(&mut project, "Vento");
-    let breeze = audio(&mut project, "Brisa");
-    let boss = audio(&mut project, "Chefe");
+    for name in ["Trilha", "Vento", "Brisa", "Chefe"] {
+        audio(&mut project, name);
+    }
     let mut level = Scene::new("Fase", SceneKind::TwoD);
     let level_id = level.id.clone();
     level.entities.push(Entity::new("Chão", None));
     let mut passage = Scene::new("Passagem", SceneKind::TwoD);
-    let passage_id = passage.id.clone();
     let mut door = Entity::new("Porta", None);
-    let start = node(&mut door, "event.scene_start", &[]);
-    let gust = looping(&mut door, &wind, "effects", 1., 0.);
-    let music = looping(&mut door, &track, "music", 1., 0.);
-    let quiet = node(
+    qa::on(
         &mut door,
-        "action.volume",
-        &[("volume", Value::Number(0.5))],
+        "on_start",
+        "audio.loop('Vento', { channel = 'effects' })
+        audio.loop('Trilha', { channel = 'music' })
+        audio.set_volume('master', 0.5)
+        scene.change('Fase')",
     );
-    let open = node(&mut door, "action.scene", &[("scene", text(&level_id))]);
-    for (from, to) in [
-        (&start, &gust),
-        (&gust, &music),
-        (&music, &quiet),
-        (&quiet, &open),
-    ] {
-        link(&mut door, from, to);
-    }
     passage.entities.push(door);
     let mut menu = Entity::new("Menu", None);
-    let blow = looping(&mut menu, &breeze, "effects", 1., 0.);
-    let go = node(&mut menu, "action.scene", &[("scene", text(&passage_id))]);
-    on_input(&mut menu, "jogar", &[blow, go]);
+    on_press(
+        &mut menu,
+        "jogar",
+        "audio.loop('Brisa', { channel = 'effects' }) scene.change('Passagem')",
+    );
     project.scenes[0].kind = SceneKind::TwoD;
     project.scenes[0].entities.push(menu);
     project.scenes.extend([passage, level]);
@@ -787,9 +688,11 @@ fn a_scene_left_within_the_step_leaves_its_effect_loops_out_of_the_report() {
         .find(|s| s.id == level_id)
         .unwrap();
     let mut speaker = Entity::new("Alto-falante", None);
-    let start = node(&mut speaker, "event.scene_start", &[]);
-    let theme = looping(&mut speaker, &boss, "music", 1., 0.);
-    link(&mut speaker, &start, &theme);
+    qa::on(
+        &mut speaker,
+        "on_start",
+        "audio.loop('Chefe', { channel = 'music' })",
+    );
     level.entities.push(speaker);
     let report = run(
         &project,
@@ -825,34 +728,19 @@ fn sounds_report_their_channel_and_how_loud_they_are_heard() {
     for (action, key) in [("baixar", "B"), ("mudo", "M")] {
         project.input_bindings.insert(action.into(), key.into());
     }
-    let track = audio(&mut project, "Trilha");
-    let click = audio(&mut project, "Clique");
+    audio(&mut project, "Trilha");
+    audio(&mut project, "Clique");
     project.scenes[0].kind = SceneKind::TwoD;
     let mut menu = Entity::new("Menu", None);
-    let start = node(&mut menu, "event.scene_start", &[]);
-    let music = looping(&mut menu, &track, "music", 0.5, 0.);
-    link(&mut menu, &start, &music);
-    let sound = |menu: &mut Entity| {
-        node(
-            menu,
-            "action.sound",
-            &[("asset", text(&click)), ("volume", Value::Number(0.75))],
-        )
-    };
-    let effects = node(
+    qa::on(
         &mut menu,
-        "action.volume",
-        &[("channel", text("effects")), ("volume", Value::Number(0.5))],
+        "on_start",
+        "audio.loop('Trilha', { channel = 'music', volume = 0.5 })",
     );
-    let clicked = sound(&mut menu);
-    on_input(&mut menu, "baixar", &[effects, clicked]);
-    let master = node(
-        &mut menu,
-        "action.volume",
-        &[("channel", text("master")), ("volume", Value::Number(0.))],
-    );
-    let muted = sound(&mut menu);
-    on_input(&mut menu, "mudo", &[master, muted]);
+    for (action, volume) in [("baixar", "'effects', 0.5"), ("mudo", "'master', 0")] {
+        let body = format!("audio.set_volume({volume}) audio.play('Clique', {{ volume = 0.75 }})");
+        on_press(&mut menu, action, &body);
+    }
     project.scenes[0].entities.push(menu);
     validate_project(&project).unwrap();
 
@@ -879,440 +767,22 @@ fn sounds_report_their_channel_and_how_loud_they_are_heard() {
     assert!(near(times[1], 0.25) && near(times[3], 0.5), "{times:?}");
 }
 
-/// `beep_then_restart(false)` with the restart wired: Cena atual gives Mudar de cena the scene
-/// to open, and the node names none.
-fn wired_restart() -> Project {
-    let mut project = beep_then_restart(false);
-    let control = &mut project.scenes[0].entities[0];
-    let restart = control.graph.nodes.last_mut().unwrap();
-    restart.params.insert("scene".into(), text(""));
-    let restart = restart.id.clone();
-    let current = node(control, "scene.current", &[]);
-    wire(control, &current, "scene", &restart, "scene");
-    project
-}
-
-#[test]
-fn a_restart_wired_to_the_current_scene_reloads_it() {
-    let project = wired_restart();
-    let scene = project.start_scene.clone();
-    let report = run(
-        &project,
-        json!({"seconds": 2.0, "inputs": [
-            {"type": "press", "at": 0.5, "action": "reiniciar"},
-            {"type": "release", "at": 0.6, "action": "reiniciar"},
-            {"type": "press", "at": 1.5, "action": "reiniciar"},
-        ]}),
-    );
-    let changes: Vec<_> = report
-        .scene_changes
-        .iter()
-        .map(|c| (c.scene.as_str(), c.reload))
-        .collect();
-    assert_eq!(changes, [(scene.as_str(), true), (scene.as_str(), true)]);
-    assert!(
-        near(report.scene_changes[0].time, 0.5) && near(report.scene_changes[1].time, 1.5),
-        "{:?}",
-        report.scene_changes
-    );
-    // The beep right before each restart is still heard, and each change has its action.
-    assert_eq!(report.sounds.len(), 2, "{:?}", report.sounds);
-    assert!(report.logs.is_empty(), "{:?}", report.logs);
-    assert!(
-        summary(&report).contains(&("Controle · Mudar de cena".into(), 2)),
-        "{:?}",
-        summary(&report)
-    );
-}
-
-#[test]
-fn a_wired_restart_copied_or_placed_in_another_scene_restarts_that_scene() {
-    let mut project = wired_restart();
-    let first = project.start_scene.clone();
-    let control = project.scenes[0].entities[0].id.clone();
-    let report = command::apply_and_report(
-        &mut project,
-        &first,
-        &command::parse(&json!([
-            {"op": "create_scene", "name": "Segunda", "kind": "2d"},
-            {"op": "create_scene", "name": "Terceira", "kind": "2d"},
-            {"op": "copy_entities", "ids": [control], "to_scene": "$0"},
-            {"op": "save_model", "entity": control, "name": "Reinício"},
-            {"op": "place_model", "model": "$3", "scene": "$1"},
-        ]))
-        .unwrap(),
-    )
-    .unwrap();
-    // Nothing copied still opens the scene it came from.
-    assert!(report.get("warnings").is_none(), "{report}");
-    let created = |index: &str| {
-        report["created"][index][0]["id"]
-            .as_str()
-            .unwrap()
-            .to_owned()
-    };
-    for scene in [first, created("0"), created("1")] {
-        let report = run(
-            &project,
-            json!({"scene": scene, "seconds": 1.0,
-                   "inputs": [{"type": "press", "at": 0.5, "action": "reiniciar"}]}),
-        );
-        let changes: Vec<_> = report
-            .scene_changes
-            .iter()
-            .map(|c| (c.scene.as_str(), c.reload))
-            .collect();
-        assert_eq!(changes, [(scene.as_str(), true)]);
-        assert_eq!(report.final_scene, scene);
-    }
-}
-
-/// Two scenes whose "Saída" opens, on "seguir", the scene its Text attribute "Próxima" names:
-/// the first scene's leads to the second, and the second's back to the first.
-fn next_scene_by_attribute() -> (Project, Id, Id) {
-    let mut project = Project::new("Cenas em sequência");
-    project.input_bindings.insert("seguir".into(), "N".into());
-    project.scenes[0].kind = SceneKind::TwoD;
-    let first = project.scenes[0].id.clone();
-    let second_scene = Scene::new("Segunda", SceneKind::TwoD);
-    let second = second_scene.id.clone();
-    project.scenes.push(second_scene);
-    for (index, next) in [(0, &second), (1, &first)] {
-        let mut exit = Entity::new("Saída", None);
-        exit.attributes.insert("Próxima".into(), text(next));
-        let go = node(&mut exit, "event.input", &[("action", text("seguir"))]);
-        let read = node(
-            &mut exit,
-            "attribute.get",
-            &[("attribute", text("Próxima"))],
-        );
-        let change = node(&mut exit, "action.scene", &[]);
-        link(&mut exit, &go, &change);
-        wire(&mut exit, &read, "value", &change, "scene");
-        project.scenes[index].entities.push(exit);
-    }
-    (project, first, second)
-}
-
-#[test]
-fn a_text_attribute_chooses_the_next_scene() {
-    let (project, first, second) = next_scene_by_attribute();
-    let report = run(
-        &project,
-        json!({"seconds": 1.5, "inputs": [
-            {"type": "press", "at": 0.5, "action": "seguir"},
-            {"type": "release", "at": 0.6, "action": "seguir"},
-            {"type": "press", "at": 1.0, "action": "seguir"},
-        ]}),
-    );
-    let changes: Vec<_> = report
-        .scene_changes
-        .iter()
-        .map(|c| (c.scene.as_str(), c.name.as_str(), c.reload))
-        .collect();
-    assert_eq!(
-        changes,
-        [
-            (second.as_str(), "Segunda", false),
-            (first.as_str(), project.scenes[0].name.as_str(), false)
-        ]
-    );
-    assert!(report.logs.is_empty(), "{:?}", report.logs);
-    assert_eq!(report.final_scene, first);
-}
-
-#[test]
-fn a_scene_the_input_does_not_name_stops_the_node_with_a_clear_error() {
-    let (project, first, _) = next_scene_by_attribute();
-    let exit = project.scenes[0].entities[0].id.clone();
-    let press =
-        json!({"seconds": 1.0, "inputs": [{"type": "press", "at": 0.5, "action": "seguir"}]});
-    for (value, expected) in [
-        (
-            text(""),
-            "Cena de destino vazia: a entrada Cena recebeu um texto vazio",
-        ),
-        (
-            text("cena-inexistente"),
-            "Cena de destino não existe: a entrada Cena recebeu \"cena-inexistente\"",
-        ),
-        (
-            text("Segunda"),
-            "a entrada Cena recebeu \"Segunda\", o nome de uma cena; a entrada espera o \
-             identificador (para reiniciar, a saída Cena de Cena atual; para outra cena, \
-             Referência de cena)",
-        ),
-        (
-            Value::Number(2.),
-            "A entrada Cena precisa receber o identificador de uma cena, em texto",
-        ),
-    ] {
-        let mut project = project.clone();
-        let saida = project.scenes[0].entity_mut(&exit).unwrap();
-        saida.attributes.insert("Próxima".into(), value);
-        let report = run(&project, press.clone());
-        assert!(
-            report.scene_changes.is_empty(),
-            "{:?}",
-            report.scene_changes
-        );
-        assert_eq!(report.final_scene, first);
-        let [log] = report.logs.as_slice() else {
-            panic!("{:?}", report.logs);
-        };
-        assert!(log.text.contains(expected), "{}", log.text);
-        assert_eq!(log.object.as_ref().unwrap().name, "Saída");
-        assert_eq!(log.node.as_ref().unwrap().operation, "action.scene");
-    }
-    // Unconnected, an empty parameter stays an error, as before the input existed.
-    let mut project = project;
-    let saida = project.scenes[0].entity_mut(&exit).unwrap();
-    saida.graph.edges.retain(|edge| edge.to_port != "scene");
-    let report = run(&project, press);
-    assert!(
-        report.scene_changes.is_empty(),
-        "{:?}",
-        report.scene_changes
-    );
-    assert!(
-        report.logs.len() == 1
-            && report.logs[0]
-                .text
-                .starts_with("Cena de destino não existe."),
-        "{:?}",
-        report.logs
-    );
-}
-
-/// Two scenes whose "Saída" opens, on "seguir", a scene picked in a Referência de cena: the
-/// first's goes straight into the scene change; the second's is kept in the Text attribute
-/// "Próxima" when the scene starts and read back on "seguir".
-fn next_scene_by_reference() -> (Project, Id, Id) {
-    let mut project = Project::new("Cenas escolhidas");
-    project.input_bindings.insert("seguir".into(), "N".into());
-    project.scenes[0].kind = SceneKind::TwoD;
-    let first = project.scenes[0].id.clone();
-    let second_scene = Scene::new("Segunda", SceneKind::TwoD);
-    let second = second_scene.id.clone();
-    project.scenes.push(second_scene);
-
-    let mut exit = Entity::new("Saída", None);
-    let go = node(&mut exit, "event.input", &[("action", text("seguir"))]);
-    let next = node(&mut exit, "value.scene", &[("scene", text(&second))]);
-    let change = node(&mut exit, "action.scene", &[]);
-    link(&mut exit, &go, &change);
-    wire(&mut exit, &next, "value", &change, "scene");
-    project.scenes[0].entities.push(exit);
-
-    let mut exit = Entity::new("Saída", None);
-    exit.attributes.insert("Próxima".into(), text(""));
-    let start = node(&mut exit, "event.scene_start", &[]);
-    let back = node(&mut exit, "value.scene", &[("scene", text(&first))]);
-    let keep = node(
-        &mut exit,
-        "attribute.set",
-        &[("attribute", text("Próxima")), ("value", text(""))],
-    );
-    link(&mut exit, &start, &keep);
-    wire(&mut exit, &back, "value", &keep, "value");
-    let go = node(&mut exit, "event.input", &[("action", text("seguir"))]);
-    let read = node(
-        &mut exit,
-        "attribute.get",
-        &[("attribute", text("Próxima"))],
-    );
-    let change = node(&mut exit, "action.scene", &[]);
-    link(&mut exit, &go, &change);
-    wire(&mut exit, &read, "value", &change, "scene");
-    project.scenes[1].entities.push(exit);
-    validate_project(&project).unwrap();
-    (project, first, second)
-}
-
-#[test]
-fn a_scene_reference_gives_the_scene_change_the_scene_picked() {
-    let (project, first, second) = next_scene_by_reference();
-    let report = run(
-        &project,
-        json!({"seconds": 1.5, "inputs": [
-            {"type": "press", "at": 0.5, "action": "seguir"},
-            {"type": "release", "at": 0.6, "action": "seguir"},
-            {"type": "press", "at": 1.0, "action": "seguir"},
-        ]}),
-    );
-    let changes: Vec<_> = report
-        .scene_changes
-        .iter()
-        .map(|c| (c.scene.as_str(), c.name.as_str(), c.reload))
-        .collect();
-    assert_eq!(
-        changes,
-        [
-            (second.as_str(), "Segunda", false),
-            (first.as_str(), project.scenes[0].name.as_str(), false)
-        ]
-    );
-    assert!(report.logs.is_empty(), "{:?}", report.logs);
-    assert_eq!(report.final_scene, first);
-
-    // A reference left without a scene stops what reads it, naming the node.
-    let mut project = project;
-    let reference = project.scenes[0].entities[0]
-        .graph
-        .nodes
-        .iter_mut()
-        .find(|n| n.operation == "value.scene")
-        .unwrap();
-    reference.params.insert("scene".into(), text(""));
-    validate_project(&project).unwrap();
-    let report = run(
-        &project,
-        json!({"seconds": 1.0, "inputs": [{"type": "press", "at": 0.5, "action": "seguir"}]}),
-    );
-    assert!(
-        report.scene_changes.is_empty(),
-        "{:?}",
-        report.scene_changes
-    );
-    let [log] = report.logs.as_slice() else {
-        panic!("{:?}", report.logs);
-    };
-    assert!(
-        log.text
-            .contains("Referência de cena sem cena escolhida: escolha a cena no nó"),
-        "{}",
-        log.text
-    );
-    assert_eq!(log.object.as_ref().unwrap().name, "Saída");
-    assert_eq!(log.node.as_ref().unwrap().operation, "action.scene");
-}
-
-/// "Relógio" runs logic every step and greets at the start; "Quebrado" fails at the start.
-fn clock() -> (Project, Id, Id) {
+/// "Relógio" runs logic every step.
+fn clock() -> (Project, Id) {
     let mut project = Project::new("Relatório");
     project.scenes[0].kind = SceneKind::TwoD;
     let mut clock = Entity::new("Relógio", None);
     clock.attributes.insert("tempo".into(), Value::Number(0.));
     clock.attributes.insert("vida".into(), Value::Number(3.));
-    let step = node(&mut clock, "event.step", &[]);
-    let tick = node(
-        &mut clock,
-        "attribute.set",
-        &[("attribute", text("tempo")), ("value", Value::Number(1.))],
-    );
-    link(&mut clock, &step, &tick);
-    let start = node(&mut clock, "event.scene_start", &[]);
-    let hello = node(&mut clock, "debug.message", &[("message", text("Olá"))]);
-    link(&mut clock, &start, &hello);
-    let mut broken = Entity::new("Quebrado", None);
-    broken.attributes.insert("tempo".into(), Value::Number(0.));
-    let start = node(&mut broken, "event.scene_start", &[]);
-    let fail = node(
-        &mut broken,
-        "attribute.set",
-        &[
-            ("attribute", text("tempo")),
-            ("value", text("não é número")),
-        ],
-    );
-    link(&mut broken, &start, &fail);
-    let ids = (clock.id.clone(), broken.id.clone());
-    project.scenes[0].entities = vec![clock, broken];
-    (project, ids.0, ids.1)
-}
-fn summary(report: &SimulationReport) -> Vec<(String, usize)> {
-    match &report.actions {
-        Some(Actions::Summary(lines)) => lines.iter().map(|l| (l.text.clone(), l.count)).collect(),
-        other => panic!("expected a summary: {other:?}"),
-    }
-}
-
-#[test]
-fn the_report_summarizes_actions_and_names_logs() {
-    let (project, clock, broken) = clock();
-    let report = run(&project, json!({"seconds": 3.0, "watch": [clock]}));
-    let lines = summary(&report);
-    assert!(
-        lines.contains(&("Relógio · Ao iniciar cena".into(), 1)),
-        "{lines:?}"
-    );
-    assert!(lines.contains(&("Relógio · Mensagem de diagnóstico".into(), 1)));
-    assert!(
-        !lines
-            .iter()
-            .any(|(text, _)| text.contains("A cada passo") || text == "Relógio · Alterar atributo"),
-        "per-step logic is left out by default: {lines:?}"
-    );
-    assert!(report.truncated.is_empty(), "{:?}", report.truncated);
-    let hello = report.logs.iter().find(|l| l.text == "Olá").unwrap();
-    assert_eq!(hello.object.as_ref().unwrap().name, "Relógio");
-    assert_eq!(hello.node.as_ref().unwrap().operation, "debug.message");
-    assert_eq!(hello.time, 0.);
-    let failure = report
-        .logs
-        .iter()
-        .find(|l| l.text.contains("incompatível"))
-        .unwrap();
-    assert_eq!(failure.object.as_ref().unwrap().id, broken);
-    assert_eq!(failure.node.as_ref().unwrap().operation, "attribute.set");
-    assert!(!failure.text.contains(&broken), "{}", failure.text);
-
-    let everything = run(
-        &project,
-        json!({"seconds": 3.0, "actions_filter": {"exclude_operations": []}}),
-    );
-    let ticks = match &everything.actions {
-        Some(Actions::Summary(lines)) => lines
-            .iter()
-            .find(|l| l.text == "Relógio · Alterar atributo")
-            .cloned()
-            .unwrap(),
-        other => panic!("{other:?}"),
-    };
-    assert_eq!(ticks.count, 180);
-    assert!(
-        near(ticks.first, 1. / 60.) && near(ticks.last, 3.0),
-        "{ticks:?}"
-    );
-
-    let all = run(
-        &project,
-        json!({"seconds": 3.0, "actions": "all", "actions_filter": {"exclude_operations": []}}),
-    );
-    let Some(Actions::All(actions)) = &all.actions else {
-        panic!("{:?}", all.actions);
-    };
-    assert_eq!(actions.len(), headless::MAX_ENTRIES);
-    assert!(all.truncated["actions"] > 0, "{:?}", all.truncated);
-    assert!(near(actions.last().unwrap().time, 3.0));
-
-    let only_broken = run(
-        &project,
-        json!({"seconds": 0.5, "actions_filter": {"objects": [broken]}}),
-    );
-    assert!(
-        summary(&only_broken)
-            .iter()
-            .all(|(text, _)| text.starts_with("Quebrado · "))
-    );
-    let messages = run(
-        &project,
-        json!({"seconds": 0.5, "actions_filter": {"operations": ["debug.message"]}}),
-    );
-    assert_eq!(
-        summary(&messages),
-        [("Relógio · Mensagem de diagnóstico".to_owned(), 1)]
-    );
-    let none = run(&project, json!({"seconds": 0.5, "actions": "none"}));
-    assert!(none.actions.is_none());
-    let json = serde_json::to_value(&report).unwrap();
-    assert!(json["actions"][0]["count"].is_number(), "{json}");
-    assert!(json.get("truncated").is_none() && json.get("stopped_at").is_none());
+    qa::on(&mut clock, "on_step", "self.attr.tempo = 1");
+    let id = clock.id.clone();
+    project.scenes[0].entities.push(clock);
+    (project, id)
 }
 
 #[test]
 fn watch_entries_choose_fields_and_attributes() {
-    let (project, clock, _) = clock();
+    let (project, clock) = clock();
     let report = run(
         &project,
         json!({"seconds": 0.5, "watch": [
@@ -1328,7 +798,7 @@ fn watch_entries_choose_fields_and_attributes() {
         (shape.rotation, shape.scale, shape.visible),
         (Some([0.; 3]), Some([1.; 3]), Some(true))
     );
-    let error = headless::simulate(
+    let error = qa::simulate(
         &project,
         &request(json!({"seconds": 0.5, "watch": [{"id": clock, "attributes": ["mana"]}]})),
     )
@@ -1344,7 +814,7 @@ fn watch_entries_choose_fields_and_attributes() {
 
 #[test]
 fn watched_rotation_reads_like_the_queries_past_a_quarter_turn() {
-    let (mut project, clock, _) = clock();
+    let (mut project, clock) = clock();
     let scene = project.start_scene.clone();
     project
         .scene_mut(&scene)
@@ -1367,7 +837,7 @@ fn watched_rotation_reads_like_the_queries_past_a_quarter_turn() {
 
 #[test]
 fn samples_are_as_many_as_asked_and_end_at_the_final_state() {
-    let (project, clock, _) = clock();
+    let (project, clock) = clock();
     let times = |seconds: f64, samples: u32| -> Vec<f64> {
         run(
             &project,
@@ -1432,21 +902,11 @@ fn samples_spread_over_the_time_run_when_the_run_stops_early() {
     assert_eq!(sample_times(&whole), [0.5, 1.0, 1.5, 2.0]);
 
     // Past SPREAD_KEPT steps the kept steps thin out, and the samples stay near their place.
-    // Sair do jogo stops a run early too, with no until.
+    // game.quit stops a run early too, with no until.
     let mut project = Project::new("Espera longa");
     project.scenes[0].kind = SceneKind::TwoD;
     let mut timer = Entity::new("Cronômetro", None);
-    let start = node(&mut timer, "event.scene_start", &[]);
-    let wait = node(
-        &mut timer,
-        "control.wait",
-        &[("seconds", Value::Number(40.))],
-    );
-    let done = node(&mut timer, "debug.message", &[("message", text("fim"))]);
-    let quit = node(&mut timer, "game.quit", &[]);
-    link(&mut timer, &start, &wait);
-    link(&mut timer, &wait, &done);
-    link(&mut timer, &done, &quit);
+    after(&mut timer, 40., "print('fim') game.quit()");
     let timer_id = timer.id.clone();
     project.scenes[0].entities.push(timer);
     for until in [json!({"log_contains": "fim"}), json!(null)] {
@@ -1469,7 +929,7 @@ fn samples_spread_over_the_time_run_when_the_run_stops_early() {
 
 #[test]
 fn sample_every_and_samples_at_choose_when_samples_are_taken() {
-    let (project, clock, _) = clock();
+    let (project, clock) = clock();
     let times = |extra: serde_json::Value| {
         let mut asked = json!({"seconds": 3.0, "watch": [clock]});
         asked
@@ -1557,7 +1017,7 @@ fn sample_every_and_samples_at_choose_when_samples_are_taken() {
             .as_object_mut()
             .unwrap()
             .extend(extra.as_object().unwrap().clone());
-        let error = headless::simulate(&project, &request(asked)).unwrap_err();
+        let error = qa::simulate(&project, &request(asked)).unwrap_err();
         assert!(error.contains(expected), "{extra}: {error}");
     }
 }
@@ -1731,29 +1191,28 @@ fn trigger_areas_report_enter_and_exit_in_2d() {
 #[test]
 fn setup_and_spawn_change_only_the_copy_and_until_stops_early() {
     let project = course();
-    let report = run(
-        &project,
-        json!({"seconds": 5.0,
-               "setup": [
-                   {"op": "create_entity", "kind": {"type": "group"}, "name": "Cronômetro"},
-                   {"op": "set_attribute", "entity": "$0", "name": "tempo", "value": {"Number": 0}},
-                   {"op": "add_node", "entity": "$0", "operation": "event.scene_start"},
-                   {"op": "add_node", "entity": "$0", "operation": "control.wait",
-                    "params": {"seconds": {"Number": 0.5}}},
-                   {"op": "add_node", "entity": "$0", "operation": "attribute.set",
-                    "params": {"attribute": {"Text": "tempo"}, "value": {"Number": 7}}},
-                   {"op": "connect", "entity": "$0", "from_node": "$2", "from_port": "exec",
-                    "to_node": "$3", "to_port": "exec"},
-                   {"op": "connect", "entity": "$0", "from_node": "$3", "from_port": "exec",
-                    "to_node": "$4", "to_port": "exec"},
-                   {"op": "rename_entity", "entity": GOAL, "name": "Chegada"},
-               ],
-               "spawn": {"entity": BODY, "position": [3.0, 0.02, -2.0], "yaw": 90.0},
-               "watch": [{"id": "$0", "attributes": ["tempo"]},
-                         {"id": BODY, "fields": ["position", "rotation"]}],
-               "until": {"attribute": {"entity": "$0", "name": "tempo", "op": ">=", "value": 7}}}),
-    );
-    assert_eq!(report.setup.len(), 8);
+    let before = project.clone();
+    // The setup attaches a script that no object of the project has.
+    let path = "Cronômetro/relogio.luau";
+    let source = "local M = {}
+        function M.on_start(self) self:after(0.5, M.ring) end
+        function M.ring(self) self.attr.tempo = 7 end
+        return M";
+    let asked = request(json!({"seconds": 5.0,
+        "setup": [
+            {"op": "create_entity", "kind": {"type": "group"}, "name": "Cronômetro"},
+            {"op": "set_attribute", "entity": "$0", "name": "tempo", "value": {"Number": 0}},
+            {"op": "attach_script", "entity": "$0", "path": path},
+            {"op": "rename_entity", "entity": GOAL, "name": "Chegada"},
+        ],
+        "spawn": {"entity": BODY, "position": [3.0, 0.02, -2.0], "yaw": 90.0},
+        "watch": [{"id": "$0", "attributes": ["tempo"]},
+                  {"id": BODY, "fields": ["position", "rotation"]}],
+        "until": {"attribute": {"entity": "$0", "name": "tempo", "op": ">=", "value": 7}}}));
+    let scripts = Arc::new(ScriptSources::from_texts([(path, source)]));
+    let (report, _) = headless::run_with_scripts(&project, scripts, &asked).unwrap();
+    assert_eq!(project, before, "the simulation runs on a copy");
+    assert_eq!(report.setup.len(), 4);
     let timer = &report.watched[0];
     assert_eq!(
         (timer.id.as_str(), timer.name.as_str()),
@@ -1791,15 +1250,7 @@ fn until_entity_absent_and_invalid_options_are_refused() {
     let mut project = Project::new("Coleta");
     project.scenes[0].kind = SceneKind::TwoD;
     let mut coin = Entity::new("Moeda", None);
-    let start = node(&mut coin, "event.scene_start", &[]);
-    let wait = node(
-        &mut coin,
-        "control.wait",
-        &[("seconds", Value::Number(0.25))],
-    );
-    let remove = node(&mut coin, "action.remove", &[]);
-    link(&mut coin, &start, &wait);
-    link(&mut coin, &wait, &remove);
+    after(&mut coin, 0.25, "self:destroy()");
     let coin_id = coin.id.clone();
     project.scenes[0].entities.push(coin);
     let report = run(
@@ -1828,7 +1279,7 @@ fn until_entity_absent_and_invalid_options_are_refused() {
             "Preparação",
         ),
     ] {
-        let error = headless::simulate(&project, &request(value)).unwrap_err();
+        let error = qa::simulate(&project, &request(value)).unwrap_err();
         assert!(error.contains(expected), "{error}");
     }
     assert_eq!(project, before);
@@ -1849,7 +1300,7 @@ fn area_events(report: &SimulationReport) -> Vec<(EventKind, String, String)> {
         })
         .collect()
 }
-fn trigger(name: &str, position: [f32; 3]) -> Entity {
+pub fn trigger(name: &str, position: [f32; 3]) -> Entity {
     let mut area = Entity::new(name, None);
     area.transform.position = position;
     area.collider = Some(Collider {
@@ -1859,7 +1310,7 @@ fn trigger(name: &str, position: [f32; 3]) -> Entity {
     });
     area
 }
-fn solid(name: &str, position: [f32; 3]) -> Entity {
+pub fn solid(name: &str, position: [f32; 3]) -> Entity {
     let mut solid = Entity::new(name, Some(Primitive::Rectangle));
     solid.transform.position = position;
     solid.collider = Some(Collider::default());
@@ -1873,14 +1324,9 @@ fn areas_that_remove_themselves_or_the_visitor_still_report_the_crossing() {
     scene.kind = SceneKind::TwoD;
     // A coin removes itself; lava removes whatever enters it.
     let mut coin = trigger("Moeda", [0.; 3]);
-    let enter = node(&mut coin, "event.area_enter", &[]);
-    let remove = node(&mut coin, "action.remove", &[]);
-    link(&mut coin, &enter, &remove);
+    qa::on(&mut coin, "on_area_enter", "self:destroy()");
     let mut lava = trigger("Lava", [10., 0., 0.]);
-    let enter = node(&mut lava, "event.area_enter", &[]);
-    let remove = node(&mut lava, "action.remove", &[]);
-    link(&mut lava, &enter, &remove);
-    wire(&mut lava, &enter, "context", &remove, "target");
+    qa::on(&mut lava, "on_area_enter", "other:destroy()");
     let player = solid("Jogador", [10., 0., 0.]);
     let (coin_id, player_id) = (coin.id.clone(), player.id.clone());
     scene.entities = vec![coin, solid("Caixa", [0.; 3]), lava, player];
@@ -1916,9 +1362,7 @@ fn areas_that_remove_themselves_or_the_visitor_still_report_the_crossing() {
 fn a_3d_sensor_that_removes_itself_still_reports_the_entry() {
     let mut project = course();
     let goal = project.scenes[0].entity_mut(GOAL).unwrap();
-    let enter = node(goal, "event.area_enter", &[]);
-    let remove = node(goal, "action.remove", &[]);
-    link(goal, &enter, &remove);
+    qa::on(goal, "on_area_enter", "self:destroy()");
     let report = run(&project, json!({"seconds": 1.0}));
     assert_eq!(
         area_events(&report),
@@ -1934,41 +1378,29 @@ fn a_3d_sensor_that_removes_itself_still_reports_the_entry() {
     assert!(stopped.time < 0.5, "{stopped:?}");
 }
 
+/// Turns the collider of `area` off on entry and back on 0.5 s later, and logs every exit the
+/// game fires.
+fn off_for_half_a_second(area: &mut Entity) {
+    qa::luau(
+        area,
+        "local M = {}
+        function M.on_area_enter(self, other)
+            self.collider.enabled = false
+            self:after(0.5, M.back_on)
+        end
+        function M.back_on(self) self.collider.enabled = true end
+        function M.on_area_exit(self, other) print('saiu') end
+        return M",
+    );
+}
+
 #[test]
 fn an_area_that_turns_off_its_collider_reports_no_exit() {
     let mut project = Project::new("Interruptor");
     let scene = &mut project.scenes[0];
     scene.kind = SceneKind::TwoD;
-    // Turns itself off on entry and back on 0.5 s later; it logs every exit the game fires.
     let mut zone = trigger("Zona", [0.; 3]);
-    let enter = node(&mut zone, "event.area_enter", &[]);
-    let off = node(
-        &mut zone,
-        "action.component",
-        &[
-            ("component", text("collider")),
-            ("enabled", Value::Bool(false)),
-        ],
-    );
-    let wait = node(
-        &mut zone,
-        "control.wait",
-        &[("seconds", Value::Number(0.5))],
-    );
-    let on = node(
-        &mut zone,
-        "action.component",
-        &[
-            ("component", text("collider")),
-            ("enabled", Value::Bool(true)),
-        ],
-    );
-    link(&mut zone, &enter, &off);
-    link(&mut zone, &off, &wait);
-    link(&mut zone, &wait, &on);
-    let exit = node(&mut zone, "event.area_exit", &[]);
-    let left = node(&mut zone, "debug.message", &[("message", text("saiu"))]);
-    link(&mut zone, &exit, &left);
+    off_for_half_a_second(&mut zone);
     let zone_id = zone.id.clone();
     scene.entities = vec![zone, solid("Caixa", [0.; 3])];
     let report = run(
@@ -1996,31 +1428,7 @@ fn an_area_that_turns_off_its_collider_reports_no_exit() {
 fn a_3d_area_that_turns_off_its_collider_reports_no_exit() {
     // The 2D case above with a 3D area around a 3D character standing still.
     let mut project = course();
-    let goal = project.scenes[0].entity_mut(GOAL).unwrap();
-    let enter = node(goal, "event.area_enter", &[]);
-    let off = node(
-        goal,
-        "action.component",
-        &[
-            ("component", text("collider")),
-            ("enabled", Value::Bool(false)),
-        ],
-    );
-    let wait = node(goal, "control.wait", &[("seconds", Value::Number(0.5))]);
-    let on = node(
-        goal,
-        "action.component",
-        &[
-            ("component", text("collider")),
-            ("enabled", Value::Bool(true)),
-        ],
-    );
-    link(goal, &enter, &off);
-    link(goal, &off, &wait);
-    link(goal, &wait, &on);
-    let exit = node(goal, "event.area_exit", &[]);
-    let left = node(goal, "debug.message", &[("message", text("saiu"))]);
-    link(goal, &exit, &left);
+    off_for_half_a_second(project.scenes[0].entity_mut(GOAL).unwrap());
     // Another area, away from the character, keeps the detection going pair by pair while
     // Meta is off.
     let mut far = Entity::new("Longe", None);
@@ -2059,18 +1467,7 @@ fn a_3d_area_that_turns_off_its_collider_reports_no_exit() {
 fn turning_off_the_3d_collider_under_a_character_drops_it() {
     let mut project = course();
     let floor = &mut project.scenes[0].entities[0];
-    let start = node(floor, "event.scene_start", &[]);
-    let wait = node(floor, "control.wait", &[("seconds", Value::Number(0.5))]);
-    let off = node(
-        floor,
-        "action.component",
-        &[
-            ("component", text("collider")),
-            ("enabled", Value::Bool(false)),
-        ],
-    );
-    link(floor, &start, &wait);
-    link(floor, &wait, &off);
+    after(floor, 0.5, "self.collider.enabled = false");
     let report = run(
         &project,
         json!({"seconds": 1.5, "samples": 1,
@@ -2112,23 +1509,13 @@ fn a_moving_platform_stops_and_resumes_without_launching_its_passenger() {
         velocity: [1., 0., 0.],
         ..Default::default()
     });
-    for (action, enabled) in [("parar", false), ("seguir", true)] {
-        let input = node(&mut lift, "event.input", &[("action", text(action))]);
-        let switch = node(
-            &mut lift,
-            "action.component",
-            &[
-                ("component", text("platform")),
-                ("enabled", Value::Bool(enabled)),
-            ],
-        );
-        link(&mut lift, &input, &switch);
-    }
+    on_press(&mut lift, "parar", "self.platform.enabled = false");
+    on_press(&mut lift, "seguir", "self.platform.enabled = true");
     let lift_id = lift.id.clone();
     let scene = &mut project.scenes[0];
     scene.entities.push(lift);
     scene.entity_mut(BODY).unwrap().transform.position = [20., 1.02, 0.];
-    let mut runtime = Runtime::new(&project, &project.start_scene).unwrap();
+    let mut runtime = qa::runtime(&project);
     for _ in 0..60 {
         runtime.advance(FIXED_DT, &InputFrame::default());
     }
@@ -2238,9 +1625,7 @@ fn a_jump_point_presses_the_characters_jump_action_once() {
     let mut project = course();
     let body = project.scenes[0].entity_mut(BODY).unwrap();
     // The game's logic hears the bot's presses as it hears a person's.
-    let pressed = node(body, "event.input", &[("action", text("pular"))]);
-    let said = node(body, "debug.message", &[("message", text("pulou"))]);
-    link(body, &pressed, &said);
+    on_press(body, "Pular", "print('pulou')");
     let report = run(
         &project,
         json!({"seconds": 4.0, "until": {"bot": "any"},
@@ -2260,7 +1645,7 @@ fn a_jump_point_presses_the_characters_jump_action_once() {
     let heard: Vec<f64> = report
         .logs
         .iter()
-        .filter(|l| l.text == "pulou")
+        .filter(|l| l.text == "Corredor · pulou")
         .map(|l| l.time)
         .collect();
     assert_eq!(heard.len(), 1, "{:?}", report.logs);
@@ -2340,7 +1725,7 @@ fn a_wall_leaves_the_bot_stuck_with_the_point_it_could_not_reach() {
 fn the_bot_refuses_what_it_cannot_play() {
     let project = course();
     let refused = |project: &Project, value: serde_json::Value| {
-        headless::simulate(project, &request(value)).unwrap_err()
+        qa::simulate(project, &request(value)).unwrap_err()
     };
     let with = |bot: serde_json::Value| json!({"seconds": 1.0, "bot": bot});
     let point = json!([[0, 0, -2]]);
@@ -2569,23 +1954,23 @@ fn a_crouch_that_toggles_gets_one_tap_per_point_even_when_logic_keeps_it() {
     let body = project.scenes[0].entity_mut(BODY).unwrap();
     body.character3d.as_mut().unwrap().crouch_toggle = true;
     // Logic keeps the character standing and logs every press of crouch.
-    let start = node(body, "event.scene_start", &[]);
-    let stand = node(
+    qa::on(
         body,
-        "character.posture",
-        &[("command", text("crouch")), ("enabled", Value::Bool(false))],
+        "on_start",
+        "self.character:set_posture('crouch', false)",
     );
-    link(body, &start, &stand);
-    let pressed = node(body, "event.input", &[("action", text("agachar"))]);
-    let said = node(body, "debug.message", &[("message", text("agachou"))]);
-    link(body, &pressed, &said);
+    on_press(body, "Agachar", "print('agachou')");
     let report = run(
         &project,
         json!({"seconds": 4.0, "until": {"bot": "any"},
                "bot": {"entity": BODY, "path": [{"at": [0, 0, -3], "crouch": true}, [0, 0, -5]]}}),
     );
     assert_eq!(bot(&report).reached.len(), 2, "{:?}", report.bot);
-    let taps = report.logs.iter().filter(|l| l.text == "agachou").count();
+    let taps = report
+        .logs
+        .iter()
+        .filter(|l| l.text == "Corredor · agachou")
+        .count();
     assert_eq!(taps, 1, "{:?}", report.logs);
 }
 
@@ -2637,15 +2022,7 @@ fn menu_before_course(wait: f64) -> (Project, Id) {
     let course_id = project.scenes[0].id.clone();
     let mut menu = Scene::new("Menu", SceneKind::TwoD);
     let mut control = Entity::new("Controle", None);
-    let start = node(&mut control, "event.scene_start", &[]);
-    let pause = node(
-        &mut control,
-        "control.wait",
-        &[("seconds", Value::Number(wait))],
-    );
-    let travel = node(&mut control, "action.scene", &[("scene", text(&course_id))]);
-    link(&mut control, &start, &pause);
-    link(&mut control, &pause, &travel);
+    after(&mut control, wait, "scene.change('Pista')");
     menu.entities.push(control);
     project.start_scene = menu.id.clone();
     project.scenes.push(menu);
@@ -2727,13 +2104,7 @@ fn a_bot_waits_for_its_characters_scene_and_counts_start_from_it() {
         .input_bindings
         .insert("reiniciar".into(), "R".into());
     let mut restart = Entity::new("Reinício", None);
-    let pressed = node(
-        &mut restart,
-        "event.input",
-        &[("action", text("reiniciar"))],
-    );
-    let reload = node(&mut restart, "action.scene", &[("scene", text(&course_id))]);
-    link(&mut restart, &pressed, &reload);
+    on_press(&mut restart, "reiniciar", "scene.change('Pista')");
     reloaded
         .scene_mut(&course_id)
         .unwrap()
@@ -2756,7 +2127,7 @@ fn a_bot_waits_for_its_characters_scene_and_counts_start_from_it() {
     );
 
     // An object no scene has is refused; one of another scene, for a point, names both scenes.
-    let error = headless::simulate(
+    let error = qa::simulate(
         &project,
         &request(json!({"seconds": 1.0, "bot": {"entity": "ninguém", "path": [[0, 0, 0]]}})),
     )
@@ -2773,7 +2144,7 @@ fn a_bot_waits_for_its_characters_scene_and_counts_start_from_it() {
         .entities[0]
         .id
         .clone();
-    let error = headless::simulate(
+    let error = qa::simulate(
         &project,
         &request(json!({"seconds": 1.0,
                         "bot": {"entity": BODY, "path": [{"object": control}]}})),
@@ -2830,19 +2201,9 @@ fn a_bot_that_walks_off_the_edge_fell_and_one_whose_scene_closes_is_absent() {
 
     // The course closes 1 s in, for a scene without the character: absent.
     let mut closing = course();
-    let end = Scene::new("Fim", SceneKind::ThreeD);
-    let end_id = end.id.clone();
-    closing.scenes.push(end);
+    closing.scenes.push(Scene::new("Fim", SceneKind::ThreeD));
     let mut control = Entity::new("Controle", None);
-    let start = node(&mut control, "event.scene_start", &[]);
-    let pause = node(
-        &mut control,
-        "control.wait",
-        &[("seconds", Value::Number(1.))],
-    );
-    let travel = node(&mut control, "action.scene", &[("scene", text(&end_id))]);
-    link(&mut control, &start, &pause);
-    link(&mut control, &pause, &travel);
+    after(&mut control, 1., "scene.change('Fim')");
     closing.scenes[0].entities.push(control);
     let report = run(
         &closing,
@@ -2865,11 +2226,7 @@ fn a_bot_names_the_support_that_removed_itself_before_the_fall() {
     // The floor crumbles half a second in, with the character on it.
     let floor = &mut project.scenes[0].entities[0];
     let floor_id = floor.id.clone();
-    let start = node(floor, "event.scene_start", &[]);
-    let pause = node(floor, "control.wait", &[("seconds", Value::Number(0.5))]);
-    let remove = node(floor, "action.remove", &[]);
-    link(floor, &start, &pause);
-    link(floor, &pause, &remove);
+    after(floor, 0.5, "self:destroy()");
     let report = run(
         &project,
         json!({"seconds": 8.0, "until": {"bot": "stuck"},
@@ -2892,7 +2249,7 @@ fn a_bot_names_the_support_that_removed_itself_before_the_fall() {
 }
 
 /// A line across the course at `z` whose logic holds the runner's movement by `reason` as it
-/// enters (Bloquear / liberar entrada), as a finish line does.
+/// enters, as a finish line does.
 fn hold_line(project: &mut Project, z: f32, reason: &str) {
     let mut line = Entity::new("Linha", None);
     line.transform.position = [0., 1., z];
@@ -2903,16 +2260,8 @@ fn hold_line(project: &mut Project, z: f32, reason: &str) {
         sensor: true,
         ..Default::default()
     });
-    let entered = node(&mut line, "event.area_enter", &[]);
-    let hold = node(
-        &mut line,
-        "character.block",
-        &[
-            ("target", Value::Object(Some(BODY.into()))),
-            ("reason", text(reason)),
-        ],
-    );
-    link(&mut line, &entered, &hold);
+    let hold = format!("scene.get('Corredor').character:block('movement', '{reason}', true)");
+    qa::on(&mut line, "on_area_enter", &hold);
     project.scenes[0].entities.push(line);
 }
 
@@ -2979,9 +2328,11 @@ fn logic_that_holds_the_runner_is_told_apart_from_a_wall() {
     // on the way to its only point it is held, not done.
     let mut counted = course();
     let body = counted.scenes[0].entity_mut(BODY).unwrap();
-    let begun = node(body, "event.scene_start", &[]);
-    let hold = node(body, "character.block", &[("reason", text("contagem"))]);
-    link(body, &begun, &hold);
+    qa::on(
+        body,
+        "on_start",
+        "self.character:block('movement', 'contagem', true)",
+    );
     let report = run(
         &counted,
         json!({"seconds": 4.0, "until": {"bot": "any"},
@@ -3041,15 +2392,8 @@ fn course_with_restart() -> Project {
     project
         .input_bindings
         .insert("reiniciar".into(), "R".into());
-    let course_id = project.start_scene.clone();
     let mut restart = Entity::new("Reinício", None);
-    let pressed = node(
-        &mut restart,
-        "event.input",
-        &[("action", text("reiniciar"))],
-    );
-    let reload = node(&mut restart, "action.scene", &[("scene", text(&course_id))]);
-    link(&mut restart, &pressed, &reload);
+    on_press(&mut restart, "reiniciar", "scene.restart()");
     project.scenes[0].entities.push(restart);
     project
 }
@@ -3159,7 +2503,7 @@ fn bots_watches_spawns_and_stops_take_objects_by_name() {
     let other = Entity::new("Meta", None);
     let other_id = other.id.clone();
     twice.scenes[0].entities.push(other);
-    let error = headless::simulate(
+    let error = qa::simulate(
         &twice,
         &request(json!({"seconds": 1.0, "bot": {"entity": "Corredor",
                         "path": [{"object": "Meta"}]}})),
@@ -3186,7 +2530,7 @@ fn bots_watches_spawns_and_stops_take_objects_by_name() {
             "until: event.object: há 2 objetos chamados \"Meta\"",
         ),
     ] {
-        let error = headless::simulate(&twice, &request(asked)).unwrap_err();
+        let error = qa::simulate(&twice, &request(asked)).unwrap_err();
         assert!(error.contains(expected), "{error}");
     }
 }
@@ -3374,11 +2718,7 @@ fn a_wait_for_that_never_comes_true_gives_up_waiting_and_bad_ones_are_refused() 
     let mut removed = project.clone();
     let mut buoy = Entity::new("Boia", None);
     buoy.transform.position = [30., 0., -2.];
-    let begun = node(&mut buoy, "event.scene_start", &[]);
-    let wait = node(&mut buoy, "control.wait", &[("seconds", Value::Number(2.))]);
-    let remove = node(&mut buoy, "action.remove", &[]);
-    link(&mut buoy, &begun, &wait);
-    link(&mut buoy, &wait, &remove);
+    after(&mut buoy, 2., "self:destroy()");
     let buoy_id = buoy.id.clone();
     removed.scenes[0].entities.push(buoy);
     let report = run(
@@ -3403,7 +2743,7 @@ fn a_wait_for_that_never_comes_true_gives_up_waiting_and_bad_ones_are_refused() 
         )
     );
     let refused = |bot: serde_json::Value| {
-        headless::simulate(&project, &request(json!({"seconds": 1.0, "bot": bot}))).unwrap_err()
+        qa::simulate(&project, &request(json!({"seconds": 1.0, "bot": bot}))).unwrap_err()
     };
     for (wait, expected) in [
         (
@@ -3434,7 +2774,7 @@ fn a_wait_for_that_never_comes_true_gives_up_waiting_and_bad_ones_are_refused() 
     let marker_id = marker.id.clone();
     other.entities.push(marker);
     elsewhere.scenes.push(other);
-    let error = headless::simulate(
+    let error = qa::simulate(
         &elsewhere,
         &request(json!({"seconds": 1.0, "bot": {"entity": BODY,
             "path": [{"at": [0, 0, -2], "wait_for": {"object": marker_id}}]}})),
@@ -3447,7 +2787,7 @@ fn a_wait_for_that_never_comes_true_gives_up_waiting_and_bad_ones_are_refused() 
         "{error}"
     );
     // By a name only another scene has, the same.
-    let error = headless::simulate(
+    let error = qa::simulate(
         &elsewhere,
         &request(json!({"seconds": 1.0, "bot": {"entity": BODY,
             "path": [{"at": [0, 0, -2], "wait_for": {"object": "boia"}}]}})),
@@ -3464,9 +2804,7 @@ fn area_events_survive_a_scene_change_in_the_same_step() {
     let scene = &mut project.scenes[0];
     scene.kind = SceneKind::TwoD;
     let mut portal = trigger("Portal", [0.; 3]);
-    let enter = node(&mut portal, "event.area_enter", &[]);
-    let travel = node(&mut portal, "action.scene", &[("scene", text(&next_id))]);
-    link(&mut portal, &enter, &travel);
+    qa::on(&mut portal, "on_area_enter", "scene.change('Fase 2')");
     let portal_id = portal.id.clone();
     scene.entities = vec![portal, solid("Caixa", [0.; 3])];
     project.scenes.push(next);
@@ -3487,22 +2825,16 @@ fn area_events_survive_a_scene_change_in_the_same_step() {
     );
 }
 
-fn looks_like_id(text: &str) -> bool {
-    text.split([' ', '(', ')'])
-        .any(|word| word.len() == 36 && word.matches('-').count() == 4)
-}
 /// An ID derived for a spawned copy: a version 8 UUID written as the editor writes IDs.
-fn derived_uuid(id: &str) {
+pub fn derived_uuid(id: &str) {
     let uuid = uuid::Uuid::parse_str(id).unwrap_or_else(|e| panic!("{id}: {e}"));
     assert_eq!((uuid.get_version_num(), uuid.to_string()), (8, id.into()));
 }
 
 #[test]
-fn spawned_copies_removed_in_the_same_step_keep_names_and_the_summary_room() {
+fn spawned_copies_removed_in_the_same_step_keep_their_names_and_ids_of_their_own() {
     let mut project = Project::new("Arma");
-    for (action, key) in [("gerar", "G"), ("fim", "F")] {
-        project.input_bindings.insert(action.into(), key.into());
-    }
+    project.input_bindings.insert("gerar".into(), "G".into());
     let scene = &mut project.scenes[0];
     scene.kind = SceneKind::TwoD;
     let mut floor = solid("Chão", [0.; 3]);
@@ -3510,99 +2842,34 @@ fn spawned_copies_removed_in_the_same_step_keep_names_and_the_summary_room() {
     // A bullet spawned on the floor logs the hit and removes itself in the same step.
     let mut bullet = trigger("Bala", [0., 10., 0.]);
     bullet.collider.as_mut().unwrap().size = [0.2, 0.2, 1.];
-    let enter = node(&mut bullet, "event.area_enter", &[]);
-    let hit = node(
+    qa::on(
         &mut bullet,
-        "debug.message",
-        &[("message", text("acertou"))],
+        "on_area_enter",
+        "print('acertou') self:destroy()",
     );
-    let remove = node(&mut bullet, "action.remove", &[]);
-    link(&mut bullet, &enter, &hit);
-    link(&mut bullet, &hit, &remove);
-    // A trail copy removes itself on the next step, through per-step logic; the template
-    // turns its own logic off at the start.
-    let mut trail = Entity::new("Rastro", None);
-    trail.transform.position = [0., 20., 0.];
-    let start = node(&mut trail, "event.scene_start", &[]);
-    let off = node(
-        &mut trail,
-        "action.component",
-        &[
-            ("component", text("behavior")),
-            ("enabled", Value::Bool(false)),
-        ],
-    );
-    link(&mut trail, &start, &off);
-    let step = node(&mut trail, "event.step", &[]);
-    let gone = node(&mut trail, "action.remove", &[]);
-    link(&mut trail, &step, &gone);
     let mut gun = Entity::new("Arma", None);
-    let fire = node(
+    qa::on(
         &mut gun,
-        "event.input",
-        &[("action", text("gerar")), ("mode", text("held"))],
+        "on_step",
+        "if input.held('gerar') then
+            scene.get('Bala'):clone({ offset = vector.create(0, -10, 0) })
+        end",
     );
-    let shot = node(
-        &mut gun,
-        "action.spawn",
-        &[
-            ("target", Value::Object(Some(bullet.id.clone()))),
-            ("y", Value::Number(-10.)),
-        ],
-    );
-    let mark = node(
-        &mut gun,
-        "action.spawn",
-        &[("target", Value::Object(Some(trail.id.clone())))],
-    );
-    link(&mut gun, &fire, &shot);
-    link(&mut gun, &shot, &mark);
-    let mut end = Entity::new("Fim", None);
-    let done = node(&mut end, "event.input", &[("action", text("fim"))]);
-    let say = node(&mut end, "debug.message", &[("message", text("fim"))]);
-    link(&mut end, &done, &say);
-    scene.entities = vec![floor, bullet, trail, gun, end];
+    scene.entities = vec![floor, bullet, gun];
     let inputs = json!([
         {"type": "press", "at": 0.0, "action": "gerar"},
         {"type": "release", "at": 3.5, "action": "gerar"},
-        {"type": "press", "at": 4.0, "action": "fim"},
     ]);
-    let report = run(&project, json!({"seconds": 4.5, "inputs": inputs}));
-    let lines = summary(&report);
-    assert!(
-        !lines.iter().any(|(text, _)| looks_like_id(text)),
-        "{lines:?}"
-    );
-    let hits = lines
-        .iter()
-        .find(|(text, _)| text == "Bala (cópia) · Ao entrar na área")
-        .unwrap_or_else(|| panic!("{lines:?}"));
-    assert!(hits.1 > 200, "{hits:?}");
-    assert!(
-        lines.contains(&("Fim · Mensagem de diagnóstico".into(), 1)),
-        "{lines:?}"
-    );
-    assert!(
-        !lines
-            .iter()
-            .any(|(text, _)| text.starts_with("Rastro (cópia)")),
-        "per-step logic of copies is left out too: {lines:?}"
-    );
+    let report = run(&project, json!({"seconds": 4.0, "inputs": inputs}));
     assert!(report.truncated.is_empty(), "{:?}", report.truncated);
-    let hit = report.logs.iter().find(|l| l.text == "acertou").unwrap();
-    assert_eq!(hit.object.as_ref().unwrap().name, "Bala (cópia)");
-    assert_eq!(hit.node.as_ref().unwrap().operation, "debug.message");
-    // Each shot's copy and its logging node: named in the logs, so read as IDs, and the same
-    // on every run, while every shot gets its own.
-    let copies = |report: &SimulationReport| -> Vec<(Id, Id)> {
-        report
-            .logs
-            .iter()
-            .filter(|l| l.text == "acertou")
-            .map(|l| {
-                let (object, node) = (l.object.as_ref().unwrap(), l.node.as_ref().unwrap());
-                assert_eq!(object.name, "Bala (cópia)");
-                (object.id.clone(), node.id.clone())
+    // Each shot's copy: named as the area it was, though gone by the end of its step, with the
+    // same ID on every run, while every shot gets its own.
+    let copies = |report: &SimulationReport| -> Vec<Id> {
+        let areas = report.events.iter().map(|e| e.other.as_ref().unwrap());
+        areas
+            .map(|area| {
+                assert_eq!(area.name, "Bala (cópia)");
+                area.id.clone()
             })
             .collect()
     };
@@ -3610,65 +2877,44 @@ fn spawned_copies_removed_in_the_same_step_keep_names_and_the_summary_room() {
     assert!(shots.len() > 200, "{}", shots.len());
     assert_eq!(
         shots,
-        copies(&run(&project, json!({"seconds": 4.5, "inputs": inputs})))
+        copies(&run(&project, json!({"seconds": 4.0, "inputs": inputs})))
     );
-    let objects: HashSet<_> = shots.iter().map(|(object, _)| object).collect();
-    let nodes: HashSet<_> = shots.iter().map(|(_, node)| node).collect();
-    assert_eq!((objects.len(), nodes.len()), (shots.len(), shots.len()));
-    for (object, node) in &shots {
+    assert_eq!(shots.iter().collect::<HashSet<_>>().len(), shots.len());
+    for object in &shots {
         derived_uuid(object);
-        derived_uuid(node);
     }
-    assert!(
-        report.events.iter().all(|e| !looks_like_id(&e.object.name)
-            && e.other.as_ref().is_none_or(|o| !looks_like_id(&o.name))),
-        "{:?}",
-        report.events.first()
+    assert!(report.events.iter().all(|e| e.object.name == "Chão"));
+    let hits = report.logs.iter().map(|l| l.text.as_str());
+    assert_eq!(
+        hits.collect::<Vec<_>>(),
+        vec!["Bala (cópia) · acertou"; shots.len()]
     );
-
-    let all = run(
-        &project,
-        json!({"seconds": 1.0, "actions": "all", "inputs": inputs}),
-    );
-    let Some(Actions::All(actions)) = &all.actions else {
-        panic!("{:?}", all.actions);
-    };
-    assert!(actions.iter().all(|a| !looks_like_id(&a.text)));
 }
 
-/// A Fábrica whose two Criar cópia nodes copy the Caixa (its Tampa, logic and animation
+/// A Fábrica with two scripts, each copying the Caixa (its Tampa, script and animation
 /// included) on each press of "gerar".
 fn factory() -> Project {
     let mut project = Project::new("Fábrica");
     project.input_bindings.insert("gerar".into(), "G".into());
     project.scenes[0].kind = SceneKind::TwoD;
     let mut boxed = Entity::new("Caixa", None);
-    let click = node(&mut boxed, "event.click", &[]);
-    let say = node(&mut boxed, "debug.message", &[("message", text("aberta"))]);
-    link(&mut boxed, &click, &say);
+    qa::on(&mut boxed, "on_click", "print('aberta')");
     boxed.clips.push(Clip::new("Abrir"));
     let mut lid = Entity::new("Tampa", None);
     lid.parent = Some(boxed.id.clone());
     let mut factory = Entity::new("Fábrica", None);
-    let press = node(&mut factory, "event.input", &[("action", text("gerar"))]);
-    let template = Value::Object(Some(boxed.id.clone()));
-    let first = node(
-        &mut factory,
-        "action.spawn",
-        &[("target", template.clone())],
-    );
-    let second = node(&mut factory, "action.spawn", &[("target", template)]);
-    link(&mut factory, &press, &first);
-    link(&mut factory, &first, &second);
+    on_press(&mut factory, "gerar", "scene.get('Caixa'):clone()");
+    on_press(&mut factory, "gerar", "scene.find('Caixa'):clone()");
     project.scenes[0].entities = vec![boxed, lid, factory];
     project
 }
 /// Each object the runtime copies when "gerar" is pressed twice in a run started with `seed`:
-/// its ID, name, clip IDs and node IDs.
-fn made(project: &Project, seed: u64) -> Vec<(Id, String, Vec<Id>, Vec<Id>)> {
+/// its ID, name and clip IDs.
+fn made(project: &Project, seed: u64) -> Vec<(Id, String, Vec<Id>)> {
     let options = RuntimeOptions {
         record: true,
         seed,
+        scripts: qa::sources(project),
         ..Default::default()
     };
     let mut runtime = Runtime::with_options(project, &project.start_scene, options).unwrap();
@@ -3685,44 +2931,29 @@ fn made(project: &Project, seed: u64) -> Vec<(Id, String, Vec<Id>, Vec<Id>)> {
         .into_iter()
         .map(|copy| {
             let clips = runtime.scene().entity(&copy.id).unwrap().clips.iter();
-            let nodes = copy
-                .graph
-                .nodes
-                .iter()
-                .map(|node| node.id.clone())
-                .collect();
-            (
-                copy.id,
-                copy.name,
-                clips.map(|clip| clip.id.clone()).collect(),
-                nodes,
-            )
+            let clips = clips.map(|clip| clip.id.clone()).collect();
+            (copy.id, copy.name, clips)
         })
         .collect()
 }
 
 #[test]
-fn spawned_copies_get_the_same_ids_on_every_run_and_others_per_node_and_count() {
+fn spawned_copies_get_the_same_ids_on_every_run_and_others_per_script_and_count() {
     let project = factory();
     let copies = made(&project, 0);
-    // Two presses, two nodes, the Caixa and its Tampa each time.
+    // Two presses, two scripts, the Caixa and its Tampa each time.
     let names: Vec<_> = copies.iter().map(|copy| copy.1.as_str()).collect();
     assert_eq!(names, ["Caixa (cópia)", "Tampa"].repeat(4));
     assert_eq!(copies, made(&project, 0));
     let originals: HashSet<_> = project.scenes[0]
         .entities
         .iter()
-        .flat_map(|e| {
-            let clips = e.clips.iter().map(|clip| &clip.id);
-            let nodes = e.graph.nodes.iter().map(|node| &node.id);
-            std::iter::once(&e.id).chain(clips).chain(nodes)
-        })
+        .flat_map(|e| std::iter::once(&e.id).chain(e.clips.iter().map(|clip| &clip.id)))
         .collect();
     let mut ids = HashSet::new();
-    for (id, name, clips, nodes) in &copies {
-        let expected = if name == "Tampa" { (0, 0) } else { (1, 2) };
-        assert_eq!((clips.len(), nodes.len()), expected, "{name}");
-        for id in std::iter::once(id).chain(clips).chain(nodes) {
+    for (id, name, clips) in &copies {
+        assert_eq!(clips.len(), usize::from(name != "Tampa"), "{name}");
+        for id in std::iter::once(id).chain(clips) {
             derived_uuid(id);
             assert!(!originals.contains(id) && ids.insert(id), "{id}");
         }
@@ -3739,30 +2970,16 @@ fn spawned_copies_get_the_same_ids_on_every_run_and_others_per_node_and_count() 
     assert_ne!(moved[0].0, copies[0].0);
     derived_uuid(&moved[0].0);
     assert!(!ids.contains(&moved[0].0));
-    assert_eq!(
-        (&moved[0].1, &moved[0].2, &moved[0].3),
-        (&copies[0].1, &copies[0].2, &copies[0].3)
-    );
+    assert_eq!((&moved[0].1, &moved[0].2), (&copies[0].1, &copies[0].2));
     assert_eq!(moved[1..], copies[1..]);
 
-    // The seed plays no part: neither the one the run starts with nor one the logic sets
+    // The seed plays no part: neither the one the run starts with nor one a script sets
     // before each press's copies, which starts the draws over but not the copy counts.
     assert_eq!(made(&project, 99), copies);
     let mut seeding = project.clone();
     let factory = seeding.scenes[0].entities.last_mut().unwrap();
-    let (press, first) = (
-        factory.graph.nodes[0].id.clone(),
-        factory.graph.nodes[1].id.clone(),
-    );
-    let reseed = node(factory, "random.seed", &[("seed", Value::Number(12345.))]);
-    let pressed = factory
-        .graph
-        .edges
-        .iter_mut()
-        .find(|e| e.from_node == press)
-        .unwrap();
-    pressed.to_node = reseed.clone();
-    link(factory, &reseed, &first);
+    on_press(factory, "gerar", "random.seed(12345)");
+    factory.scripts.rotate_right(1);
     assert_eq!(made(&seeding, 7), copies);
 }
 
@@ -3772,16 +2989,11 @@ fn the_seed_asked_for_repeats_the_draws_and_comes_back_in_the_report() {
     project.scenes[0].kind = SceneKind::TwoD;
     let mut dice = Entity::new("Dado", None);
     dice.attributes.insert("valor".into(), Value::Number(0.));
-    let step = node(&mut dice, "event.step", &[]);
-    let draw = node(
+    qa::on(
         &mut dice,
-        "random.number",
-        &[("max", Value::Number(1e6)), ("mode", text("integer"))],
+        "on_step",
+        "self.attr.valor = random.integer(0, 1e6)",
     );
-    let write = node(&mut dice, "attribute.set", &[("attribute", text("valor"))]);
-    link(&mut dice, &step, &draw);
-    link(&mut dice, &draw, &write);
-    wire(&mut dice, &draw, "value", &write, "value");
     let id = dice.id.clone();
     project.scenes[0].entities.push(dice);
     let draws = |seed: Option<u64>| -> (u64, Vec<Value>) {
@@ -3806,7 +3018,7 @@ fn the_seed_asked_for_repeats_the_draws_and_comes_back_in_the_report() {
     assert_eq!(draws(Some(12345)).1, other);
     let largest = draws(Some(MAX_SEED));
     assert_eq!(largest.0, MAX_SEED);
-    let error = headless::simulate(
+    let error = qa::simulate(
         &project,
         &request(json!({"seconds": 1.0, "seed": MAX_SEED + 1})),
     )
@@ -3818,45 +3030,6 @@ fn the_seed_asked_for_repeats_the_draws_and_comes_back_in_the_report() {
 }
 
 #[test]
-fn a_scene_change_started_every_step_still_shows_in_the_summary() {
-    let mut project = Project::new("Menu");
-    project.scenes[0].kind = SceneKind::TwoD;
-    let level = Scene::new("Fase", SceneKind::TwoD);
-    let level_id = level.id.clone();
-    let mut menu = Entity::new("Menu", None);
-    let step = node(&mut menu, "event.step", &[]);
-    let wait = node(&mut menu, "control.wait", &[("seconds", Value::Number(1.))]);
-    let open = node(&mut menu, "action.scene", &[("scene", text(&level_id))]);
-    link(&mut menu, &step, &wait);
-    link(&mut menu, &wait, &open);
-    project.scenes[0].entities.push(menu);
-    project.scenes.push(level);
-    let report = run(&project, json!({"seconds": 2.0}));
-    assert_eq!(report.scene_changes.len(), 1);
-    let lines = summary(&report);
-    assert_eq!(lines, [("Menu · Mudar de cena".to_owned(), 1)]);
-    let all = run(&project, json!({"seconds": 2.0, "actions": "all"}));
-    let Some(Actions::All(actions)) = &all.actions else {
-        panic!("{:?}", all.actions);
-    };
-    assert_eq!(actions.len(), 1);
-    assert!(
-        actions[0].text == "Menu · Mudar de cena" && near(actions[0].time, 1. + 1. / 60.),
-        "{actions:?}"
-    );
-    // Listing the operation itself still leaves it out.
-    let hidden = run(
-        &project,
-        json!({"seconds": 2.0, "actions_filter": {"exclude_operations": ["action.scene"]}}),
-    );
-    assert!(
-        summary(&hidden)
-            .iter()
-            .all(|(text, _)| !text.contains("Mudar de cena"))
-    );
-}
-
-#[test]
 fn until_compares_attributes_with_values_of_their_type() {
     let mut project = Project::new("Mira");
     project.scenes[0].kind = SceneKind::TwoD;
@@ -3864,22 +3037,7 @@ fn until_compares_attributes_with_values_of_their_type() {
     let mut player = Entity::new("Jogador", None);
     player.attributes.insert("alvo".into(), Value::Object(None));
     player.attributes.insert("vida".into(), Value::Number(3.));
-    let start = node(&mut player, "event.scene_start", &[]);
-    let wait = node(
-        &mut player,
-        "control.wait",
-        &[("seconds", Value::Number(0.5))],
-    );
-    let aim = node(
-        &mut player,
-        "attribute.set",
-        &[
-            ("attribute", text("alvo")),
-            ("value", Value::Object(Some(enemy.id.clone()))),
-        ],
-    );
-    link(&mut player, &start, &wait);
-    link(&mut player, &wait, &aim);
+    after(&mut player, 0.5, "self.attr.alvo = scene.get('Inimigo')");
     let (enemy_id, player_id) = (enemy.id.clone(), player.id.clone());
     project.scenes[0].entities = vec![enemy, player];
     // An object attribute compared with the object's ID.
@@ -3920,7 +3078,7 @@ fn until_compares_attributes_with_values_of_their_type() {
             "until: attribute.value: \"nada\" não é o ID nem o nome de um objeto do projeto",
         ),
     ] {
-        let error = headless::simulate(
+        let error = qa::simulate(
             &project,
             &request(json!({"seconds": 1.0, "until": {"attribute": value}})),
         )
@@ -3935,19 +3093,7 @@ fn hud() -> Project {
     let mut project = Project::new("Interface");
     let mut player = Entity::new("Jogador", None);
     player.attributes.insert("vida".into(), Value::Number(100.));
-    let start = node(&mut player, "event.scene_start", &[]);
-    let wait = node(
-        &mut player,
-        "control.wait",
-        &[("seconds", Value::Number(0.2))],
-    );
-    let hurt = node(
-        &mut player,
-        "attribute.set",
-        &[("attribute", text("vida")), ("value", Value::Number(40.))],
-    );
-    link(&mut player, &start, &wait);
-    link(&mut player, &wait, &hurt);
+    after(&mut player, 0.2, "self.attr.vida = 40");
     let mut bar = Entity::new("Vida", None);
     bar.ui = Some(UiElement {
         kind: UiKind::Bar,
@@ -4031,7 +3177,7 @@ fn the_report_lays_out_the_game_interface_at_the_end() {
     let without = run(&project, json!({"seconds": 0.1, "ui": false}));
     assert!(without.ui.is_empty());
     assert!(serde_json::to_value(&without).unwrap().get("ui").is_none());
-    let error = headless::simulate(
+    let error = qa::simulate(
         &project,
         &request(json!({"seconds": 0.1, "view_size": [8, 540]})),
     )
@@ -4045,9 +3191,7 @@ fn the_report_says_whether_a_person_could_click_the_interface_at_the_end() {
     let mut project = course();
     project.input_bindings.insert("mostrar".into(), "M".into());
     let body = project.scenes[0].entity_mut(BODY).unwrap();
-    let input = node(body, "event.input", &[("action", text("mostrar"))]);
-    let show = node(body, "game.cursor", &[("mode", text("show"))]);
-    link(body, &input, &show);
+    on_press(body, "mostrar", "game.show_cursor()");
     let held = run(&project, json!({"seconds": 0.5}));
     assert_eq!(held.cursor_free, Some(false));
     let shown = run(
@@ -4097,50 +3241,26 @@ fn visits() -> (Project, Id, Id) {
     project.scenes[0].kind = SceneKind::TwoD;
     project.scenes[0].name = "Menu".into();
     let visits = variables::create(&mut project, "Visitas", Value::Number(0.), false).unwrap();
-    let record = variables::create(&mut project, "Recorde", Value::Number(0.), false).unwrap();
+    variables::create(&mut project, "Recorde", Value::Number(0.), false).unwrap();
     let counter = || {
         let mut e = Entity::new("Contador", None);
-        let start = node(&mut e, "event.scene_start", &[]);
-        let read = node(&mut e, "variable.get", &[("variable", text(&visits))]);
-        let add = node(&mut e, "math.binary", &[("b", Value::Number(1.))]);
-        let write = node(&mut e, "variable.set", &[("variable", text(&visits))]);
-        link(&mut e, &start, &write);
-        wire(&mut e, &read, "value", &add, "a");
-        wire(&mut e, &add, "value", &write, "value");
-        let write_own = node(
+        qa::on(
             &mut e,
-            "variable.set",
-            &[("variable", text(&record)), ("value", Value::Number(100.))],
+            "on_start",
+            "vars.set('Visitas', vars.get('Visitas') + 1)
+            vars.set('Recorde', 100)
+            local here = scene.current()
+            vars.set('Recorde', vars.get('Recorde', here) + 1, here)",
         );
-        link(&mut e, &write, &write_own);
-        let here = node(&mut e, "scene.current", &[]);
-        let read_key = node(&mut e, "variable.get", &[("variable", text(&record))]);
-        let add_key = node(&mut e, "math.binary", &[("b", Value::Number(1.))]);
-        let write_key = node(&mut e, "variable.set", &[("variable", text(&record))]);
-        link(&mut e, &write_own, &write_key);
-        wire(&mut e, &here, "name", &read_key, "key");
-        wire(&mut e, &here, "name", &write_key, "key");
-        wire(&mut e, &read_key, "value", &add_key, "a");
-        wire(&mut e, &add_key, "value", &write_key, "value");
         e
     };
     let mut level = Scene::new("Fase", SceneKind::TwoD);
     let level_id = level.id.clone();
     let mut menu = Entity::new("Menu", None);
-    let start = node(&mut menu, "event.scene_start", &[]);
-    let wait = node(
-        &mut menu,
-        "control.wait",
-        &[("seconds", Value::Number(0.5))],
-    );
-    let open = node(&mut menu, "action.scene", &[("scene", text(&level_id))]);
-    link(&mut menu, &start, &wait);
-    link(&mut menu, &wait, &open);
+    after(&mut menu, 0.5, "scene.change('Fase')");
     project.scenes[0].entities.extend([counter(), menu]);
     let mut hero = Entity::new("Herói", None);
-    let restart = node(&mut hero, "event.input", &[("action", text("reiniciar"))]);
-    let reload = node(&mut hero, "action.scene", &[("scene", text(&level_id))]);
-    link(&mut hero, &restart, &reload);
+    on_press(&mut hero, "reiniciar", "scene.change('Fase')");
     level.entities.extend([counter(), hero]);
     project.scenes.push(level);
     validate_project(&project).unwrap();
@@ -4177,14 +3297,14 @@ fn game_variables_survive_scene_changes_and_reloads_and_each_run_starts_over() {
 
     // A runtime fills the variables before the start logic, keeps them across scene changes,
     // and a new one starts over.
-    let mut rt = Runtime::new(&project, &project.start_scene).unwrap();
+    let mut rt = qa::runtime(&project);
     assert_eq!(rt.variable(&visits, ""), Some(&Value::Number(1.)));
     for expected in [2., 3.] {
         rt.change_scene(&level).unwrap();
         rt.advance(FIXED_DT, &InputFrame::default());
         assert_eq!(rt.variable(&visits, ""), Some(&Value::Number(expected)));
     }
-    let fresh = Runtime::new(&project, &project.start_scene).unwrap();
+    let fresh = qa::runtime(&project);
     assert_eq!(fresh.variable(&visits, ""), Some(&Value::Number(1.)));
     rt.stop();
     assert_eq!(rt.variable(&visits, ""), Some(&Value::Number(0.)));
@@ -4219,35 +3339,41 @@ fn a_key_keeps_one_value_per_scene_name_and_unwritten_keys_read_the_initial_valu
     assert!(json.get("variables").is_none());
 }
 
+/// What each script error of the run says after its object and place, with the object's name.
+fn script_refusals(report: &SimulationReport) -> Vec<(&str, &str)> {
+    let errors = report.script_errors.iter();
+    errors
+        .map(|e| {
+            let name = e.object.as_ref().unwrap().name.as_str();
+            assert!(e.text.starts_with(&format!("{name} · ")), "{e:?}");
+            (name, e.text.split_once(": ").unwrap().1)
+        })
+        .collect()
+}
+
 #[test]
-fn a_value_of_another_type_stops_only_the_object_that_writes_it() {
-    let (mut project, _, visits) = visits();
+fn a_value_of_another_type_fails_only_the_calls_that_write_it() {
+    let (mut project, _, _) = visits();
     let start = project.start_scene.clone();
     let mut wrong = Entity::new("Errado", None);
-    let step = node(&mut wrong, "event.step", &[]);
-    let write = node(
-        &mut wrong,
-        "variable.set",
-        &[("variable", text(&visits)), ("value", text("muitas"))],
-    );
-    link(&mut wrong, &step, &write);
+    qa::on(&mut wrong, "on_step", "vars.set('Visitas', 'muitas')");
     project.scene_mut(&start).unwrap().entities.push(wrong);
-    let report = run(&project, json!({"seconds": 1.0}));
-    let refused: Vec<_> = report
-        .logs
-        .iter()
-        .filter(|l| l.text.contains("Valor incompatível"))
-        .collect();
-    assert_eq!(refused.len(), 1, "{:?}", report.logs);
-    assert_eq!(refused[0].object.as_ref().unwrap().name, "Errado");
-    assert!(
-        refused[0].text.starts_with(
-            "Valor incompatível com o tipo da variável Visitas: ela guarda número, e o Novo \
-             valor é texto"
-        ),
-        "{}",
-        refused[0].text
+    let (report, _) = run_with_errors(&project, json!({"seconds": 1.0}));
+    assert_eq!(
+        script_refusals(&report),
+        [(
+            "Errado",
+            "vars.set: a variável Visitas guarda número, não texto."
+        )]
     );
+    // Refused on every step of the menu, told once.
+    let error = &report.script_errors[0];
+    assert!(
+        (29..=31).contains(&error.count) && !error.stopped,
+        "{error:?}"
+    );
+    assert_eq!(report.logs.len(), 1, "{:?}", report.logs);
+    assert_eq!(report.logs[0].text, error.text);
     // The menu still opened the level, and both counters counted.
     assert_eq!(report.scene_changes.len(), 1);
     assert_eq!(report.variables["Visitas"], Value::Number(2.));
@@ -4257,58 +3383,40 @@ fn a_value_of_another_type_stops_only_the_object_that_writes_it() {
 fn a_variable_keeps_up_to_1024_keys_and_refuses_longer_keys() {
     let mut project = Project::new("Chaves");
     project.scenes[0].kind = SceneKind::TwoD;
-    let keys = variables::create(&mut project, "Chaves", Value::Number(0.), false).unwrap();
+    variables::create(&mut project, "Chaves", Value::Number(0.), false).unwrap();
     // A new key every step: the time in hundredths of a second.
     let mut writer = Entity::new("Escritor", None);
-    let step = node(&mut writer, "event.step", &[]);
-    let time = node(&mut writer, "time.read", &[]);
-    let format = node(&mut writer, "text.time", &[("format", text("mm:ss.cc"))]);
-    let write = node(
+    qa::on(
         &mut writer,
-        "variable.set",
-        &[("variable", text(&keys)), ("value", Value::Number(1.))],
+        "on_step",
+        "vars.set('Chaves', 1, time.format(time.now(), 'mm:ss.cc'))",
     );
-    link(&mut writer, &step, &write);
-    wire(&mut writer, &time, "time", &format, "seconds");
-    wire(&mut writer, &format, "text", &write, "key");
     // A key one byte too long, once at the start.
     let mut long = Entity::new("Longa", None);
-    let start = node(&mut long, "event.scene_start", &[]);
-    let write_long = node(
+    let key = format!("string.rep('a', {})", variables::MAX_TEXT + 1);
+    qa::on(
         &mut long,
-        "variable.set",
-        &[
-            ("variable", text(&keys)),
-            ("key", text(&"a".repeat(variables::MAX_TEXT + 1))),
-            ("value", Value::Number(1.)),
-        ],
+        "on_start",
+        &format!("vars.set('Chaves', 1, {key})"),
     );
-    link(&mut long, &start, &write_long);
     project.scenes[0].entities.extend([writer, long]);
     validate_project(&project).unwrap();
 
     let seconds = (variables::MAX_KEYS + 30) as f64 * f64::from(FIXED_DT);
-    let (report, runtime) = headless::run(&project, &request(json!({"seconds": seconds}))).unwrap();
-    let errors = |text: &str| -> Vec<String> {
-        report
-            .logs
-            .iter()
-            .filter(|l| l.text.contains(text))
-            .map(|l| l.object.as_ref().unwrap().name.clone())
-            .collect()
-    };
+    let (report, runtime) = run_with_errors(&project, json!({"seconds": seconds}));
+    let mut refusals = script_refusals(&report);
+    refusals.sort();
     assert_eq!(
-        errors("A variável Chaves já guarda valores para 1024 chaves, o limite"),
-        ["Escritor"],
-        "{:?}",
-        report.logs
+        refusals,
+        [
+            (
+                "Escritor",
+                "A variável Chaves já guarda valores para 1024 chaves, o limite."
+            ),
+            ("Longa", "A chave passa de 4096 bytes.")
+        ]
     );
-    assert_eq!(
-        errors("A chave passa de 4096 bytes"),
-        ["Longa"],
-        "{:?}",
-        report.logs
-    );
+    assert_eq!(report.logs.len(), 2, "{:?}", report.logs);
     // Every key besides the own value, which the report lists first; the rest is counted.
     let (all, left_out) = runtime.variable_values(usize::MAX);
     assert_eq!((all.len(), left_out), (variables::MAX_KEYS + 1, 0));
@@ -4356,7 +3464,7 @@ fn until_stops_when_a_variable_or_a_key_reaches_a_value() {
             "until: a comparação > precisa de um número",
         ),
     ] {
-        let error = headless::simulate(
+        let error = qa::simulate(
             &project,
             &request(json!({"seconds": 1.0, "until": {"variable": until}})),
         )
@@ -4380,7 +3488,8 @@ fn runs_with_variables_repeat_and_setup_starts_them_elsewhere() {
         let asked = request(json!({"seconds": 0.1, "setup": [
             {"op": "update_variable", "variable": "Visitas", "value": value},
         ]}));
-        let (report, runtime) = headless::run(&project, &asked).unwrap();
+        let scripts = qa::sources(&project);
+        let (report, runtime) = headless::run_with_scripts(&project, scripts, &asked).unwrap();
         (report.variables["Visitas"].clone(), runtime.state_digest())
     };
     let (zero, five) = (state(0.), state(5.));
@@ -4394,26 +3503,15 @@ fn runs_with_variables_repeat_and_setup_starts_them_elsewhere() {
     );
 }
 
-/// `menu_and_level()` with a pause menu in the level: a hidden group that Ao pausar shows and
-/// Ao retomar hides, holding Continuar (resumes) and Sair (quits), and a clock that logs once
-/// half a second of game time has gone by in the level.
+/// `menu_and_level()` with a pause menu in the level: a hidden group shown while the game is
+/// paused, holding Continuar (resumes) and Sair (quits), and a clock that logs once half a
+/// second of game time has gone by in the level.
 fn paused_level() -> (Project, Id, Id, Id) {
     let (mut project, level) = menu_and_level();
     let mut menu = Entity::new("Menu de pausa", None);
     menu.visible = false;
-    for (when, shown) in [("pause", true), ("resume", false)] {
-        let event = node(&mut menu, "event.pause", &[("when", text(when))]);
-        let show = node(
-            &mut menu,
-            "action.component",
-            &[
-                ("component", text("visible")),
-                ("enabled", Value::Bool(shown)),
-            ],
-        );
-        link(&mut menu, &event, &show);
-    }
-    let button = |name: &str, operation: &str, params: &[(&str, Value)]| {
+    qa::on(&mut menu, "on_pause", "self.visible = paused");
+    let button = |name: &str, body: &str| {
         let mut e = Entity::new(name, None);
         e.parent = Some(menu.id.clone());
         e.ui = Some(UiElement {
@@ -4421,27 +3519,13 @@ fn paused_level() -> (Project, Id, Id, Id) {
             text: name.into(),
             ..Default::default()
         });
-        let click = node(&mut e, "event.click", &[]);
-        let act = node(&mut e, operation, params);
-        link(&mut e, &click, &act);
+        qa::on(&mut e, "on_click", body);
         e
     };
-    let resume = button("Continuar", "game.pause", &[("mode", text("resume"))]);
-    let quit = button("Sair", "game.quit", &[]);
+    let resume = button("Continuar", "game.resume()");
+    let quit = button("Sair", "game.quit()");
     let mut clock = Entity::new("Relógio", None);
-    let start = node(&mut clock, "event.scene_start", &[]);
-    let wait = node(
-        &mut clock,
-        "control.wait",
-        &[("seconds", Value::Number(0.5))],
-    );
-    let said = node(
-        &mut clock,
-        "debug.message",
-        &[("message", text("meio segundo"))],
-    );
-    link(&mut clock, &start, &wait);
-    link(&mut clock, &wait, &said);
+    after(&mut clock, 0.5, "print('meio segundo')");
     let (resume_id, quit_id) = (resume.id.clone(), quit.id.clone());
     project
         .scene_mut(&level)
@@ -4496,9 +3580,13 @@ fn escape_opens_the_pause_menu_whose_buttons_resume_and_quit() {
     assert!(report.paused);
     // Input logic runs in the pause, at run time; the wait counts game time only: half a
     // second after 1.0, plus the 0.8 s the game spent paused.
-    assert!(near(log_time(&report, "pulou"), 1.5), "{:?}", report.logs);
     assert!(
-        near(log_time(&report, "meio segundo"), 2.3167),
+        near(log_time(&report, "Herói · pulou"), 1.5),
+        "{:?}",
+        report.logs
+    );
+    assert!(
+        near(log_time(&report, "Relógio · meio segundo"), 2.3167),
         "{:?}",
         report.logs
     );
@@ -4649,7 +3737,7 @@ fn clicks_and_scenes_go_by_name_and_a_click_elsewhere_says_so() {
     assert!(near(stopped.time, 1.0), "{stopped:?}");
     // What no object or scene is called is refused before the run.
     let refused = |project: &Project, value: serde_json::Value| {
-        headless::simulate(project, &request(value)).unwrap_err()
+        qa::simulate(project, &request(value)).unwrap_err()
     };
     assert_eq!(
         refused(
@@ -4701,9 +3789,7 @@ fn clicks_and_scenes_go_by_name_and_a_click_elsewhere_says_so() {
     );
     // An object the game removed keeps its name.
     let mut target = Entity::new("Alvo", None);
-    let start = node(&mut target, "event.scene_start", &[]);
-    let remove = node(&mut target, "action.remove", &[]);
-    link(&mut target, &start, &remove);
+    qa::on(&mut target, "on_start", "self:destroy()");
     let mut removing = project.clone();
     removing.scene_mut(&level).unwrap().entities.push(target);
     let report = run(
@@ -4743,22 +3829,16 @@ fn clicks_and_scenes_go_by_name_and_a_click_elsewhere_says_so() {
 fn countdown_to_quit() -> Project {
     let mut project = Project::new("Depois");
     let mut clock = Entity::new("Relógio", None);
-    let start = node(&mut clock, "event.scene_start", &[]);
-    let mut previous = start;
-    for (seconds, message) in [(1., Some("um")), (0.5, Some("dois")), (0.5, None)] {
-        let wait = node(
-            &mut clock,
-            "control.wait",
-            &[("seconds", Value::Number(seconds))],
-        );
-        link(&mut clock, &previous, &wait);
-        let then = match message {
-            Some(message) => node(&mut clock, "debug.message", &[("message", text(message))]),
-            None => node(&mut clock, "game.quit", &[]),
-        };
-        link(&mut clock, &wait, &then);
-        previous = then;
-    }
+    qa::luau(
+        &mut clock,
+        "local M = {}
+        function M.on_start(self)
+            self:schedule({ { 1, M.say, 'um' }, { 0.5, M.say, 'dois' }, { 0.5, M.quit } })
+        end
+        function M.say(self, text) print(text) end
+        function M.quit(self) game.quit() end
+        return M",
+    );
     project.scenes[0].entities.push(clock);
     project
 }
@@ -4778,17 +3858,17 @@ fn then_seconds_goes_on_after_the_condition_and_says_when_it_held() {
     // When the condition held, and when the run ended: past `seconds`, for what came after.
     assert_eq!(
         (stopped.reason, stopped.detail.as_str()),
-        ("log_contains", "um")
+        ("log_contains", "Relógio · um")
     );
     assert!(near(stopped.time, 1.), "{stopped:?}");
     assert!(near(stopped.ended_at.unwrap(), 1.6), "{stopped:?}");
-    assert_eq!(texts(&report), ["um", "dois"]);
+    assert_eq!(texts(&report), ["Relógio · um", "Relógio · dois"]);
     // Without then_seconds the same run stops at the condition, with no ended_at.
     let plain = run(
         &project,
         json!({"seconds": 1.2, "until": {"log_contains": "um"}}),
     );
-    assert_eq!(texts(&plain), ["um"]);
+    assert_eq!(texts(&plain), ["Relógio · um"]);
     let stopped = plain.stopped_at.as_ref().unwrap();
     assert!(stopped.ended_at.is_none());
     assert!(
@@ -4797,7 +3877,7 @@ fn then_seconds_goes_on_after_the_condition_and_says_when_it_held() {
             .get("ended_at")
             .is_none()
     );
-    // Sair do jogo in that time ends the run sooner; stopped_at keeps the condition and says so.
+    // A quit in that time ends the run sooner; stopped_at keeps the condition and says so.
     let report = run(
         &project,
         json!({"seconds": 1.2, "until": {"log_contains": "um", "then_seconds": 5}}),
@@ -4810,7 +3890,7 @@ fn then_seconds_goes_on_after_the_condition_and_says_when_it_held() {
     );
     assert_eq!(
         stopped.detail,
-        "um; depois, Relógio pediu para sair do jogo (nó Sair do jogo)"
+        "Relógio · um; depois, Relógio pediu para sair do jogo (nó Sair do jogo)"
     );
     // A condition that never holds: the run lasts `seconds`, as without then_seconds.
     let report = run(
@@ -4833,7 +3913,7 @@ fn then_seconds_goes_on_after_the_condition_and_says_when_it_held() {
     assert!(near(*times.last().unwrap(), 1.6), "{times:?}");
     assert!(near(times[0], 0.4), "{times:?}");
     let refused = |until: serde_json::Value| {
-        headless::simulate(&project, &request(json!({"seconds": 1.0, "until": until}))).unwrap_err()
+        qa::simulate(&project, &request(json!({"seconds": 1.0, "until": until}))).unwrap_err()
     };
     let error = refused(json!({"log_contains": "um", "then_seconds": -1}));
     assert!(error.contains("then_seconds precisa ser"), "{error}");
@@ -4853,9 +3933,7 @@ fn logged_button(name: &str, rect: [f32; 4], layer: i32) -> Entity {
         size: [rect[2], rect[3]],
         ..Default::default()
     });
-    let clicked = node(&mut button, "event.click", &[]);
-    let said = node(&mut button, "debug.message", &[("message", text(name))]);
-    link(&mut button, &clicked, &said);
+    qa::on(&mut button, "on_click", "print(self.name)");
     button
 }
 
@@ -4893,11 +3971,11 @@ fn a_click_at_a_point_reaches_the_topmost_button_and_ui_says_what_covers_a_butto
         texts,
         [
             // Where both are, the one above takes the click, as in the game.
-            "Sair do jogo",
+            "Sair do jogo · Sair do jogo",
             // Where only the one below is, it does.
-            "Jogar de novo",
+            "Jogar de novo · Jogar de novo",
             // A panel above takes no clicks: the button under it does.
-            "Menu",
+            "Menu · Menu",
             "Clique ignorado: nenhum botão visível da interface em (750, 120).",
             "Clique ignorado: nenhum botão visível da interface em (5000, 5).",
         ]
@@ -4917,5 +3995,5 @@ fn a_click_at_a_point_reaches_the_topmost_button_and_ui_says_what_covers_a_butto
         &project,
         json!({"seconds": 0.5, "inputs": [{"type": "click", "at": 0.1, "entity": "Jogar de novo"}]}),
     );
-    assert_eq!(report.logs[0].text, "Jogar de novo");
+    assert_eq!(report.logs[0].text, "Jogar de novo · Jogar de novo");
 }
