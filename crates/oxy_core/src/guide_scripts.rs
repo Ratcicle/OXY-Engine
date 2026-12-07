@@ -428,19 +428,14 @@ mod tests {
         }
     }
 
-    /// The keys of the Guide's subjects (the pages of Scripts, the recipes in script and in
-    /// nodes) are unique in their lists and are names, never places: a subject keeps its key
+    /// The keys of the Guide's subjects (the pages of Scripts and the recipes) are unique in their lists and are names, never places: a subject keeps its key
     /// when another comes before it (the recipes' keys are their folders, see the integration
     /// tests), and each key finds its subject.
     #[test]
     fn the_keys_of_the_pages_and_recipes_are_unique_and_do_not_depend_on_places() {
-        let lists: [Vec<&str>; 3] = [
+        let lists: [Vec<&str>; 2] = [
             pages().iter().map(|page| page.key).collect(),
             guide_recipes::script_recipes()
-                .iter()
-                .map(|recipe| recipe.key)
-                .collect(),
-            guide_recipes::recipes()
                 .iter()
                 .map(|recipe| recipe.key)
                 .collect(),
@@ -468,14 +463,9 @@ mod tests {
             let found = guide_recipes::script_recipe(recipe.key).map(|r| r.title);
             assert_eq!(found, Some(recipe.title));
         }
-        for (index, recipe) in guide_recipes::recipes().iter().enumerate() {
-            let found = guide_recipes::recipe(recipe.key).map(|(i, r)| (i, r.title));
-            assert_eq!(found, Some((index, recipe.title)));
-        }
         // A key of the old kind, the place in the list, finds nothing.
         assert!(page("0").is_none());
         assert!(guide_recipes::script_recipe("0").is_none());
-        assert!(guide_recipes::recipe("1").is_none());
     }
 
     /// The pages name no version for the network, as the table of the API: the roadmap alone
@@ -499,6 +489,30 @@ mod tests {
             for (text, found) in texts {
                 assert!(found.is_none(), "{}: {found:?} em {text}", page.title);
             }
+        }
+    }
+
+    /// The pages and the recipes, with their scripts, say what things do without the node graph,
+    /// which left OXY in 0.7.3.
+    #[test]
+    fn no_page_and_no_recipe_speaks_of_nodes() {
+        let mut texts: Vec<&str> = Vec::new();
+        for page in pages() {
+            texts.extend([page.title, page.heading]);
+            texts.extend(page.blocks.iter().map(|block| match block {
+                Block::Text(text) | Block::Step(text) | Block::Heading(text) => *text,
+                Block::Code { code, .. } => code,
+            }));
+        }
+        for recipe in guide_recipes::script_recipes() {
+            texts.extend([recipe.title, recipe.setup, recipe.script, recipe.expected]);
+            texts.extend(recipe.scripts.iter().map(|(_, text)| *text));
+        }
+        for text in texts {
+            // A button of the pause menu recipe has this name.
+            let text = text.replace("Sair do jogo", "");
+            let found = registry::speaks_of_nodes(&text);
+            assert!(found.is_none(), "{found:?} em {text}");
         }
     }
 

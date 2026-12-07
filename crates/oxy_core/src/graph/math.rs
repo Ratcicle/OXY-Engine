@@ -88,41 +88,6 @@ pub(super) fn actions() -> Vec<OperationDef> {
         ),
     ]
 }
-pub fn math_help(id: &str) -> Option<(&'static str, &'static str, &'static str)> {
-    Some(match id {
-        "math.binary" => (
-            "Calcula A e B pela operação escolhida: soma, subtração, multiplicação, divisão, resto, mínimo ou máximo.",
-            "Energia menos Custo fornece a nova energia; o resto de Contador por 2 alterna entre 0 e 1.",
-            "Dividir ou tirar o resto por zero gera diagnóstico. O resto nunca é negativo: −1 mod 3 dá 2. Confira a ordem A e B ao subtrair, dividir ou tirar o resto.",
-        ),
-        "math.unary" => (
-            "Aplica uma função a um número: piso, teto, arredondar, truncar, valor absoluto, sinal ou raiz quadrada.",
-            "O piso de 2,7 é 2 e o teto é 3; o valor absoluto de uma diferença dá a distância entre dois números.",
-            "Arredondar leva as metades para longe do zero (2,5 vira 3; −2,5 vira −3). Truncar descarta a parte fracionária (−2,7 vira −2), e Piso desce (−2,7 vira −3). Sinal fornece −1, 0 ou 1. Raiz quadrada de número negativo gera diagnóstico.",
-        ),
-        "math.clamp" => (
-            "Mantém um número entre um mínimo e um máximo.",
-            "Limite Vida mais Cura entre 0 e 100 antes de alterar o atributo.",
-            "Um valor dentro do intervalo passa sem mudar. Mínimo maior que o máximo gera diagnóstico.",
-        ),
-        "text.time" => (
-            "Escreve uma quantidade de segundos como texto de tempo, como 01:23.45.",
-            "A cada passo, formate o atributo Tempo e grave o texto num atributo ligado a um texto da interface.",
-            "Trunca em vez de arredondar: 59,999 segundos mostram 00:59.99. A parte decimal usa ponto. Nos formatos com minutos, eles passam de 59 (62:05.00); em h:mm:ss, contam as horas. ss.cc mostra os segundos totais com dois dígitos ao menos (00.50). Tempo negativo ganha um - à frente; valor não finito gera diagnóstico.",
-        ),
-        "random.number" => (
-            "Sorteia um número a cada execução e o guarda na saída Valor. Com a mesma semente, a partida repete os mesmos sorteios.",
-            "No modo Inteiro, de 1 a 6, sorteia a face de um dado; ligue Valor ao Novo valor de Alterar atributo, executado em seguida.",
-            "É uma ação, não um dado, para que cada execução sorteie uma vez só: os nós que leem Valor depois dela, no mesmo fluxo, recebem o mesmo número, e ler Valor antes de executar o nó gera diagnóstico. O modo Real fica entre o mínimo e o máximo, sem chegar ao máximo; o Inteiro usa os inteiros entre os dois, extremos incluídos. Mínimo maior que o máximo gera diagnóstico. Cada nó tem sua própria sequência: acrescentar outro sorteio não muda os deste. O teste do editor e o jogo exportado começam cada partida com uma semente diferente.",
-        ),
-        "random.seed" => (
-            "Fixa a semente dos sorteios da partida: a partir dela, Sortear número repete a mesma sequência a cada partida.",
-            "Ao iniciar a cena, defina a semente 42 para que o desafio saia igual em toda partida.",
-            "A semente é um inteiro de 0 a 9007199254740991; outro valor gera diagnóstico. Definir a semente recomeça as sequências de todos os nós Sortear número, mesmo que seja a semente atual. Ela vale até o fim da partida, inclusive depois de mudar de cena.",
-        ),
-        _ => return None,
-    })
-}
 pub fn math_choices(
     operation: &str,
     parameter: &str,

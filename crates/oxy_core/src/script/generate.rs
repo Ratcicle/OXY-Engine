@@ -1,18 +1,14 @@
 //! What the API's registry gives besides the VM (design §5.3, §5.7): the definitions file
 //! luau-lsp reads, the plan-B module (`require("@oxy")`, unused by default), the data of the
 //! Guide's pages and docs/api-scripts.md. All of it comes from [`registry::API`] and
-//! [`registry::TYPES`], so a new row reaches every one of them; the reference also lists what
-//! plain Luau does of the nodes ([`registry::SYNTAX`]).
+//! [`registry::TYPES`], so a new row reaches every one of them.
 //!
 //! The definitions keep to the one form both of Luau's solvers read in luau-lsp 1.70.1 (S2): only
 //! `export type`, `declare name: type` and `declare function`; objects and their views as table
 //! types whose methods are function fields with an explicit `self`; `AnyObject` after
 //! `ScriptObject`. Luau's own functions (`error`) and the names kept for the network are not
 //! declared.
-use super::registry::{
-    API, ApiFn, ApiKind, ApiParam, Area, NameKind, SYNTAX, TYPES, TypeDef, View,
-};
-use crate::graph;
+use super::registry::{API, ApiFn, ApiKind, ApiParam, Area, NameKind, TYPES, TypeDef, View};
 use serde::Serialize;
 
 /// How the types of one object type read: the object itself, its attributes, its memory and
@@ -344,20 +340,6 @@ pub fn signature(f: &ApiFn) -> String {
     }
 }
 
-/// The nodes that do what `f` does, as the Guide names them: `Tocar som (action.sound)`.
-fn nodes(f: &ApiFn) -> Vec<String> {
-    f.nodes
-        .iter()
-        .map(|id| {
-            let label = graph::registry()
-                .iter()
-                .find(|op| op.id == *id)
-                .map_or(*id, |op| op.label);
-            format!("{label} ({id})")
-        })
-        .collect()
-}
-
 /// A parameter on a page of the Guide.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct GuideParam {
@@ -385,8 +367,6 @@ pub struct GuideEntry {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub checked: Vec<&'static str>,
     pub example: &'static str,
-    /// The equivalent nodes, by label and operation ID.
-    pub nodes: Vec<String>,
     /// Where it will run with networking, as the Guide says it.
     pub domain: &'static str,
     pub since: &'static str,
@@ -429,7 +409,6 @@ pub fn guide() -> Vec<GuidePage> {
                     errors: f.errors,
                     checked: f.names().into_iter().map(NameKind::checked).collect(),
                     example: f.example,
-                    nodes: nodes(f),
                     domain: f.domain.label(),
                     since: f.since,
                 })
@@ -486,27 +465,13 @@ pub fn markdown() -> String {
             for checked in &entry.checked {
                 out.push_str(&format!("- {checked}\n"));
             }
-            if !entry.nodes.is_empty() {
-                out.push_str(&format!("- Nós: {}.\n", entry.nodes.join(", ")));
-            }
             out.push_str(&format!(
                 "- Em rede: {}. Desde a {}.\n\n```lua\n{}\n```\n\n",
                 entry.domain, entry.since, entry.example
             ));
         }
     }
-    out.push_str(
-        "## Nós que viram Luau\n\nO que estas operações dos nós fazem o próprio Luau faz, sem \
-         uma função da API; as outras estão nas páginas acima, no item **Nós**.\n\n",
-    );
-    for (id, luau) in SYNTAX {
-        let label = graph::registry()
-            .iter()
-            .find(|op| op.id == *id)
-            .map_or(*id, |op| op.label);
-        out.push_str(&format!("- {label} (`{id}`): {luau}\n"));
-    }
-    out.push_str("\n## Tipos\n\n```lua\n");
+    out.push_str("## Tipos\n\n```lua\n");
     let mut shared = String::new();
     types(&mut shared);
     out.push_str(shared.trim_end());
@@ -769,7 +734,6 @@ mod tests {
             play.signature,
             "audio.play(name: string, options: PlayOptions?)"
         );
-        assert_eq!(play.nodes, ["Reproduzir WAV (action.sound)"]);
         let json = serde_json::to_value(&pages).unwrap();
         assert_eq!(json[0]["area"], "events");
         assert_eq!(json[0]["entries"][0]["signature"], "on_start(self: Object)");

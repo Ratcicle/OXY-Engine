@@ -3,7 +3,7 @@
 use super::{ApiField, ApiType, TypeDef, View};
 
 /// The fields of `on_character`'s event, as `runtime::scripts` builds it: the properties' names
-/// first, then the node's names kept as synonyms, so scripts written with them still check.
+/// first, then their old names, kept as synonyms so that scripts written with them still check.
 /// Fields that can be nil are optional.
 const CHARACTER_EVENT: &[ApiField] = &[
     ApiField {
@@ -56,8 +56,8 @@ const CHARACTER_EVENT: &[ApiField] = &[
     ApiField {
         name: "posture",
         ty: "\"Em pé\" | \"Agachado\" | \"Deslizando\"",
-        doc: "A postura, em português, como o nó a dá; `obj.character.posture` dá a mesma em \
-              inglês (\"standing\", \"crouched\", \"sliding\").",
+        doc: "A postura, em português; `obj.character.posture` dá a mesma em inglês \
+              (\"standing\", \"crouched\", \"sliding\").",
     },
     ApiField {
         name: "support",
@@ -136,22 +136,22 @@ const CHARACTER_EVENT: &[ApiField] = &[
     ApiField {
         name: "relative",
         ty: "vector",
-        doc: "O nome do nó para `own_velocity`, que continua valendo.",
+        doc: "O nome antigo de `own_velocity`, que continua valendo.",
     },
     ApiField {
         name: "horizontal",
         ty: "vector",
-        doc: "O nome do nó para `horizontal_velocity`, que continua valendo.",
+        doc: "O nome antigo de `horizontal_velocity`, que continua valendo.",
     },
     ApiField {
         name: "point",
         ty: "vector",
-        doc: "O nome do nó: `support_point` e, num \"side\", `contact_point`. Continua valendo.",
+        doc: "O nome antigo de `support_point` e, num \"side\", de `contact_point`.",
     },
     ApiField {
         name: "normal",
         ty: "vector",
-        doc: "O nome do nó: `support_normal` e, num \"side\", `contact_normal`. Continua valendo.",
+        doc: "O nome antigo de `support_normal` e, num \"side\", de `contact_normal`.",
     },
 ];
 
@@ -174,8 +174,8 @@ pub static TYPES: &[ApiType] = &[
         name: "CharacterEvent",
         generics: "",
         doc: "Um evento do personagem 3D: o que houve (`kind`) e o estado do personagem naquele \
-              passo, com os nomes das propriedades de `obj.character`. Os nomes do nó Evento de \
-              personagem (`relative`, `horizontal`, `point`, `normal`) continuam valendo.",
+              passo, com os nomes das propriedades de `obj.character`. Os nomes antigos \
+              (`relative`, `horizontal`, `point`, `normal`) continuam valendo.",
         def: TypeDef::Table(CHARACTER_EVENT),
     },
     ApiType {

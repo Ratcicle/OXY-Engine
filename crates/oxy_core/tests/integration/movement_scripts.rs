@@ -442,7 +442,7 @@ return M
     assert!(
         teleport
             .doc
-            .contains("Os eventos do trajeto abandonado que ainda não rodaram caem"),
+            .contains("Os eventos do lugar de antes que ainda não rodaram neste passo"),
         "{}",
         teleport.doc
     );

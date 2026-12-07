@@ -18,7 +18,6 @@ pub mod fs_ops;
 pub mod game_ui;
 pub mod geometry;
 pub mod graph;
-pub mod guide;
 pub mod guide_recipes;
 pub mod guide_scripts;
 pub mod headless;

@@ -1,9 +1,8 @@
 //! The areas of the scripts' API that reach the world beyond objects (design §5.4, stage 4): the
 //! 3D character through `obj.character`, the physics (switches and queries), animations, the
 //! camera, the interface, the sound loops and volumes, the game, the saved progress, input,
-//! time and draws, and the names kept for the network. Each function does what its node does,
-//! through the same operation, and refuses what it cannot do with a message that names the
-//! object; a project that uses every area replays alike and survives a VM made anew.
+//! time and draws, and the names kept for the network. Each function refuses what it
+//! cannot do with a message that names the object; a project that uses every area replays alike and survives a VM made anew.
 use oxy_core::{
     animation::Clip,
     character::{CameraMode, CameraRig, CharacterConfig, MovementProfile},
@@ -101,6 +100,91 @@ fn errors(rt: &Runtime) -> Vec<String> {
     rt.script_errors()
         .map(|(_, text, _)| text.to_owned())
         .collect()
+}
+
+/// Where a function takes one of a fixed list of names, its type lists them, and the game takes
+/// every one: a name the types show and the game does not know would stop the script.
+#[test]
+fn every_name_the_types_list_works_in_the_game() {
+    let choices = |row: &str, name: &str| {
+        let row = script::registry::find(row).unwrap();
+        let param = row.params.iter().find(|p| p.name == name).unwrap();
+        param.choices().unwrap()
+    };
+    let calls = [
+        (
+            choices("Character:set_param", "name"),
+            r#"c:set_param("NOME", c:get_param("NOME"))"#,
+        ),
+        (
+            choices("Character:get_param", "name"),
+            r#"assert(c:get_param("NOME"))"#,
+        ),
+        (
+            choices("Character:set_option", "name"),
+            r#"c:set_option("NOME", true)"#,
+        ),
+        (
+            choices("Character:set_posture", "kind"),
+            r#"c:set_posture("NOME", true)"#,
+        ),
+        (
+            choices("Character:block", "channel"),
+            r#"c:block("NOME", "teste", true)"#,
+        ),
+        (
+            choices("Character:block_reasons", "channel"),
+            r#"assert(c:block_reasons("NOME"))"#,
+        ),
+        (
+            choices("Character:apply_profile", "profile"),
+            r#"c:apply_profile("NOME", true)"#,
+        ),
+        (
+            choices("camera.set", "setting"),
+            r#"camera.set(v, "NOME", 10, 0)"#,
+        ),
+        (
+            choices("camera.set_mode", "mode"),
+            r#"camera.set_mode(v, "NOME", 0)"#,
+        ),
+        (
+            choices("time.format", "format"),
+            r#"assert(time.format(75.5, "NOME") ~= "")"#,
+        ),
+        (
+            choices("audio.set_volume", "channel"),
+            r#"audio.set_volume("NOME", 0.5)"#,
+        ),
+        (
+            choices("audio.volume", "channel"),
+            r#"assert(audio.volume("NOME") == 0.5)"#,
+        ),
+    ];
+    let lines: Vec<String> = calls
+        .iter()
+        .flat_map(|(names, line)| names.iter().map(|name| line.replace("NOME", name)))
+        .collect();
+    let source = format!(
+        "local M = {{}}\nfunction M.tudo(self)\nlocal c, v = self.character, scene.get(\"Vista\")\n\
+         {}\nself.attr.Resultado = \"fim\"\nend\nreturn M\n",
+        lines.join("\n")
+    );
+    let mut player = object("Jogador", None);
+    player.character3d = Some(CharacterConfig::default());
+    player.transform.position[1] = 0.02;
+    let id = player.id.clone();
+    let mut view = Entity::new("Vista", None);
+    view.camera = Some(Camera::default());
+    view.camera_rig = Some(CameraRig {
+        target: Some(id.clone()),
+        ..Default::default()
+    });
+    let mut rt = run(&world(vec![player, view]), &source);
+    step(&mut rt, 2);
+    assert_eq!(ask(&mut rt, &id, "tudo"), "fim");
+    step(&mut rt, 2);
+    assert!(errors(&rt).is_empty(), "{:?}", errors(&rt));
 }
 
 const CHARACTER: &str = r#"local M = {}
@@ -628,7 +712,7 @@ return M
 "#;
 
 #[test]
-fn the_camera_reads_and_commands_through_the_nodes_operations() {
+fn the_camera_reads_and_commands_through_the_operations() {
     let mut player = Entity::new("Jogador", None);
     player.character3d = Some(CharacterConfig::default());
     player.transform.position[1] = 0.02;
@@ -805,7 +889,7 @@ return M
 "#;
 
 #[test]
-fn sound_loops_stops_and_volumes_go_through_the_nodes_operations() {
+fn sound_loops_stops_and_volumes_go_through_the_operations() {
     let mut player = object("Jogador", None);
     player.scripts = vec![ScriptRef::new(PATH)];
     let id = player.id.clone();
@@ -930,7 +1014,7 @@ fn the_game_pause_cursor_quitting_saved_progress_and_input_read_and_act() {
     );
     assert_eq!(
         ask(&mut rt, &id, "lido"),
-        // Without a camera that turns with the mouse the look stays 0, as for the node.
+        // Without a camera that turns with the mouse the look stays 0.
         "Pular:truetruefalse atacar:falsefalsefalse 0,1 0,0 1"
     );
     rt.advance(

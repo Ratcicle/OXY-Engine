@@ -19,7 +19,7 @@ export type Step = { any }
 --- Valor de uma variável do jogo.
 export type VarValue = boolean | number | string | vector
 
---- Um evento do personagem 3D: o que houve (`kind`) e o estado do personagem naquele passo, com os nomes das propriedades de `obj.character`. Os nomes do nó Evento de personagem (`relative`, `horizontal`, `point`, `normal`) continuam valendo.
+--- Um evento do personagem 3D: o que houve (`kind`) e o estado do personagem naquele passo, com os nomes das propriedades de `obj.character`. Os nomes antigos (`relative`, `horizontal`, `point`, `normal`) continuam valendo.
 export type CharacterEvent = {
     --- O que houve: "jump" (pulou), "land" (pousou), "leave" (saiu do chão), "surface" (a superfície sob os pés mudou), "posture" (a postura mudou) ou "side" (encostou de lado num objeto).
     kind: "jump" | "land" | "leave" | "surface" | "posture" | "side",
@@ -39,7 +39,7 @@ export type CharacterEvent = {
     rising: boolean,
     --- Se o personagem está no ar, caindo.
     falling: boolean,
-    --- A postura, em português, como o nó a dá; `obj.character.posture` dá a mesma em inglês ("standing", "crouched", "sliding").
+    --- A postura, em português; `obj.character.posture` dá a mesma em inglês ("standing", "crouched", "sliding").
     posture: "Em pé" | "Agachado" | "Deslizando",
     --- O objeto em que o personagem pisa; nil no ar.
     support: Object?,
@@ -69,13 +69,13 @@ export type CharacterEvent = {
     contact_point: vector?,
     --- Num "side", para onde a face encostada aponta; nil nos outros.
     contact_normal: vector?,
-    --- O nome do nó para `own_velocity`, que continua valendo.
+    --- O nome antigo de `own_velocity`, que continua valendo.
     relative: vector,
-    --- O nome do nó para `horizontal_velocity`, que continua valendo.
+    --- O nome antigo de `horizontal_velocity`, que continua valendo.
     horizontal: vector,
-    --- O nome do nó: `support_point` e, num "side", `contact_point`. Continua valendo.
+    --- O nome antigo de `support_point` e, num "side", de `contact_point`.
     point: vector,
-    --- O nome do nó: `support_normal` e, num "side", `contact_normal`. Continua valendo.
+    --- O nome antigo de `support_normal` e, num "side", de `contact_normal`.
     normal: vector,
 }
 
@@ -103,7 +103,7 @@ export type Object = {
     --- Só leitura. Dois objetos podem ter o mesmo nome, nunca o mesmo ID: serve de chave para guardar algo por objeto. Para mostrar um objeto a quem joga, use `name`.
     id: string,
     --- O nome do objeto na cena.
-    --- Só leitura. `print` e `tostring` mostram um objeto por esse nome. A raiz de uma cópia de `obj:clone` leva " (cópia)" no fim do nome, como as do nó Criar cópia de objeto, e o que está nela fica com os nomes do original; as cópias de `scene.spawn_model` ficam com os nomes do modelo.
+    --- Só leitura. `print` e `tostring` mostram um objeto por esse nome. A raiz de uma cópia de `obj:clone` leva " (cópia)" no fim do nome, e o que está nela fica com os nomes do original; as cópias de `scene.spawn_model` ficam com os nomes do modelo.
     name: string,
     --- O pai do objeto na Hierarquia, ou nil num objeto da raiz.
     --- Só leitura. Um script compartilhado por vários objetos alcança o grupo de cada um por aqui, sem uma referência fixa.
@@ -123,46 +123,43 @@ export type Object = {
     --- Um objeto removido continua sendo um valor no script (num atributo, na memória ou numa mensagem), mas ler ou escrever nele é um erro; confira antes com `exists`.
     exists: (self: Object) -> boolean,
     --- Se o objeto aparece: false o esconde, true o mostra.
-    --- Como o nó Ativar / desativar componente (Visibilidade). Esconder um grupo esconde o que está nele, mas o `visible` dos filhos continua true; um botão escondido (ou num grupo escondido) não recebe cliques.
+    --- Esconder um grupo esconde o que está nele, mas o `visible` dos filhos continua true. Um objeto escondido continua colidindo (o colisor se desliga em `obj.collider.enabled`); um botão escondido (ou num grupo escondido) não recebe cliques.
     visible: boolean,
-    --- Se a lógica de nós (o grafo) do objeto roda; os scripts dele seguem.
-    --- Como o nó Ativar / desativar componente (Comportamento visual): false para o grafo e descarta as esperas dele; um erro no grafo também o põe em false. Os scripts têm o próprio liga e desliga.
-    logic_enabled: boolean,
     --- Diz se o objeto tem o componente, ligado ou não.
     --- Confira antes de agir sobre outro objeto, como o que entrou numa área: um personagem, uma caixa de física.
     has_component: (self: Object, kind: "animation" | "area" | "camera" | "character" | "collider" | "controller" | "platform" | "ui") -> boolean,
     --- Tira o objeto e tudo o que está nele da cena, na hora.
-    --- Como o nó Remover objeto. Os temporizadores, as mensagens e a memória dele vão junto. `self:destroy()` encerra a chamada em silêncio no próximo uso de `self`; o que vem antes vale.
+    --- Os temporizadores, as mensagens e a memória dele vão junto. `self:destroy()` encerra a chamada em silêncio no próximo uso de `self`; o que vem antes vale.
     destroy: (self: Object) -> (),
     --- Copia o objeto e tudo o que está nele, como está agora, e devolve a cópia.
-    --- Como o nó Criar cópia de objeto: a cópia fica no mesmo pai e no mesmo lugar do original (`offset` a desloca nos eixos do pai; `position` a põe num lugar), com os atributos, os scripts e a lógica dele; a memória dos scripts nasce com os valores declarados, e o `on_start` deles roda depois desta chamada. Um clipe com Tocar ao iniciar já toca na cópia, desde o começo: se ele move a cópia, ponha-a no lugar com `position` (onde ela começa o percurso) ou `offset` aqui na chamada, porque escrever `copia.position` depois para com erro. Os IDs da cópia saem deste objeto, deste script e de quantas cópias ele já fez: a mesma partida dá os mesmos IDs.
+    --- A cópia fica no mesmo pai e no mesmo lugar do original (`offset` a desloca nos eixos do pai; `position` a põe num lugar), com os atributos e os scripts dele; a memória dos scripts nasce com os valores declarados, e o `on_start` deles roda depois desta chamada. Um clipe com Tocar ao iniciar já toca na cópia, desde o começo: se ele move a cópia, ponha-a no lugar com `position` (onde ela começa o percurso) ou `offset` aqui na chamada, porque escrever `copia.position` depois para com erro. Os IDs da cópia saem deste objeto, deste script e de quantas cópias ele já fez: a mesma partida dá os mesmos IDs.
     clone: (self: Object, options: SpawnOptions?) -> Object,
     --- true só na primeira vez que `other` é atingido nesta ativação da área do objeto.
-    --- A regra "Uma vez por ativação" do nó Aplicar dano, sem o dano: a área conta quem já atingiu até ser desligada e ligada de novo, e os acertos do grafo e dos scripts somam juntos. Em `on_area_enter` e `on_area_exit` da própria área, conta na ativação do evento, como o nó, mesmo que a área tenha desligado depois; fora deles, na ativação de agora, e uma área desligada dá false. O dano vira uma conta: `other.attr.Vida -= 25`.
+    --- Serve para um golpe acertar cada alvo uma vez só: a área guarda quem já foi atingido, para todos os scripts que perguntam a ela, até ser desligada e ligada de novo. Em `on_area_enter` e `on_area_exit` da própria área, conta na ativação em que o evento aconteceu, mesmo que a área tenha desligado depois; fora deles, na ativação de agora, e uma área desligada dá false. Não tira vida de ninguém: o dano é uma conta do script, como `other.attr.Vida -= 25`.
     first_hit: (self: Object, other: Object) -> boolean,
     --- Manda uma mensagem ao objeto: `on_message` dos scripts dele a recebe.
     --- A mensagem chega na fase seguinte da lógica, como `on_message(self, name, value, from)`. Um script pode mandar até 1.024 mensagens de um objeto por passo, e os scripts da cena, 4.096.
     send: (self: Object, name: string, value: any?) -> (),
     --- A posição do objeto em metros, nos eixos do pai, como as Propriedades mostram.
-    --- Escrever move o objeto, como o nó Mover / girar / escalar objeto, e recusa o que ele recusa: um personagem 3D (mova-o pelo personagem) e um objeto que uma animação tocando posiciona.
+    --- Escrever move o objeto na hora, com o que está nele. Dois objetos não aceitam, e a escrita é um erro: um personagem 3D, que se move pelos comandos de `obj.character`, e um objeto que uma animação tocando posiciona (pause-a antes).
     position: vector,
     --- A posição do pivô do objeto no mundo, em metros.
     --- Num personagem 3D, a origem dele. Escrever move o objeto como `position`.
     world_position: vector,
     --- A rotação do objeto em graus, nos eixos X, Y e Z do pai, como as Propriedades mostram.
-    --- Escrever gira o objeto, como o nó Mover / girar / escalar objeto, e recusa o que ele recusa. Para girar aos poucos ou combinar giros, use `orientation` e `quat`.
+    --- Escrever gira o objeto na hora, com as regras de `position`; um personagem 3D gira com `obj.character:set_yaw`. Para girar aos poucos ou combinar giros, use `orientation` e `quat`.
     rotation: vector,
     --- A rotação do objeto como quatérnio, nos eixos do pai.
     --- Escrever gira o objeto como `rotation`, com os ângulos mais perto dos de agora. As funções de `quat` combinam e interpolam giros.
     orientation: Quat,
     --- A escala do objeto em X, Y e Z, relativa ao pai, como as Propriedades mostram.
-    --- Escrever muda o tamanho, como o nó Mover / girar / escalar objeto: cada eixo fica acima de 0,00001 em valor absoluto.
+    --- Escrever muda o tamanho do objeto e do que está nele, com as regras de `position`; cada eixo fica acima de 0,00001 em valor absoluto.
     scale: vector,
     --- O giro horizontal do objeto no mundo, em graus: para onde a frente (-Z) aponta.
-    --- Só leitura, como o Giro horizontal do nó Ler posição e orientação: 0 olha para -Z e 90 para -X. Um personagem 3D gira com o giro do personagem.
+    --- Só leitura: 0 olha para -Z e 90 para -X. Para virar um objeto, escreva `rotation`; um personagem 3D vira com `obj.character:set_yaw`.
     yaw: number,
     --- Leva o objeto para uma posição do mundo de uma vez, como um salto.
-    --- Como escrever `world_position`, mas as plataformas móveis do objeto e do que está nele soltam quem está em cima, sem lançá-lo (o modo Salto do nó Mover / girar / escalar objeto).
+    --- Como escrever `world_position`, mas as plataformas móveis do objeto e do que está nele soltam quem está em cima, sem lançá-lo.
     jump_to: (self: Object, position: vector) -> (),
     --- Uma direção nos eixos do objeto, girada para os eixos do mundo.
     --- Só a rotação conta (a escala e a posição não): a frente do objeto no mundo é `self:to_world_direction(vector.create(0, 0, -1))`.
@@ -182,13 +179,13 @@ export type Object = {
     --- Só em `self`. Um campo simples (número, texto, booleano, vetor, objeto, superfície) é lido e gravado na engine na hora, conferido na linha; um campo de objeto ou de superfície recebe nil para ficar vazio. Uma tabela é montada na primeira leitura da chamada e gravada de volta quando a chamada termina, com ou sem erro. O primeiro nível não se percorre nem se mede (`pairs`, `#`, `table.clone`): guarde listas num campo.
     state: any,
     --- Chama `fn(self, ...)` depois de `seconds` segundos de jogo.
-    --- No mínimo no passo seguinte, como o nó Esperar sem bloquear: os dois, começados no mesmo passo com o mesmo tempo, disparam no mesmo passo. A engine guarda o nome da função e os dados, então o temporizador atravessa a recarga do script. Devolve o número que `cancel` recebe.
+    --- No mínimo no passo seguinte, também com 0 segundos. O tempo é o do jogo: para na pausa e segue de onde estava quando o jogo retoma. A engine guarda o nome da função e os dados, então o temporizador atravessa a recarga do script. Devolve o número que `cancel` recebe.
     after: (self: Object, seconds: number, fn: (Object, ...any) -> (), ...any) -> number,
     --- Chama `fn(self, ...)` a cada `seconds` segundos de jogo, até `cancel`.
     --- A primeira chamada sai depois de `seconds`. As regras de `after` valem aqui.
     every: (self: Object, seconds: number, fn: (Object, ...any) -> (), ...any) -> number,
     --- Chama `fn(self, item)` com cada item da lista, um a cada `interval` segundos.
-    --- O item k sai aos (k-1) × `interval` segundos da chamada, como `self:after` chamaria: o primeiro no passo seguinte, como `self:after(0)`, e os outros na grade das esperas do grafo. O estado que precisa valer já neste passo, grave direto antes; o primeiro item o grava de novo, e um efeito dele (um som) sairia duas vezes.
+    --- O item k sai aos (k-1) × `interval` segundos da chamada, no mesmo passo em que um `self:after` com esse tempo sairia: o primeiro, então, no passo seguinte. O que precisa valer já neste passo (um texto, uma cor), grave direto antes da chamada, e o primeiro item o grava de novo; com um efeito, como um som, não faça isso, porque ele sairia duas vezes.
     sequence: (self: Object, interval: number, fn: (Object, any) -> (), items: { any }) -> number,
     --- Passos com atrasos próprios: `{ {atraso, M.f, dado?}, ... }`.
     --- Cada atraso conta do passo anterior; o primeiro, da chamada, no mínimo o passo seguinte.
@@ -222,7 +219,7 @@ export type ScriptObject<A, S> = {
     --- Só leitura. Dois objetos podem ter o mesmo nome, nunca o mesmo ID: serve de chave para guardar algo por objeto. Para mostrar um objeto a quem joga, use `name`.
     id: string,
     --- O nome do objeto na cena.
-    --- Só leitura. `print` e `tostring` mostram um objeto por esse nome. A raiz de uma cópia de `obj:clone` leva " (cópia)" no fim do nome, como as do nó Criar cópia de objeto, e o que está nela fica com os nomes do original; as cópias de `scene.spawn_model` ficam com os nomes do modelo.
+    --- Só leitura. `print` e `tostring` mostram um objeto por esse nome. A raiz de uma cópia de `obj:clone` leva " (cópia)" no fim do nome, e o que está nela fica com os nomes do original; as cópias de `scene.spawn_model` ficam com os nomes do modelo.
     name: string,
     --- O pai do objeto na Hierarquia, ou nil num objeto da raiz.
     --- Só leitura. Um script compartilhado por vários objetos alcança o grupo de cada um por aqui, sem uma referência fixa.
@@ -242,46 +239,43 @@ export type ScriptObject<A, S> = {
     --- Um objeto removido continua sendo um valor no script (num atributo, na memória ou numa mensagem), mas ler ou escrever nele é um erro; confira antes com `exists`.
     exists: (self: ScriptObject<A, S>) -> boolean,
     --- Se o objeto aparece: false o esconde, true o mostra.
-    --- Como o nó Ativar / desativar componente (Visibilidade). Esconder um grupo esconde o que está nele, mas o `visible` dos filhos continua true; um botão escondido (ou num grupo escondido) não recebe cliques.
+    --- Esconder um grupo esconde o que está nele, mas o `visible` dos filhos continua true. Um objeto escondido continua colidindo (o colisor se desliga em `obj.collider.enabled`); um botão escondido (ou num grupo escondido) não recebe cliques.
     visible: boolean,
-    --- Se a lógica de nós (o grafo) do objeto roda; os scripts dele seguem.
-    --- Como o nó Ativar / desativar componente (Comportamento visual): false para o grafo e descarta as esperas dele; um erro no grafo também o põe em false. Os scripts têm o próprio liga e desliga.
-    logic_enabled: boolean,
     --- Diz se o objeto tem o componente, ligado ou não.
     --- Confira antes de agir sobre outro objeto, como o que entrou numa área: um personagem, uma caixa de física.
     has_component: (self: ScriptObject<A, S>, kind: "animation" | "area" | "camera" | "character" | "collider" | "controller" | "platform" | "ui") -> boolean,
     --- Tira o objeto e tudo o que está nele da cena, na hora.
-    --- Como o nó Remover objeto. Os temporizadores, as mensagens e a memória dele vão junto. `self:destroy()` encerra a chamada em silêncio no próximo uso de `self`; o que vem antes vale.
+    --- Os temporizadores, as mensagens e a memória dele vão junto. `self:destroy()` encerra a chamada em silêncio no próximo uso de `self`; o que vem antes vale.
     destroy: (self: ScriptObject<A, S>) -> (),
     --- Copia o objeto e tudo o que está nele, como está agora, e devolve a cópia.
-    --- Como o nó Criar cópia de objeto: a cópia fica no mesmo pai e no mesmo lugar do original (`offset` a desloca nos eixos do pai; `position` a põe num lugar), com os atributos, os scripts e a lógica dele; a memória dos scripts nasce com os valores declarados, e o `on_start` deles roda depois desta chamada. Um clipe com Tocar ao iniciar já toca na cópia, desde o começo: se ele move a cópia, ponha-a no lugar com `position` (onde ela começa o percurso) ou `offset` aqui na chamada, porque escrever `copia.position` depois para com erro. Os IDs da cópia saem deste objeto, deste script e de quantas cópias ele já fez: a mesma partida dá os mesmos IDs.
+    --- A cópia fica no mesmo pai e no mesmo lugar do original (`offset` a desloca nos eixos do pai; `position` a põe num lugar), com os atributos e os scripts dele; a memória dos scripts nasce com os valores declarados, e o `on_start` deles roda depois desta chamada. Um clipe com Tocar ao iniciar já toca na cópia, desde o começo: se ele move a cópia, ponha-a no lugar com `position` (onde ela começa o percurso) ou `offset` aqui na chamada, porque escrever `copia.position` depois para com erro. Os IDs da cópia saem deste objeto, deste script e de quantas cópias ele já fez: a mesma partida dá os mesmos IDs.
     clone: (self: ScriptObject<A, S>, options: SpawnOptions?) -> Object,
     --- true só na primeira vez que `other` é atingido nesta ativação da área do objeto.
-    --- A regra "Uma vez por ativação" do nó Aplicar dano, sem o dano: a área conta quem já atingiu até ser desligada e ligada de novo, e os acertos do grafo e dos scripts somam juntos. Em `on_area_enter` e `on_area_exit` da própria área, conta na ativação do evento, como o nó, mesmo que a área tenha desligado depois; fora deles, na ativação de agora, e uma área desligada dá false. O dano vira uma conta: `other.attr.Vida -= 25`.
+    --- Serve para um golpe acertar cada alvo uma vez só: a área guarda quem já foi atingido, para todos os scripts que perguntam a ela, até ser desligada e ligada de novo. Em `on_area_enter` e `on_area_exit` da própria área, conta na ativação em que o evento aconteceu, mesmo que a área tenha desligado depois; fora deles, na ativação de agora, e uma área desligada dá false. Não tira vida de ninguém: o dano é uma conta do script, como `other.attr.Vida -= 25`.
     first_hit: (self: ScriptObject<A, S>, other: Object) -> boolean,
     --- Manda uma mensagem ao objeto: `on_message` dos scripts dele a recebe.
     --- A mensagem chega na fase seguinte da lógica, como `on_message(self, name, value, from)`. Um script pode mandar até 1.024 mensagens de um objeto por passo, e os scripts da cena, 4.096.
     send: (self: ScriptObject<A, S>, name: string, value: any?) -> (),
     --- A posição do objeto em metros, nos eixos do pai, como as Propriedades mostram.
-    --- Escrever move o objeto, como o nó Mover / girar / escalar objeto, e recusa o que ele recusa: um personagem 3D (mova-o pelo personagem) e um objeto que uma animação tocando posiciona.
+    --- Escrever move o objeto na hora, com o que está nele. Dois objetos não aceitam, e a escrita é um erro: um personagem 3D, que se move pelos comandos de `obj.character`, e um objeto que uma animação tocando posiciona (pause-a antes).
     position: vector,
     --- A posição do pivô do objeto no mundo, em metros.
     --- Num personagem 3D, a origem dele. Escrever move o objeto como `position`.
     world_position: vector,
     --- A rotação do objeto em graus, nos eixos X, Y e Z do pai, como as Propriedades mostram.
-    --- Escrever gira o objeto, como o nó Mover / girar / escalar objeto, e recusa o que ele recusa. Para girar aos poucos ou combinar giros, use `orientation` e `quat`.
+    --- Escrever gira o objeto na hora, com as regras de `position`; um personagem 3D gira com `obj.character:set_yaw`. Para girar aos poucos ou combinar giros, use `orientation` e `quat`.
     rotation: vector,
     --- A rotação do objeto como quatérnio, nos eixos do pai.
     --- Escrever gira o objeto como `rotation`, com os ângulos mais perto dos de agora. As funções de `quat` combinam e interpolam giros.
     orientation: Quat,
     --- A escala do objeto em X, Y e Z, relativa ao pai, como as Propriedades mostram.
-    --- Escrever muda o tamanho, como o nó Mover / girar / escalar objeto: cada eixo fica acima de 0,00001 em valor absoluto.
+    --- Escrever muda o tamanho do objeto e do que está nele, com as regras de `position`; cada eixo fica acima de 0,00001 em valor absoluto.
     scale: vector,
     --- O giro horizontal do objeto no mundo, em graus: para onde a frente (-Z) aponta.
-    --- Só leitura, como o Giro horizontal do nó Ler posição e orientação: 0 olha para -Z e 90 para -X. Um personagem 3D gira com o giro do personagem.
+    --- Só leitura: 0 olha para -Z e 90 para -X. Para virar um objeto, escreva `rotation`; um personagem 3D vira com `obj.character:set_yaw`.
     yaw: number,
     --- Leva o objeto para uma posição do mundo de uma vez, como um salto.
-    --- Como escrever `world_position`, mas as plataformas móveis do objeto e do que está nele soltam quem está em cima, sem lançá-lo (o modo Salto do nó Mover / girar / escalar objeto).
+    --- Como escrever `world_position`, mas as plataformas móveis do objeto e do que está nele soltam quem está em cima, sem lançá-lo.
     jump_to: (self: ScriptObject<A, S>, position: vector) -> (),
     --- Uma direção nos eixos do objeto, girada para os eixos do mundo.
     --- Só a rotação conta (a escala e a posição não): a frente do objeto no mundo é `self:to_world_direction(vector.create(0, 0, -1))`.
@@ -301,13 +295,13 @@ export type ScriptObject<A, S> = {
     --- Só em `self`. Um campo simples (número, texto, booleano, vetor, objeto, superfície) é lido e gravado na engine na hora, conferido na linha; um campo de objeto ou de superfície recebe nil para ficar vazio. Uma tabela é montada na primeira leitura da chamada e gravada de volta quando a chamada termina, com ou sem erro. O primeiro nível não se percorre nem se mede (`pairs`, `#`, `table.clone`): guarde listas num campo.
     state: S & {},
     --- Chama `fn(self, ...)` depois de `seconds` segundos de jogo.
-    --- No mínimo no passo seguinte, como o nó Esperar sem bloquear: os dois, começados no mesmo passo com o mesmo tempo, disparam no mesmo passo. A engine guarda o nome da função e os dados, então o temporizador atravessa a recarga do script. Devolve o número que `cancel` recebe.
+    --- No mínimo no passo seguinte, também com 0 segundos. O tempo é o do jogo: para na pausa e segue de onde estava quando o jogo retoma. A engine guarda o nome da função e os dados, então o temporizador atravessa a recarga do script. Devolve o número que `cancel` recebe.
     after: <X...>(self: ScriptObject<A, S>, seconds: number, fn: (ScriptObject<A, S>, X...) -> (), X...) -> number,
     --- Chama `fn(self, ...)` a cada `seconds` segundos de jogo, até `cancel`.
     --- A primeira chamada sai depois de `seconds`. As regras de `after` valem aqui.
     every: <X...>(self: ScriptObject<A, S>, seconds: number, fn: (ScriptObject<A, S>, X...) -> (), X...) -> number,
     --- Chama `fn(self, item)` com cada item da lista, um a cada `interval` segundos.
-    --- O item k sai aos (k-1) × `interval` segundos da chamada, como `self:after` chamaria: o primeiro no passo seguinte, como `self:after(0)`, e os outros na grade das esperas do grafo. O estado que precisa valer já neste passo, grave direto antes; o primeiro item o grava de novo, e um efeito dele (um som) sairia duas vezes.
+    --- O item k sai aos (k-1) × `interval` segundos da chamada, no mesmo passo em que um `self:after` com esse tempo sairia: o primeiro, então, no passo seguinte. O que precisa valer já neste passo (um texto, uma cor), grave direto antes da chamada, e o primeiro item o grava de novo; com um efeito, como um som, não faça isso, porque ele sairia duas vezes.
     sequence: <T>(self: ScriptObject<A, S>, interval: number, fn: (ScriptObject<A, S>, T) -> (), items: { T }) -> number,
     --- Passos com atrasos próprios: `{ {atraso, M.f, dado?}, ... }`.
     --- Cada atraso conta do passo anterior; o primeiro, da chamada, no mínimo o passo seguinte.
@@ -363,50 +357,50 @@ export type SpawnOptions = {
 --- O Personagem 3D de um objeto, por `obj.character`: o estado e os comandos dele.
 export type Character = {
     --- A posição dos pés do personagem no mundo, em metros.
-    --- Só leitura, como a Posição de Ler personagem 3D: a origem do corpo, nos pés. Para mover o personagem, use `move`, `set_velocity` ou `teleport`.
+    --- Só leitura: é a origem do corpo, que fica nos pés. Para mover o personagem, use `move`, `set_velocity` ou `teleport`.
     position: vector,
     --- A velocidade total do personagem, em m/s, com a do apoio.
-    --- Só leitura, como a Velocidade total de Ler personagem 3D: sobre uma plataforma que anda, inclui a velocidade dela.
+    --- Só leitura: sobre uma plataforma que anda, inclui a velocidade dela. Sem ela, é `own_velocity`.
     velocity: vector,
     --- A velocidade própria do personagem, em m/s: o embalo, sem a do apoio.
-    --- Só leitura, como a Velocidade própria de Ler personagem 3D.
+    --- Só leitura: parado sobre uma plataforma que anda, o personagem tem velocidade própria zero.
     own_velocity: vector,
     --- A velocidade total do personagem no plano, em m/s: a mesma com y = 0.
-    --- Só leitura, como a Velocidade horizontal de Ler personagem 3D.
+    --- Só leitura: `velocity` sem a subida nem a queda. O comprimento dela é `speed`.
     horizontal_velocity: vector,
     --- A rapidez horizontal do personagem, em m/s.
-    --- Só leitura, como a Rapidez horizontal de Ler personagem 3D: o comprimento de `horizontal_velocity`.
+    --- Só leitura: o comprimento de `horizontal_velocity`, com a velocidade do apoio.
     speed: number,
     --- Se o personagem está no chão, num apoio em que pode ficar em pé.
-    --- Só leitura, como No chão de Ler personagem 3D; uma parede não é apoio.
+    --- Só leitura: uma parede não é apoio.
     grounded: boolean,
     --- Se o personagem está no ar, subindo.
-    --- Só leitura, como Subindo de Ler personagem 3D.
+    --- Só leitura: no chão é false, também sobre uma plataforma que sobe.
     rising: boolean,
     --- Se o personagem está no ar, caindo.
-    --- Só leitura, como Caindo de Ler personagem 3D.
+    --- Só leitura: no chão é false, também sobre uma plataforma que desce.
     falling: boolean,
     --- A postura do personagem: "standing" (em pé), "crouched" (agachado) ou "sliding" (deslizando).
-    --- Só leitura; muda com `set_posture`. A Postura de Ler personagem 3D é a mesma, em português.
+    --- Só leitura: muda com as teclas do personagem e com `set_posture`. Nos eventos de `on_character`, `event.posture` traz a mesma em português ("Em pé", "Agachado", "Deslizando").
     posture: "standing" | "crouched" | "sliding",
     --- O objeto em que o personagem pisa, ou nil no ar.
-    --- Só leitura, como Apoio de Ler personagem 3D.
+    --- Só leitura: o chão, uma plataforma, uma caixa; uma parede encostada não conta.
     support: Object?,
     --- A superfície física em que o personagem pisa, ou nil no ar ou na padrão.
-    --- Só leitura, como Superfície de Ler personagem 3D: a do apoio, e não a do corpo do personagem (`body_surface`).
+    --- Só leitura: é a do apoio, e não a do corpo do personagem (`body_surface`).
     surface: Surface?,
     --- A superfície física do corpo do personagem, ou nil para a padrão.
-    --- Como Ler superfície do colisor e Aplicar superfície ao colisor num Personagem 3D: a do corpo, e não a do chão em que ele pisa (`surface`). Recebe uma superfície (de um atributo Superfície, de um colisor) ou nil; o nome de uma superfície do projeto também serve, mas os tipos do VS Code só conhecem a superfície. Vale só durante a partida.
+    --- É a do corpo do personagem, e não a do chão em que ele pisa (`surface`). Escrever troca a superfície: recebe uma superfície (de um atributo Superfície, de um colisor) ou nil; o nome de uma superfície do projeto também serve, mas os tipos do VS Code só conhecem a superfície. Vale só durante a partida.
     --- A conferência avisa de uma superfície que o projeto não tem.
     body_surface: Surface?,
     --- O ponto de apoio sob os pés, no mundo, em metros; zero no ar.
-    --- Só leitura, como Ponto de apoio de Ler personagem 3D.
+    --- Só leitura: onde o corpo toca o que o sustenta, como para pôr ali a poeira de um pouso.
     support_point: vector,
     --- Para onde o chão sob os pés aponta (a normal do apoio); zero no ar.
-    --- Só leitura, como Normal de apoio de Ler personagem 3D: num chão plano, (0, 1, 0).
+    --- Só leitura: num chão plano, (0, 1, 0); numa rampa, inclina com ela.
     support_normal: vector,
     --- A velocidade do apoio, em m/s, como a de uma plataforma que anda; zero no ar.
-    --- Só leitura, como Velocidade do apoio de Ler personagem 3D.
+    --- Só leitura: é o que `velocity` tem a mais que `own_velocity`.
     support_velocity: vector,
     --- Se algum motivo bloqueia o movimento do personagem.
     --- Só leitura; os motivos vêm de `block`, e `block_reasons("movement")` os lista.
@@ -421,56 +415,56 @@ export type Character = {
     --- Só leitura; z é 0. É o que `teleport` recebe em `look`: guarde-o com a posição para o jogador voltar a um ponto olhando para o mesmo lado.
     look: vector,
     --- Os motivos que bloqueiam o movimento ou o olhar do personagem, em ordem.
-    --- Uma lista nova a cada chamada, vazia sem bloqueio; os motivos vêm de `block`. Ler personagem 3D dá os mesmos, juntos num texto.
+    --- Uma lista nova a cada chamada, vazia sem bloqueio; os motivos vêm de `block`.
     block_reasons: (self: Character, channel: "movement" | "look") -> { string },
     --- Pede ao personagem que ande no próximo passo: x para a direita, y para a frente.
-    --- Como Definir intenção para este passo: vale só no próximo passo de movimento, então renove a cada passo (`on_step`); um vetor mais longo que 1 é encurtado. A direção segue a referência do personagem (eixos da cena, do corpo ou da câmera). O pedido vence as teclas naquele passo; `input.movement()` dá o eixo das teclas, e com as ações automáticas desligadas (`set_option`) o personagem só anda assim.
+    --- Vale só no próximo passo de movimento: renove o pedido a cada passo (`on_step`), ou o personagem para. Um vetor mais longo que 1 é encurtado. A direção segue a referência do personagem (eixos da cena, do corpo ou da câmera). O pedido vence as teclas naquele passo; `input.movement()` dá o eixo das teclas, e com a opção `automatic_input` desligada (`set_option`) o personagem só anda assim.
     move: (self: Character, axis: vector) -> (),
     --- Pede um pulo ao personagem, como a tecla de pular.
-    --- Como Pedir pulo: pula no chão ou logo depois da borda; no ar, o pedido espera pela antecipação do pulo. Vários pedidos no mesmo passo são um pulo só; a altura vem da velocidade de pulo (`get_param("jump_speed")`).
+    --- O personagem pula se está no chão ou acabou de passar da borda (`coyote_ms`); no ar, o pedido fica guardado por um instante e vale se ele pousar a tempo (`jump_buffer_ms`). Vários pedidos no mesmo passo são um pulo só; a altura vem da velocidade de pulo (`get_param("jump_speed")`).
     jump: (self: Character) -> (),
     --- Liga ou desliga correr, agachar ou deslizar.
-    --- Como Correr / agachar / deslizar, e vale até mudar de novo. Ficar em pé pede espaço acima; deslizar pede o deslize permitido no personagem e embalo, e desligá-lo levanta o personagem se couber.
+    --- Vale até mudar de novo. Correr usa a velocidade `sprint_speed` e agachar, a `crouch_speed`. Ficar em pé pede espaço acima; deslizar pede o deslize permitido no personagem e embalo, e desligá-lo levanta o personagem se couber.
     set_posture: (self: Character, kind: "sprint" | "crouch" | "slide", on: boolean) -> (),
     --- Soma uma velocidade em m/s, no mundo, ao embalo do personagem.
-    --- Como o modo Adicionar de Adicionar / definir velocidade: preserva o embalo, e para cima tira o personagem do chão. Não é força: `vector.create(0, 8, 0)` é um impulso de 8 m/s para cima.
+    --- O embalo de antes continua, e uma velocidade para cima tira o personagem do chão. Não é força: `vector.create(0, 8, 0)` é um impulso de 8 m/s para cima, de uma vez, sem multiplicar por `dt`.
     add_velocity: (self: Character, velocity: vector) -> (),
     --- Troca a velocidade total do personagem por esta, em m/s, no mundo.
-    --- Como o modo Definir de Adicionar / definir velocidade: o embalo vira o que falta para a velocidade total, contando a do apoio.
+    --- Não soma: o embalo de antes se perde. É a velocidade total, como `velocity` a lê, com a do apoio já contada. Uma velocidade para cima tira o personagem do chão.
     set_velocity: (self: Character, velocity: vector) -> (),
     --- Bloqueia ou libera o movimento ou o olhar do personagem por um motivo.
-    --- Como Bloquear / liberar entrada por motivo: os motivos se somam, e liberar um não libera os outros. Não desliga a gravidade, a colisão nem a câmera.
+    --- Os motivos se somam: com um diálogo e uma cutscene bloqueando, liberar um não libera o outro. Não desliga a gravidade, a colisão nem a câmera.
     block: (self: Character, channel: "movement" | "look", reason: string, on: boolean) -> (),
     --- Aplica ao personagem um perfil de movimento pronto.
-    --- Como Aplicar perfil de movimento, com os valores do botão do editor; o nome antigo `"parkour"` vale como `"agile"`. Não teleporta nem zera a velocidade; um limite horizontal menor que o embalo de agora é recusado sem `allow_limit`. Vale só durante a partida.
+    --- Um perfil é um conjunto de valores do movimento: os mesmos que o menu de perfis do Personagem 3D aplica nas Propriedades. O nome antigo `"parkour"` vale como `"agile"`. Não teleporta nem zera a velocidade; um limite horizontal menor que o embalo de agora é recusado sem `allow_limit`. Vale só durante a partida.
     apply_profile: (self: Character, profile: "direct" | "agile" | "chained", allow_limit: boolean?) -> (),
     --- Muda um valor do motor do personagem durante a partida.
-    --- Como Alterar parâmetro do personagem: velocidades em m/s (`speed`, `sprint_speed`, `crouch_speed`, `jump_speed`, `air_projected_limit`, `horizontal_limit`), acelerações em m/s² (`gravity`, `ground_acceleration`, `ground_braking`, `air_acceleration`, `slide_control`), atritos e resistência por segundo, conservações de 0 a 1, tolerâncias em milissegundos (`coyote_ms`, `jump_buffer_ms`), o deslize em segundos e o giro em graus por segundo. Um valor que o personagem não aceita é um erro e nada muda. Vale só durante a partida.
+    --- Velocidades em m/s (`speed`, `sprint_speed`, `crouch_speed`, `jump_speed`, `air_projected_limit`, `horizontal_limit`), acelerações em m/s² (`gravity`, `ground_acceleration`, `ground_braking`, `air_acceleration`, `slide_control`), atritos e resistência por segundo, conservações de 0 a 1, tolerâncias em milissegundos (`coyote_ms`, `jump_buffer_ms`), o deslize em segundos e o giro em graus por segundo. Um valor que o personagem não aceita é um erro e nada muda. Vale só durante a partida.
     set_param: (self: Character, name: "speed" | "sprint_speed" | "crouch_speed" | "gravity" | "jump_speed" | "ground_acceleration" | "ground_braking" | "ground_friction" | "air_acceleration" | "air_projected_limit" | "air_resistance" | "horizontal_limit" | "jump_retention" | "landing_retention" | "coyote_ms" | "jump_buffer_ms" | "slide_duration" | "slide_friction" | "slide_control" | "angular_speed", value: number, allow_limit: boolean?) -> (),
     --- Lê um valor do motor do personagem, como está na partida.
     --- Os nomes e as unidades de `set_param`; dá o valor de agora, com o que `set_param` e `apply_profile` mudaram.
     get_param: (self: Character, name: "speed" | "sprint_speed" | "crouch_speed" | "gravity" | "jump_speed" | "ground_acceleration" | "ground_braking" | "ground_friction" | "air_acceleration" | "air_projected_limit" | "air_resistance" | "horizontal_limit" | "jump_retention" | "landing_retention" | "coyote_ms" | "jump_buffer_ms" | "slide_duration" | "slide_friction" | "slide_control" | "angular_speed") -> number,
     --- Liga ou desliga uma opção do personagem durante a partida.
-    --- Como Alterar opção do personagem: `automatic_input` (as teclas movem o personagem; desligada, só `move`, `jump` e `set_posture`), `slide_enabled` (deslize permitido), `crouch_toggle` (a tecla de agachar alterna), `automatic_jump` (pular ao segurar) e `face_look` (o corpo vira para o olhar). Vale só durante a partida.
+    --- As opções: `automatic_input` (as teclas movem o personagem; desligada, só `move`, `jump` e `set_posture`), `slide_enabled` (deslize permitido), `crouch_toggle` (a tecla de agachar alterna), `automatic_jump` (pular de novo a cada pouso com a tecla segura) e `face_look` (o corpo vira para o olhar). Vale só durante a partida.
     set_option: (self: Character, name: "automatic_input" | "slide_enabled" | "crouch_toggle" | "automatic_jump" | "face_look", on: boolean) -> (),
     --- Gira o corpo do personagem para um giro horizontal do mundo, em graus.
-    --- Como Definir giro horizontal do personagem: 0 olha para -Z e 90 para -X, como `obj.yaw` lê. Se o corpo girado ocupar um obstáculo, nada muda e é um erro; em primeira pessoa, a câmera que o segue gira junto.
+    --- 0 olha para -Z e 90 para -X, como `obj.yaw` lê; a posição e a velocidade não mudam. Se o corpo girado ocupar um obstáculo, nada muda e é um erro; em primeira pessoa, a câmera que o segue gira junto.
     set_yaw: (self: Character, degrees: number) -> (),
     --- Põe os pés do personagem num ponto do mundo, se houver espaço; devolve ok, o motivo da recusa e o destino usado.
-    --- Como Teleportar com segurança. Opções: `search`, até quantos metros procurar um lugar livre perto (0 a 2; sem ela, um destino ocupado é recusado); `keep_velocity` (sem ela, a velocidade zera); `yaw`, o giro do corpo em graus, e `look`, o olhar como `character.look` o dá (sem eles, ficam como estão). Uma recusa não é erro: `ok` é false, o segundo valor diz por quê e o personagem fica onde estava. Os eventos do trajeto abandonado que ainda não rodaram caem, como no nó.
+    --- Opções: `search`, até quantos metros procurar um lugar livre perto (0 a 2; sem ela, um destino ocupado é recusado); `keep_velocity` (sem ela, a velocidade zera); `yaw`, o giro do corpo em graus, e `look`, o olhar como `character.look` o dá (sem eles, ficam como estão). Uma recusa não é erro: `ok` é false, o segundo valor diz por quê e o personagem fica onde estava. Os eventos do lugar de antes que ainda não rodaram neste passo (um pouso, a entrada numa área) não chegam mais; os temporizadores continuam.
     teleport: (self: Character, feet: vector, options: TeleportOptions?) -> (boolean, string?, vector?),
 }
 
 --- O colisor (2D, 3D ou área) de um objeto, por `obj.collider`.
 export type Collider = {
     --- Se o colisor (ou a área) está ligado.
-    --- Como Ativar / desativar componente (Colisor): desligado, não colide nem sente quem entra. Religar uma área começa uma ativação nova: quem está dentro entra de novo (`on_area_enter`), e `first_hit` recomeça.
+    --- Desligado, não colide nem sente quem entra; o objeto continua à vista. Desligar uma área não chama `on_area_exit`. Religá-la começa uma ativação nova: quem está dentro entra de novo (`on_area_enter`), e `first_hit` recomeça.
     enabled: boolean,
     --- Se o colisor é uma área (sensor), que sente quem entra sem colidir.
     --- Só leitura, como as Propriedades marcam.
     is_area: boolean,
     --- A superfície física do colisor 3D, ou nil para a padrão.
-    --- Como Ler superfície do colisor e Aplicar superfície ao colisor: recebe uma superfície (de um atributo Superfície, de outro colisor) ou nil; o nome de uma superfície do projeto também serve, mas os tipos do VS Code só conhecem a superfície. Só um colisor 3D tem superfície; a do corpo de um personagem é `obj.character.body_surface`. Vale só durante a partida.
+    --- A superfície diz o atrito e a tração de quem pisa ali. Escrever a troca: recebe uma superfície (de um atributo Superfície, de outro colisor) ou nil; o nome de uma superfície do projeto também serve, mas os tipos do VS Code só conhecem a superfície. Só um colisor 3D tem superfície; a do corpo de um personagem é `obj.character.body_surface`. Vale só durante a partida.
     --- A conferência avisa de uma superfície que o projeto não tem.
     surface: Surface?,
 }
@@ -478,25 +472,25 @@ export type Collider = {
 --- A plataforma móvel de um objeto, por `obj.platform`.
 export type Platform = {
     --- Se a plataforma móvel leva quem está em cima.
-    --- Como Ativar / desativar componente (Plataforma móvel).
+    --- Desligada, uma plataforma que anda pela própria velocidade para; uma que uma animação move continua andando, sem levar ninguém (pause-a com `obj.animation.playing = false`).
     enabled: boolean,
 }
 
 --- O Movimento 2D de um objeto, por `obj.controller`.
 export type Controller = {
     --- Se o Movimento 2D do objeto obedece às teclas.
-    --- Como Ativar / desativar componente (Controlador).
+    --- Desligado, o objeto fica parado onde está: nem as teclas nem a gravidade do Movimento 2D o movem.
     enabled: boolean,
 }
 
 --- As animações (clipes) de um objeto, por `obj.animation`.
 export type Animation = {
     --- Toca um clipe do objeto pelo nome.
-    --- Como Reproduzir animação: o nome vale sem diferenciar maiúsculas. Os marcadores do clipe chegam a `on_marker`; um objeto que um clipe tocando posiciona não aceita `position` até ele parar. Um clipe com Tocar ao iniciar ligado no Estúdio já começa sozinho, sem script.
+    --- O nome vale sem diferenciar maiúsculas. Cada objeto toca um clipe por vez: outro toma o lugar dele. Os marcadores do clipe chegam a `on_marker`; um objeto que um clipe tocando posiciona não aceita `position` até ele parar. Um clipe com Tocar ao iniciar ligado no Estúdio já começa sozinho, sem script.
     --- A conferência avisa de um clipe que nenhum objeto tem.
     play: (self: Animation, clip: string, restart: boolean?) -> (),
     --- Se o clipe do objeto está tocando: false pausa onde está, true retoma.
-    --- Como Ativar / desativar componente (Animação). Antes de algum clipe tocar, é false e true não faz nada: comece com `play`.
+    --- Antes de algum clipe tocar, é false, e escrever true não faz nada: comece com `play`.
     playing: boolean,
     --- O nome do clipe que toca (ou que parou), ou nil se nenhum tocou.
     --- Só leitura; um clipe que acabou ou foi pausado continua sendo o clipe, com `playing` false.
@@ -608,7 +602,7 @@ declare scene: {
     --- O mesmo nome que `scene.change` recebe.
     current: () -> string,
     --- Abre outra cena quando a função termina.
-    --- O nome vale sem diferenciar maiúsculas. O resto da função ainda roda na cena atual; depois ela fecha, com os temporizadores e as mensagens dela, e a nova começa, como no nó Mudar de cena. Chamar de novo na mesma função troca o destino. As variáveis do jogo continuam.
+    --- O nome vale sem diferenciar maiúsculas. O resto da função ainda roda na cena atual; depois ela fecha, com os temporizadores e as mensagens dela, e a nova começa. Chamar de novo na mesma função troca o destino. As variáveis do jogo continuam, e a pausa do jogo termina.
     --- A conferência avisa de uma cena que o projeto não tem.
     change: (name: string) -> (),
     --- Começa a cena atual de novo quando a função termina.
@@ -624,7 +618,7 @@ declare vmath: {
     --- O comprimento de `b - a`, em precisão dupla.
     distance: (a: vector, b: vector) -> number,
     --- O vetor com comprimento 1, ou zero quando ele não tem direção.
-    --- Como o A normalizado (zero seguro) do nó Operações com Vetor3: um vetor zero dá zero, sem NaN (o `vector.normalize` do Luau dá NaN).
+    --- Para uma direção que pode ser zero, como a de um ponto até ele mesmo: o `vector.normalize` do Luau daria NaN.
     normalize_or_zero: (v: vector) -> vector,
     --- O vetor no chão: o mesmo com y = 0.
     --- Para direções e distâncias no plano, sem a altura.
@@ -679,16 +673,16 @@ declare param: {
 
 declare physics: {
     --- Lança um raio e devolve o primeiro contato, ou nil.
-    --- Como Consultar raio. Sem contato, devolve nil; uma consulta recusada (cena 2D, mais de 256 consultas no passo, direção zero) devolve nil e o motivo. Um raio que sai de dentro de um corpo o atinge na distância 0: ponha o objeto em `exclude`. Não move nada.
+    --- Sem contato, devolve nil; uma consulta recusada (cena 2D, mais de 256 consultas no passo, direção zero) devolve nil e o motivo. Um raio que sai de dentro de um corpo o atinge na distância 0: ponha o objeto em `exclude`. Não move nada.
     raycast: (origin: vector, direction: vector, distance: number, options: QueryOptions?) -> (Hit?, string?),
     --- Varre uma esfera e devolve o primeiro contato, ou nil.
-    --- Como Varrer esfera, com as regras de `raycast`: uma esfera que já toca algo na partida o atinge na distância 0.
+    --- As regras e as opções são as de `raycast`; a esfera também acha aquilo por onde uma linha passaria raspando. Uma que já toca algo na partida o atinge na distância 0: centrada nos pés de um personagem, ela já toca o chão.
     sphere_cast: (origin: vector, radius: number, direction: vector, distance: number, options: QueryOptions?) -> (Hit?, string?),
     --- Varre uma cápsula em pé e devolve o primeiro contato, ou nil.
-    --- Como Varrer cápsula, com as regras de `raycast`: serve para saber se um corpo do tamanho de um personagem passa por um vão.
+    --- As regras e as opções são as de `raycast`. Serve para saber se um corpo do tamanho de um personagem passa por um vão.
     capsule_cast: (origin: vector, radius: number, height: number, direction: vector, distance: number, options: QueryOptions?) -> (Hit?, string?),
     --- Diz se uma cápsula em pé cabe num lugar, sem mover nada.
-    --- Como Testar espaço livre para cápsula: true quando ela não toca nada; senão, false e o contato (a distância é a penetração, negativa). Uma consulta recusada dá false, nil e o motivo.
+    --- true quando ela não toca nada; senão, false e o contato (a distância é a penetração, negativa). Uma consulta recusada dá false, nil e o motivo. Serve para conferir um destino antes de pôr alguém nele.
     capsule_fits: (position: vector, radius: number, height: number, options: QueryOptions?) -> (boolean, Hit?, string?),
 }
 
@@ -706,22 +700,22 @@ declare camera: {
     --- Uma câmera sem Controle de câmera é sempre "fixed".
     mode: () -> string?,
     --- Torna uma câmera a câmera de jogo ativa, com uma transição.
-    --- Como Ativar câmera de jogo: a câmera mantém o modo e quem acompanha.
+    --- A vista vai da câmera de agora até ela pelo tempo da transição. A câmera mantém o modo e quem acompanha.
     activate: (camera: AnyObject, seconds: number?) -> (),
     --- Troca o modo de uma câmera com Controle de câmera.
-    --- Como Trocar modo da câmera: `"fixed"` para a câmera onde a vista está (mover o objeto câmera depois move a vista), e `"fixed_object"` leva a vista ao objeto câmera como ele está.
+    --- `"first_person"` põe a vista nos olhos de quem a câmera acompanha, e `"third_person"`, atrás dele. Nos modos fixos, ela não o segue nem gira com o mouse, que fica livre: `"fixed"` a deixa parada onde a vista está (mover o objeto câmera depois move a vista), e `"fixed_object"` leva a vista ao objeto câmera como ele está.
     set_mode: (camera: AnyObject, mode: "first_person" | "third_person" | "fixed" | "fixed_object", seconds: number?) -> (),
     --- Troca o objeto que uma câmera com Controle de câmera acompanha.
-    --- Como Definir personagem acompanhado, normalmente um personagem 3D; a câmera segue no modo em que está. Vale só durante a partida.
+    --- Normalmente um personagem 3D, como ao trocar de quem se controla; a câmera continua no modo em que está. Vale só durante a partida.
     follow: (camera: AnyObject, target: AnyObject) -> (),
     --- Vira uma câmera para um ponto ou um objeto e a mantém assim, até `release_look`.
-    --- Como Olhar assistido: o mouse não gira a câmera até `camera.release_look`. A câmera precisa estar ativa.
+    --- O mouse não gira a câmera até `camera.release_look`. A câmera precisa estar ativa.
     look_at: (camera: AnyObject, target: vector | AnyObject) -> (),
     --- Devolve o olhar de uma câmera ao jogador, da vista de agora.
-    --- Como Liberar olhar ao jogador, do nó Olhar assistido / liberar olhar.
+    --- Desfaz `camera.look_at`: o mouse volta a girar a câmera.
     release_look: (camera: AnyObject) -> (),
     --- Ajusta o enquadramento de uma câmera: campo de visão, distância ou ombro.
-    --- Como Ajustar enquadramento da câmera: a distância e o ombro pedem Controle de câmera, e o campo de visão vale para qualquer câmera. Diante de uma parede, a câmera chega mais perto que a distância pedida.
+    --- A distância e o ombro pedem Controle de câmera, e o campo de visão vale para qualquer câmera. Diante de uma parede, a câmera chega mais perto que a distância pedida.
     set: (camera: AnyObject, setting: "fov" | "distance" | "shoulder", value: number, seconds: number?) -> (),
 }
 
@@ -731,44 +725,44 @@ declare audio: {
     --- A conferência avisa de um som que o projeto não tem.
     play: (name: string, options: PlayOptions?) -> (),
     --- Toca um som em loop, na música ou nos efeitos.
-    --- Como Tocar em loop: na música (o padrão), o mesmo som continua ao trocar ou reiniciar a cena, e outro entra com a transição enquanto o anterior sai; nos efeitos, o loop acaba com a cena (até 32, um por som). Pedir um loop que já toca só muda o volume dele. A pausa do jogo congela os efeitos e deixa a música.
+    --- Na música (o padrão), o mesmo som continua ao trocar ou reiniciar a cena, e outro entra com a transição enquanto o anterior sai; nos efeitos, o loop acaba com a cena (até 32, um por som). Pedir um loop que já toca só muda o volume dele. A pausa do jogo congela os efeitos e deixa a música.
     --- A conferência avisa de um som que o projeto não tem.
     loop: (name: string, options: LoopOptions?) -> (),
     --- Para os loops de um som, ou todos os de um canal.
-    --- Como Parar som: sem `sound`, para todos os loops do canal; o canal padrão é "all", a música e os efeitos. Parar um som que não toca não faz nada, e os sons de `audio.play` não param: acabam sozinhos.
+    --- Sem `sound`, para todos os loops do canal; o canal padrão é "all", a música e os efeitos. Parar um som que não toca não faz nada, e os sons de `audio.play` não param: acabam sozinhos.
     stop: (options: StopOptions?) -> (),
     --- Muda o volume geral, da música ou dos efeitos, de 0 a 1.
-    --- Como Volume do canal: vale para a partida toda, também depois de trocar a cena, e fora de 0 a 1 fica no limite. Cada som toca no volume geral vezes o do canal vezes o dele; para lembrar a escolha, guarde-a numa variável salva entre partidas.
+    --- Vale para a partida toda, também depois de trocar a cena, e fora de 0 a 1 fica no limite. Cada som toca no volume geral vezes o do canal vezes o dele; para lembrar a escolha, guarde-a numa variável salva entre partidas.
     set_volume: (channel: "master" | "music" | "effects", volume: number) -> (),
     --- O volume de agora de um canal, de 0 a 1.
-    --- Como Ler volumes: começa em 1 em cada partida e muda só com `audio.set_volume`.
+    --- Começa em 1 em cada partida e muda só com `audio.set_volume`.
     volume: (channel: "master" | "music" | "effects") -> number,
 }
 
 declare game: {
-    --- Pausa o jogo: o mundo para; a interface, a entrada e a lógica seguem.
-    --- Como Pausar / retomar jogo (pausar): `on_pause` roda nos objetos que o ouvem, e `on_step`, os temporizadores, os personagens e as animações param até `game.resume`; cliques, ações de entrada e mensagens seguem chegando. Pausar um jogo já pausado não faz nada.
+    --- Pausa o jogo: o mundo para; a interface e a entrada seguem.
+    --- `on_pause` roda nos objetos que o têm, e `on_step`, os temporizadores, os personagens, as animações e os efeitos sonoros param até `game.resume`. A música, os cliques na interface, as ações de entrada e as mensagens seguem, e o mouse fica livre. Trocar de cena termina a pausa; pausar um jogo já pausado não faz nada.
     pause: () -> (),
     --- Retoma o jogo pausado.
-    --- Como Pausar / retomar jogo (retomar): `on_pause` roda de novo, com `paused` false. O que a lógica pediu aos personagens durante a pausa cai.
+    --- `on_pause` roda de novo, com `paused` false. O que os scripts pediram aos personagens durante a pausa cai.
     resume: () -> (),
     --- Se o jogo está pausado.
-    --- Como Ler estado do jogo. Alternar a pausa, como o modo Alternar do nó, é `if game.paused() then game.resume() else game.pause() end`.
+    --- Só a pausa do jogo, a de `game.pause`: com o teste pausado no editor, nenhum script roda. O exemplo alterna a pausa, como um botão que pausa e retoma.
     paused: () -> boolean,
     --- Mostra o cursor do mouse e o solta da câmera.
-    --- Como Mostrar / esconder cursor (mostrar): o mouse fica livre e visível, para clicar na interface, e o olhar com o mouse para. Uma cena começa com ele escondido.
+    --- O mouse fica livre e visível, para clicar na interface, e para de girar a câmera. O jogo não pausa: o personagem ainda anda com as teclas (`obj.character:block` o segura). Uma cena começa com ele escondido.
     show_cursor: () -> (),
     --- Esconde o cursor do mouse e o devolve à câmera.
-    --- Como Mostrar / esconder cursor (esconder).
+    --- Desfaz `game.show_cursor`. O mouse só fica preso quando a câmera ativa gira com ele, em primeira ou terceira pessoa; na pausa do jogo, continua livre.
     hide_cursor: () -> (),
     --- Sai do jogo: o jogo exportado fecha e o teste do editor para.
-    --- Como Sair do jogo; uma simulação termina. O resto da função ainda roda.
+    --- Uma simulação também termina. O resto da função ainda roda. O progresso só fica para a próxima partida se `save.write` o salvou.
     quit: () -> (),
 }
 
 declare vars: {
     --- Lê uma variável do jogo pelo nome.
-    --- O nome vale sem diferenciar maiúsculas. Com `key`, o valor daquela chave; numa chave nunca gravada, o valor inicial da variável, como o nó Ler variável do jogo, e nunca nil. Um Vetor2 lê como vetor com z = 0. As variáveis guardam o valor quando a cena reinicia: zere no `on_start` o que precisa recomeçar.
+    --- O nome vale sem diferenciar maiúsculas. Com `key`, o valor daquela chave; numa chave nunca gravada, o valor inicial da variável, e nunca nil. Um Vetor2 lê como vetor com z = 0. As variáveis guardam o valor quando a cena reinicia: zere no `on_start` o que precisa recomeçar.
     --- A conferência avisa de uma variável que o projeto não tem.
     get: (name: string, key: string?) -> any,
     --- Grava uma variável do jogo pelo nome, com um valor do tipo dela.
@@ -779,61 +773,61 @@ declare vars: {
 
 declare save: {
     --- Salva o progresso: os valores de agora das variáveis salvas entre partidas.
-    --- Como Salvar progresso, com os valores das chaves: a próxima partida começa com eles. As variáveis que não são salvas entre partidas (Projeto > Variáveis do jogo) ficam de fora.
+    --- Os valores das chaves vão junto, e a próxima partida começa com eles; mudar uma variável, sozinho, não salva nada. As variáveis que não são salvas entre partidas (Projeto > Variáveis do jogo) ficam de fora. No teste do editor, vai para o progresso do teste, nunca para o do jogo exportado.
     write: () -> (),
     --- Apaga o progresso salvo e volta as variáveis salvas ao valor inicial.
-    --- Como Apagar progresso: as chaves delas também somem.
+    --- As chaves delas também somem, e as outras variáveis ficam como estão. No jogo exportado, não há como desfazer; no teste do editor, só o progresso do teste é apagado.
     clear: () -> (),
     --- Se há progresso salvo.
-    --- Como Ler progresso salvo: o que a partida recebeu ao começar, depois do que `save.write` e `save.clear` fizeram.
+    --- Diz se a partida achou progresso ao começar; depois, `save.write` o torna true e `save.clear`, false. Os valores se leem com `vars.get`: as variáveis salvas já começam neles.
     exists: () -> boolean,
 }
 
 declare input: {
     --- Se a ação de entrada foi apertada neste passo.
-    --- Como Ler ação de entrada (Pressionada): verdadeiro só no passo em que a tecla desce. Lê sem consumir: outros scripts, o grafo e o personagem veem o mesmo. O nome vale sem diferenciar maiúsculas; um segundo argumento, o jogador, chega com a rede e hoje é um erro.
+    --- Verdadeiro só no passo em que a tecla desce: leia em `on_step`. Ler não gasta o aperto: os outros scripts e o personagem veem o mesmo. O nome vale sem diferenciar maiúsculas; um segundo argumento, o jogador, chega com a rede e hoje é um erro.
     --- A conferência avisa de uma ação de entrada que o projeto não tem.
     pressed: (action: string) -> boolean,
     --- Se a ação de entrada está segura neste passo.
-    --- Como Ler ação de entrada (Mantida), com as regras de `input.pressed`.
+    --- Verdadeiro em todos os passos em que a tecla está apertada; o resto é como em `input.pressed`.
     --- A conferência avisa de uma ação de entrada que o projeto não tem.
     held: (action: string) -> boolean,
     --- Se a ação de entrada foi solta neste passo.
-    --- Como Ler ação de entrada (Solta): verdadeiro só no passo em que a tecla sobe, com as regras de `input.pressed`.
+    --- Verdadeiro só no passo em que a tecla sobe; o resto é como em `input.pressed`.
     --- A conferência avisa de uma ação de entrada que o projeto não tem.
     released: (action: string) -> boolean,
     --- O eixo de movimento deste passo: x para a direita e y para a frente, de comprimento até 1.
-    --- Como Ler eixos de entrada (Movimento), com z 0: as teclas de movimento do Personagem 3D do objeto que roda o script, ou as do projeto (Mover à esquerda, à direita, para frente e para trás) num objeto sem ele. É o que `character:move` recebe.
+    --- Vem das teclas de movimento do Personagem 3D do objeto que roda o script, ou das do projeto (Mover à esquerda, à direita, para frente e para trás) num objeto sem ele; z é 0. É o que `character:move` recebe.
     movement: () -> vector,
     --- Quanto o mouse andou neste passo: x para a direita e y para baixo.
-    --- Como Ler eixos de entrada (Olhar), com z 0: em unidades do dispositivo, não em graus. Com o cursor à mostra ou o jogo pausado, o olhar fica parado.
+    --- Em unidades do dispositivo, não em graus, e com z 0. Já é o quanto andou neste passo: não multiplique por `dt`. Fica zero quando a câmera ativa não gira com o mouse, com o cursor à mostra e com o jogo pausado.
     look: () -> vector,
     --- Quanto a roda do mouse girou neste passo, em linhas: positivo para cima.
-    --- Como Ler eixos de entrada (Roda).
+    --- Zero com a roda parada. Serve para aproximar a câmera ou trocar o item na mão.
     wheel: () -> number,
 }
 
 declare time: {
     --- O tempo de jogo, em segundos desde o começo da partida.
-    --- Como Ler tempo da simulação: para na pausa do jogo e atravessa o reinício da cena. Guarde momentos (`self.state.pronto_em = time.now() + 0.5`) em vez de somar `dt` a cada passo.
+    --- Para na pausa do jogo e não volta a zero quando a cena troca ou reinicia. Guarde momentos (`self.state.pronto_em = time.now() + 0.5`) em vez de somar `dt` a cada passo.
     now: () -> number,
     --- A duração de um passo de jogo, 1/60 s.
-    --- Um número, não uma função: o mesmo `dt` que `on_step` recebe, como a Duração do passo de Ler tempo da simulação.
+    --- Um número, não uma função: o mesmo `dt` que `on_step` recebe.
     dt: number,
     --- Escreve segundos como tempo: `time.format(75.5, "mm:ss.cc")` dá "01:15.50".
-    --- Como Formatar tempo: corta (não arredonda) no último dígito do formato, e os minutos passam de 59 sem `h:mm:ss`. Não mexe no mundo: o topo do script pode usá-la.
+    --- Corta (não arredonda) no último dígito do formato. Os minutos passam de 59 nos formatos sem horas, e `ss.cc` dá os segundos totais. Não mexe no mundo: o topo do script pode usá-la.
     format: (seconds: number, format: "mm:ss" | "mm:ss.cc" | "m:ss.cc" | "ss.cc" | "mm:ss.mmm" | "h:mm:ss") -> string,
 }
 
 declare random: {
     --- Sorteia um número real de min até max, sem max.
-    --- Como Sortear número (Real), da sequência do objeto e do script: outro script ou outro objeto sorteando a mais não muda estes números, e a mesma semente dá os mesmos em toda máquina.
+    --- Cada objeto e script tem a própria sequência: outro script ou outro objeto sorteando a mais não muda estes números. A mesma semente (`random.seed`) dá os mesmos números em toda máquina; sem ela, cada partida sorteia outros.
     number: (min: number, max: number) -> number,
     --- Sorteia um inteiro de min até max, os dois incluídos.
-    --- Como Sortear número (Inteiro), com as regras de `random.number`: `random.integer(1, 6)` é um dado.
+    --- As regras são as de `random.number`: `random.integer(1, 6)` é um dado.
     integer: (min: number, max: number) -> number,
     --- Troca a semente dos sorteios: todas as sequências recomeçam.
-    --- Como Definir semente aleatória: vale para o grafo e para todos os scripts, e a mesma semente repete os mesmos números.
+    --- Vale para todos os scripts até o fim da partida, também depois de trocar de cena, e a mesma semente repete os mesmos números.
     seed: (seed: number) -> (),
     --- Uma sequência de sorteios com nome, independente da do script.
     --- Os sorteios dela não mudam os de `random.number` nem os de outra sequência: um sorteio a mais nos inimigos não muda as cartas. A sequência é do objeto e do script que sorteiam. Não mexe no mundo: o topo do script pode guardá-la num local.

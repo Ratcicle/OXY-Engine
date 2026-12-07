@@ -1,4 +1,4 @@
-//! The rows of the API, area by area, and what plain Luau does of the nodes (design §5.5).
+//! The rows of the API, area by area.
 use super::{ApiFn, ApiKind, Area, Domain, Imp, NameKind, named, param};
 use crate::script::{
     Callback, api, camera, character, game, handles, math, messages, objects, physics, sandbox,
@@ -25,51 +25,6 @@ pub(super) const CHARACTER_PARAMETERS: &str = "\"speed\" | \"sprint_speed\" | \"
      \"jump_buffer_ms\" | \"slide_duration\" | \"slide_friction\" | \"slide_control\" | \
      \"angular_speed\"";
 
-/// What plain Luau does of the node operations no row stands for (design §5.5): the constants,
-/// the arithmetic, the comparison, Se / Senão, Sequência and the eight of vectors.
-pub static SYNTAX: &[(&str, &str)] = &[
-    ("value.number", "Um número escrito no código: `3`, `0.5`."),
-    ("value.text", "Um texto escrito no código: `\"Porta\"`."),
-    ("value.bool", "`true` e `false`."),
-    (
-        "math.binary",
-        "`a + b`, `a - b`, `a * b`, `a / b`, `a % b` (não negativo com divisor positivo, como o \
-         nó), `math.min(a, b)` e `math.max(a, b)`; dividir por zero dá `inf`, que a engine recusa \
-         ao gravar.",
-    ),
-    (
-        "math.unary",
-        "`math.floor`, `math.ceil`, `math.round` (metades para longe do zero, como o nó), \
-         `math.abs`, `math.sign`, `math.sqrt` e, para truncar, `(math.modf(x))`.",
-    ),
-    ("math.clamp", "`math.clamp(x, min, max)`."),
-    ("condition.compare", "`==`, `~=`, `<`, `<=`, `>` e `>=`."),
-    ("condition.branch", "`if … then … else … end`."),
-    (
-        "control.sequence",
-        "Uma linha depois da outra, na mesma função.",
-    ),
-    (
-        "value.vector2",
-        "`vector.create(x, y, 0)`: um Vetor2 chega aos scripts como vetor com z 0.",
-    ),
-    ("vector2.make", "`vector.create(x, y, 0)`."),
-    ("vector2.parts", "`v.x` e `v.y`."),
-    (
-        "vector2.math",
-        "`a + b`, `a - b`, `a * s`, `vector.magnitude(a)`, `vector.dot(a, b)` e \
-         `vmath.normalize_or_zero(a)`.",
-    ),
-    ("value.vector3", "`vector.create(x, y, z)`."),
-    ("vector3.make", "`vector.create(x, y, z)`."),
-    ("vector3.parts", "`v.x`, `v.y` e `v.z`."),
-    (
-        "vector3.math",
-        "`a + b`, `a - b`, `a * s`, `vector.magnitude(a)` e `vector.dot(a, b)`; o normalizado com \
-         zero seguro é `vmath.normalize_or_zero(a)`.",
-    ),
-];
-
 /// The API, area by area.
 pub static API: &[ApiFn] = &[
     // Events.
@@ -91,7 +46,6 @@ pub static API: &[ApiFn] = &[
         example: "function M.on_start(self: Object)\n    self.attr.Vida = 3\nend",
         domain: Domain::Owner,
         since: V07,
-        nodes: &["event.scene_start"],
         imp: Imp::Callback(Callback::Start),
     },
     ApiFn {
@@ -110,7 +64,6 @@ pub static API: &[ApiFn] = &[
                   vector.create(0, 0, 2 * dt)\nend",
         domain: Domain::Owner,
         since: V07,
-        nodes: &["event.step"],
         imp: Imp::Callback(Callback::Step),
     },
     ApiFn {
@@ -142,7 +95,6 @@ pub static API: &[ApiFn] = &[
                   end\nend",
         domain: Domain::Player,
         since: V07,
-        nodes: &["event.input"],
         imp: Imp::Callback(Callback::Input),
     },
     ApiFn {
@@ -159,7 +111,6 @@ pub static API: &[ApiFn] = &[
         example: "function M.on_click(self: Object)\n    audio.play(\"Bipe\")\nend",
         domain: Domain::Local,
         since: V07,
-        nodes: &["event.click"],
         imp: Imp::Callback(Callback::Click),
     },
     ApiFn {
@@ -180,7 +131,6 @@ pub static API: &[ApiFn] = &[
                   end\nend",
         domain: Domain::Match,
         since: V07,
-        nodes: &["event.area_enter"],
         imp: Imp::Callback(Callback::AreaEnter),
     },
     ApiFn {
@@ -198,7 +148,6 @@ pub static API: &[ApiFn] = &[
                   \"saiu\")\nend",
         domain: Domain::Match,
         since: V07,
-        nodes: &["event.area_exit"],
         imp: Imp::Callback(Callback::AreaExit),
     },
     ApiFn {
@@ -219,7 +168,6 @@ pub static API: &[ApiFn] = &[
                   print(clip, marker)\nend",
         domain: Domain::Owner,
         since: V07,
-        nodes: &["event.animation"],
         imp: Imp::Callback(Callback::Marker),
     },
     ApiFn {
@@ -242,16 +190,15 @@ pub static API: &[ApiFn] = &[
         help_en: "An event of the object's own 3D character: event.kind is jump, land, leave, \
                   surface, posture or side; the other fields carry the character's state under \
                   obj.character's property names (own_velocity, horizontal_velocity, \
-                  support_point, support_normal), impact on land, previous_surface on surface, \
-                  and contact, contact_point, contact_normal on side. The node's names \
-                  (relative, horizontal, point, normal) stay as synonyms.",
+                  support_point, support_normal), impact on land, previous_surface on surface, and \
+                  contact, contact_point, contact_normal on side. The old names (relative, \
+                  horizontal, point, normal) stay as synonyms.",
         errors: &[],
         example: "function M.on_character(self: Object, event: CharacterEvent)\n    if \
                   event.kind == \"land\" then\n        print(\"pousou\", event.impact)\n    \
                   end\nend",
         domain: Domain::Match,
         since: V07,
-        nodes: &["event.character"],
         imp: Imp::Callback(Callback::Character),
     },
     ApiFn {
@@ -266,14 +213,16 @@ pub static API: &[ApiFn] = &[
         )],
         returns: "()",
         summary: "O jogo entrou ou saiu da pausa dele.",
-        doc: "Os temporizadores param com o jogo pausado e voltam a contar quando ele retoma.",
-        help_en: "The game was paused (true) or resumed (false).",
+        doc: "Uma cena em que algum objeto tem esta função ganha menu de pausa: Esc pausa e retoma \
+              o jogo. Os temporizadores param com o jogo pausado e voltam a contar quando ele \
+              retoma. Trocar de cena termina a pausa sem chamá-la.",
+        help_en: "The game was paused (true) or resumed (false); with it in a scene, Esc pauses \
+                  and resumes the game.",
         errors: &[],
         example: "function M.on_pause(self: Object, paused: boolean)\n    self.attr.Aviso = if \
                   paused then \"Pausado\" else \"\"\nend",
         domain: Domain::Local,
         since: V07,
-        nodes: &["event.pause"],
         imp: Imp::Callback(Callback::Pause),
     },
     ApiFn {
@@ -298,7 +247,6 @@ pub static API: &[ApiFn] = &[
                   Object)\n    print(from.name, name, value)\nend",
         domain: Domain::Message,
         since: V07,
-        nodes: &[],
         imp: Imp::Callback(Callback::Message),
     },
     // Objects.
@@ -319,7 +267,6 @@ pub static API: &[ApiFn] = &[
         example: "print(self.name, self.id)",
         domain: Domain::Pure,
         since: V07,
-        nodes: &[],
         imp: Imp::Property(handles::Property::Id),
     },
     ApiFn {
@@ -331,16 +278,14 @@ pub static API: &[ApiFn] = &[
         returns: "string",
         summary: "O nome do objeto na cena.",
         doc: "Só leitura. `print` e `tostring` mostram um objeto por esse nome. A raiz de uma \
-              cópia de `obj:clone` leva \" (cópia)\" no fim do nome, como as do nó Criar cópia \
-              de objeto, e o que está nela fica com os nomes do original; as cópias de \
-              `scene.spawn_model` ficam com os nomes do modelo.",
+              cópia de `obj:clone` leva \" (cópia)\" no fim do nome, e o que está nela fica com os \
+              nomes do original; as cópias de `scene.spawn_model` ficam com os nomes do modelo.",
         help_en: "The object's name in the scene (read only); the root of an obj:clone copy ends \
                   in \" (cópia)\", while scene.spawn_model copies keep the model's names.",
         errors: &["o objeto não existe mais"],
         example: "print(self.name)",
         domain: Domain::Pure,
         since: V07,
-        nodes: &[],
         imp: Imp::Property(handles::Property::Name),
     },
     ApiFn {
@@ -358,7 +303,6 @@ pub static API: &[ApiFn] = &[
         example: "local pai = self.parent\nif pai then\n    print(pai.name)\nend",
         domain: Domain::Pure,
         since: V07,
-        nodes: &[],
         imp: Imp::Property(handles::Property::Parent),
     },
     ApiFn {
@@ -375,7 +319,6 @@ pub static API: &[ApiFn] = &[
         example: "for _, filho in self:children() do\n    print(filho.name)\nend",
         domain: Domain::Pure,
         since: V07,
-        nodes: &[],
         imp: Imp::Method(objects::children),
     },
     ApiFn {
@@ -402,7 +345,6 @@ pub static API: &[ApiFn] = &[
                   false\nend",
         domain: Domain::Pure,
         since: V07,
-        nodes: &[],
         imp: Imp::Method(objects::find_child),
     },
     ApiFn {
@@ -432,7 +374,6 @@ pub static API: &[ApiFn] = &[
         example: "self:get_child(\"Maçaneta\").visible = false",
         domain: Domain::Pure,
         since: V07,
-        nodes: &[],
         imp: Imp::Method(objects::get_child),
     },
     ApiFn {
@@ -450,7 +391,6 @@ pub static API: &[ApiFn] = &[
         example: "if self:exists() then\n    print(\"ainda aqui\")\nend",
         domain: Domain::Pure,
         since: V07,
-        nodes: &[],
         imp: Imp::FastMethod(handles::FastMethod::Exists),
     },
     ApiFn {
@@ -461,11 +401,12 @@ pub static API: &[ApiFn] = &[
         params: &[],
         returns: "boolean",
         summary: "Se o objeto aparece: false o esconde, true o mostra.",
-        doc: "Como o nó Ativar / desativar componente (Visibilidade). Esconder um grupo esconde \
-              o que está nele, mas o `visible` dos filhos continua true; um botão escondido (ou \
-              num grupo escondido) não recebe cliques.",
-        help_en: "Whether the object shows: false hides it, as action.component visible; a \
-                  hidden group hides its children without changing theirs.",
+        doc: "Esconder um grupo esconde o que está nele, mas o `visible` dos filhos continua true. \
+              Um objeto escondido continua colidindo (o colisor se desliga em \
+              `obj.collider.enabled`); um botão escondido (ou num grupo escondido) não recebe \
+              cliques.",
+        help_en: "Whether the object shows: false hides it, its collider still working; a hidden \
+                  group hides its children without changing theirs.",
         errors: &[
             "escrever outra coisa que true ou false",
             "o objeto não existe mais",
@@ -473,31 +414,7 @@ pub static API: &[ApiFn] = &[
         example: "self.visible = false",
         domain: Domain::Target,
         since: V07,
-        nodes: &["action.component"],
         imp: Imp::Property(handles::Property::Visible),
-    },
-    ApiFn {
-        name: "Object.logic_enabled",
-        area: Area::Object,
-        kind: ApiKind::Property { write: true },
-        generics: "",
-        params: &[],
-        returns: "boolean",
-        summary: "Se a lógica de nós (o grafo) do objeto roda; os scripts dele seguem.",
-        doc: "Como o nó Ativar / desativar componente (Comportamento visual): false para o grafo \
-              e descarta as esperas dele; um erro no grafo também o põe em false. Os scripts têm \
-              o próprio liga e desliga.",
-        help_en: "Whether the object's node graph runs (action.component behavior); its scripts \
-                  run either way.",
-        errors: &[
-            "escrever outra coisa que true ou false",
-            "o objeto não existe mais",
-        ],
-        example: "self.logic_enabled = false",
-        domain: Domain::Target,
-        since: V07,
-        nodes: &["action.component"],
-        imp: Imp::Property(handles::Property::LogicEnabled),
     },
     ApiFn {
         name: "Object:has_component",
@@ -525,7 +442,6 @@ pub static API: &[ApiFn] = &[
         example: "if self:has_component(\"collider\") then\n    print(\"tem colisor\")\nend",
         domain: Domain::Pure,
         since: V07,
-        nodes: &[],
         imp: Imp::Method(objects::has_component),
     },
     ApiFn {
@@ -536,16 +452,14 @@ pub static API: &[ApiFn] = &[
         params: &[],
         returns: "()",
         summary: "Tira o objeto e tudo o que está nele da cena, na hora.",
-        doc: "Como o nó Remover objeto. Os temporizadores, as mensagens e a memória dele vão \
-              junto. `self:destroy()` encerra a chamada em silêncio no próximo uso de `self`; \
-              o que vem antes vale.",
-        help_en: "Removes the object and everything under it from the scene at once, as \
-                  action.remove; self:destroy() ends the call quietly at the next use of self.",
+        doc: "Os temporizadores, as mensagens e a memória dele vão junto. `self:destroy()` encerra \
+              a chamada em silêncio no próximo uso de `self`; o que vem antes vale.",
+        help_en: "Removes the object and everything under it from the scene at once; \
+                  self:destroy() ends the call quietly at the next use of self.",
         errors: &["o objeto não existe mais"],
         example: "self:destroy()",
         domain: Domain::Target,
         since: V07,
-        nodes: &["action.remove"],
         imp: Imp::Method(objects::destroy),
     },
     ApiFn {
@@ -560,20 +474,19 @@ pub static API: &[ApiFn] = &[
         )],
         returns: "Object",
         summary: "Copia o objeto e tudo o que está nele, como está agora, e devolve a cópia.",
-        doc: "Como o nó Criar cópia de objeto: a cópia fica no mesmo pai e no mesmo lugar do \
-              original (`offset` a desloca nos eixos do pai; `position` a põe num lugar), com os \
-              atributos, os scripts e a lógica dele; a memória dos scripts nasce com os valores \
-              declarados, e o `on_start` deles roda depois desta chamada. Um clipe com Tocar ao \
-              iniciar já toca na cópia, desde o começo: se ele move a cópia, ponha-a no lugar \
-              com `position` (onde ela começa o percurso) ou `offset` aqui na chamada, porque \
-              escrever `copia.position` depois para com erro. Os IDs da cópia saem deste objeto, deste script e de quantas cópias ele já fez: a mesma partida dá os \
-              mesmos IDs.",
-        help_en: "Copies the object and its hierarchy as it is now (action.spawn) and returns \
-                  the copy; options offset or position, rotation, parent, attributes. The \
-                  copy's on_start runs after this call. A clip with play_on_start already \
-                  plays on the copy, from its beginning: if it moves the copy, place it with \
-                  position (where its way begins) or offset in this call, since writing \
-                  copy.position afterwards is an error.",
+        doc: "A cópia fica no mesmo pai e no mesmo lugar do original (`offset` a desloca nos eixos \
+              do pai; `position` a põe num lugar), com os atributos e os scripts dele; a memória \
+              dos scripts nasce com os valores declarados, e o `on_start` deles roda depois desta \
+              chamada. Um clipe com Tocar ao iniciar já toca na cópia, desde o começo: se ele move \
+              a cópia, ponha-a no lugar com `position` (onde ela começa o percurso) ou `offset` \
+              aqui na chamada, porque escrever `copia.position` depois para com erro. Os IDs da \
+              cópia saem deste objeto, deste script e de quantas cópias ele já fez: a mesma \
+              partida dá os mesmos IDs.",
+        help_en: "Copies the object and its hierarchy as it is now and returns the copy; options \
+                  offset or position, rotation, parent, attributes. The copy's on_start runs after \
+                  this call. A clip with play_on_start already plays on the copy, from its \
+                  beginning: if it moves the copy, place it with position (where its way begins) \
+                  or offset in this call, since writing copy.position afterwards is an error.",
         errors: &[
             "uma opção desconhecida, offset com position, ou um valor de outro tipo",
             "um atributo em `attributes` que a cópia não tem, ou de outro tipo (nada é criado)",
@@ -583,7 +496,6 @@ pub static API: &[ApiFn] = &[
                   vector.create(2, 0, 0) })\n    copia.attr.Vida = 1\nend",
         domain: Domain::Match,
         since: V07,
-        nodes: &["action.spawn"],
         imp: Imp::Method(objects::clone),
     },
     ApiFn {
@@ -595,16 +507,16 @@ pub static API: &[ApiFn] = &[
         returns: "boolean",
         summary: "true só na primeira vez que `other` é atingido nesta ativação da área do \
                   objeto.",
-        doc: "A regra \"Uma vez por ativação\" do nó Aplicar dano, sem o dano: a área conta quem \
-              já atingiu até ser desligada e ligada de novo, e os acertos do grafo e dos \
-              scripts somam juntos. Em `on_area_enter` e `on_area_exit` da própria área, conta \
-              na ativação do evento, como o nó, mesmo que a área tenha desligado depois; fora \
-              deles, na ativação de agora, e uma área desligada dá false. O dano vira uma \
-              conta: `other.attr.Vida -= 25`.",
-        help_en: "True only the first time other is hit in this activation of the object's area \
-                  (action.damage's once rule, without the damage); in the area's own \
-                  on_area_enter/on_area_exit it counts in that event's activation, and an area \
-                  that is off gives false elsewhere.",
+        doc: "Serve para um golpe acertar cada alvo uma vez só: a área guarda quem já foi \
+              atingido, para todos os scripts que perguntam a ela, até ser desligada e ligada de \
+              novo. Em `on_area_enter` e `on_area_exit` da própria área, conta na ativação em que \
+              o evento aconteceu, mesmo que a área tenha desligado depois; fora deles, na ativação \
+              de agora, e uma área desligada dá false. Não tira vida de ninguém: o dano é uma \
+              conta do script, como `other.attr.Vida -= 25`.",
+        help_en: "True only the first time other is hit in this activation of the object's area, \
+                  so that one blow hits each target once; it applies no damage. In the area's own \
+                  on_area_enter/on_area_exit it counts in that event's activation; elsewhere an \
+                  area that is off gives false.",
         errors: &[
             "o objeto não é uma área (um colisor marcado como área)",
             "other não é um objeto ou não existe mais",
@@ -614,7 +526,6 @@ pub static API: &[ApiFn] = &[
                   other.attr.Vida -= 1\n    end\nend",
         domain: Domain::Match,
         since: V07,
-        nodes: &["action.damage"],
         imp: Imp::Method(objects::first_hit),
     },
     ApiFn {
@@ -648,7 +559,6 @@ pub static API: &[ApiFn] = &[
         example: "self:send(\"abrir\", 2)",
         domain: Domain::Message,
         since: V07,
-        nodes: &[],
         imp: Imp::Method(messages::send),
     },
     // Scene.
@@ -673,7 +583,6 @@ pub static API: &[ApiFn] = &[
         example: "local porta = scene.find(\"Porta\")\nif porta then\n    print(porta.name)\nend",
         domain: Domain::Pure,
         since: V07,
-        nodes: &[],
         imp: Imp::Function(objects::scene_find),
     },
     ApiFn {
@@ -700,7 +609,6 @@ pub static API: &[ApiFn] = &[
         example: "scene.get(\"Porta\").attr.Vida = 2",
         domain: Domain::Pure,
         since: V07,
-        nodes: &[],
         imp: Imp::Function(objects::scene_get),
     },
     ApiFn {
@@ -722,7 +630,6 @@ pub static API: &[ApiFn] = &[
         example: "for _, porta in scene.find_all(\"Porta\") do\n    porta.attr.Vida = 3\nend",
         domain: Domain::Pure,
         since: V07,
-        nodes: &[],
         imp: Imp::Function(objects::scene_find_all),
     },
     ApiFn {
@@ -744,7 +651,6 @@ pub static API: &[ApiFn] = &[
         example: "for _, alvo in scene.with_attribute(\"Vida\") do\n    alvo.attr.Vida -= 1\nend",
         domain: Domain::Pure,
         since: V07,
-        nodes: &[],
         imp: Imp::Function(objects::scene_with_attribute),
     },
     ApiFn {
@@ -794,7 +700,6 @@ pub static API: &[ApiFn] = &[
                   })\nprint(bala.name)",
         domain: Domain::Match,
         since: V07,
-        nodes: &[],
         imp: Imp::Function(objects::scene_spawn_model),
     },
     ApiFn {
@@ -811,7 +716,6 @@ pub static API: &[ApiFn] = &[
         example: "print(scene.current())",
         domain: Domain::Pure,
         since: V07,
-        nodes: &["scene.current"],
         imp: Imp::Function(objects::scene_current),
     },
     ApiFn {
@@ -827,10 +731,10 @@ pub static API: &[ApiFn] = &[
         )],
         returns: "()",
         summary: "Abre outra cena quando a função termina.",
-        doc: "O nome vale sem diferenciar maiúsculas. O resto da função ainda roda na cena \
-              atual; depois ela fecha, com os temporizadores e as mensagens dela, e a nova \
-              começa, como no nó Mudar de cena. Chamar de novo na mesma função troca o destino. \
-              As variáveis do jogo continuam.",
+        doc: "O nome vale sem diferenciar maiúsculas. O resto da função ainda roda na cena atual; \
+              depois ela fecha, com os temporizadores e as mensagens dela, e a nova começa. Chamar \
+              de novo na mesma função troca o destino. As variáveis do jogo continuam, e a pausa \
+              do jogo termina.",
         help_en: "Opens another scene (by name, any case) when the function ends; the rest of \
                   the function runs in this one.",
         errors: &[
@@ -841,7 +745,6 @@ pub static API: &[ApiFn] = &[
         example: "scene.change(\"Menu\")",
         domain: Domain::Authority,
         since: V07,
-        nodes: &["action.scene", "value.scene"],
         imp: Imp::Function(objects::scene_change),
     },
     ApiFn {
@@ -861,7 +764,6 @@ pub static API: &[ApiFn] = &[
                   scene.restart()\nend",
         domain: Domain::Authority,
         since: V07,
-        nodes: &["action.scene", "scene.current"],
         imp: Imp::Function(objects::scene_restart),
     },
     // Transform.
@@ -873,9 +775,9 @@ pub static API: &[ApiFn] = &[
         params: &[],
         returns: "vector",
         summary: "A posição do objeto em metros, nos eixos do pai, como as Propriedades mostram.",
-        doc: "Escrever move o objeto, como o nó Mover / girar / escalar objeto, e recusa o que \
-              ele recusa: um personagem 3D (mova-o pelo personagem) e um objeto que uma \
-              animação tocando posiciona.",
+        doc: "Escrever move o objeto na hora, com o que está nele. Dois objetos não aceitam, e a \
+              escrita é um erro: um personagem 3D, que se move pelos comandos de `obj.character`, \
+              e um objeto que uma animação tocando posiciona (pause-a antes).",
         help_en: "The object's position in metres, in its parent's axes, as Properties shows \
                   it; writing moves it.",
         errors: &[
@@ -886,7 +788,6 @@ pub static API: &[ApiFn] = &[
         example: "self.position = vector.create(0, 2, 0)",
         domain: Domain::Target,
         since: V07,
-        nodes: &["transform.read", "transform.write"],
         imp: Imp::Property(handles::Property::Position),
     },
     ApiFn {
@@ -907,7 +808,6 @@ pub static API: &[ApiFn] = &[
         example: "print(self.world_position)",
         domain: Domain::Target,
         since: V07,
-        nodes: &["transform.read", "transform.write"],
         imp: Imp::Property(handles::Property::WorldPosition),
     },
     ApiFn {
@@ -919,8 +819,9 @@ pub static API: &[ApiFn] = &[
         returns: "vector",
         summary: "A rotação do objeto em graus, nos eixos X, Y e Z do pai, como as Propriedades \
                   mostram.",
-        doc: "Escrever gira o objeto, como o nó Mover / girar / escalar objeto, e recusa o que \
-              ele recusa. Para girar aos poucos ou combinar giros, use `orientation` e `quat`.",
+        doc: "Escrever gira o objeto na hora, com as regras de `position`; um personagem 3D gira \
+              com `obj.character:set_yaw`. Para girar aos poucos ou combinar giros, use \
+              `orientation` e `quat`.",
         help_en: "The object's rotation in degrees about its parent's X, Y and Z, as Properties \
                   shows it; writing turns it.",
         errors: &[
@@ -931,7 +832,6 @@ pub static API: &[ApiFn] = &[
         example: "self.rotation = vector.create(0, 90, 0)",
         domain: Domain::Target,
         since: V07,
-        nodes: &["transform.read", "transform.write"],
         imp: Imp::Property(handles::Property::Rotation),
     },
     ApiFn {
@@ -954,7 +854,6 @@ pub static API: &[ApiFn] = &[
         example: "self.orientation = quat.from_euler(0, 45, 0)",
         domain: Domain::Target,
         since: V07,
-        nodes: &["transform.read", "transform.write"],
         imp: Imp::Property(handles::Property::Orientation),
     },
     ApiFn {
@@ -965,8 +864,8 @@ pub static API: &[ApiFn] = &[
         params: &[],
         returns: "vector",
         summary: "A escala do objeto em X, Y e Z, relativa ao pai, como as Propriedades mostram.",
-        doc: "Escrever muda o tamanho, como o nó Mover / girar / escalar objeto: cada eixo fica \
-              acima de 0,00001 em valor absoluto.",
+        doc: "Escrever muda o tamanho do objeto e do que está nele, com as regras de `position`; \
+              cada eixo fica acima de 0,00001 em valor absoluto.",
         help_en: "The object's scale on X, Y and Z, relative to its parent; writing resizes it.",
         errors: &[
             "escrever outra coisa que um vetor",
@@ -977,7 +876,6 @@ pub static API: &[ApiFn] = &[
         example: "self.scale = vector.create(2, 2, 2)",
         domain: Domain::Target,
         since: V07,
-        nodes: &["transform.write"],
         imp: Imp::Property(handles::Property::Scale),
     },
     ApiFn {
@@ -988,15 +886,14 @@ pub static API: &[ApiFn] = &[
         params: &[],
         returns: "number",
         summary: "O giro horizontal do objeto no mundo, em graus: para onde a frente (-Z) aponta.",
-        doc: "Só leitura, como o Giro horizontal do nó Ler posição e orientação: 0 olha para -Z e \
-              90 para -X. Um personagem 3D gira com o giro do personagem.",
+        doc: "Só leitura: 0 olha para -Z e 90 para -X. Para virar um objeto, escreva `rotation`; \
+              um personagem 3D vira com `obj.character:set_yaw`.",
         help_en: "The object's horizontal turn in the world in degrees (read only): where its \
                   front (-Z) points, 0 to -Z and 90 to -X.",
         errors: &["o objeto não existe mais"],
         example: "print(self.yaw)",
         domain: Domain::Pure,
         since: V07,
-        nodes: &["transform.read"],
         imp: Imp::Property(handles::Property::Yaw),
     },
     ApiFn {
@@ -1012,8 +909,7 @@ pub static API: &[ApiFn] = &[
         returns: "()",
         summary: "Leva o objeto para uma posição do mundo de uma vez, como um salto.",
         doc: "Como escrever `world_position`, mas as plataformas móveis do objeto e do que está \
-              nele soltam quem está em cima, sem lançá-lo (o modo Salto do nó Mover / girar / \
-              escalar objeto).",
+              nele soltam quem está em cima, sem lançá-lo.",
         help_en: "Moves the object's pivot to a world position at once, as a jump: moving \
                   platforms in it drop their riders without launching them.",
         errors: &[
@@ -1024,7 +920,6 @@ pub static API: &[ApiFn] = &[
         example: "self:jump_to(vector.create(0, 5, 0))",
         domain: Domain::Target,
         since: V07,
-        nodes: &["transform.write"],
         imp: Imp::Method(objects::jump_to),
     },
     ApiFn {
@@ -1041,13 +936,11 @@ pub static API: &[ApiFn] = &[
         summary: "Uma direção nos eixos do objeto, girada para os eixos do mundo.",
         doc: "Só a rotação conta (a escala e a posição não): a frente do objeto no mundo é \
               `self:to_world_direction(vector.create(0, 0, -1))`.",
-        help_en: "A direction in the object's axes turned into the world's (rotation only), as \
-                  vector.direction local to world.",
+        help_en: "A direction in the object's axes turned into the world's (rotation only).",
         errors: &["a direção não é um vetor", "o objeto não existe mais"],
         example: "print(self:to_world_direction(vector.create(0, 0, -1)))",
         domain: Domain::Pure,
         since: V07,
-        nodes: &["vector.direction"],
         imp: Imp::Method(objects::to_world_direction),
     },
     ApiFn {
@@ -1063,13 +956,11 @@ pub static API: &[ApiFn] = &[
         returns: "vector",
         summary: "Uma direção do mundo, girada para os eixos do objeto.",
         doc: "O contrário de `to_world_direction`: só a rotação conta.",
-        help_en: "A world direction turned into the object's axes (rotation only), as \
-                  vector.direction world to local.",
+        help_en: "A world direction turned into the object's axes (rotation only).",
         errors: &["a direção não é um vetor", "o objeto não existe mais"],
         example: "print(self:to_local_direction(vector.create(0, 0, -1)))",
         domain: Domain::Pure,
         since: V07,
-        nodes: &["vector.direction"],
         imp: Imp::Method(objects::to_local_direction),
     },
     // Math.
@@ -1092,7 +983,6 @@ pub static API: &[ApiFn] = &[
         example: "print(vmath.lerp(vector.zero, vector.one, 0.5))",
         domain: Domain::Pure,
         since: V07,
-        nodes: &[],
         imp: Imp::Function(math::vmath_lerp),
     },
     ApiFn {
@@ -1112,7 +1002,6 @@ pub static API: &[ApiFn] = &[
         example: "print(vmath.distance(self.position, vector.create(0, 0, 0)))",
         domain: Domain::Pure,
         since: V07,
-        nodes: &["vector3.math"],
         imp: Imp::Function(math::vmath_distance),
     },
     ApiFn {
@@ -1123,15 +1012,14 @@ pub static API: &[ApiFn] = &[
         params: &[param("v", "vector", "o vetor")],
         returns: "vector",
         summary: "O vetor com comprimento 1, ou zero quando ele não tem direção.",
-        doc: "Como o A normalizado (zero seguro) do nó Operações com Vetor3: um vetor zero dá \
-              zero, sem NaN (o `vector.normalize` do Luau dá NaN).",
+        doc: "Para uma direção que pode ser zero, como a de um ponto até ele mesmo: o \
+              `vector.normalize` do Luau daria NaN.",
         help_en: "The vector with length 1, or zero for a zero vector (Luau's vector.normalize \
                   gives NaN).",
         errors: &["v que não é um vetor"],
         example: "print(vmath.normalize_or_zero(vector.create(3, 0, 4)))",
         domain: Domain::Pure,
         since: V07,
-        nodes: &["vector3.math"],
         imp: Imp::Function(math::vmath_normalize_or_zero),
     },
     ApiFn {
@@ -1148,7 +1036,6 @@ pub static API: &[ApiFn] = &[
         example: "print(vmath.flat(vector.create(1, 2, 3)))",
         domain: Domain::Pure,
         since: V07,
-        nodes: &[],
         imp: Imp::Function(math::vmath_flat),
     },
     ApiFn {
@@ -1168,7 +1055,6 @@ pub static API: &[ApiFn] = &[
         example: "self.rotation = vector.create(0, vmath.yaw_of(vector.create(-1, 0, 0)), 0)",
         domain: Domain::Pure,
         since: V07,
-        nodes: &[],
         imp: Imp::Function(math::vmath_yaw_of),
     },
     ApiFn {
@@ -1185,7 +1071,6 @@ pub static API: &[ApiFn] = &[
         example: "self.orientation = quat.identity()",
         domain: Domain::Pure,
         since: V07,
-        nodes: &[],
         imp: Imp::Function(math::quat_identity),
     },
     ApiFn {
@@ -1207,7 +1092,6 @@ pub static API: &[ApiFn] = &[
         example: "self.orientation = quat.from_euler(0, 90, 0)",
         domain: Domain::Pure,
         since: V07,
-        nodes: &[],
         imp: Imp::Function(math::quat_from_euler),
     },
     ApiFn {
@@ -1230,7 +1114,6 @@ pub static API: &[ApiFn] = &[
         example: "self.orientation = quat.from_axis_angle(vector.create(0, 1, 0), 90)",
         domain: Domain::Pure,
         since: V07,
-        nodes: &[],
         imp: Imp::Function(math::quat_from_axis_angle),
     },
     ApiFn {
@@ -1258,7 +1141,6 @@ pub static API: &[ApiFn] = &[
         example: "self.orientation = quat.look_at(vector.create(1, 0, 0))",
         domain: Domain::Pure,
         since: V07,
-        nodes: &[],
         imp: Imp::Function(math::quat_look_at),
     },
     ApiFn {
@@ -1279,7 +1161,6 @@ pub static API: &[ApiFn] = &[
         example: "self.orientation = quat.slerp(quat.identity(), quat.from_euler(0, 90, 0), 0.5)",
         domain: Domain::Pure,
         since: V07,
-        nodes: &[],
         imp: Imp::Function(math::quat_slerp),
     },
     ApiFn {
@@ -1300,7 +1181,6 @@ pub static API: &[ApiFn] = &[
         example: "self.orientation = quat.multiply(self.orientation, quat.from_euler(0, 10, 0))",
         domain: Domain::Pure,
         since: V07,
-        nodes: &[],
         imp: Imp::Function(math::quat_multiply),
     },
     ApiFn {
@@ -1321,7 +1201,6 @@ pub static API: &[ApiFn] = &[
         example: "print(quat.rotate(quat.from_euler(0, 90, 0), vector.create(0, 0, -1)))",
         domain: Domain::Pure,
         since: V07,
-        nodes: &[],
         imp: Imp::Function(math::quat_rotate),
     },
     ApiFn {
@@ -1338,7 +1217,6 @@ pub static API: &[ApiFn] = &[
         example: "self.orientation = quat.inverse(self.orientation)",
         domain: Domain::Pure,
         since: V07,
-        nodes: &[],
         imp: Imp::Function(math::quat_inverse),
     },
     ApiFn {
@@ -1356,7 +1234,6 @@ pub static API: &[ApiFn] = &[
         example: "print(quat.to_euler(self.orientation))",
         domain: Domain::Pure,
         since: V07,
-        nodes: &[],
         imp: Imp::Function(math::quat_to_euler),
     },
     // Attributes.
@@ -1386,7 +1263,6 @@ pub static API: &[ApiFn] = &[
         example: "self.attr.Vida -= 1",
         domain: Domain::Target,
         since: V07,
-        nodes: &["attribute.get", "attribute.set"],
         imp: Imp::Property(handles::Property::Attr),
     },
     ApiFn {
@@ -1408,7 +1284,6 @@ pub static API: &[ApiFn] = &[
         example: "if self:has_attribute(\"Vida\") then\n    print(\"tem vida\")\nend",
         domain: Domain::Pure,
         since: V07,
-        nodes: &[],
         imp: Imp::FastMethod(handles::FastMethod::HasAttribute),
     },
     ApiFn {
@@ -1442,7 +1317,6 @@ pub static API: &[ApiFn] = &[
                   param.surface() }",
         domain: Domain::Pure,
         since: V07,
-        nodes: &[],
         imp: Imp::Declaration,
     },
     ApiFn {
@@ -1463,7 +1337,6 @@ pub static API: &[ApiFn] = &[
         example: "M.attributes = { Alvo = param.object() }",
         domain: Domain::Pure,
         since: V07,
-        nodes: &["value.object"],
         imp: Imp::Function(api::param_object),
     },
     ApiFn {
@@ -1489,7 +1362,6 @@ pub static API: &[ApiFn] = &[
         example: "M.attributes = { Piso = param.surface(\"Gelo\") }",
         domain: Domain::Pure,
         since: V07,
-        nodes: &["value.surface"],
         imp: Imp::Function(api::param_surface),
     },
     ApiFn {
@@ -1515,7 +1387,6 @@ pub static API: &[ApiFn] = &[
         example: "M.attributes = { Tamanho = param.vector2(1, 1) }",
         domain: Domain::Pure,
         since: V07,
-        nodes: &[],
         imp: Imp::Function(api::param_vector2),
     },
     // Memory.
@@ -1544,7 +1415,6 @@ pub static API: &[ApiFn] = &[
         example: "M.state = { pulos = 0, nomes = {} :: { string }, alvo = param.object() }",
         domain: Domain::Owner,
         since: V07,
-        nodes: &[],
         imp: Imp::Declaration,
     },
     ApiFn {
@@ -1573,7 +1443,6 @@ pub static API: &[ApiFn] = &[
         example: "self.state.contagem += 1",
         domain: Domain::Owner,
         since: V07,
-        nodes: &[],
         imp: Imp::Property(handles::Property::State),
     },
     // Timers.
@@ -1593,17 +1462,16 @@ pub static API: &[ApiFn] = &[
         ],
         returns: "number",
         summary: "Chama `fn(self, ...)` depois de `seconds` segundos de jogo.",
-        doc: "No mínimo no passo seguinte, como o nó Esperar sem bloquear: os dois, começados no \
-              mesmo passo com o mesmo tempo, disparam no mesmo passo. A engine guarda o nome da \
-              função e os dados, então o temporizador atravessa a recarga do script. Devolve o \
-              número que `cancel` recebe.",
+        doc: "No mínimo no passo seguinte, também com 0 segundos. O tempo é o do jogo: para na \
+              pausa e segue de onde estava quando o jogo retoma. A engine guarda o nome da função \
+              e os dados, então o temporizador atravessa a recarga do script. Devolve o número que \
+              `cancel` recebe.",
         help_en: "Calls Module.f(self, ...) after that many seconds of game time, at least on the \
-                  next step, as control.wait; returns the id cancel takes.",
+                  next step; returns the id cancel takes.",
         errors: TIMER_ERRORS,
         example: "self:after(2, M.fechar)",
         domain: Domain::Owner,
         since: V07,
-        nodes: &["control.wait"],
         imp: Imp::Method(timers::after),
     },
     ApiFn {
@@ -1628,7 +1496,6 @@ pub static API: &[ApiFn] = &[
         example: "self:every(1, M.mostrar, 1)",
         domain: Domain::Owner,
         since: V07,
-        nodes: &["control.wait"],
         imp: Imp::Method(timers::every),
     },
     ApiFn {
@@ -1651,18 +1518,17 @@ pub static API: &[ApiFn] = &[
         ],
         returns: "number",
         summary: "Chama `fn(self, item)` com cada item da lista, um a cada `interval` segundos.",
-        doc: "O item k sai aos (k-1) × `interval` segundos da chamada, como `self:after` \
-              chamaria: o primeiro no passo seguinte, como `self:after(0)`, e os outros na grade \
-              das esperas do grafo. O estado que precisa valer já neste passo, grave direto \
-              antes; o primeiro item o grava de novo, e um efeito dele (um som) sairia duas \
-              vezes.",
+        doc: "O item k sai aos (k-1) × `interval` segundos da chamada, no mesmo passo em que um \
+              `self:after` com esse tempo sairia: o primeiro, então, no passo seguinte. O que \
+              precisa valer já neste passo (um texto, uma cor), grave direto antes da chamada, e o \
+              primeiro item o grava de novo; com um efeito, como um som, não faça isso, porque ele \
+              sairia duas vezes.",
         help_en: "Calls Module.f(self, item) with item k (k-1) x interval seconds after the \
                   call, the first on the next step.",
         errors: TIMER_ERRORS,
         example: "self:sequence(1, M.mostrar, { 3, 2, 1 })",
         domain: Domain::Owner,
         since: V07,
-        nodes: &["control.wait"],
         imp: Imp::Method(timers::sequence),
     },
     ApiFn {
@@ -1685,7 +1551,6 @@ pub static API: &[ApiFn] = &[
         example: "self:schedule({ { 0.5, M.mostrar, 1 }, { 1, M.fechar } })",
         domain: Domain::Owner,
         since: V07,
-        nodes: &["control.wait"],
         imp: Imp::Method(timers::schedule),
     },
     ApiFn {
@@ -1709,7 +1574,6 @@ pub static API: &[ApiFn] = &[
         example: "local id = self:after(5, M.fechar)\nself:cancel(id)",
         domain: Domain::Owner,
         since: V07,
-        nodes: &[],
         imp: Imp::Method(timers::cancel),
     },
     // Character.
@@ -1730,7 +1594,6 @@ pub static API: &[ApiFn] = &[
         example: "print(self.character.grounded)",
         domain: Domain::Pure,
         since: V07,
-        nodes: &[],
         imp: Imp::Property(handles::Property::Character),
     },
     ApiFn {
@@ -1741,15 +1604,13 @@ pub static API: &[ApiFn] = &[
         params: &[],
         returns: "vector",
         summary: "A posição dos pés do personagem no mundo, em metros.",
-        doc: "Só leitura, como a Posição de Ler personagem 3D: a origem do corpo, nos pés. Para \
-              mover o personagem, use `move`, `set_velocity` ou `teleport`.",
-        help_en: "Where the character's feet are in the world, in metres (character.state \
-                  position).",
+        doc: "Só leitura: é a origem do corpo, que fica nos pés. Para mover o personagem, use \
+              `move`, `set_velocity` ou `teleport`.",
+        help_en: "Where the character's feet are in the world, in metres.",
         errors: &["o objeto não existe mais"],
         example: "print(self.character.position)",
         domain: Domain::Pure,
         since: V07,
-        nodes: &["character.state"],
         imp: Imp::Property(handles::Property::CharacterState("position")),
     },
     ApiFn {
@@ -1760,14 +1621,13 @@ pub static API: &[ApiFn] = &[
         params: &[],
         returns: "vector",
         summary: "A velocidade total do personagem, em m/s, com a do apoio.",
-        doc: "Só leitura, como a Velocidade total de Ler personagem 3D: sobre uma plataforma que \
-              anda, inclui a velocidade dela.",
+        doc: "Só leitura: sobre uma plataforma que anda, inclui a velocidade dela. Sem ela, é \
+              `own_velocity`.",
         help_en: "The character's total velocity in m/s, its support's included.",
         errors: &["o objeto não existe mais"],
         example: "print(self.character.velocity)",
         domain: Domain::Pure,
         since: V07,
-        nodes: &["character.state"],
         imp: Imp::Property(handles::Property::CharacterState("velocity")),
     },
     ApiFn {
@@ -1778,13 +1638,13 @@ pub static API: &[ApiFn] = &[
         params: &[],
         returns: "vector",
         summary: "A velocidade própria do personagem, em m/s: o embalo, sem a do apoio.",
-        doc: "Só leitura, como a Velocidade própria de Ler personagem 3D.",
+        doc: "Só leitura: parado sobre uma plataforma que anda, o personagem tem velocidade \
+              própria zero.",
         help_en: "The character's own velocity in m/s, its momentum without its support's.",
         errors: &["o objeto não existe mais"],
         example: "print(self.character.own_velocity)",
         domain: Domain::Pure,
         since: V07,
-        nodes: &["character.state"],
         imp: Imp::Property(handles::Property::CharacterState("relative")),
     },
     ApiFn {
@@ -1795,13 +1655,12 @@ pub static API: &[ApiFn] = &[
         params: &[],
         returns: "vector",
         summary: "A velocidade total do personagem no plano, em m/s: a mesma com y = 0.",
-        doc: "Só leitura, como a Velocidade horizontal de Ler personagem 3D.",
+        doc: "Só leitura: `velocity` sem a subida nem a queda. O comprimento dela é `speed`.",
         help_en: "The character's total velocity with y = 0, in m/s.",
         errors: &["o objeto não existe mais"],
         example: "print(self.character.horizontal_velocity)",
         domain: Domain::Pure,
         since: V07,
-        nodes: &["character.state"],
         imp: Imp::Property(handles::Property::CharacterState("horizontal")),
     },
     ApiFn {
@@ -1812,14 +1671,12 @@ pub static API: &[ApiFn] = &[
         params: &[],
         returns: "number",
         summary: "A rapidez horizontal do personagem, em m/s.",
-        doc: "Só leitura, como a Rapidez horizontal de Ler personagem 3D: o comprimento de \
-              `horizontal_velocity`.",
+        doc: "Só leitura: o comprimento de `horizontal_velocity`, com a velocidade do apoio.",
         help_en: "The character's horizontal speed in m/s.",
         errors: &["o objeto não existe mais"],
         example: "self.attr.Aviso = string.format(\"%.1f m/s\", self.character.speed)",
         domain: Domain::Pure,
         since: V07,
-        nodes: &["character.state"],
         imp: Imp::Property(handles::Property::CharacterState("speed")),
     },
     ApiFn {
@@ -1830,13 +1687,12 @@ pub static API: &[ApiFn] = &[
         params: &[],
         returns: "boolean",
         summary: "Se o personagem está no chão, num apoio em que pode ficar em pé.",
-        doc: "Só leitura, como No chão de Ler personagem 3D; uma parede não é apoio.",
+        doc: "Só leitura: uma parede não é apoio.",
         help_en: "Whether the character stands on a support it can stand on.",
         errors: &["o objeto não existe mais"],
         example: "if self.character.grounded then\n    print(\"no chão\")\nend",
         domain: Domain::Pure,
         since: V07,
-        nodes: &["character.state"],
         imp: Imp::Property(handles::Property::CharacterState("grounded")),
     },
     ApiFn {
@@ -1847,13 +1703,12 @@ pub static API: &[ApiFn] = &[
         params: &[],
         returns: "boolean",
         summary: "Se o personagem está no ar, subindo.",
-        doc: "Só leitura, como Subindo de Ler personagem 3D.",
+        doc: "Só leitura: no chão é false, também sobre uma plataforma que sobe.",
         help_en: "Whether the character is in the air, going up.",
         errors: &["o objeto não existe mais"],
         example: "print(self.character.rising)",
         domain: Domain::Pure,
         since: V07,
-        nodes: &["character.state"],
         imp: Imp::Property(handles::Property::CharacterState("rising")),
     },
     ApiFn {
@@ -1864,13 +1719,12 @@ pub static API: &[ApiFn] = &[
         params: &[],
         returns: "boolean",
         summary: "Se o personagem está no ar, caindo.",
-        doc: "Só leitura, como Caindo de Ler personagem 3D.",
+        doc: "Só leitura: no chão é false, também sobre uma plataforma que desce.",
         help_en: "Whether the character is in the air, going down.",
         errors: &["o objeto não existe mais"],
         example: "print(self.character.falling)",
         domain: Domain::Pure,
         since: V07,
-        nodes: &["character.state"],
         imp: Imp::Property(handles::Property::CharacterState("falling")),
     },
     ApiFn {
@@ -1882,14 +1736,14 @@ pub static API: &[ApiFn] = &[
         returns: "\"standing\" | \"crouched\" | \"sliding\"",
         summary: "A postura do personagem: \"standing\" (em pé), \"crouched\" (agachado) ou \
                   \"sliding\" (deslizando).",
-        doc: "Só leitura; muda com `set_posture`. A Postura de Ler personagem 3D é a mesma, em \
-              português.",
+        doc: "Só leitura: muda com as teclas do personagem e com `set_posture`. Nos eventos de \
+              `on_character`, `event.posture` traz a mesma em português (\"Em pé\", \"Agachado\", \
+              \"Deslizando\").",
         help_en: "The character's posture: \"standing\", \"crouched\" or \"sliding\".",
         errors: &["o objeto não existe mais"],
         example: "if self.character.posture == \"crouched\" then\n    print(\"agachado\")\nend",
         domain: Domain::Pure,
         since: V07,
-        nodes: &["character.state"],
         imp: Imp::Property(handles::Property::Posture),
     },
     ApiFn {
@@ -1900,13 +1754,12 @@ pub static API: &[ApiFn] = &[
         params: &[],
         returns: "Object?",
         summary: "O objeto em que o personagem pisa, ou nil no ar.",
-        doc: "Só leitura, como Apoio de Ler personagem 3D.",
+        doc: "Só leitura: o chão, uma plataforma, uma caixa; uma parede encostada não conta.",
         help_en: "The object the character stands on, or nil in the air.",
         errors: &["o objeto não existe mais"],
         example: "local chao = self.character.support\nif chao then\n    print(chao.name)\nend",
         domain: Domain::Pure,
         since: V07,
-        nodes: &["character.state"],
         imp: Imp::Property(handles::Property::CharacterState("support")),
     },
     ApiFn {
@@ -1917,15 +1770,13 @@ pub static API: &[ApiFn] = &[
         params: &[],
         returns: "Surface?",
         summary: "A superfície física em que o personagem pisa, ou nil no ar ou na padrão.",
-        doc: "Só leitura, como Superfície de Ler personagem 3D: a do apoio, e não a do corpo do \
-              personagem (`body_surface`).",
+        doc: "Só leitura: é a do apoio, e não a do corpo do personagem (`body_surface`).",
         help_en: "The physical surface the character stands on, or nil (in the air or the \
                   default one).",
         errors: &["o objeto não existe mais"],
         example: "local piso = self.character.surface\nif piso then\n    print(piso.name)\nend",
         domain: Domain::Pure,
         since: V07,
-        nodes: &["character.state"],
         imp: Imp::Property(handles::Property::CharacterState("surface")),
     },
     ApiFn {
@@ -1936,13 +1787,12 @@ pub static API: &[ApiFn] = &[
         params: &[],
         returns: "Surface?",
         summary: "A superfície física do corpo do personagem, ou nil para a padrão.",
-        doc: "Como Ler superfície do colisor e Aplicar superfície ao colisor num Personagem 3D: \
-              a do corpo, e não a do chão em que ele pisa (`surface`). Recebe uma superfície (de \
-              um atributo Superfície, de um colisor) ou nil; o nome de uma superfície do projeto \
-              também serve, mas os tipos do VS Code só conhecem a superfície. Vale só durante a \
-              partida.",
+        doc: "É a do corpo do personagem, e não a do chão em que ele pisa (`surface`). Escrever \
+              troca a superfície: recebe uma superfície (de um atributo Superfície, de um colisor) \
+              ou nil; o nome de uma superfície do projeto também serve, mas os tipos do VS Code só \
+              conhecem a superfície. Vale só durante a partida.",
         help_en: "The physical surface of the character's body, or nil for the default; takes a \
-                  surface, a surface's name or nil (surface.get, surface.apply).",
+                  surface, a surface's name or nil.",
         errors: &[
             "uma superfície que o projeto não tem",
             "escrever outra coisa que uma superfície, um nome ou nil",
@@ -1952,7 +1802,6 @@ pub static API: &[ApiFn] = &[
                   nil\nself.character.body_surface = antes",
         domain: Domain::Target,
         since: V07,
-        nodes: &["surface.get", "surface.apply"],
         imp: Imp::Property(handles::Property::Surface),
     },
     ApiFn {
@@ -1963,13 +1812,13 @@ pub static API: &[ApiFn] = &[
         params: &[],
         returns: "vector",
         summary: "O ponto de apoio sob os pés, no mundo, em metros; zero no ar.",
-        doc: "Só leitura, como Ponto de apoio de Ler personagem 3D.",
+        doc: "Só leitura: onde o corpo toca o que o sustenta, como para pôr ali a poeira de um \
+              pouso.",
         help_en: "The point of support under the feet in the world, in metres; zero in the air.",
         errors: &["o objeto não existe mais"],
         example: "print(self.character.support_point)",
         domain: Domain::Pure,
         since: V07,
-        nodes: &["character.state"],
         imp: Imp::Property(handles::Property::CharacterState("point")),
     },
     ApiFn {
@@ -1980,13 +1829,12 @@ pub static API: &[ApiFn] = &[
         params: &[],
         returns: "vector",
         summary: "Para onde o chão sob os pés aponta (a normal do apoio); zero no ar.",
-        doc: "Só leitura, como Normal de apoio de Ler personagem 3D: num chão plano, (0, 1, 0).",
+        doc: "Só leitura: num chão plano, (0, 1, 0); numa rampa, inclina com ela.",
         help_en: "The normal of the support under the feet; zero in the air.",
         errors: &["o objeto não existe mais"],
         example: "print(self.character.support_normal)",
         domain: Domain::Pure,
         since: V07,
-        nodes: &["character.state"],
         imp: Imp::Property(handles::Property::CharacterState("normal")),
     },
     ApiFn {
@@ -1997,13 +1845,12 @@ pub static API: &[ApiFn] = &[
         params: &[],
         returns: "vector",
         summary: "A velocidade do apoio, em m/s, como a de uma plataforma que anda; zero no ar.",
-        doc: "Só leitura, como Velocidade do apoio de Ler personagem 3D.",
+        doc: "Só leitura: é o que `velocity` tem a mais que `own_velocity`.",
         help_en: "The support's velocity in m/s (a moving platform's); zero in the air.",
         errors: &["o objeto não existe mais"],
         example: "print(self.character.support_velocity)",
         domain: Domain::Pure,
         since: V07,
-        nodes: &["character.state"],
         imp: Imp::Property(handles::Property::CharacterState("support_velocity")),
     },
     ApiFn {
@@ -2020,7 +1867,6 @@ pub static API: &[ApiFn] = &[
         example: "print(self.character.movement_blocked)",
         domain: Domain::Pure,
         since: V07,
-        nodes: &["character.state"],
         imp: Imp::Property(handles::Property::CharacterState("movement_blocked")),
     },
     ApiFn {
@@ -2037,7 +1883,6 @@ pub static API: &[ApiFn] = &[
         example: "print(self.character.look_blocked)",
         domain: Domain::Pure,
         since: V07,
-        nodes: &["character.state"],
         imp: Imp::Property(handles::Property::CharacterState("look_blocked")),
     },
     ApiFn {
@@ -2060,7 +1905,6 @@ pub static API: &[ApiFn] = &[
                   print(alvo.object.name)\nend",
         domain: Domain::Pure,
         since: V07,
-        nodes: &[],
         imp: Imp::Property(handles::Property::Aim),
     },
     ApiFn {
@@ -2080,7 +1924,6 @@ pub static API: &[ApiFn] = &[
         example: "print(self.character.look)",
         domain: Domain::Pure,
         since: V07,
-        nodes: &[],
         imp: Imp::Property(handles::Property::Look),
     },
     ApiFn {
@@ -2095,8 +1938,7 @@ pub static API: &[ApiFn] = &[
         )],
         returns: "{ string }",
         summary: "Os motivos que bloqueiam o movimento ou o olhar do personagem, em ordem.",
-        doc: "Uma lista nova a cada chamada, vazia sem bloqueio; os motivos vêm de `block`. Ler \
-              personagem 3D dá os mesmos, juntos num texto.",
+        doc: "Uma lista nova a cada chamada, vazia sem bloqueio; os motivos vêm de `block`.",
         help_en: "The reasons that block the character's movement or look, in order.",
         errors: &[
             "um canal que não é movement nem look",
@@ -2106,7 +1948,6 @@ pub static API: &[ApiFn] = &[
                   print(motivo)\nend",
         domain: Domain::Pure,
         since: V07,
-        nodes: &["character.state"],
         imp: Imp::Method(character::block_reasons),
     },
     ApiFn {
@@ -2121,18 +1962,17 @@ pub static API: &[ApiFn] = &[
         )],
         returns: "()",
         summary: "Pede ao personagem que ande no próximo passo: x para a direita, y para a frente.",
-        doc: "Como Definir intenção para este passo: vale só no próximo passo de movimento, \
-              então renove a cada passo (`on_step`); um vetor mais longo que 1 é encurtado. A \
-              direção segue a referência do personagem (eixos da cena, do corpo ou da câmera). \
-              O pedido vence as teclas naquele passo; `input.movement()` dá o eixo das teclas, e \
-              com as ações automáticas desligadas (`set_option`) o personagem só anda assim.",
-        help_en: "Asks the character to walk on the next movement step: x right, y forward \
-                  (character.intent); renew it every step.",
+        doc: "Vale só no próximo passo de movimento: renove o pedido a cada passo (`on_step`), ou \
+              o personagem para. Um vetor mais longo que 1 é encurtado. A direção segue a \
+              referência do personagem (eixos da cena, do corpo ou da câmera). O pedido vence as \
+              teclas naquele passo; `input.movement()` dá o eixo das teclas, e com a opção \
+              `automatic_input` desligada (`set_option`) o personagem só anda assim.",
+        help_en: "Asks the character to walk on the next movement step: x right, y forward; renew \
+                  it every step.",
         errors: &["axis que não é um vetor finito", "o objeto não existe mais"],
         example: "function M.on_step(self: Object)\n    self.character:move(input.movement())\nend",
         domain: Domain::Match,
         since: V07,
-        nodes: &["character.intent"],
         imp: Imp::Method(character::intent),
     },
     ApiFn {
@@ -2143,15 +1983,16 @@ pub static API: &[ApiFn] = &[
         params: &[],
         returns: "()",
         summary: "Pede um pulo ao personagem, como a tecla de pular.",
-        doc: "Como Pedir pulo: pula no chão ou logo depois da borda; no ar, o pedido espera pela \
-              antecipação do pulo. Vários pedidos no mesmo passo são um pulo só; a altura vem da \
+        doc: "O personagem pula se está no chão ou acabou de passar da borda (`coyote_ms`); no ar, \
+              o pedido fica guardado por um instante e vale se ele pousar a tempo \
+              (`jump_buffer_ms`). Vários pedidos no mesmo passo são um pulo só; a altura vem da \
               velocidade de pulo (`get_param(\"jump_speed\")`).",
-        help_en: "Asks the character to jump, as the jump key does (character.jump).",
+        help_en: "Asks the character to jump, as the jump key does: on the ground or just past an \
+                  edge; in the air the request waits for jump_buffer_ms.",
         errors: &["o objeto não existe mais"],
         example: "if self.character.grounded then\n    self.character:jump()\nend",
         domain: Domain::Match,
         since: V07,
-        nodes: &["character.jump"],
         imp: Imp::Method(character::jump),
     },
     ApiFn {
@@ -2169,10 +2010,10 @@ pub static API: &[ApiFn] = &[
         ],
         returns: "()",
         summary: "Liga ou desliga correr, agachar ou deslizar.",
-        doc: "Como Correr / agachar / deslizar, e vale até mudar de novo. Ficar em pé pede espaço \
-              acima; deslizar pede o deslize permitido no personagem e embalo, e desligá-lo \
-              levanta o personagem se couber.",
-        help_en: "Turns sprinting, crouching or sliding on or off (character.posture).",
+        doc: "Vale até mudar de novo. Correr usa a velocidade `sprint_speed` e agachar, a \
+              `crouch_speed`. Ficar em pé pede espaço acima; deslizar pede o deslize permitido no \
+              personagem e embalo, e desligá-lo levanta o personagem se couber.",
+        help_en: "Turns sprinting, crouching or sliding on or off.",
         errors: &[
             "um comando que não é sprint, crouch nem slide",
             "deslizar num personagem com o deslize desligado",
@@ -2181,7 +2022,6 @@ pub static API: &[ApiFn] = &[
         example: "self.character:set_posture(\"crouch\", true)",
         domain: Domain::Match,
         since: V07,
-        nodes: &["character.posture"],
         imp: Imp::Method(character::posture),
     },
     ApiFn {
@@ -2196,11 +2036,10 @@ pub static API: &[ApiFn] = &[
         )],
         returns: "()",
         summary: "Soma uma velocidade em m/s, no mundo, ao embalo do personagem.",
-        doc: "Como o modo Adicionar de Adicionar / definir velocidade: preserva o embalo, e para \
-              cima tira o personagem do chão. Não é força: `vector.create(0, 8, 0)` é um impulso \
-              de 8 m/s para cima.",
-        help_en: "Adds a world velocity in m/s to the character's momentum (character.velocity \
-                  add).",
+        doc: "O embalo de antes continua, e uma velocidade para cima tira o personagem do chão. \
+              Não é força: `vector.create(0, 8, 0)` é um impulso de 8 m/s para cima, de uma vez, \
+              sem multiplicar por `dt`.",
+        help_en: "Adds a world velocity in m/s to the character's momentum.",
         errors: &[
             "velocity que não é um vetor finito",
             "o objeto não existe mais",
@@ -2208,7 +2047,6 @@ pub static API: &[ApiFn] = &[
         example: "self.character:add_velocity(vector.create(0, 8, 0))",
         domain: Domain::Match,
         since: V07,
-        nodes: &["character.velocity"],
         imp: Imp::Method(character::add_velocity),
     },
     ApiFn {
@@ -2223,9 +2061,9 @@ pub static API: &[ApiFn] = &[
         )],
         returns: "()",
         summary: "Troca a velocidade total do personagem por esta, em m/s, no mundo.",
-        doc: "Como o modo Definir de Adicionar / definir velocidade: o embalo vira o que falta \
-              para a velocidade total, contando a do apoio.",
-        help_en: "Sets the character's total world velocity in m/s (character.velocity set).",
+        doc: "Não soma: o embalo de antes se perde. É a velocidade total, como `velocity` a lê, \
+              com a do apoio já contada. Uma velocidade para cima tira o personagem do chão.",
+        help_en: "Sets the character's total world velocity in m/s, its momentum replaced.",
         errors: &[
             "velocity que não é um vetor finito",
             "o objeto não existe mais",
@@ -2233,7 +2071,6 @@ pub static API: &[ApiFn] = &[
         example: "self.character:set_velocity(vector.zero)",
         domain: Domain::Match,
         since: V07,
-        nodes: &["character.velocity"],
         imp: Imp::Method(character::set_velocity),
     },
     ApiFn {
@@ -2252,10 +2089,9 @@ pub static API: &[ApiFn] = &[
         ],
         returns: "()",
         summary: "Bloqueia ou libera o movimento ou o olhar do personagem por um motivo.",
-        doc: "Como Bloquear / liberar entrada por motivo: os motivos se somam, e liberar um não \
-              libera os outros. Não desliga a gravidade, a colisão nem a câmera.",
-        help_en: "Blocks or frees the character's movement or look for a reason; reasons add \
-                  up (character.block).",
+        doc: "Os motivos se somam: com um diálogo e uma cutscene bloqueando, liberar um não libera \
+              o outro. Não desliga a gravidade, a colisão nem a câmera.",
+        help_en: "Blocks or frees the character's movement or look for a reason; reasons add up.",
         errors: &[
             "um canal que não é movement nem look",
             "um motivo vazio ou de mais de 256 bytes",
@@ -2264,7 +2100,6 @@ pub static API: &[ApiFn] = &[
         example: "self.character:block(\"movement\", \"diálogo\", true)",
         domain: Domain::Match,
         since: V07,
-        nodes: &["character.block"],
         imp: Imp::Method(character::block),
     },
     ApiFn {
@@ -2287,12 +2122,11 @@ pub static API: &[ApiFn] = &[
         ],
         returns: "()",
         summary: "Aplica ao personagem um perfil de movimento pronto.",
-        doc: "Como Aplicar perfil de movimento, com os valores do botão do editor; o nome antigo \
-              `\"parkour\"` vale como `\"agile\"`. Não teleporta nem zera a velocidade; um \
-              limite horizontal menor que o embalo de agora é recusado sem `allow_limit`. Vale \
-              só durante a partida.",
-        help_en: "Applies a ready movement profile: direct, agile (the old parkour) or chained \
-                  (character.profile).",
+        doc: "Um perfil é um conjunto de valores do movimento: os mesmos que o menu de perfis do \
+              Personagem 3D aplica nas Propriedades. O nome antigo `\"parkour\"` vale como \
+              `\"agile\"`. Não teleporta nem zera a velocidade; um limite horizontal menor que o \
+              embalo de agora é recusado sem `allow_limit`. Vale só durante a partida.",
+        help_en: "Applies a ready movement profile: direct, agile (the old parkour) or chained.",
         errors: &[
             "um perfil que não é direct, agile nem chained",
             "um limite horizontal que reduziria o embalo, sem allow_limit",
@@ -2301,7 +2135,6 @@ pub static API: &[ApiFn] = &[
         example: "self.character:apply_profile(\"agile\")",
         domain: Domain::Match,
         since: V07,
-        nodes: &["character.profile"],
         imp: Imp::Method(character::profile),
     },
     ApiFn {
@@ -2313,7 +2146,7 @@ pub static API: &[ApiFn] = &[
             param(
                 "name",
                 CHARACTER_PARAMETERS,
-                "o parâmetro, pelo nome que Alterar parâmetro do personagem dá",
+                "o parâmetro, um dos nomes da lista",
             ),
             param("value", "number", "o valor, na unidade do parâmetro"),
             param(
@@ -2324,15 +2157,16 @@ pub static API: &[ApiFn] = &[
         ],
         returns: "()",
         summary: "Muda um valor do motor do personagem durante a partida.",
-        doc: "Como Alterar parâmetro do personagem: velocidades em m/s (`speed`, `sprint_speed`, \
-              `crouch_speed`, `jump_speed`, `air_projected_limit`, `horizontal_limit`), \
-              acelerações em m/s² (`gravity`, `ground_acceleration`, `ground_braking`, \
-              `air_acceleration`, `slide_control`), atritos e resistência por segundo, \
-              conservações de 0 a 1, tolerâncias em milissegundos (`coyote_ms`, \
-              `jump_buffer_ms`), o deslize em segundos e o giro em graus por segundo. Um valor \
-              que o personagem não aceita é um erro e nada muda. Vale só durante a partida.",
-        help_en: "Changes a value of the character's motor during the game, by \
-                  character.parameter's names.",
+        doc: "Velocidades em m/s (`speed`, `sprint_speed`, `crouch_speed`, `jump_speed`, \
+              `air_projected_limit`, `horizontal_limit`), acelerações em m/s² (`gravity`, \
+              `ground_acceleration`, `ground_braking`, `air_acceleration`, `slide_control`), \
+              atritos e resistência por segundo, conservações de 0 a 1, tolerâncias em \
+              milissegundos (`coyote_ms`, `jump_buffer_ms`), o deslize em segundos e o giro em \
+              graus por segundo. Um valor que o personagem não aceita é um erro e nada muda. Vale \
+              só durante a partida.",
+        help_en: "Changes a value of the character's motor during the game (speed, jump_speed, \
+                  gravity…), in the value's unit: m/s, m/s², per second, ms, s or degrees per \
+                  second.",
         errors: &[
             "um parâmetro que o personagem não tem (o erro lista os nomes)",
             "um valor que o personagem não aceita",
@@ -2342,7 +2176,6 @@ pub static API: &[ApiFn] = &[
         example: "self.character:set_param(\"speed\", 3)",
         domain: Domain::Match,
         since: V07,
-        nodes: &["character.parameter"],
         imp: Imp::Method(character::set_param),
     },
     ApiFn {
@@ -2367,7 +2200,6 @@ pub static API: &[ApiFn] = &[
         example: "print(self.character:get_param(\"jump_speed\"))",
         domain: Domain::Pure,
         since: V07,
-        nodes: &["character.parameter"],
         imp: Imp::Method(character::get_param),
     },
     ApiFn {
@@ -2386,12 +2218,11 @@ pub static API: &[ApiFn] = &[
         ],
         returns: "()",
         summary: "Liga ou desliga uma opção do personagem durante a partida.",
-        doc: "Como Alterar opção do personagem: `automatic_input` (as teclas movem o personagem; \
-              desligada, só `move`, `jump` e `set_posture`), `slide_enabled` (deslize permitido), \
-              `crouch_toggle` (a tecla de agachar alterna), `automatic_jump` (pular ao segurar) \
-              e `face_look` (o corpo vira para o olhar). Vale só durante a partida.",
-        help_en: "Turns an option of the character on or off during the game \
-                  (character.option).",
+        doc: "As opções: `automatic_input` (as teclas movem o personagem; desligada, só `move`, \
+              `jump` e `set_posture`), `slide_enabled` (deslize permitido), `crouch_toggle` (a \
+              tecla de agachar alterna), `automatic_jump` (pular de novo a cada pouso com a tecla \
+              segura) e `face_look` (o corpo vira para o olhar). Vale só durante a partida.",
+        help_en: "Turns an option of the character on or off during the game.",
         errors: &[
             "uma opção que o personagem não tem (o erro lista os nomes)",
             "o objeto não existe mais",
@@ -2399,7 +2230,6 @@ pub static API: &[ApiFn] = &[
         example: "self.character:set_option(\"automatic_input\", false)",
         domain: Domain::Match,
         since: V07,
-        nodes: &["character.option"],
         imp: Imp::Method(character::option),
     },
     ApiFn {
@@ -2410,10 +2240,10 @@ pub static API: &[ApiFn] = &[
         params: &[param("degrees", "number", "o giro no mundo, em graus")],
         returns: "()",
         summary: "Gira o corpo do personagem para um giro horizontal do mundo, em graus.",
-        doc: "Como Definir giro horizontal do personagem: 0 olha para -Z e 90 para -X, como \
-              `obj.yaw` lê. Se o corpo girado ocupar um obstáculo, nada muda e é um erro; em \
-              primeira pessoa, a câmera que o segue gira junto.",
-        help_en: "Turns the character's body to a world yaw in degrees (character.yaw).",
+        doc: "0 olha para -Z e 90 para -X, como `obj.yaw` lê; a posição e a velocidade não mudam. \
+              Se o corpo girado ocupar um obstáculo, nada muda e é um erro; em primeira pessoa, a \
+              câmera que o segue gira junto.",
+        help_en: "Turns the character's body to a world yaw in degrees.",
         errors: &[
             "degrees que não é um número finito",
             "o corpo girado ocuparia um obstáculo",
@@ -2422,7 +2252,6 @@ pub static API: &[ApiFn] = &[
         example: "self.character:set_yaw(90)",
         domain: Domain::Match,
         since: V07,
-        nodes: &["character.yaw"],
         imp: Imp::Method(character::set_yaw),
     },
     ApiFn {
@@ -2441,15 +2270,15 @@ pub static API: &[ApiFn] = &[
         returns: "(boolean, string?, vector?)",
         summary: "Põe os pés do personagem num ponto do mundo, se houver espaço; devolve ok, o \
                   motivo da recusa e o destino usado.",
-        doc: "Como Teleportar com segurança. Opções: `search`, até quantos metros procurar um \
-              lugar livre perto (0 a 2; sem ela, um destino ocupado é recusado); \
-              `keep_velocity` (sem ela, a velocidade zera); `yaw`, o giro do corpo em graus, e \
-              `look`, o olhar como `character.look` o dá (sem eles, ficam como estão). Uma \
-              recusa não é erro: `ok` é false, o segundo valor diz por quê e o personagem fica \
-              onde estava. Os eventos do trajeto abandonado que ainda não rodaram caem, como no \
-              nó.",
+        doc: "Opções: `search`, até quantos metros procurar um lugar livre perto (0 a 2; sem ela, \
+              um destino ocupado é recusado); `keep_velocity` (sem ela, a velocidade zera); `yaw`, \
+              o giro do corpo em graus, e `look`, o olhar como `character.look` o dá (sem eles, \
+              ficam como estão). Uma recusa não é erro: `ok` é false, o segundo valor diz por quê \
+              e o personagem fica onde estava. Os eventos do lugar de antes que ainda não rodaram \
+              neste passo (um pouso, a entrada numa área) não chegam mais; os temporizadores \
+              continuam.",
         help_en: "Puts the character's feet at a world point if there is room; returns ok, the \
-                  refusal reason and the destination used (character.teleport).",
+                  refusal reason and the destination used.",
         errors: &[
             "feet que não é um vetor",
             "uma opção desconhecida ou de outro tipo",
@@ -2459,7 +2288,6 @@ pub static API: &[ApiFn] = &[
                   1 })\nif not ok then\n    warn(motivo)\nend",
         domain: Domain::Match,
         since: V07,
-        nodes: &["character.teleport"],
         imp: Imp::Method(character::teleport),
     },
     // Physics.
@@ -2483,7 +2311,6 @@ pub static API: &[ApiFn] = &[
         example: "print(self.collider.enabled)",
         domain: Domain::Pure,
         since: V07,
-        nodes: &[],
         imp: Imp::Property(handles::Property::Collider),
     },
     ApiFn {
@@ -2494,11 +2321,11 @@ pub static API: &[ApiFn] = &[
         params: &[],
         returns: "boolean",
         summary: "Se o colisor (ou a área) está ligado.",
-        doc: "Como Ativar / desativar componente (Colisor): desligado, não colide nem sente quem \
-              entra. Religar uma área começa uma ativação nova: quem está dentro entra de novo \
-              (`on_area_enter`), e `first_hit` recomeça.",
-        help_en: "Whether the collider or area is on (action.component collider); turning an \
-                  area back on starts a new activation.",
+        doc: "Desligado, não colide nem sente quem entra; o objeto continua à vista. Desligar uma \
+              área não chama `on_area_exit`. Religá-la começa uma ativação nova: quem está dentro \
+              entra de novo (`on_area_enter`), e `first_hit` recomeça.",
+        help_en: "Whether the collider or area is on; turning an area off calls no on_area_exit, \
+                  and turning it back on starts a new activation.",
         errors: &[
             "escrever outra coisa que true ou false",
             "o objeto não existe mais",
@@ -2506,7 +2333,6 @@ pub static API: &[ApiFn] = &[
         example: "self.collider.enabled = false",
         domain: Domain::Target,
         since: V07,
-        nodes: &["action.component"],
         imp: Imp::Property(handles::Property::Enabled),
     },
     ApiFn {
@@ -2523,7 +2349,6 @@ pub static API: &[ApiFn] = &[
         example: "print(self.collider.is_area)",
         domain: Domain::Pure,
         since: V07,
-        nodes: &[],
         imp: Imp::Property(handles::Property::IsArea),
     },
     ApiFn {
@@ -2534,13 +2359,13 @@ pub static API: &[ApiFn] = &[
         params: &[],
         returns: "Surface?",
         summary: "A superfície física do colisor 3D, ou nil para a padrão.",
-        doc: "Como Ler superfície do colisor e Aplicar superfície ao colisor: recebe uma \
+        doc: "A superfície diz o atrito e a tração de quem pisa ali. Escrever a troca: recebe uma \
               superfície (de um atributo Superfície, de outro colisor) ou nil; o nome de uma \
               superfície do projeto também serve, mas os tipos do VS Code só conhecem a \
               superfície. Só um colisor 3D tem superfície; a do corpo de um personagem é \
               `obj.character.body_surface`. Vale só durante a partida.",
         help_en: "The physical surface of the 3D collider, or nil for the default; takes a \
-                  surface, a surface's name or nil (surface.get, surface.apply).",
+                  surface, a surface's name or nil.",
         errors: &[
             "um colisor 2D, que não tem superfície",
             "uma superfície que o projeto não tem",
@@ -2551,7 +2376,6 @@ pub static API: &[ApiFn] = &[
                   surface = antes",
         domain: Domain::Target,
         since: V07,
-        nodes: &["surface.get", "surface.apply"],
         imp: Imp::Property(handles::Property::Surface),
     },
     ApiFn {
@@ -2572,7 +2396,6 @@ pub static API: &[ApiFn] = &[
         example: "print(self.platform.enabled)",
         domain: Domain::Pure,
         since: V07,
-        nodes: &[],
         imp: Imp::Property(handles::Property::Platform),
     },
     ApiFn {
@@ -2583,8 +2406,11 @@ pub static API: &[ApiFn] = &[
         params: &[],
         returns: "boolean",
         summary: "Se a plataforma móvel leva quem está em cima.",
-        doc: "Como Ativar / desativar componente (Plataforma móvel).",
-        help_en: "Whether the moving platform carries its riders (action.component platform).",
+        doc: "Desligada, uma plataforma que anda pela própria velocidade para; uma que uma \
+              animação move continua andando, sem levar ninguém (pause-a com \
+              `obj.animation.playing = false`).",
+        help_en: "Whether the moving platform carries its riders; off, one that moves by its own \
+                  velocity stops, and an animated one goes on without them.",
         errors: &[
             "escrever outra coisa que true ou false",
             "o objeto não existe mais",
@@ -2592,7 +2418,6 @@ pub static API: &[ApiFn] = &[
         example: "self.platform.enabled = false",
         domain: Domain::Target,
         since: V07,
-        nodes: &["action.component"],
         imp: Imp::Property(handles::Property::Enabled),
     },
     ApiFn {
@@ -2610,7 +2435,6 @@ pub static API: &[ApiFn] = &[
         example: "print(self.controller.enabled)",
         domain: Domain::Pure,
         since: V07,
-        nodes: &[],
         imp: Imp::Property(handles::Property::Controller),
     },
     ApiFn {
@@ -2621,9 +2445,10 @@ pub static API: &[ApiFn] = &[
         params: &[],
         returns: "boolean",
         summary: "Se o Movimento 2D do objeto obedece às teclas.",
-        doc: "Como Ativar / desativar componente (Controlador).",
-        help_en: "Whether the object's 2D movement follows the keys (action.component \
-                  controller).",
+        doc: "Desligado, o objeto fica parado onde está: nem as teclas nem a gravidade do \
+              Movimento 2D o movem.",
+        help_en: "Whether the object's 2D movement runs: off, neither the keys nor its gravity \
+                  move the object.",
         errors: &[
             "escrever outra coisa que true ou false",
             "o objeto não existe mais",
@@ -2631,7 +2456,6 @@ pub static API: &[ApiFn] = &[
         example: "self.controller.enabled = false",
         domain: Domain::Target,
         since: V07,
-        nodes: &["action.component"],
         imp: Imp::Property(handles::Property::Enabled),
     },
     ApiFn {
@@ -2659,12 +2483,11 @@ pub static API: &[ApiFn] = &[
         ],
         returns: "(Hit?, string?)",
         summary: "Lança um raio e devolve o primeiro contato, ou nil.",
-        doc: "Como Consultar raio. Sem contato, devolve nil; uma consulta recusada (cena 2D, mais \
-              de 256 consultas no passo, direção zero) devolve nil e o motivo. Um raio que sai de \
-              dentro de um corpo o atinge na distância 0: ponha o objeto em `exclude`. Não move \
-              nada.",
+        doc: "Sem contato, devolve nil; uma consulta recusada (cena 2D, mais de 256 consultas no \
+              passo, direção zero) devolve nil e o motivo. Um raio que sai de dentro de um corpo o \
+              atinge na distância 0: ponha o objeto em `exclude`. Não move nada.",
         help_en: "Casts a ray and returns the first hit or nil; a refused query returns nil and \
-                  the reason (query.ray).",
+                  the reason.",
         errors: &[
             "origin ou direction que não é um vetor, distance que não é um número de 0 ou mais",
             "uma opção desconhecida ou de outro tipo, um grupo de colisão que não existe",
@@ -2673,7 +2496,6 @@ pub static API: &[ApiFn] = &[
                   { exclude = self })\nif hit then\n    print(hit.object.name, hit.distance)\nend",
         domain: Domain::Pure,
         since: V07,
-        nodes: &["query.ray"],
         imp: Imp::Function(physics::raycast),
     },
     ApiFn {
@@ -2694,9 +2516,10 @@ pub static API: &[ApiFn] = &[
         ],
         returns: "(Hit?, string?)",
         summary: "Varre uma esfera e devolve o primeiro contato, ou nil.",
-        doc: "Como Varrer esfera, com as regras de `raycast`: uma esfera que já toca algo na \
-              partida o atinge na distância 0.",
-        help_en: "Sweeps a sphere and returns the first hit or nil (query.sphere).",
+        doc: "As regras e as opções são as de `raycast`; a esfera também acha aquilo por onde uma \
+              linha passaria raspando. Uma que já toca algo na partida o atinge na distância 0: \
+              centrada nos pés de um personagem, ela já toca o chão.",
+        help_en: "Sweeps a sphere and returns the first hit or nil.",
         errors: &[
             "um argumento de outro tipo, uma opção desconhecida, um grupo de colisão que \
                    não existe",
@@ -2705,7 +2528,6 @@ pub static API: &[ApiFn] = &[
                   -1), 5, { exclude = self })\nprint(hit ~= nil)",
         domain: Domain::Pure,
         since: V07,
-        nodes: &["query.sphere"],
         imp: Imp::Function(physics::sphere_cast),
     },
     ApiFn {
@@ -2731,9 +2553,9 @@ pub static API: &[ApiFn] = &[
         ],
         returns: "(Hit?, string?)",
         summary: "Varre uma cápsula em pé e devolve o primeiro contato, ou nil.",
-        doc: "Como Varrer cápsula, com as regras de `raycast`: serve para saber se um corpo do \
-              tamanho de um personagem passa por um vão.",
-        help_en: "Sweeps a standing capsule and returns the first hit or nil (query.capsule).",
+        doc: "As regras e as opções são as de `raycast`. Serve para saber se um corpo do tamanho \
+              de um personagem passa por um vão.",
+        help_en: "Sweeps a standing capsule and returns the first hit or nil.",
         errors: &[
             "um argumento de outro tipo, uma opção desconhecida, um grupo de colisão que \
                    não existe",
@@ -2742,7 +2564,6 @@ pub static API: &[ApiFn] = &[
                   0.3, 1.8, vector.create(0, 0, -1), 2, { exclude = self })\nprint(hit == nil)",
         domain: Domain::Pure,
         since: V07,
-        nodes: &["query.capsule"],
         imp: Imp::Function(physics::capsule_cast),
     },
     ApiFn {
@@ -2762,11 +2583,11 @@ pub static API: &[ApiFn] = &[
         ],
         returns: "(boolean, Hit?, string?)",
         summary: "Diz se uma cápsula em pé cabe num lugar, sem mover nada.",
-        doc: "Como Testar espaço livre para cápsula: true quando ela não toca nada; senão, \
-              false e o contato (a distância é a penetração, negativa). Uma consulta recusada dá \
-              false, nil e o motivo.",
+        doc: "true quando ela não toca nada; senão, false e o contato (a distância é a penetração, \
+              negativa). Uma consulta recusada dá false, nil e o motivo. Serve para conferir um \
+              destino antes de pôr alguém nele.",
         help_en: "Whether a standing capsule fits at a place; false with the contact, or false, \
-                  nil and the reason for a refused query (query.space).",
+                  nil and the reason for a refused query.",
         errors: &[
             "um argumento de outro tipo, uma opção desconhecida, um grupo de colisão que \
                    não existe",
@@ -2775,7 +2596,6 @@ pub static API: &[ApiFn] = &[
                   0), 0.3, 1.8, { exclude = self })\nprint(cabe)",
         domain: Domain::Pure,
         since: V07,
-        nodes: &["query.space"],
         imp: Imp::Function(physics::capsule_fits),
     },
     // Animation.
@@ -2794,7 +2614,6 @@ pub static API: &[ApiFn] = &[
         example: "print(self.animation.clip)",
         domain: Domain::Pure,
         since: V07,
-        nodes: &[],
         imp: Imp::Property(handles::Property::Animation),
     },
     ApiFn {
@@ -2817,13 +2636,13 @@ pub static API: &[ApiFn] = &[
         ],
         returns: "()",
         summary: "Toca um clipe do objeto pelo nome.",
-        doc: "Como Reproduzir animação: o nome vale sem diferenciar maiúsculas. Os marcadores do \
-              clipe chegam a `on_marker`; um objeto que um clipe tocando posiciona não aceita \
-              `position` até ele parar. Um clipe com Tocar ao iniciar ligado no Estúdio já \
-              começa sozinho, sem script.",
-        help_en: "Plays a clip of the object by name, any case (action.animation); restart \
-                  false lets a clip already playing go on. A clip with play_on_start (set_clip) \
-                  starts with the scene, with no script.",
+        doc: "O nome vale sem diferenciar maiúsculas. Cada objeto toca um clipe por vez: outro \
+              toma o lugar dele. Os marcadores do clipe chegam a `on_marker`; um objeto que um \
+              clipe tocando posiciona não aceita `position` até ele parar. Um clipe com Tocar ao \
+              iniciar ligado no Estúdio já começa sozinho, sem script.",
+        help_en: "Plays a clip of the object by name, any case; restart false lets a clip already \
+                  playing go on. A clip with play_on_start (set_clip) starts with the scene, with \
+                  no script.",
         errors: &[
             "um clipe que o objeto não tem (o erro lista os clipes)",
             "o objeto não existe mais",
@@ -2831,7 +2650,6 @@ pub static API: &[ApiFn] = &[
         example: "self.animation:play(\"Abrir\")",
         domain: Domain::Target,
         since: V07,
-        nodes: &["action.animation"],
         imp: Imp::Method(views::animation_play),
     },
     ApiFn {
@@ -2842,10 +2660,9 @@ pub static API: &[ApiFn] = &[
         params: &[],
         returns: "boolean",
         summary: "Se o clipe do objeto está tocando: false pausa onde está, true retoma.",
-        doc: "Como Ativar / desativar componente (Animação). Antes de algum clipe tocar, é false \
-              e true não faz nada: comece com `play`.",
-        help_en: "Whether the object's clip plays: false pauses it where it is, true resumes it \
-                  (action.component animation).",
+        doc: "Antes de algum clipe tocar, é false, e escrever true não faz nada: comece com \
+              `play`.",
+        help_en: "Whether the object's clip plays: false pauses it where it is, true resumes it.",
         errors: &[
             "escrever outra coisa que true ou false",
             "o objeto não existe mais",
@@ -2853,7 +2670,6 @@ pub static API: &[ApiFn] = &[
         example: "self.animation.playing = false",
         domain: Domain::Target,
         since: V07,
-        nodes: &["action.component"],
         imp: Imp::Property(handles::Property::Playing),
     },
     ApiFn {
@@ -2871,7 +2687,6 @@ pub static API: &[ApiFn] = &[
         example: "if self.animation.clip == \"Abrir\" then\n    print(\"abrindo\")\nend",
         domain: Domain::Pure,
         since: V07,
-        nodes: &[],
         imp: Imp::Property(handles::Property::Clip),
     },
     // Camera.
@@ -2885,12 +2700,11 @@ pub static API: &[ApiFn] = &[
         summary: "A câmera de jogo ativa, ou nil.",
         doc: "A que `camera.activate` escolheu, ou a primeira marcada como ativa na ordem da \
               cena.",
-        help_en: "The active game camera, or nil (camera.read camera).",
+        help_en: "The active game camera, or nil.",
         errors: &[],
         example: "local ativa = camera.active()\nif ativa then\n    print(ativa.name)\nend",
         domain: Domain::Local,
         since: V07,
-        nodes: &["camera.read"],
         imp: Imp::Function(camera::active),
     },
     ApiFn {
@@ -2904,13 +2718,12 @@ pub static API: &[ApiFn] = &[
                   inclinação.",
         doc: "O da simulação, sem a suavização da imagem; z é 0. Numa câmera Fixa, vem da \
               rotação do objeto câmera.",
-        help_en: "The active camera's look in degrees: x turn, y pitch (camera.read look).",
+        help_en: "The active camera's look in degrees: x turn, y pitch.",
         errors: &["nenhuma câmera ativa, ou o Controle de câmera dela ainda não começou"],
         example: "function M.on_step(self: Object)\n    self.attr.Aviso = tostring(camera.look())\n\
                   end",
         domain: Domain::Local,
         since: V07,
-        nodes: &["camera.read"],
         imp: Imp::Function(camera::look),
     },
     ApiFn {
@@ -2923,13 +2736,12 @@ pub static API: &[ApiFn] = &[
         summary: "A direção do olhar da câmera ativa no mundo, de comprimento 1.",
         doc: "A da simulação, como `camera.look`. Para mirar pelo personagem, que vale igual em \
               toda máquina, use `obj.character.aim`.",
-        help_en: "The direction the active camera looks, length 1 (camera.read forward).",
+        help_en: "The direction the active camera looks, length 1.",
         errors: &["nenhuma câmera ativa, ou o Controle de câmera dela ainda não começou"],
         example: "function M.on_step(self: Object)\n    self.attr.Aviso = \
                   tostring(camera.forward())\nend",
         domain: Domain::Local,
         since: V07,
-        nodes: &["camera.read"],
         imp: Imp::Function(camera::forward),
     },
     ApiFn {
@@ -2942,13 +2754,11 @@ pub static API: &[ApiFn] = &[
         summary: "O modo da câmera ativa: \"first_person\", \"third_person\" ou \"fixed\"; nil \
                   sem câmera ativa.",
         doc: "Uma câmera sem Controle de câmera é sempre \"fixed\".",
-        help_en: "The active camera's mode: first_person, third_person or fixed; nil without \
-                  one (camera.read mode).",
+        help_en: "The active camera's mode: first_person, third_person or fixed; nil without one.",
         errors: &[],
         example: "if camera.mode() == \"first_person\" then\n    print(\"primeira pessoa\")\nend",
         domain: Domain::Local,
         since: V07,
-        nodes: &["camera.read"],
         imp: Imp::Function(camera::mode),
     },
     ApiFn {
@@ -2966,8 +2776,9 @@ pub static API: &[ApiFn] = &[
         ],
         returns: "()",
         summary: "Torna uma câmera a câmera de jogo ativa, com uma transição.",
-        doc: "Como Ativar câmera de jogo: a câmera mantém o modo e quem acompanha.",
-        help_en: "Makes a camera the active game camera, with a transition (camera.activate).",
+        doc: "A vista vai da câmera de agora até ela pelo tempo da transição. A câmera mantém o \
+              modo e quem acompanha.",
+        help_en: "Makes a camera the active game camera, with a transition.",
         errors: &[
             "um objeto sem Câmera",
             "seconds negativo ou que não é um número",
@@ -2975,7 +2786,6 @@ pub static API: &[ApiFn] = &[
         example: "camera.activate(self, 0)",
         domain: Domain::Local,
         since: V07,
-        nodes: &["camera.activate"],
         imp: Imp::Function(camera::activate),
     },
     ApiFn {
@@ -2999,10 +2809,13 @@ pub static API: &[ApiFn] = &[
         ],
         returns: "()",
         summary: "Troca o modo de uma câmera com Controle de câmera.",
-        doc: "Como Trocar modo da câmera: `\"fixed\"` para a câmera onde a vista está (mover o \
-              objeto câmera depois move a vista), e `\"fixed_object\"` leva a vista ao objeto \
-              câmera como ele está.",
-        help_en: "Switches the mode of a camera with Controle de câmera (camera.mode).",
+        doc: "`\"first_person\"` põe a vista nos olhos de quem a câmera acompanha, e \
+              `\"third_person\"`, atrás dele. Nos modos fixos, ela não o segue nem gira com o \
+              mouse, que fica livre: `\"fixed\"` a deixa parada onde a vista está (mover o objeto \
+              câmera depois move a vista), e `\"fixed_object\"` leva a vista ao objeto câmera como \
+              ele está.",
+        help_en: "Switches the mode of a camera with Controle de câmera: fixed keeps the view \
+                  where it is, fixed_object takes it to the camera object.",
         errors: &[
             "um objeto sem Controle de câmera",
             "um modo desconhecido",
@@ -3011,7 +2824,6 @@ pub static API: &[ApiFn] = &[
         example: "camera.set_mode(self, \"third_person\", 0.5)",
         domain: Domain::Local,
         since: V07,
-        nodes: &["camera.mode"],
         imp: Imp::Function(camera::set_mode),
     },
     ApiFn {
@@ -3025,9 +2837,9 @@ pub static API: &[ApiFn] = &[
         ],
         returns: "()",
         summary: "Troca o objeto que uma câmera com Controle de câmera acompanha.",
-        doc: "Como Definir personagem acompanhado, normalmente um personagem 3D; a câmera segue \
+        doc: "Normalmente um personagem 3D, como ao trocar de quem se controla; a câmera continua \
               no modo em que está. Vale só durante a partida.",
-        help_en: "Changes the object a camera with Controle de câmera follows (camera.target).",
+        help_en: "Changes the object a camera with Controle de câmera follows.",
         errors: &[
             "um objeto sem Controle de câmera",
             "a própria câmera como alvo",
@@ -3037,7 +2849,6 @@ pub static API: &[ApiFn] = &[
                   camera.follow(self, jogador)\nend",
         domain: Domain::Local,
         since: V07,
-        nodes: &["camera.target"],
         imp: Imp::Function(camera::follow),
     },
     ApiFn {
@@ -3060,10 +2871,8 @@ pub static API: &[ApiFn] = &[
         returns: "()",
         summary: "Vira uma câmera para um ponto ou um objeto e a mantém assim, até \
                   `release_look`.",
-        doc: "Como Olhar assistido: o mouse não gira a câmera até `camera.release_look`. A \
-              câmera precisa estar ativa.",
-        help_en: "Turns a camera toward a point or an object and keeps it so until \
-                  release_look (camera.look_at).",
+        doc: "O mouse não gira a câmera até `camera.release_look`. A câmera precisa estar ativa.",
+        help_en: "Turns a camera toward a point or an object and keeps it so until release_look.",
         errors: &[
             "um objeto sem Controle de câmera",
             "uma câmera que não está ativa",
@@ -3073,7 +2882,6 @@ pub static API: &[ApiFn] = &[
                   -10))\nend",
         domain: Domain::Local,
         since: V07,
-        nodes: &["camera.look_at"],
         imp: Imp::Function(camera::look_at),
     },
     ApiFn {
@@ -3088,8 +2896,8 @@ pub static API: &[ApiFn] = &[
         )],
         returns: "()",
         summary: "Devolve o olhar de uma câmera ao jogador, da vista de agora.",
-        doc: "Como Liberar olhar ao jogador, do nó Olhar assistido / liberar olhar.",
-        help_en: "Gives a camera's look back to the player (camera.look_at clear).",
+        doc: "Desfaz `camera.look_at`: o mouse volta a girar a câmera.",
+        help_en: "Gives a camera's look back to the player, undoing look_at.",
         errors: &[
             "um objeto sem Controle de câmera",
             "uma câmera que não está ativa",
@@ -3097,7 +2905,6 @@ pub static API: &[ApiFn] = &[
         example: "function M.on_step(self: Object)\n    camera.release_look(self)\nend",
         domain: Domain::Local,
         since: V07,
-        nodes: &["camera.look_at"],
         imp: Imp::Function(camera::release_look),
     },
     ApiFn {
@@ -3122,10 +2929,10 @@ pub static API: &[ApiFn] = &[
         ],
         returns: "()",
         summary: "Ajusta o enquadramento de uma câmera: campo de visão, distância ou ombro.",
-        doc: "Como Ajustar enquadramento da câmera: a distância e o ombro pedem Controle de \
-              câmera, e o campo de visão vale para qualquer câmera. Diante de uma parede, a \
-              câmera chega mais perto que a distância pedida.",
-        help_en: "Adjusts a camera's framing: fov, distance or shoulder (camera.setting).",
+        doc: "A distância e o ombro pedem Controle de câmera, e o campo de visão vale para \
+              qualquer câmera. Diante de uma parede, a câmera chega mais perto que a distância \
+              pedida.",
+        help_en: "Adjusts a camera's framing: fov, distance or shoulder.",
         errors: &[
             "um objeto sem Câmera (ou sem Controle de câmera, para distance e shoulder)",
             "um ajuste desconhecido",
@@ -3134,7 +2941,6 @@ pub static API: &[ApiFn] = &[
         example: "camera.set(self, \"fov\", 75, 0.3)",
         domain: Domain::Local,
         since: V07,
-        nodes: &["camera.setting"],
         imp: Imp::Function(camera::set),
     },
     // Interface.
@@ -3156,7 +2962,6 @@ pub static API: &[ApiFn] = &[
         example: "print(self.ui.text)",
         domain: Domain::Pure,
         since: V07,
-        nodes: &[],
         imp: Imp::Property(handles::Property::Ui),
     },
     ApiFn {
@@ -3180,7 +2985,6 @@ pub static API: &[ApiFn] = &[
         example: "self.ui.text = \"Tempo: \" .. time.format(time.now(), \"mm:ss\")",
         domain: Domain::Local,
         since: V07,
-        nodes: &[],
         imp: Imp::Property(handles::Property::Text),
     },
     ApiFn {
@@ -3201,7 +3005,6 @@ pub static API: &[ApiFn] = &[
         example: "self.ui.color = vector.create(1, 0.2, 0.2)",
         domain: Domain::Local,
         since: V07,
-        nodes: &[],
         imp: Imp::Property(handles::Property::Color),
     },
     // Audio.
@@ -3240,7 +3043,6 @@ pub static API: &[ApiFn] = &[
         example: "audio.play(\"Bipe\", { volume = 0.5 })",
         domain: Domain::Local,
         since: V07,
-        nodes: &["action.sound"],
         imp: Imp::Function(api::audio_play),
     },
     ApiFn {
@@ -3263,12 +3065,12 @@ pub static API: &[ApiFn] = &[
         ],
         returns: "()",
         summary: "Toca um som em loop, na música ou nos efeitos.",
-        doc: "Como Tocar em loop: na música (o padrão), o mesmo som continua ao trocar ou \
-              reiniciar a cena, e outro entra com a transição enquanto o anterior sai; nos \
-              efeitos, o loop acaba com a cena (até 32, um por som). Pedir um loop que já toca só \
-              muda o volume dele. A pausa do jogo congela os efeitos e deixa a música.",
+        doc: "Na música (o padrão), o mesmo som continua ao trocar ou reiniciar a cena, e outro \
+              entra com a transição enquanto o anterior sai; nos efeitos, o loop acaba com a cena \
+              (até 32, um por som). Pedir um loop que já toca só muda o volume dele. A pausa do \
+              jogo congela os efeitos e deixa a música.",
         help_en: "Plays a sound of the project in a loop on music (default) or effects, with \
-                  volume and fade (action.sound_loop).",
+                  volume and fade.",
         errors: &[
             "um som que o projeto não tem (o erro lista os sons)",
             "uma opção desconhecida, um canal que não é music nem effects, fade fora de 0 a 60",
@@ -3277,7 +3079,6 @@ pub static API: &[ApiFn] = &[
         example: "audio.loop(\"Bipe\", { channel = \"music\", fade = 1 })",
         domain: Domain::Local,
         since: V07,
-        nodes: &["action.sound_loop"],
         imp: Imp::Function(api::audio_loop),
     },
     ApiFn {
@@ -3292,11 +3093,11 @@ pub static API: &[ApiFn] = &[
         )],
         returns: "()",
         summary: "Para os loops de um som, ou todos os de um canal.",
-        doc: "Como Parar som: sem `sound`, para todos os loops do canal; o canal padrão é \
-              \"all\", a música e os efeitos. Parar um som que não toca não faz nada, e os sons \
-              de `audio.play` não param: acabam sozinhos.",
+        doc: "Sem `sound`, para todos os loops do canal; o canal padrão é \"all\", a música e os \
+              efeitos. Parar um som que não toca não faz nada, e os sons de `audio.play` não \
+              param: acabam sozinhos.",
         help_en: "Stops the loops of a sound, or every loop of a channel (default all), with a \
-                  fade (action.sound_stop).",
+                  fade.",
         errors: &[
             "um som que o projeto não tem",
             "uma opção desconhecida, um canal que não é music, effects nem all, fade fora de 0 \
@@ -3305,7 +3106,6 @@ pub static API: &[ApiFn] = &[
         example: "audio.stop({ channel = \"music\", fade = 2 })",
         domain: Domain::Local,
         since: V07,
-        nodes: &["action.sound_stop"],
         imp: Imp::Function(api::audio_stop),
     },
     ApiFn {
@@ -3323,10 +3123,10 @@ pub static API: &[ApiFn] = &[
         ],
         returns: "()",
         summary: "Muda o volume geral, da música ou dos efeitos, de 0 a 1.",
-        doc: "Como Volume do canal: vale para a partida toda, também depois de trocar a cena, e \
-              fora de 0 a 1 fica no limite. Cada som toca no volume geral vezes o do canal vezes \
-              o dele; para lembrar a escolha, guarde-a numa variável salva entre partidas.",
-        help_en: "Sets the master, music or effects volume from 0 to 1 (action.volume).",
+        doc: "Vale para a partida toda, também depois de trocar a cena, e fora de 0 a 1 fica no \
+              limite. Cada som toca no volume geral vezes o do canal vezes o dele; para lembrar a \
+              escolha, guarde-a numa variável salva entre partidas.",
+        help_en: "Sets the master, music or effects volume from 0 to 1.",
         errors: &[
             "um canal que não é master, music nem effects",
             "um volume que não é um número finito",
@@ -3334,7 +3134,6 @@ pub static API: &[ApiFn] = &[
         example: "audio.set_volume(\"music\", 0.5)",
         domain: Domain::Local,
         since: V07,
-        nodes: &["action.volume"],
         imp: Imp::Function(api::audio_set_volume),
     },
     ApiFn {
@@ -3349,14 +3148,13 @@ pub static API: &[ApiFn] = &[
         )],
         returns: "number",
         summary: "O volume de agora de um canal, de 0 a 1.",
-        doc: "Como Ler volumes: começa em 1 em cada partida e muda só com `audio.set_volume`.",
-        help_en: "The current volume of a channel, 0 to 1 (audio.read).",
+        doc: "Começa em 1 em cada partida e muda só com `audio.set_volume`.",
+        help_en: "The current volume of a channel, 0 to 1.",
         errors: &["um canal que não é master, music nem effects"],
         example: "audio.set_volume(\"effects\", math.clamp(audio.volume(\"effects\") + 0.1, 0, \
                   1))",
         domain: Domain::Pure,
         since: V07,
-        nodes: &["audio.read"],
         imp: Imp::Function(api::audio_volume),
     },
     // Game.
@@ -3367,18 +3165,17 @@ pub static API: &[ApiFn] = &[
         generics: "",
         params: &[],
         returns: "()",
-        summary: "Pausa o jogo: o mundo para; a interface, a entrada e a lógica seguem.",
-        doc: "Como Pausar / retomar jogo (pausar): `on_pause` roda nos objetos que o ouvem, e \
-              `on_step`, os temporizadores, os personagens e as animações param até \
-              `game.resume`; cliques, ações de entrada e mensagens seguem chegando. Pausar um \
-              jogo já pausado não faz nada.",
-        help_en: "Pauses the game: the world stands still while the interface, input and logic \
-                  go on (game.pause pause).",
+        summary: "Pausa o jogo: o mundo para; a interface e a entrada seguem.",
+        doc: "`on_pause` roda nos objetos que o têm, e `on_step`, os temporizadores, os \
+              personagens, as animações e os efeitos sonoros param até `game.resume`. A música, os \
+              cliques na interface, as ações de entrada e as mensagens seguem, e o mouse fica \
+              livre. Trocar de cena termina a pausa; pausar um jogo já pausado não faz nada.",
+        help_en: "Pauses the game: the world, on_step and timers stand still while the interface, \
+                  input actions and messages go on.",
         errors: &[],
         example: "game.pause()",
         domain: Domain::Authority,
         since: V07,
-        nodes: &["game.pause"],
         imp: Imp::Function(game::game_pause),
     },
     ApiFn {
@@ -3389,14 +3186,13 @@ pub static API: &[ApiFn] = &[
         params: &[],
         returns: "()",
         summary: "Retoma o jogo pausado.",
-        doc: "Como Pausar / retomar jogo (retomar): `on_pause` roda de novo, com `paused` false. \
-              O que a lógica pediu aos personagens durante a pausa cai.",
-        help_en: "Resumes the paused game (game.pause resume).",
+        doc: "`on_pause` roda de novo, com `paused` false. O que os scripts pediram aos \
+              personagens durante a pausa cai.",
+        help_en: "Resumes the paused game.",
         errors: &[],
         example: "game.resume()",
         domain: Domain::Authority,
         since: V07,
-        nodes: &["game.pause"],
         imp: Imp::Function(game::game_resume),
     },
     ApiFn {
@@ -3407,14 +3203,13 @@ pub static API: &[ApiFn] = &[
         params: &[],
         returns: "boolean",
         summary: "Se o jogo está pausado.",
-        doc: "Como Ler estado do jogo. Alternar a pausa, como o modo Alternar do nó, é \
-              `if game.paused() then game.resume() else game.pause() end`.",
-        help_en: "Whether the game is paused (game.read).",
+        doc: "Só a pausa do jogo, a de `game.pause`: com o teste pausado no editor, nenhum script \
+              roda. O exemplo alterna a pausa, como um botão que pausa e retoma.",
+        help_en: "Whether the game is paused.",
         errors: &[],
         example: "if game.paused() then\n    game.resume()\nelse\n    game.pause()\nend",
         domain: Domain::Pure,
         since: V07,
-        nodes: &["game.read"],
         imp: Imp::Function(game::game_paused),
     },
     ApiFn {
@@ -3425,14 +3220,14 @@ pub static API: &[ApiFn] = &[
         params: &[],
         returns: "()",
         summary: "Mostra o cursor do mouse e o solta da câmera.",
-        doc: "Como Mostrar / esconder cursor (mostrar): o mouse fica livre e visível, para \
-              clicar na interface, e o olhar com o mouse para. Uma cena começa com ele escondido.",
-        help_en: "Shows the mouse cursor and frees it from the camera (game.cursor show).",
+        doc: "O mouse fica livre e visível, para clicar na interface, e para de girar a câmera. O \
+              jogo não pausa: o personagem ainda anda com as teclas (`obj.character:block` o \
+              segura). Uma cena começa com ele escondido.",
+        help_en: "Shows the mouse cursor and frees it from the camera; the game goes on.",
         errors: &[],
         example: "game.show_cursor()",
         domain: Domain::Local,
         since: V07,
-        nodes: &["game.cursor"],
         imp: Imp::Function(game::game_show_cursor),
     },
     ApiFn {
@@ -3443,14 +3238,13 @@ pub static API: &[ApiFn] = &[
         params: &[],
         returns: "()",
         summary: "Esconde o cursor do mouse e o devolve à câmera.",
-        doc: "Como Mostrar / esconder cursor (esconder).",
-        help_en: "Hides the mouse cursor and gives the mouse back to the camera (game.cursor \
-                  hide).",
+        doc: "Desfaz `game.show_cursor`. O mouse só fica preso quando a câmera ativa gira com ele, \
+              em primeira ou terceira pessoa; na pausa do jogo, continua livre.",
+        help_en: "Hides the mouse cursor and gives the mouse back to the camera.",
         errors: &[],
         example: "game.hide_cursor()",
         domain: Domain::Local,
         since: V07,
-        nodes: &["game.cursor"],
         imp: Imp::Function(game::game_hide_cursor),
     },
     ApiFn {
@@ -3461,13 +3255,14 @@ pub static API: &[ApiFn] = &[
         params: &[],
         returns: "()",
         summary: "Sai do jogo: o jogo exportado fecha e o teste do editor para.",
-        doc: "Como Sair do jogo; uma simulação termina. O resto da função ainda roda.",
-        help_en: "Quits the game: the exported game closes, the editor test stops (game.quit).",
+        doc: "Uma simulação também termina. O resto da função ainda roda. O progresso só fica para \
+              a próxima partida se `save.write` o salvou.",
+        help_en: "Quits the game: the exported game closes, the editor test or the simulation \
+                  stops.",
         errors: &[],
         example: "if self.attr.Vida <= 0 then\n    game.quit()\nend",
         domain: Domain::Local,
         since: V07,
-        nodes: &["game.quit"],
         imp: Imp::Function(game::game_quit),
     },
     // Variables and saved progress.
@@ -3491,10 +3286,10 @@ pub static API: &[ApiFn] = &[
         ],
         returns: "any",
         summary: "Lê uma variável do jogo pelo nome.",
-        doc: "O nome vale sem diferenciar maiúsculas. Com `key`, o valor daquela chave; numa \
-              chave nunca gravada, o valor inicial da variável, como o nó Ler variável do jogo, \
-              e nunca nil. Um Vetor2 lê como vetor com z = 0. As variáveis guardam o valor \
-              quando a cena reinicia: zere no `on_start` o que precisa recomeçar.",
+        doc: "O nome vale sem diferenciar maiúsculas. Com `key`, o valor daquela chave; numa chave \
+              nunca gravada, o valor inicial da variável, e nunca nil. Um Vetor2 lê como vetor com \
+              z = 0. As variáveis guardam o valor quando a cena reinicia: zere no `on_start` o que \
+              precisa recomeçar.",
         help_en: "Reads a game variable by name (any case); a key never written reads the \
                   variable's initial value.",
         errors: &[
@@ -3504,7 +3299,6 @@ pub static API: &[ApiFn] = &[
         example: "print(vars.get(\"Pontos\"))",
         domain: Domain::Pure,
         since: V07,
-        nodes: &["variable.get"],
         imp: Imp::Function(api::vars_get),
     },
     ApiFn {
@@ -3541,7 +3335,6 @@ pub static API: &[ApiFn] = &[
         example: "vars.set(\"Pontos\", 10)",
         domain: Domain::Scope,
         since: V07,
-        nodes: &["variable.set"],
         imp: Imp::Function(api::vars_set),
     },
     ApiFn {
@@ -3552,16 +3345,15 @@ pub static API: &[ApiFn] = &[
         params: &[],
         returns: "()",
         summary: "Salva o progresso: os valores de agora das variáveis salvas entre partidas.",
-        doc: "Como Salvar progresso, com os valores das chaves: a próxima partida começa com \
-              eles. As variáveis que não são salvas entre partidas (Projeto > Variáveis do jogo) \
-              ficam de fora.",
-        help_en: "Saves the progress: the current values of the variables kept between runs \
-                  (save.write).",
+        doc: "Os valores das chaves vão junto, e a próxima partida começa com eles; mudar uma \
+              variável, sozinho, não salva nada. As variáveis que não são salvas entre partidas \
+              (Projeto > Variáveis do jogo) ficam de fora. No teste do editor, vai para o \
+              progresso do teste, nunca para o do jogo exportado.",
+        help_en: "Saves the progress: the current values of the variables kept between runs.",
         errors: &[],
         example: "vars.set(\"Pontos\", 10)\nsave.write()",
         domain: Domain::Player,
         since: V07,
-        nodes: &["save.write"],
         imp: Imp::Function(game::save_write),
     },
     ApiFn {
@@ -3572,13 +3364,14 @@ pub static API: &[ApiFn] = &[
         params: &[],
         returns: "()",
         summary: "Apaga o progresso salvo e volta as variáveis salvas ao valor inicial.",
-        doc: "Como Apagar progresso: as chaves delas também somem.",
-        help_en: "Deletes the saved progress and resets the saved variables (save.clear).",
+        doc: "As chaves delas também somem, e as outras variáveis ficam como estão. No jogo \
+              exportado, não há como desfazer; no teste do editor, só o progresso do teste é \
+              apagado.",
+        help_en: "Deletes the saved progress and resets the saved variables.",
         errors: &[],
         example: "save.clear()",
         domain: Domain::Player,
         since: V07,
-        nodes: &["save.clear"],
         imp: Imp::Function(game::save_clear),
     },
     ApiFn {
@@ -3589,14 +3382,14 @@ pub static API: &[ApiFn] = &[
         params: &[],
         returns: "boolean",
         summary: "Se há progresso salvo.",
-        doc: "Como Ler progresso salvo: o que a partida recebeu ao começar, depois do que \
-              `save.write` e `save.clear` fizeram.",
-        help_en: "Whether there is saved progress (save.state).",
+        doc: "Diz se a partida achou progresso ao começar; depois, `save.write` o torna true e \
+              `save.clear`, false. Os valores se leem com `vars.get`: as variáveis salvas já \
+              começam neles.",
+        help_en: "Whether there is saved progress.",
         errors: &[],
         example: "if save.exists() then\n    print(\"continuar\")\nend",
         domain: Domain::Player,
         since: V07,
-        nodes: &["save.state"],
         imp: Imp::Function(game::save_exists),
     },
     // Input.
@@ -3613,12 +3406,11 @@ pub static API: &[ApiFn] = &[
         )],
         returns: "boolean",
         summary: "Se a ação de entrada foi apertada neste passo.",
-        doc: "Como Ler ação de entrada (Pressionada): verdadeiro só no passo em que a tecla \
-              desce. Lê sem consumir: outros scripts, o grafo e o personagem veem o mesmo. O \
-              nome vale sem diferenciar maiúsculas; um segundo argumento, o jogador, chega com a \
-              rede e hoje é um erro.",
-        help_en: "Whether the input action was pressed in this step, by its name (input.read \
-                  pressed); a player argument comes with networking and several players.",
+        doc: "Verdadeiro só no passo em que a tecla desce: leia em `on_step`. Ler não gasta o \
+              aperto: os outros scripts e o personagem veem o mesmo. O nome vale sem diferenciar \
+              maiúsculas; um segundo argumento, o jogador, chega com a rede e hoje é um erro.",
+        help_en: "Whether the input action was pressed in this step, by its name; a player \
+                  argument comes with networking and several players.",
         errors: &[
             "uma ação que o projeto não tem (o erro lista as ações)",
             "um segundo argumento (o jogador chega com a rede)",
@@ -3627,7 +3419,6 @@ pub static API: &[ApiFn] = &[
                   print(\"pulou\")\n    end\nend",
         domain: Domain::Player,
         since: V07,
-        nodes: &["input.read"],
         imp: Imp::Function(game::input_pressed),
     },
     ApiFn {
@@ -3643,8 +3434,9 @@ pub static API: &[ApiFn] = &[
         )],
         returns: "boolean",
         summary: "Se a ação de entrada está segura neste passo.",
-        doc: "Como Ler ação de entrada (Mantida), com as regras de `input.pressed`.",
-        help_en: "Whether the input action is held in this step (input.read held).",
+        doc: "Verdadeiro em todos os passos em que a tecla está apertada; o resto é como em \
+              `input.pressed`.",
+        help_en: "Whether the input action is held in this step.",
         errors: &[
             "uma ação que o projeto não tem (o erro lista as ações)",
             "um segundo argumento (o jogador chega com a rede)",
@@ -3653,7 +3445,6 @@ pub static API: &[ApiFn] = &[
                   self.attr.Aviso = \"carregando\"\n    end\nend",
         domain: Domain::Player,
         since: V07,
-        nodes: &["input.read"],
         imp: Imp::Function(game::input_held),
     },
     ApiFn {
@@ -3669,9 +3460,8 @@ pub static API: &[ApiFn] = &[
         )],
         returns: "boolean",
         summary: "Se a ação de entrada foi solta neste passo.",
-        doc: "Como Ler ação de entrada (Solta): verdadeiro só no passo em que a tecla sobe, com \
-              as regras de `input.pressed`.",
-        help_en: "Whether the input action was released in this step (input.read released).",
+        doc: "Verdadeiro só no passo em que a tecla sobe; o resto é como em `input.pressed`.",
+        help_en: "Whether the input action was released in this step.",
         errors: &[
             "uma ação que o projeto não tem (o erro lista as ações)",
             "um segundo argumento (o jogador chega com a rede)",
@@ -3680,7 +3470,6 @@ pub static API: &[ApiFn] = &[
                   self.attr.Aviso = \"\"\n    end\nend",
         domain: Domain::Player,
         since: V07,
-        nodes: &["input.read"],
         imp: Imp::Function(game::input_released),
     },
     ApiFn {
@@ -3692,18 +3481,16 @@ pub static API: &[ApiFn] = &[
         returns: "vector",
         summary: "O eixo de movimento deste passo: x para a direita e y para a frente, de \
                   comprimento até 1.",
-        doc: "Como Ler eixos de entrada (Movimento), com z 0: as teclas de movimento do \
-              Personagem 3D do objeto que roda o script, ou as do projeto (Mover à esquerda, à \
-              direita, para frente e para trás) num objeto sem ele. É o que `character:move` \
-              recebe.",
-        help_en: "The movement axis of this step, x right and y forward, length up to 1, from \
-                  the object's character's movement actions (input.axes movement).",
+        doc: "Vem das teclas de movimento do Personagem 3D do objeto que roda o script, ou das do \
+              projeto (Mover à esquerda, à direita, para frente e para trás) num objeto sem ele; z \
+              é 0. É o que `character:move` recebe.",
+        help_en: "The movement axis of this step, x right and y forward, length up to 1, from the \
+                  object's character's movement actions.",
         errors: &["um argumento (o jogador chega com a rede)"],
         example: "function M.on_step(self: Object)\n    local eixo = input.movement()\n    \
                   self.position += vector.create(eixo.x, 0, -eixo.y) * 0.1\nend",
         domain: Domain::Player,
         since: V07,
-        nodes: &["input.axes"],
         imp: Imp::Function(game::input_movement),
     },
     ApiFn {
@@ -3714,16 +3501,16 @@ pub static API: &[ApiFn] = &[
         params: &[],
         returns: "vector",
         summary: "Quanto o mouse andou neste passo: x para a direita e y para baixo.",
-        doc: "Como Ler eixos de entrada (Olhar), com z 0: em unidades do dispositivo, não em \
-              graus. Com o cursor à mostra ou o jogo pausado, o olhar fica parado.",
-        help_en: "How far the mouse moved in this step, x right and y down, in device units \
-                  (input.axes look).",
+        doc: "Em unidades do dispositivo, não em graus, e com z 0. Já é o quanto andou neste \
+              passo: não multiplique por `dt`. Fica zero quando a câmera ativa não gira com o \
+              mouse, com o cursor à mostra e com o jogo pausado.",
+        help_en: "How far the mouse moved in this step, x right and y down, in device units; zero \
+                  while the mouse turns no camera.",
         errors: &["um argumento (o jogador chega com a rede)"],
         example: "function M.on_step(self: Object)\n    self.attr.Aviso = \
                   tostring(input.look().x)\nend",
         domain: Domain::Player,
         since: V07,
-        nodes: &["input.axes"],
         imp: Imp::Function(game::input_look),
     },
     ApiFn {
@@ -3734,15 +3521,13 @@ pub static API: &[ApiFn] = &[
         params: &[],
         returns: "number",
         summary: "Quanto a roda do mouse girou neste passo, em linhas: positivo para cima.",
-        doc: "Como Ler eixos de entrada (Roda).",
-        help_en: "How far the mouse wheel turned in this step, in lines, up positive \
-                  (input.axes wheel).",
+        doc: "Zero com a roda parada. Serve para aproximar a câmera ou trocar o item na mão.",
+        help_en: "How far the mouse wheel turned in this step, in lines, up positive.",
         errors: &["um argumento (o jogador chega com a rede)"],
         example: "function M.on_step(self: Object)\n    if input.wheel() > 0 then\n        \
                   print(\"roda para cima\")\n    end\nend",
         domain: Domain::Player,
         since: V07,
-        nodes: &["input.axes"],
         imp: Imp::Function(game::input_wheel),
     },
     // Time and draws.
@@ -3754,16 +3539,14 @@ pub static API: &[ApiFn] = &[
         params: &[],
         returns: "number",
         summary: "O tempo de jogo, em segundos desde o começo da partida.",
-        doc: "Como Ler tempo da simulação: para na pausa do jogo e atravessa o reinício da \
-              cena. Guarde momentos (`self.state.pronto_em = time.now() + 0.5`) em vez de somar \
-              `dt` a cada passo.",
-        help_en: "The game time in seconds since the run started; it stops in the game pause \
-                  (time.read).",
+        doc: "Para na pausa do jogo e não volta a zero quando a cena troca ou reinicia. Guarde \
+              momentos (`self.state.pronto_em = time.now() + 0.5`) em vez de somar `dt` a cada \
+              passo.",
+        help_en: "The game time in seconds since the run started; it stops in the game pause.",
         errors: &[],
         example: "self.attr.Aviso = time.format(time.now(), \"mm:ss\")",
         domain: Domain::Pure,
         since: V07,
-        nodes: &["time.read"],
         imp: Imp::Function(game::time_now),
     },
     ApiFn {
@@ -3774,14 +3557,12 @@ pub static API: &[ApiFn] = &[
         params: &[],
         returns: "number",
         summary: "A duração de um passo de jogo, 1/60 s.",
-        doc: "Um número, não uma função: o mesmo `dt` que `on_step` recebe, como a Duração do \
-              passo de Ler tempo da simulação.",
-        help_en: "The length of a game step, 1/60 s (time.read dt).",
+        doc: "Um número, não uma função: o mesmo `dt` que `on_step` recebe.",
+        help_en: "The length of a game step, 1/60 s.",
         errors: &[],
         example: "self.position += vector.create(0, 0, 2 * time.dt)",
         domain: Domain::Pure,
         since: V07,
-        nodes: &["time.read"],
         imp: Imp::Constant(crate::runtime::FIXED_DT as f64),
     },
     ApiFn {
@@ -3795,15 +3576,15 @@ pub static API: &[ApiFn] = &[
                 "format",
                 "\"mm:ss\" | \"mm:ss.cc\" | \"m:ss.cc\" | \"ss.cc\" | \"mm:ss.mmm\" | \
                  \"h:mm:ss\"",
-                "o formato, como em Formatar tempo",
+                "o formato: h são horas, m minutos, s segundos, cc centésimos e mmm milésimos",
             ),
         ],
         returns: "string",
         summary: "Escreve segundos como tempo: `time.format(75.5, \"mm:ss.cc\")` dá \"01:15.50\".",
-        doc: "Como Formatar tempo: corta (não arredonda) no último dígito do formato, e os \
-              minutos passam de 59 sem `h:mm:ss`. Não mexe no mundo: o topo do script pode \
-              usá-la.",
-        help_en: "Writes seconds as a time text in a fixed format (text.time).",
+        doc: "Corta (não arredonda) no último dígito do formato. Os minutos passam de 59 nos \
+              formatos sem horas, e `ss.cc` dá os segundos totais. Não mexe no mundo: o topo do \
+              script pode usá-la.",
+        help_en: "Writes seconds as a time text in a fixed format; cuts, does not round.",
         errors: &[
             "seconds que não é um número finito",
             "um formato desconhecido (o erro lista os formatos)",
@@ -3811,7 +3592,6 @@ pub static API: &[ApiFn] = &[
         example: "self.attr.Aviso = time.format(75.5, \"mm:ss.cc\")",
         domain: Domain::Pure,
         since: V07,
-        nodes: &["text.time"],
         imp: Imp::Function(game::time_format),
     },
     ApiFn {
@@ -3825,16 +3605,15 @@ pub static API: &[ApiFn] = &[
         ],
         returns: "number",
         summary: "Sorteia um número real de min até max, sem max.",
-        doc: "Como Sortear número (Real), da sequência do objeto e do script: outro script ou \
-              outro objeto sorteando a mais não muda estes números, e a mesma semente dá os \
-              mesmos em toda máquina.",
-        help_en: "Draws a real number from min up to max (excluded) from the object's and \
-                  script's own sequence (random.number real).",
+        doc: "Cada objeto e script tem a própria sequência: outro script ou outro objeto sorteando \
+              a mais não muda estes números. A mesma semente (`random.seed`) dá os mesmos números \
+              em toda máquina; sem ela, cada partida sorteia outros.",
+        help_en: "Draws a real number from min up to max (excluded) from the object's and script's \
+                  own sequence.",
         errors: &["min ou max que não é um número finito", "min maior que max"],
         example: "self.attr.Vida = random.number(1, 10)",
         domain: Domain::Match,
         since: V07,
-        nodes: &["random.number"],
         imp: Imp::Function(game::random_number),
     },
     ApiFn {
@@ -3848,9 +3627,8 @@ pub static API: &[ApiFn] = &[
         ],
         returns: "number",
         summary: "Sorteia um inteiro de min até max, os dois incluídos.",
-        doc: "Como Sortear número (Inteiro), com as regras de `random.number`: `random.integer(1, \
-              6)` é um dado.",
-        help_en: "Draws a whole number from min to max, both included (random.number integer).",
+        doc: "As regras são as de `random.number`: `random.integer(1, 6)` é um dado.",
+        help_en: "Draws a whole number from min to max, both included.",
         errors: &[
             "min ou max que não é um número finito",
             "nenhum inteiro de min a max",
@@ -3859,7 +3637,6 @@ pub static API: &[ApiFn] = &[
         example: "self.attr.Vida = random.integer(1, 6)",
         domain: Domain::Match,
         since: V07,
-        nodes: &["random.number"],
         imp: Imp::Function(game::random_integer),
     },
     ApiFn {
@@ -3870,15 +3647,13 @@ pub static API: &[ApiFn] = &[
         params: &[param("seed", "number", "um inteiro de 0 a 2^53")],
         returns: "()",
         summary: "Troca a semente dos sorteios: todas as sequências recomeçam.",
-        doc: "Como Definir semente aleatória: vale para o grafo e para todos os scripts, e a \
-              mesma semente repete os mesmos números.",
-        help_en: "Sets the seed of the draws; every sequence, graph and scripts, starts over \
-                  (random.seed).",
+        doc: "Vale para todos os scripts até o fim da partida, também depois de trocar de cena, e \
+              a mesma semente repete os mesmos números.",
+        help_en: "Sets the seed of the draws; every sequence starts over.",
         errors: &["uma semente que não é um inteiro de 0 a 2^53"],
         example: "random.seed(42)",
         domain: Domain::Authority,
         since: V07,
-        nodes: &["random.seed"],
         imp: Imp::Function(game::random_seed),
     },
     ApiFn {
@@ -3901,7 +3676,6 @@ pub static API: &[ApiFn] = &[
         example: "local ondas = random.stream(\"ondas\")\nself.attr.Vida = ondas:integer(1, 3)",
         domain: Domain::Pure,
         since: V07,
-        nodes: &[],
         imp: Imp::Function(game::random_stream),
     },
     ApiFn {
@@ -3916,13 +3690,11 @@ pub static API: &[ApiFn] = &[
         returns: "number",
         summary: "Sorteia um número real de min até max, sem max, desta sequência.",
         doc: "Como `random.number`, na sequência de `random.stream`.",
-        help_en: "Draws a real number from min up to max (excluded) from this sequence \
-                  (random.number real).",
+        help_en: "Draws a real number from min up to max (excluded) from this sequence.",
         errors: &["min ou max que não é um número finito", "min maior que max"],
         example: "local cartas = random.stream(\"cartas\")\nprint(cartas:number(0, 1))",
         domain: Domain::Match,
         since: V07,
-        nodes: &["random.number"],
         imp: Imp::Method(game::stream_number),
     },
     ApiFn {
@@ -3937,8 +3709,7 @@ pub static API: &[ApiFn] = &[
         returns: "number",
         summary: "Sorteia um inteiro de min até max, os dois incluídos, desta sequência.",
         doc: "Como `random.integer`, na sequência de `random.stream`.",
-        help_en: "Draws a whole number from min to max, both included, from this sequence \
-                  (random.number integer).",
+        help_en: "Draws a whole number from min to max, both included, from this sequence.",
         errors: &[
             "min ou max que não é um número finito",
             "nenhum inteiro de min a max",
@@ -3946,7 +3717,6 @@ pub static API: &[ApiFn] = &[
         example: "local cartas = random.stream(\"cartas\")\nprint(cartas:integer(1, 52))",
         domain: Domain::Match,
         since: V07,
-        nodes: &["random.number"],
         imp: Imp::Method(game::stream_integer),
     },
     // Diagnostics.
@@ -3967,7 +3737,6 @@ pub static API: &[ApiFn] = &[
         example: "print(\"vida\", self.attr.Vida)",
         domain: Domain::Local,
         since: V07,
-        nodes: &["debug.message"],
         imp: Imp::Function(sandbox::print),
     },
     ApiFn {
@@ -3984,7 +3753,6 @@ pub static API: &[ApiFn] = &[
         example: "warn(\"sem alvo\")",
         domain: Domain::Local,
         since: V07,
-        nodes: &["debug.message"],
         imp: Imp::Function(sandbox::warn),
     },
     ApiFn {
@@ -4004,7 +3772,6 @@ pub static API: &[ApiFn] = &[
         example: "if self.attr.Vida < 0 then\n    error(\"Vida negativa em \" .. self.name)\nend",
         domain: Domain::Pure,
         since: V07,
-        nodes: &[],
         imp: Imp::Luau,
     },
     ApiFn {
@@ -4026,7 +3793,6 @@ pub static API: &[ApiFn] = &[
         example: "assert(self.attr.Vida >= 0, \"Vida negativa\")",
         domain: Domain::Pure,
         since: V07,
-        nodes: &[],
         imp: Imp::Luau,
     },
     // Modules.
@@ -4070,7 +3836,6 @@ pub static API: &[ApiFn] = &[
         example: "local dados = require(\"@project/Pista/dados\")\nprint(dados.custo)",
         domain: Domain::Pure,
         since: V07,
-        nodes: &[],
         imp: Imp::Function(sandbox::require),
     },
     // Kept for the network.
@@ -4089,7 +3854,6 @@ pub static API: &[ApiFn] = &[
         example: "print(pcall(function()\n    return players\nend))",
         domain: Domain::Match,
         since: V07,
-        nodes: &[],
         imp: Imp::Reserved,
     },
     ApiFn {
@@ -4107,7 +3871,6 @@ pub static API: &[ApiFn] = &[
         example: "print(pcall(function()\n    return Player\nend))",
         domain: Domain::Match,
         since: V07,
-        nodes: &[],
         imp: Imp::Reserved,
     },
     ApiFn {
@@ -4125,7 +3888,6 @@ pub static API: &[ApiFn] = &[
         example: "print(pcall(function()\n    return session\nend))",
         domain: Domain::Match,
         since: V07,
-        nodes: &[],
         imp: Imp::Reserved,
     },
     ApiFn {
@@ -4143,7 +3905,6 @@ pub static API: &[ApiFn] = &[
         example: "print(pcall(function()\n    return game.online\nend))",
         domain: Domain::Pure,
         since: V07,
-        nodes: &[],
         imp: Imp::Reserved,
     },
     ApiFn {
@@ -4162,7 +3923,6 @@ pub static API: &[ApiFn] = &[
         example: "print(pcall(function()\n    return game.is_host\nend))",
         domain: Domain::Pure,
         since: V07,
-        nodes: &[],
         imp: Imp::Reserved,
     },
     ApiFn {
@@ -4181,7 +3941,6 @@ pub static API: &[ApiFn] = &[
         example: "print(pcall(function()\n    return game.is_server\nend))",
         domain: Domain::Pure,
         since: V07,
-        nodes: &[],
         imp: Imp::Reserved,
     },
     ApiFn {
@@ -4205,7 +3964,6 @@ pub static API: &[ApiFn] = &[
                   print(name)\nend",
         domain: Domain::Authority,
         since: V07,
-        nodes: &[],
         imp: Imp::Reserved,
     },
     ApiFn {
@@ -4223,7 +3981,6 @@ pub static API: &[ApiFn] = &[
         example: "function M.on_player_join(self: Object, player: any)\n    print(\"entrou\")\nend",
         domain: Domain::Authority,
         since: V07,
-        nodes: &[],
         imp: Imp::Reserved,
     },
     ApiFn {
@@ -4241,7 +3998,6 @@ pub static API: &[ApiFn] = &[
         example: "function M.on_player_leave(self: Object, player: any)\n    print(\"saiu\")\nend",
         domain: Domain::Authority,
         since: V07,
-        nodes: &[],
         imp: Imp::Reserved,
     },
 ];

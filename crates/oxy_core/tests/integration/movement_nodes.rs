@@ -208,46 +208,7 @@ fn connected_null_object_does_not_fall_back_to_graph_owner() {
 }
 
 #[test]
-fn published_movement_projects_have_camera_roots_and_explicit_targets() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
-    let paths = (6..=12).map(|i| root.join(format!("guia/{i:02}-movimento-3d")));
-    for path in paths {
-        let p = oxy_core::persistence::load_project(&path).unwrap();
-        for scene in &p.scenes {
-            for e in &scene.entities {
-                if let Some(rig) = &e.camera_rig {
-                    assert!(
-                        e.camera.is_some() && e.character3d.is_none() && e.parent.is_none(),
-                        "{}",
-                        path.display()
-                    );
-                    assert!(
-                        rig.target
-                            .as_deref()
-                            .and_then(|id| scene.entity(id))
-                            .is_some_and(|e| e.character3d.is_some())
-                    );
-                }
-            }
-        }
-    }
-}
-
-#[test]
-fn the_catalog_says_what_teleports_waits_and_inputs_do() {
-    assert!(description("control.wait").contains("Um teleporte não cancela a espera"));
-    let teleport = description("character.teleport");
-    assert!(
-        teleport.contains("Descarta os eventos do trajeto abandonado que ainda não executaram")
-            && teleport.contains("A lógica que já começou, esperas incluídas, continua"),
-        "{teleport}"
-    );
-    let input = description("event.input");
-    assert!(
-        input.contains("em todo objeto que tem o nó")
-            && input.contains("num personagem 3D com as ações automáticas desligadas"),
-        "{input}"
-    );
+fn a_new_transform_write_adds_to_the_local_position() {
     let write = Node::new("transform.write", [0.; 2]);
     assert_eq!(
         ["channel", "mode", "space"].map(|name| write.text(name)),

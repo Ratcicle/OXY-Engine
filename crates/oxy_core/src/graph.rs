@@ -5,14 +5,12 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 mod audio;
 mod game;
-pub mod layout;
 mod math;
 mod movement;
-pub use audio::{SOUND_CHANNELS, STOP_CHANNELS, VOLUME_CHANNELS, audio_choices, audio_help};
-pub use game::{game_choices, game_help};
-pub use layout::{arrange, node_extent};
-pub use math::{ARITHMETIC, math_choices, math_help};
-pub use movement::{movement_choices, movement_help};
+pub use audio::{SOUND_CHANNELS, STOP_CHANNELS, VOLUME_CHANNELS, audio_choices};
+pub use game::game_choices;
+pub use math::{ARITHMETIC, math_choices};
+pub use movement::movement_choices;
 
 /// When an input event fires: value stored and label shown.
 pub const INPUT_MODES: [(&str, &str); 3] = [
@@ -327,66 +325,6 @@ pub struct OperationDef {
 }
 
 /// What a node does, for catalogs, tooltips and agents.
-pub fn description(operation: &str) -> &'static str {
-    match operation {
-        "event.scene_start" => "Executa quando a cena começa.",
-        "event.input" => {
-            "Executa ao pressionar, manter ou soltar uma ação configurada em Ações de entrada, em todo objeto que tem o nó, inclusive num personagem 3D com as ações automáticas desligadas: nesta versão, a entrada é uma só para o jogo inteiro."
-        }
-        "event.click" => "Executa ao clicar neste objeto ou em seu botão de interface.",
-        "event.area_enter" => {
-            "Executa quando um objeto entra na área e fornece esse objeto na saída."
-        }
-        "event.animation" => "Executa quando a reprodução atravessa o marcador escolhido.",
-        "value.number" => "Fornece um número definido no painel de parâmetros.",
-        "value.text" => "Fornece um texto definido no painel de parâmetros.",
-        "value.bool" => "Fornece um valor verdadeiro ou falso.",
-        "value.object" => "Fornece a referência de um objeto da cena.",
-        "value.scene" => {
-            "Fornece a cena escolhida: Cena, o identificador, para Mudar de cena e atributos de texto, e Nome, o nome dela, para chaves e textos."
-        }
-        "attribute.get" => "Lê o atributo escolhido do objeto informado.",
-        "attribute.set" => "Altera o atributo escolhido do objeto informado.",
-        "math.binary" => {
-            "Soma, subtrai, multiplica, divide, tira o resto ou escolhe o menor ou o maior entre os números A e B."
-        }
-        "condition.compare" => "Compara A e B e fornece verdadeiro ou falso.",
-        "condition.branch" => "Segue a saída Verdadeiro ou Falso conforme a condição.",
-        "action.damage" => {
-            "Reduz o atributo numérico configurado no alvo. Pode limitar a um acerto por ativação."
-        }
-        "action.animation" => "Reproduz uma animação do objeto escolhido.",
-        "action.sound" => {
-            "Toca um áudio WAV do projeto uma vez, no canal de efeitos, no volume configurado, de 0 a 1."
-        }
-        "action.spawn" => {
-            "Cria uma cópia da hierarquia do objeto durante o jogo, deslocada de X, Y e Z (metros no 3D) em relação ao original, e fornece a cópia em Objeto criado."
-        }
-        "action.remove" => "Remove o objeto e seus descendentes durante o jogo.",
-        "action.component" => {
-            "Ativa ou desativa o componente escolhido do objeto: colisor ou área (2D e 3D), controlador, visibilidade, comportamento, animação ou plataforma móvel."
-        }
-        "action.scene" => {
-            "Encerra a cena atual e abre a cena de destino, ou a que a entrada Cena receber: ligada a Cena atual, reinicia a cena."
-        }
-        "control.sequence" => "Executa as saídas 1, 2 e 3 nessa ordem.",
-        "control.wait" => {
-            "Continua após os segundos indicados, em tempo de jogo, sem interromper o jogo ou o editor. Um teleporte não cancela a espera, nem a de um fluxo que o personagem teleportado iniciou, como a entrada numa área."
-        }
-        "debug.message" => {
-            "Exibe uma mensagem no diagnóstico durante a execução e, com a entrada Valor ligada, o valor recebido depois dela (números com todas as casas decimais, objetos e superfícies pelo nome)."
-        }
-        // The guide documents every registered operation, movement nodes included.
-        _ => crate::guide::topics()
-            .iter()
-            .find(|topic| topic.operation.id == operation)
-            .map_or(
-                "Operação desconhecida. Verifique a compatibilidade do projeto.",
-                |topic| topic.purpose,
-            ),
-    }
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Graph {
     pub nodes: Vec<Node>,

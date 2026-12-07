@@ -7,7 +7,7 @@
 //! node. The layer is:
 //! - objects: `attribute`, `set_attribute`, `damage`, `first_hit`, `spawn_copy` (and
 //!   `script_spawn_copy`, `script_spawn_model`, `rewind_copy`, `place_spawned`),
-//!   `set_component_enabled`, `logic_enabled`, `play_animation`, `animation_playing`, `object_surface`, `set_ui_text`,
+//!   `set_component_enabled`, `play_animation`, `animation_playing`, `object_surface`, `set_ui_text`,
 //!   `set_ui_color` (here), `remove_object` (`runtime.rs`) and `apply_surface`
 //!   (`movement_nodes/queries.rs`);
 //! - transforms (`transforms.rs`): `object_pose`, `world_rotation`, `write_transform`;
@@ -154,12 +154,6 @@ impl Runtime {
         };
         let first = hits.lock().unwrap().insert(target.to_owned());
         Ok(first)
-    }
-
-    /// Whether `id`'s logic graph runs: an error in it or Ativar / desativar componente
-    /// (behavior) stops it, and its scripts go on either way.
-    pub fn logic_enabled(&self, id: &str) -> bool {
-        !self.disabled_behaviors.contains(id)
     }
 
     /// Plays `target`'s clip `clip` (its ID) from the start; without `restart`, a clip already

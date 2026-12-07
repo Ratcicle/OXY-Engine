@@ -167,69 +167,6 @@ return M
     }
 }
 
-/// `event.scene_start → control.wait(seconds) → attribute.set(Marca = "grafo")` on `e`.
-fn mark_later(e: &mut Entity, seconds: f64) {
-    let start = Node::new("event.scene_start", [0.; 2]);
-    let mut wait = Node::new("control.wait", [0.; 2]);
-    wait.params.insert("seconds".into(), Value::Number(seconds));
-    let mut set = Node::new("attribute.set", [0.; 2]);
-    set.params
-        .insert("attribute".into(), Value::Text("Marca".into()));
-    set.params
-        .insert("value".into(), Value::Text("grafo".into()));
-    for (from, to) in [(&start, &wait), (&wait, &set)] {
-        e.graph.edges.push(Edge {
-            from_node: from.id.clone(),
-            from_port: "exec".into(),
-            to_node: to.id.clone(),
-            to_port: "exec".into(),
-        });
-    }
-    e.graph.nodes = vec![start, wait, set];
-}
-
-#[test]
-fn logic_enabled_switches_the_graph_and_the_scripts_go_on() {
-    let mut stopped = object("Parado");
-    mark_later(&mut stopped, 0.5);
-    let mut running = object("Ligado");
-    mark_later(&mut running, 0.5);
-    for e in [&mut stopped, &mut running] {
-        e.attributes
-            .insert("Marca".into(), Value::Text(String::new()));
-        e.attributes.insert("Passos".into(), Value::Number(0.));
-    }
-    let (stopped_id, running_id) = (stopped.id.clone(), running.id.clone());
-    let mut project = Project::new("Lógica");
-    project.scenes[0].entities.extend([stopped, running]);
-    let source = r#"local M = {}
-function M.on_start(self)
-    if self.name == "Parado" then
-        self.logic_enabled = false
-    end
-    self.attr.Resultado = tostring(self.logic_enabled)
-end
-function M.on_step(self) self.attr.Passos += 1 end
-return M
-"#;
-    let mut rt = run(&project, &[(PATH, source)]);
-    assert_eq!(result(&rt, &stopped_id), "false");
-    assert_eq!(result(&rt, &running_id), "true");
-    assert!(!rt.logic_enabled(&stopped_id));
-    step(&mut rt, 60);
-    // The graph's wait went with it; the script hears every step.
-    assert_eq!(
-        attribute(&rt, &stopped_id, "Marca"),
-        Value::Text(String::new())
-    );
-    assert_eq!(
-        attribute(&rt, &running_id, "Marca"),
-        Value::Text("grafo".into())
-    );
-    assert_eq!(attribute(&rt, &stopped_id, "Passos"), Value::Number(60.));
-    assert!(errors(&rt).is_empty(), "{:?}", rt.logs);
-}
-
 #[test]
 fn destroying_removes_the_hierarchy_and_the_object_itself_ends_its_call_quietly() {
     let mut target = Entity::new("Alvo", None);

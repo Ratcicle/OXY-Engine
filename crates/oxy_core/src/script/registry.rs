@@ -5,9 +5,8 @@
 //! global tables, the base functions and the methods of objects and of their views, and the
 //! handles resolve the properties through it, so nothing a script reaches exists outside it;
 //! `generate` writes from it the types for luau-lsp, the plan-B module, the Guide's pages and
-//! docs/api-scripts.md. The rows themselves are in `rows`, area by area, with [`SYNTAX`]: what
-//! plain Luau does of the nodes, so that every operation of the frozen node registry has its
-//! equivalent (design §5.5); the shared types are in `types`.
+//! docs/api-scripts.md. The rows themselves are in `rows`, area by area; the shared types are in
+//! `types`.
 //!
 //! Types in the rows are Luau's, with three marks the generator replaces: `@self` is the object
 //! (`Object`, or `ScriptObject<A, S>` in that type), `@attr` its attributes and `@state` its
@@ -21,7 +20,7 @@ use std::sync::LazyLock;
 
 mod rows;
 mod types;
-pub use rows::{API, SYNTAX};
+pub use rows::API;
 pub use types::TYPES;
 
 /// Makes a function of the API for one VM.
@@ -243,8 +242,8 @@ impl Area {
         match self {
             Self::Events => {
                 "Funções do módulo com nomes fixos, que a engine chama sozinha; `self` é o objeto \
-                 que anexa o script. Rodam na ordem da cena, depois da lógica de nós do objeto e \
-                 na ordem da lista de scripts dele. Uma função com nome de evento que não existe \
+                 que anexa o script. Rodam na ordem da cena e, em cada objeto, na ordem da lista \
+                 de scripts dele. Uma função com nome de evento que não existe \
                  (`on_aera_enter`) nunca roda, e a conferência avisa."
             }
             Self::Object => {
@@ -259,22 +258,24 @@ impl Area {
             }
             Self::Transform => {
                 "Onde o objeto está e como está girado, em metros e graus, como vetores do Luau \
-                 (`vector.create(x, y, z)`) e quatérnios (`quat`). Escrever passa pelas mesmas \
-                 regras do nó Mover / girar / escalar objeto."
+                 (`vector.create(x, y, z)`) e quatérnios (`quat`). Escrever move, gira ou \
+                 redimensiona o objeto na hora; um Personagem 3D se move por `obj.character`."
             }
             Self::Math => {
                 "O que a OXY soma à biblioteca do Luau (`vector`, `math`): `vmath`, para vetores, \
-                 e `quat`, para giros. Um quatérnio nunca muda: toda função devolve um novo."
+                 e `quat`, para giros. Um quatérnio nunca muda: toda função devolve um novo. \
+                 Dividir por zero não para o script: dá `inf` ou NaN, que a engine recusa ao \
+                 gravar."
             }
             Self::Attributes => {
-                "Os atributos do objeto, os mesmos das Propriedades: a ponte com a interface, o \
-                 grafo e os outros objetos. O script declara os que espera em \
-                 `Modulo.attributes`, e anexá-lo cria no objeto os que faltam."
+                "Os atributos do objeto, os mesmos das Propriedades: a ponte com a interface e \
+                 os outros objetos. O script declara os que espera em `Modulo.attributes`, e \
+                 anexá-lo cria no objeto os que faltam."
             }
             Self::Memory => {
                 "O que o script guarda em cada objeto e só ele lê, declarado em `Modulo.state`. \
                  A engine guarda a memória: ela atravessa a recarga do script. O que outro \
-                 objeto, a interface ou o grafo leem vai num atributo."
+                 objeto ou a interface leem vai num atributo."
             }
             Self::Timers => {
                 "Esperar sem parar a função: a engine guarda o nome da função do módulo e os \
@@ -284,9 +285,9 @@ impl Area {
             }
             Self::Character => {
                 "O Personagem 3D de um objeto, por `obj.character`: o estado dele (onde pisa, a \
-                 velocidade, a mira) e os comandos, os mesmos dos nós de personagem. Os comandos \
-                 de movimento valem no próximo passo de movimento: renove `move` a cada passo \
-                 (`on_step`). Num objeto sem Personagem 3D, `obj.character` é um erro."
+                 velocidade, a mira) e os comandos (andar, pular, agachar, teleportar…). Os \
+                 comandos de movimento valem no próximo passo de movimento: renove `move` a cada \
+                 passo (`on_step`). Num objeto sem Personagem 3D, `obj.character` é um erro."
             }
             Self::Physics => {
                 "Os colisores, as plataformas móveis e o Movimento 2D de um objeto, que se ligam \
@@ -299,8 +300,9 @@ impl Area {
                  têm no Estúdio. Os marcadores dos clipes chegam a `on_marker`."
             }
             Self::Camera => {
-                "A câmera de jogo: qual está ativa, para onde olha, e os comandos dos nós de \
-                 câmera. As funções recebem o objeto câmera; os modos e o olhar assistido pedem \
+                "A câmera de jogo: qual está ativa, para onde olha, e os comandos: ativar outra, \
+                 trocar o modo e quem ela acompanha, virá-la para um ponto e ajustar o \
+                 enquadramento. Os comandos recebem o objeto câmera; os modos e `look_at` pedem \
                  uma câmera com Controle de câmera."
             }
             Self::Interface => {
@@ -313,7 +315,7 @@ impl Area {
                  música ou nos efeitos, e os volumes dos canais (geral, música e efeitos)."
             }
             Self::Game => {
-                "O jogo como um todo: a pausa do jogo (o mundo para, a interface e a lógica \
+                "O jogo como um todo: a pausa do jogo (o mundo para, a interface e a entrada \
                  seguem), o cursor do mouse e sair do jogo."
             }
             Self::Variables => {
@@ -547,8 +549,6 @@ pub struct ApiFn {
     pub domain: Domain,
     /// The engine's version that brought it.
     pub since: &'static str,
-    /// The nodes that do the same, by operation ID.
-    pub nodes: &'static [&'static str],
     pub(crate) imp: Imp,
 }
 
@@ -737,10 +737,6 @@ const ALIASES: &[(&str, &str)] = &[
     ("hidden", "visible"),
     ("active", "visible"),
     ("shown", "visible"),
-    ("enabled", "logic_enabled"),
-    ("logic", "logic_enabled"),
-    ("behavior", "logic_enabled"),
-    ("behaviour", "logic_enabled"),
     ("pai", "parent"),
     ("nome", "name"),
     ("filhos", "children"),
@@ -953,6 +949,186 @@ pub(crate) fn version_promise_in_code(code: &str) -> Option<String> {
     })
 }
 
+/// The names the operations of the node graph had, but for those of one plain word ("Comparar", "Texto").
+#[cfg(test)]
+const NODE_LABELS: [&str; 81] = [
+    "Reproduzir animação",
+    "Ativar / desativar componente",
+    "Aplicar dano",
+    "Remover objeto",
+    "Mudar de cena",
+    "Reproduzir WAV",
+    "Tocar em loop",
+    "Parar som",
+    "Criar cópia de objeto",
+    "Volume do canal",
+    "Ler atributo",
+    "Alterar atributo",
+    "Ler volumes",
+    "Ativar câmera de jogo",
+    "Olhar assistido / liberar olhar",
+    "Trocar modo da câmera",
+    "Ler câmera de jogo",
+    "Ajustar enquadramento da câmera",
+    "Definir personagem acompanhado",
+    "Bloquear / liberar entrada por motivo",
+    "Definir intenção para este passo",
+    "Pedir pulo",
+    "Alterar opção do personagem",
+    "Alterar parâmetro do personagem",
+    "Correr / agachar / deslizar",
+    "Adicionar / definir velocidade",
+    "Aplicar perfil de movimento",
+    "Ler personagem 3D",
+    "Teleportar com segurança",
+    "Definir giro horizontal do personagem",
+    "Se / Senão",
+    "Esperar sem bloquear",
+    "Mensagem de diagnóstico",
+    "Marcador de animação",
+    "Ao entrar na área",
+    "Ao sair da área",
+    "Evento do personagem 3D",
+    "Ao clicar",
+    "Ação de entrada",
+    "Ao pausar ou retomar",
+    "Ao iniciar cena",
+    "A cada passo da simulação",
+    "Mostrar / esconder cursor",
+    "Pausar / retomar jogo",
+    "Sair do jogo",
+    "Ler estado do jogo",
+    "Ler eixos de entrada",
+    "Ler ação de entrada",
+    "Operação aritmética",
+    "Limitar entre mínimo e máximo",
+    "Função matemática",
+    "Varrer cápsula",
+    "Consultar raio",
+    "Testar espaço livre para cápsula",
+    "Varrer esfera",
+    "Sortear número",
+    "Definir semente aleatória",
+    "Apagar progresso",
+    "Ler progresso salvo",
+    "Salvar progresso",
+    "Cena atual",
+    "Aplicar superfície ao colisor",
+    "Ler superfície do colisor",
+    "Formatar tempo",
+    "Ler tempo da simulação",
+    "Ler posição e orientação",
+    "Mover / girar / escalar objeto",
+    "Referência de objeto",
+    "Referência de cena",
+    "Referência de superfície",
+    "Vetor2 constante",
+    "Vetor3 constante",
+    "Ler variável do jogo",
+    "Alterar variável do jogo",
+    "Transformar direção entre espaços",
+    "Construir Vetor2",
+    "Operações com Vetor2",
+    "Decompor Vetor2",
+    "Construir Vetor3",
+    "Operações com Vetor3",
+    "Decompor Vetor3",
+];
+
+/// Their IDs, but for those that a function of the API or of Luau has too (`camera.mode`,
+/// `math.clamp`).
+#[cfg(test)]
+const NODE_IDS: [&str; 75] = [
+    "action.animation",
+    "action.component",
+    "action.damage",
+    "action.remove",
+    "action.scene",
+    "action.sound",
+    "action.sound_loop",
+    "action.sound_stop",
+    "action.spawn",
+    "action.volume",
+    "attribute.get",
+    "attribute.set",
+    "audio.read",
+    "camera.read",
+    "camera.setting",
+    "camera.target",
+    "character.block",
+    "character.intent",
+    "character.jump",
+    "character.option",
+    "character.parameter",
+    "character.posture",
+    "character.profile",
+    "character.state",
+    "character.teleport",
+    "character.velocity",
+    "character.yaw",
+    "condition.branch",
+    "condition.compare",
+    "control.sequence",
+    "control.wait",
+    "debug.message",
+    "event.animation",
+    "event.area_enter",
+    "event.area_exit",
+    "event.character",
+    "event.click",
+    "event.input",
+    "event.pause",
+    "event.scene_start",
+    "event.step",
+    "game.cursor",
+    "game.read",
+    "input.axes",
+    "input.read",
+    "math.binary",
+    "math.unary",
+    "query.capsule",
+    "query.ray",
+    "query.space",
+    "query.sphere",
+    "save.state",
+    "surface.apply",
+    "surface.get",
+    "text.time",
+    "time.read",
+    "transform.read",
+    "transform.write",
+    "value.bool",
+    "value.number",
+    "value.object",
+    "value.scene",
+    "value.surface",
+    "value.text",
+    "value.vector2",
+    "value.vector3",
+    "variable.get",
+    "variable.set",
+    "vector.direction",
+    "vector2.make",
+    "vector2.math",
+    "vector2.parts",
+    "vector3.make",
+    "vector3.math",
+    "vector3.parts",
+];
+
+/// What `text` says of the node graph, which left OXY in 0.7.3: the word itself, or the name or
+/// the ID of a node's operation.
+#[cfg(test)]
+pub(crate) fn speaks_of_nodes(text: &str) -> Option<&str> {
+    const WORDS: [&str; 8] = [
+        "nó", "nós", "grafo", "grafos", "node", "nodes", "graph", "graphs",
+    ];
+    text.split(|c: char| !(c.is_alphanumeric() || "_.".contains(c)))
+        .map(|word| word.trim_matches('.'))
+        .find(|word| WORDS.contains(&word.to_lowercase().as_str()) || NODE_IDS.contains(word))
+        .or_else(|| NODE_LABELS.into_iter().find(|label| text.contains(label)))
+}
+
 /// The row named `name`.
 pub fn find(name: &str) -> Option<&'static ApiFn> {
     API.iter().find(|f| f.name == name)
@@ -1117,7 +1293,6 @@ mod tests {
     #[test]
     fn every_row_is_complete_and_says_how_it_is_reached() {
         let mut names = BTreeSet::new();
-        let nodes: BTreeSet<&str> = crate::graph::registry().iter().map(|op| op.id).collect();
         for f in API {
             assert!(names.insert(f.name), "{} repetido", f.name);
             assert!(!f.summary.is_empty() && !f.help_en.is_empty(), "{}", f.name);
@@ -1128,9 +1303,6 @@ mod tests {
             );
             assert!(f.example.contains(f.member()), "{}: {}", f.name, f.example);
             assert_eq!(f.since, "0.7.0", "{}", f.name);
-            for node in f.nodes {
-                assert!(nodes.contains(node), "{}: {node}", f.name);
-            }
             // The type parameters never meet ScriptObject's own (S2 §12).
             assert!(
                 !f.generics.contains('A') && !f.generics.contains('S'),
@@ -1239,11 +1411,102 @@ mod tests {
         );
     }
 
-    /// No text of the table says in which version the network comes: the rows (summary, help,
-    /// errors, parameters and examples), the areas' titles and introductions, the shared types,
-    /// what plain Luau does of the nodes, the messages of the names kept for the network and of
-    /// the input's `player`, and so the types and the reference made from them, line by line.
-    /// A row's `since` is data and stays.
+    /// Every text of the table with its place, the prose and the code apart: the rows (summary,
+    /// help, errors, parameters and examples), the areas' titles and introductions, the shared
+    /// types, the messages of the names kept for the network and of the input's `player`, and the
+    /// types and the reference made from them, line by line.
+    fn table_texts() -> [Vec<(String, String)>; 2] {
+        let mut texts: Vec<(String, String)> = Vec::new();
+        let mut code: Vec<(String, String)> = Vec::new();
+        let mut add = |place: &str, text: &str| texts.push((place.to_owned(), text.to_owned()));
+        let mut add_code = |place: &str, text: &str| code.push((place.to_owned(), text.to_owned()));
+        for f in API {
+            for text in [f.summary, f.doc, f.help_en, f.domain.label()] {
+                add(f.name, text);
+            }
+            add_code(f.name, f.example);
+            for text in f.errors {
+                add(f.name, text);
+            }
+            for p in f.params {
+                add(f.name, p.doc);
+            }
+        }
+        for area in Area::ALL {
+            add(area.title(), area.title());
+            add(area.title(), area.intro());
+        }
+        for ty in TYPES {
+            add(ty.name, ty.doc);
+            if let TypeDef::Table(fields) = ty.def {
+                for field in fields {
+                    add(ty.name, field.doc);
+                }
+            }
+        }
+        for kind in NameKind::ALL {
+            add(kind.what(), kind.checked());
+        }
+        for name in ["players", "game.online", "on_request"] {
+            add("later", &later(name));
+        }
+        let player = LuaValue::Boolean(true);
+        let refused = crate::script::game::no_player(&player, "input.pressed").unwrap_err();
+        add("no_player", &refused);
+        add_code("oxy.d.luau", &crate::script::generate::definitions());
+        // The reference's code blocks are code, the rest prose.
+        let mut fenced = false;
+        for line in crate::script::generate::markdown().lines() {
+            if line.trim_start().starts_with("```") {
+                fenced = !fenced;
+            } else if fenced {
+                add_code("api-scripts.md", line);
+            } else {
+                add("api-scripts.md", line);
+            }
+        }
+        [texts, code]
+    }
+
+    /// The help says what each function does to a reader who never saw the node graph, which
+    /// left OXY in 0.7.3: no text of the table speaks of nodes, nor leans on the name or the ID
+    /// of a node's operation.
+    #[test]
+    fn no_text_of_the_table_speaks_of_nodes() {
+        for old in [
+            "Como o nó Remover objeto.",
+            "O nome do Nó.",
+            "Vale para o grafo e para todos os scripts.",
+            "the node's names stay",
+            "Só leitura, como No chão de Ler personagem 3D.",
+            "Asks the character to jump, as the jump key does (character.jump).",
+            "at least on the next step, as control.wait; returns the id",
+        ] {
+            assert!(speaks_of_nodes(old).is_some(), "{old}");
+        }
+        for plain in [
+            "diagnóstico nosso",
+            "use `camera.mode()` e `random.number`",
+            "um clipe com Tocar ao iniciar",
+        ] {
+            assert_eq!(speaks_of_nodes(plain), None, "{plain}");
+        }
+        for id in NODE_IDS {
+            assert!(find(id).is_none(), "{id} é da API");
+        }
+        let [texts, code] = table_texts();
+        for (place, text) in texts.iter().chain(&code) {
+            let found = speaks_of_nodes(text);
+            assert!(
+                found.is_none(),
+                "{place} fala dos nós ({found:?}), que saíram da OXY: diga o que a função faz: \
+                 {text}"
+            );
+        }
+    }
+
+    /// No text of the table (see [`table_texts`]) says in which version the network comes. A
+    /// row's `since` is data and stays.
     #[test]
     fn no_text_of_the_table_names_a_version_for_the_network() {
         // What the texts said while the network was "0.8" is caught, in any case, and so is any
@@ -1337,59 +1600,8 @@ mod tests {
         ] {
             assert!(version_promise_in_code(code).is_some(), "{code}");
         }
-        // Prose, and code apart: only its comments are prose.
-        let mut texts: Vec<(String, String)> = Vec::new();
-        let mut code: Vec<(String, String)> = Vec::new();
-        let mut add = |place: &str, text: &str| texts.push((place.to_owned(), text.to_owned()));
-        let mut add_code = |place: &str, text: &str| code.push((place.to_owned(), text.to_owned()));
-        for f in API {
-            for text in [f.summary, f.doc, f.help_en, f.domain.label()] {
-                add(f.name, text);
-            }
-            add_code(f.name, f.example);
-            for text in f.errors {
-                add(f.name, text);
-            }
-            for p in f.params {
-                add(f.name, p.doc);
-            }
-        }
-        for area in Area::ALL {
-            add(area.title(), area.title());
-            add(area.title(), area.intro());
-        }
-        for ty in TYPES {
-            add(ty.name, ty.doc);
-            if let TypeDef::Table(fields) = ty.def {
-                for field in fields {
-                    add(ty.name, field.doc);
-                }
-            }
-        }
-        for (node, luau) in SYNTAX {
-            add_code(node, luau);
-        }
-        for kind in NameKind::ALL {
-            add(kind.what(), kind.checked());
-        }
-        for name in ["players", "game.online", "on_request"] {
-            add("later", &later(name));
-        }
-        let player = LuaValue::Boolean(true);
-        let refused = crate::script::game::no_player(&player, "input.pressed").unwrap_err();
-        add("no_player", &refused);
-        add_code("oxy.d.luau", &crate::script::generate::definitions());
-        // The reference's code blocks are code, the rest prose.
-        let mut fenced = false;
-        for line in crate::script::generate::markdown().lines() {
-            if line.trim_start().starts_with("```") {
-                fenced = !fenced;
-            } else if fenced {
-                add_code("api-scripts.md", line);
-            } else {
-                add("api-scripts.md", line);
-            }
-        }
+        // Of the code, only the comments are prose.
+        let [texts, code] = table_texts();
         let found = code
             .iter()
             .map(|(place, text)| (place, text, version_promise_in_code(text)))
@@ -1489,46 +1701,10 @@ mod tests {
         assert_eq!(find("audio.play").unwrap().params[0].choices(), None);
     }
 
-    /// Design §5.5: every operation of the node registry, frozen since 0.7.0, has its equivalent
-    /// in scripts, a row of the API that says it does the same or plain Luau ([`SYNTAX`]).
+    /// Where a script gives one of a fixed list of names, the type of the row that takes it
+    /// lists the names the code accepts, in the same order.
     #[test]
-    fn every_node_operation_has_its_equivalent_in_scripts() {
-        let operations: Vec<&str> = crate::graph::registry().iter().map(|op| op.id).collect();
-        assert_eq!(operations.len(), 86, "o registro de nós está congelado");
-        let in_rows: BTreeSet<&str> = API.iter().flat_map(|f| f.nodes.iter().copied()).collect();
-        let in_syntax: BTreeSet<&str> = SYNTAX.iter().map(|(op, _)| *op).collect();
-        assert_eq!(in_syntax.len(), SYNTAX.len(), "operação repetida em SYNTAX");
-        let unmapped: Vec<&str> = operations
-            .iter()
-            .copied()
-            .filter(|op| !in_rows.contains(op) && !in_syntax.contains(op))
-            .collect();
-        assert!(
-            unmapped.is_empty(),
-            "operações de nós sem equivalente nos scripts: {unmapped:?}"
-        );
-        for op in in_syntax.iter().chain(&in_rows) {
-            assert!(operations.contains(op), "{op} não é uma operação de nó");
-        }
-        // The checklist's 17 operations that plain Luau does: the constants, the arithmetic,
-        // the comparison, Se / Senão, Sequência and the 8 of vectors.
-        assert_eq!(SYNTAX.len(), 17);
-        for (op, luau) in SYNTAX {
-            assert!(luau.ends_with('.'), "{op}");
-        }
-        // The other 69 (66 functions and 3 references) are rows; the Vetor3 operations are
-        // both, `vmath` doing what Luau's `vector` lacks.
-        let only_rows = operations
-            .iter()
-            .filter(|op| in_rows.contains(*op) && !in_syntax.contains(*op))
-            .count();
-        assert_eq!(only_rows, 69);
-    }
-
-    /// The names a script gives where a node has a fixed choice are the node's choices, frozen
-    /// with the graph, and the type of the row that takes them lists them, in the same order.
-    #[test]
-    fn the_names_scripts_choose_are_the_nodes_choices() {
+    fn the_types_list_the_names_the_code_accepts() {
         use crate::script::{camera, character, game};
         let union = |names: &[&str]| {
             names
@@ -1546,105 +1722,27 @@ mod tests {
                 .unwrap_or_else(|| panic!("{row}: {name}"))
                 .ty
         };
-        // "agile" is the generic name of "parkour", which the node keeps (design §5.1); the
-        // types show only the generic one.
+        // "parkour" is the old name of "agile" (design §5.1): the types show only the new one.
         let profiles: Vec<&str> = character::PROFILES
-            .into_iter()
-            .filter(|p| *p != "agile")
-            .collect();
-        let typed: Vec<&str> = character::PROFILES
             .into_iter()
             .filter(|p| *p != "parkour")
             .collect();
-        // The names a script gives, the ones the types show, the node's operation and parameter,
-        // and the rows and their parameters that take them.
-        type Names<'a> = &'a [&'a str];
-        type Choice<'a> = (
-            Names<'a>,
-            Names<'a>,
-            &'a str,
-            &'a str,
-            &'a [(&'a str, &'a str)],
-        );
-        let checked: [Choice; 8] = [
-            (
-                &character::PARAMETERS,
-                &character::PARAMETERS,
-                "character.parameter",
-                "parameter",
-                &[
-                    ("Character:set_param", "name"),
-                    ("Character:get_param", "name"),
-                ],
-            ),
-            (
-                &character::OPTIONS,
-                &character::OPTIONS,
-                "character.option",
-                "option",
-                &[("Character:set_option", "name")],
-            ),
-            (
-                &character::POSTURES,
-                &character::POSTURES,
-                "character.posture",
-                "command",
-                &[("Character:set_posture", "kind")],
-            ),
-            (
-                &character::CHANNELS,
-                &character::CHANNELS,
-                "character.block",
-                "channel",
-                &[
-                    ("Character:block", "channel"),
-                    ("Character:block_reasons", "channel"),
-                ],
-            ),
-            (
-                &profiles,
-                &typed,
-                "character.profile",
-                "profile",
-                &[("Character:apply_profile", "profile")],
-            ),
-            (
-                &camera::MODES,
-                &camera::MODES,
-                "camera.mode",
-                "mode",
-                &[("camera.set_mode", "mode")],
-            ),
-            (
-                &camera::SETTINGS,
-                &camera::SETTINGS,
-                "camera.setting",
-                "setting",
-                &[("camera.set", "setting")],
-            ),
-            (
-                &game::FORMATS,
-                &game::FORMATS,
-                "text.time",
-                "format",
-                &[("time.format", "format")],
-            ),
+        assert_eq!(profiles.len() + 1, character::PROFILES.len());
+        // The names the types show, the row that takes them and its parameter.
+        let checked: [(&[&str], &str, &str); 10] = [
+            (&character::PARAMETERS, "Character:set_param", "name"),
+            (&character::PARAMETERS, "Character:get_param", "name"),
+            (&character::OPTIONS, "Character:set_option", "name"),
+            (&character::POSTURES, "Character:set_posture", "kind"),
+            (&character::CHANNELS, "Character:block", "channel"),
+            (&character::CHANNELS, "Character:block_reasons", "channel"),
+            (&profiles, "Character:apply_profile", "profile"),
+            (&camera::MODES, "camera.set_mode", "mode"),
+            (&camera::SETTINGS, "camera.set", "setting"),
+            (&game::FORMATS, "time.format", "format"),
         ];
-        for (names, typed, operation, parameter, rows) in checked {
-            let choices: BTreeSet<&str> = crate::graph::choices(operation, parameter)
-                .unwrap()
-                .iter()
-                .map(|(id, _)| *id)
-                .collect();
-            assert_eq!(
-                names.iter().copied().collect::<BTreeSet<_>>(),
-                choices,
-                "{operation}"
-            );
-            assert_eq!(names.len(), choices.len(), "{operation}");
-            for (row, name) in rows {
-                assert_eq!(ty(row, name), union(typed), "{row}");
-            }
+        for (names, row, parameter) in checked {
+            assert_eq!(ty(row, parameter), union(names), "{row}");
         }
         assert_eq!(rows::CHARACTER_PARAMETERS, union(&character::PARAMETERS));
     }
