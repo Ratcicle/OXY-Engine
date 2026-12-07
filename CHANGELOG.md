@@ -2,6 +2,16 @@
 
 Resumo de cada versão. Os relatórios completos, com testes, capturas e medições, ficam em [`docs/`](docs/); as capturas de versões anteriores continuam acessíveis pelas tags do repositório.
 
+## 0.7.3 — em preparação
+
+- **Mudanças de uso:**
+  - **Espelhar** (`mesh_edit mirror`): o `weld` só começa ligado quando a malha fica toda de um lado do plano, e `weld: true` numa malha que o atravessa é recusado. Antes, ele começava sempre ligado.
+  - O `save_model` com `replace` mantém o nome, a rotação e a escala da raiz antiga do modelo.
+  - As linhas do `oxy_console` trazem `level` no lugar de `warning`.
+  - Um WAV de mais de 10 minutos é recusado ao importar, também no editor.
+  - O formato continua `schema_version 6`, e um projeto salvo pela 0.7.3 abre na 0.7.2. Mas um script que usa os campos novos do `on_character` (`own_velocity`, `horizontal_velocity`, `support_point` e `support_normal`) precisa da 0.7.3: na 0.7.2 eles dão nil, sem erro.
+  - Depois de atualizar, abra uma conversa nova com o agente para ele carregar as descrições novas.
+
 ## 0.7.2 — 2026-11-30
 
 - **Os atritos do MCP:** um agente montou uma pistola pintada e animada só pelo MCP, e o que travou o trabalho dele foi corrigido. O formato continua `schema_version 6`.

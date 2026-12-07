@@ -135,7 +135,7 @@ Cada jogo constrói sistemas que o seguinte reaproveita. Combate, IA e animaçã
 
    **Decisões (30/11/2026):**
    - **"Guia dividido"** já tinha sido entregue na 0.7.0; sobra a arrumação das chaves dos tópicos.
-   - **"Painel de código":** quem escreve os scripts são os agentes, então o editor de código dentro da OXY sai do roteiro, junto com o diálogo "Configurar VS Code" (a OXY passa a gravar os arquivos do VS Code também ao salvar). Um leitor de código melhor, com busca, copiar e avisos, e o Console com a pilha do erro na tela ficam para a 0.9.
+   - **"Painel de código":** quem escreve os scripts são os agentes, então o editor de código dentro da OXY sai do roteiro, junto com o diálogo "Configurar VS Code" (os arquivos do VS Code continuam sendo gravados quando um agente grava ou anexa um script, ou pede por eles). Um leitor de código melhor, com busca, copiar e avisos, e o Console com a pilha do erro na tela ficam para a 0.9.
    - **Para a 0.8:** "Tocar ao iniciar" nas animações e a seção de scripts no Desempenho.
    - **Para a 0.9, no desenho de animação do jogo:** canais separados e aceleração por trecho, junto com a mistura de animações; e o inspetor da memória dos scripts na tela.
    - **Fase seguinte do Estúdio, sem versão:** o Arredondar em faixas para os vértices e os cantos com três ou mais arestas (a saída continua sendo arredondar em duas operações), as costuras salvas com a ferramenta de costura e o gráfico de curvas com alças.

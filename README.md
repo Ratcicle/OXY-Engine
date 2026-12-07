@@ -10,12 +10,12 @@ Editor e runtime de jogos desktop escritos em Rust, sem outra engine como núcle
 
 - **Cenas 2D e 3D** com hierarquia, grupos, câmeras, fundo com o céu da OXY ou uma cor, interface de jogo (texto, imagem, botão, barra) e importação de PNG/WAV.
 - **Modelagem** no Estúdio, com vistas ortográficas e imagem de referência: primitivas paramétricas e malhas poligonais, com extrusão, borda interna, corte em loop, bisturi, arredondamento que segue curvas e quinas côncavas, encaixe, seleção em loop, mesclar, dissolver, espelhar, dar espessura, edição proporcional, separar e unir peças e curvas desenhadas que viram placas ou peças de torno.
-- **Pintura** direto na imagem ou na superfície da peça: pincel e borracha com opacidade, suavidade e forma, Preencher por vizinhos, face, peça ou cor, paleta salva no projeto, zoom e tamanho livre da textura.
-- **Editor de UV** com ilhas, faces e pontos, caixa de transformação, Auto UV, projeção da vista e a pintura que acompanha as faces.
-- **Animação** rígida por peças, com timeline, quadros-chave e eventos: edição de vários quadros, zoom no tempo, curva Suave, copiar, colar e espelhar a pose, gravar ao mover, fantasmas e rastro.
+- **Pintura** direto na imagem ou na superfície da peça: pincel e borracha com opacidade, suavidade e forma, Preencher por vizinhos, face, peça ou cor, carimbo, gradiente, formas e seleção de área para mover, copiar e colar pixels, paleta salva no projeto, zoom e tamanho livre da textura.
+- **Editor de UV** com ilhas, faces e pontos, caixa de transformação, Auto UV, Desdobrar por ângulo, projeção da vista e a pintura que acompanha as faces.
+- **Animação** rígida por peças, com timeline, quadros-chave e eventos: edição de vários quadros, zoom no tempo, curva Suave, copiar, colar e espelhar a pose, gravar ao mover, espelhar ao vivo, fantasmas e rastro.
 - **Scripts em Luau**, o jeito principal de fazer a lógica: arquivos `.luau` nas pastas do projeto, escritos por você no VS Code (com a extensão luau-lsp e os tipos da API que a OXY prepara) ou por um agente de IA pelo MCP. A OXY anexa os scripts aos objetos, mostra o código e os erros com o arquivo e a linha e recarrega o script no meio do teste. Ações de entrada, variáveis do jogo, progresso salvo e menu de pausa valem para os scripts; a lógica por nós das versões anteriores continua rodando, como legado.
 - **Guia** offline: como escrever scripts, a referência das 175 funções da API e receitas prontas, em script e em nós.
-- **Biblioteca** com as pastas reais do projeto: imagens, sons, modelos e scripts juntos como você quiser, cada arquivo com o nome que você vê; renomear e mover na OXY muda o disco, com Ctrl+Z.
+- **Biblioteca** em lista ou em ícones, com as pastas reais do projeto: imagens, sons, modelos e scripts juntos como você quiser, cada arquivo com o nome que você vê; renomear e mover na OXY muda o disco, com Ctrl+Z.
 - **Som** com mixador próprio: música e efeitos em canais, loops com transição e volumes pela lógica.
 - **Personagem 3D** com corpo de movimento configurável, câmeras em primeira/terceira pessoa, plataformas móveis que levam o personagem também quando giram e um laboratório de movimento editável.
 - **Jogos exportados** pelo editor: uma pasta com o executável do jogo (o player, `oxy_player.exe`, com o nome do jogo), os dados e as licenças, para distribuir só o jogo, sem o editor.
