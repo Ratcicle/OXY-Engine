@@ -12,20 +12,20 @@ Resumo de cada versão. Os relatórios completos, com testes, capturas e mediç�
   - **Selecionar área** (**M**): marca um retângulo de pixels, e as outras ferramentas só pintam dentro dele; o resto da peça selecionada aparece mais escuro. **Ctrl+A** marca a imagem inteira, **Esc** solta a área e **Delete** apaga os pixels dela.
   - **Mover, copiar e colar pixels:** arrastar por dentro da área levanta os pixels num pedaço solto, que as setas movem (1 pixel, ou 8 com **Shift**), **H** e **V** espelham e **R** gira. **Enter** pousa, num passo de Ctrl+Z; **Esc** devolve. **Ctrl+C**, **Ctrl+X** e **Ctrl+V**, ou os botões, servem para outra peça, textura, cena ou projeto, até fechar a OXY.
   - As Formas, o Gradiente e a área são arrastados só na textura. Imagens copiadas em outro programa não são coladas.
-  - Ctrl+Z com o botão apertado, pintando na peça, encerra o traço sem deixar sobra. O conta-gotas funciona também com o aviso de textura compartilhada na tela.
+  - Ctrl+Z com o botão apertado, pintando na peça, encerra o traço sem deixar sobra. O conta-gotas funciona também com o aviso de textura compartilhada na tela, e **Alt+clique** com **Selecionar faces** copia a cor e mantém as faces selecionadas.
 - **Desdobrar**, na aba UV, depois do Auto UV: abre as faces selecionadas como uma caixa de papel. As vizinhas que dobram até o ângulo de **Dobra até** (36° no começo, com 20° e 45° à mão) ficam numa ilha só, e as dobras maiores viram corte. Com **Mover a pintura junto**, as ilhas ficam no tamanho de hoje ou, sem espaço, no maior que cabe, e um aviso diz quando a pintura estica.
 - **Animação:** **Espelhar ao vivo**, no menu **Pose**, põe no par (esquerda e direita) a mesma pose, espelhada, enquanto você move ou gira uma peça. Começa desligado e, com **Gravar ao mover**, grava os dois quadros num passo de Ctrl+Z.
 - **Modelos:** **Atualizar modelo…**, no botão direito de uma cópia, põe a cópia inteira no lugar do modelo. O diálogo diz quantas peças mudam e quantas cópias já estão colocadas; elas ficam como estão.
 - **Biblioteca** em **Lista** ou em **Ícones**: as imagens com miniatura, os modelos com o cubo, e uma régua de 48 a 112 pixels. Tudo o que a lista faz vale nos dois modos.
 - **Atributos que faltam:** quando um script pede um atributo que o objeto não tem, o bloco dele fica com a borda amarela e diz quais. **Criar atributos que faltam** os cria neste objeto, e outro botão, em todos os objetos que usam o script.
 - **Tela inicial e Guia:** o OXY Parkour é o primeiro exemplo, e os dois feitos com nós levam o selo **Nós (legado)**. O Guia passa de três para sete receitas em script: entram **Primeira mensagem**, **Passagem entre cenas**, **Menu de pausa** e **Recorde salvo**.
-- **Console:** um script que escreve demais não apaga mais o resto, as gravações do progresso no teste não enchem a lista, e as linhas dos nós mostram o nome do objeto, também no **F3** do jogo, no lugar do ID.
+- **Console:** um script que escreve centenas de linhas num passo não apaga mais, de uma vez, as linhas de antes; as gravações do progresso no teste não enchem a lista; e as linhas dos nós mostram o nome do objeto, também no **F3** do jogo, no lugar do ID.
 - **Scripts:** o evento do `on_character` tem todos os campos nos tipos do VS Code, com os mesmos nomes de `obj.character` (`own_velocity`, `horizontal_velocity`, `support_point` e `support_normal`), e diz em `contact_point` e `contact_normal` onde o personagem encostou de lado. Os nomes antigos continuam valendo. Os erros de atributo e os avisos da recarga dizem como criar o que falta.
 - **Projetos grandes e versões:** salvar um arquivo que a OXY não conseguiria ler de novo é recusado antes de gravar, com o que mais pesa, e há um aviso a partir da metade do limite. Um projeto salvo por uma OXY mais nova diz isso, em português, e pede para atualizar.
 - **Janelas estreitas:** textos, botões e títulos que cobriam uns aos outros ou saíam do painel agora cabem ou são cortados com reticências, e os painéis voltam à largura de antes quando a janela cresce.
 - **Para agentes:**
   - **Erros de script:** o `oxy_simulate`, o `oxy_status`, o `oxy_play` e o `oxy_console` trazem o `traceback` (arquivo, linha e função de cada nível) e o `original`, a mensagem do Luau em inglês. Uma função local que o compilador embutiu não tem nível próprio.
-  - **`oxy_console`:** cada linha traz `level`, `time`, `count` e o objeto, quando há, e os filtros `level` e `script` deixam só os problemas ou só um arquivo.
+  - **`oxy_console`:** cada linha traz, quando há, o nível (`level`: `warn` ou `error`), o tempo do jogo (`time`), o objeto e quantas vezes o erro se repetiu (`count`); os filtros `level` e `script` deixam só os problemas ou só um arquivo.
   - **Estado do jogo:** o `oxy_simulate` mostra em `state` a memória e os temporizadores dos scripts, e em `step_ms` o tempo do passo por parte; a ação `inspect` do `oxy_play` lê a memória e o custo no teste aberto no editor. As entradas aceitam a roda do mouse (`wheel`).
   - **`oxy_scripts`:** `edit` troca só um trecho, mantém o fim de linha do arquivo e é recusado se o arquivo mudou desde a leitura; `read` aceita `lines`.
   - **Tipos:** `check`, `write`, `edit` e o `oxy_validate` conferem os tipos com o luau-lsp 1.70.1, que agora vem no pacote, ao lado do `oxy-mcp.exe`. Os achados só avisam: nada deixa de ser gravado por causa deles. Um jogo exportado nunca leva o luau-lsp.
@@ -34,7 +34,7 @@ Resumo de cada versão. Os relatórios completos, com testes, capturas e mediç�
   - **`uv_edit unwrap`:** o Desdobrar, com `angle`, `density`, cortes à mão em `seams` e `keep_seams`; o `oxy_studio` lista as costuras.
   - **Atributos:** `create_missing_attributes` cria os que faltam num objeto ou em todos, e o `oxy_validate`, o `oxy_entity` e o `oxy_scripts` avisam quais são.
   - **Nomes no lugar de IDs:** superfícies, objetos em atributos, na câmera e na interface, peças do `set_clip`, ações de entrada e o `apply_to` do `oxy_import`.
-  - **Avisos novos:** editor e servidor de versões diferentes (`version_warning`), tamanho do projeto (`file_size`), faces novas numa parte transparente da textura, colisor em forma plana e esfera maior que a peça. O `oxy_catalog` traz um script inteiro de exemplo.
+  - **Avisos novos:** editor e servidor de versões diferentes (`version_warning`), tamanho do projeto (`file_size`), faces novas numa parte transparente da textura, colisor em forma plana e esfera maior que a peça. O `oxy_validate` também avisa de uma função com nome de evento que não é evento, como o `check` já fazia. O `oxy_catalog` traz um script inteiro de exemplo.
 - **Mudanças de uso:**
   - **No editor:**
     - Na Pintura, **Delete** com uma área marcada apaga os pixels, e não a peça.
@@ -47,10 +47,10 @@ Resumo de cada versão. Os relatórios completos, com testes, capturas e mediç�
     - salvar um projeto ou um modelo com mais de 64 MB, ou exportar um jogo cujo projeto passe disso com todos os modelos dentro;
     - importar um WAV de mais de 10 minutos, ou exportar um jogo que pode tocar um.
   - **No teste e no jogo:**
-    - Cada arquivo de script escreve até 50 linhas por passo, com `print` e `warn`; o que passa disso vira uma linha que conta quantas faltam. Os erros sempre aparecem. Um jogo que passa do teto dá outro `state_hash` que na 0.7.2.
+    - Cada arquivo de script escreve até 50 linhas por passo, com `print` e `warn`; o que passa disso vira uma linha que conta quantas faltam. Os erros não entram nesse limite. Um jogo que passa do teto dá outro `state_hash` que na 0.7.2.
     - Gravar o progresso sem mudar nada não tem mais linha no Console do teste, e as gravações seguidas saem juntas, no máximo uma linha por segundo.
     - Só o `warn()` aparece como aviso no Console; um `print` que começa com "aviso:" é uma linha comum.
-    - Jogar não espera mais um script que falta só num modelo sem cópia nas cenas: um aviso diz qual é. Exportar continua esperando.
+    - Jogar não espera mais um script que falta só num modelo sem cópia nas cenas: um aviso diz qual é (para agentes, também em `scripts.warnings` do `oxy_status`). Exportar continua esperando.
   - **Para agentes:**
     - No `mesh_edit mirror`, o `weld` só começa ligado quando a malha fica toda de um lado do plano, e `weld: true` numa malha que o atravessa é recusado. Antes, ele começava sempre ligado.
     - O `save_model` com `replace` mantém o nome, a rotação e a escala da raiz antiga do modelo. Para girar ou escalar o modelo, mude as peças de dentro ou salve um modelo novo.

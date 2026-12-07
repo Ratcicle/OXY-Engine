@@ -1188,6 +1188,16 @@ pub fn person_line(runtime: Option<&Runtime>, line: &LogLine) -> String {
             .unwrap_or(REMOVED)
     };
     let named = |text: &str| with_names(text, |id| Some(name(id)));
+    // A node that failed already starts with its object's name, which may be "Câmera principal":
+    // no ID follows that "Câmera ".
+    let starts_named = line
+        .object
+        .as_ref()
+        .and_then(|object| text.strip_prefix(object.name.as_str()))
+        .is_some_and(|rest| rest.starts_with(" · "));
+    if starts_named {
+        return named(text);
+    }
     if let Some((object, _, message)) = node_line(text) {
         return format!("{} · {}", name(object), named(message));
     }
@@ -4040,6 +4050,22 @@ mod tests {
                     None,
                 ),
                 "Animação Andar: trilha de Porta ignorada porque a raiz se move.".into(),
+            ),
+            // A node that failed writes the name itself, which may read as the start of another
+            // line.
+            (
+                line(
+                    format!("Câmera 1: lado · Mudar de cena falhou: falta {id}"),
+                    Some((&gone, "Câmera 1: lado")),
+                ),
+                "Câmera 1: lado · Mudar de cena falhou: falta Porta".into(),
+            ),
+            (
+                line(
+                    "Personagem azul · Saltar falhou: sem motivo informado".into(),
+                    Some(("corpo", "Personagem azul")),
+                ),
+                "Personagem azul · Saltar falhou: sem motivo informado".into(),
             ),
             (
                 line("Limite de trabalho atingido.".into(), None),
