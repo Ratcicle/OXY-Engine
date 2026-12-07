@@ -28,6 +28,7 @@ mod portable;
 mod recipes;
 mod scripts;
 mod spatial;
+mod suite;
 mod ux;
 mod variables;
 use egui::{Color32, Event, Key, Modifiers, PointerButton, Pos2, Rect, Vec2};

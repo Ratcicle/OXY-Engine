@@ -67,7 +67,8 @@ cargo fmt --all --check
 cargo build --workspace --locked
 cargo test --workspace --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
-# Testes nativos (Windows e GPU), um processo por teste. Capturas vão para target/qa/.
+# Testes nativos (Windows e GPU): abrem janelas. Capturas e resumo vão para target/qa/.
+# -BuildOnly só compila, -List só mostra a lista e -Suite short roda a suíte curta.
 ./scripts/test-native.ps1
 # Engine portátil: editor + player + exemplos. -SkipBuild reutiliza o release já compilado.
 # Baixa uma vez o luau-lsp 1.70.1 (scripts/fetch-luau-lsp.ps1, SHA-256 conferido) para .tools/.
