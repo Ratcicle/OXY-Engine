@@ -1187,9 +1187,11 @@ fn assert_settles_after_cluttered_courses(courses: usize) {
         );
     }
 }
+/// Twenty-four courses, not fewer: a camera stuck where its path met an object (L42) goes
+/// through the first thirteen unseen, and shows in the fourteenth and the twenty-third.
 #[test]
 fn after_running_through_a_cluttered_course_the_idle_camera_settles_on_the_fresh_view() {
-    assert_settles_after_cluttered_courses(12);
+    assert_settles_after_cluttered_courses(24);
 }
 #[test]
 #[ignore = "heavy: the portable workflow runs it in release"]

@@ -3178,9 +3178,28 @@ impl eframe::App for NativeQa {
     }
 }
 
-/// Whether a window of `size` stands for one of `target`: at most a twentieth smaller.
+/// Whether a window of `size` stands for one of `target`: at most a twentieth smaller, and never
+/// larger.
 fn nearly(size: Vec2, target: Vec2) -> bool {
-    size.x >= 0.95 * target.x && size.y >= 0.95 * target.y
+    let fits = |size: f32, target: f32| (0.95 * target..=target + 1.5).contains(&size);
+    fits(size.x, target.x) && fits(size.y, target.y)
+}
+
+#[test]
+fn a_window_stands_for_one_a_little_larger_and_never_for_a_smaller_one() {
+    let target = layout::FULL_HD;
+    for size in [target, target + Vec2::splat(1.), target * 0.96] {
+        assert!(nearly(size, target), "{size:?}");
+    }
+    for size in [
+        Vec2::new(2560., 1369.),
+        Vec2::new(target.x + 2., target.y),
+        Vec2::new(target.x, target.y + 2.),
+        Vec2::new(target.x * 0.94, target.y),
+        Vec2::new(target.x, target.y * 0.94),
+    ] {
+        assert!(!nearly(size, target), "{size:?}");
+    }
 }
 
 fn capture_surface(ctx: &egui::Context) -> Surface {

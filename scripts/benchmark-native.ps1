@@ -3,6 +3,7 @@ $ErrorActionPreference = 'Stop'
 if ($Label -notmatch '^[a-zA-Z0-9_-]+$') { throw 'Rótulo inválido.' }
 $workspace = Split-Path $PSScriptRoot -Parent
 $results = Join-Path $workspace 'benchmarks/results'
+New-Item -ItemType Directory -Force -Path (Join-Path $workspace 'artifacts') | Out-Null
 $arguments = @('test','--release','--locked','-p','oxy_editor','-p','oxy_player','--no-run','--message-format=json')
 if ($ReferenceDirectory) { $arguments += @('--manifest-path', (Join-Path $ReferenceDirectory 'Cargo.toml'),'--target-dir',(Join-Path $workspace 'target/perf-reference')) }
 $build = & (Join-Path $PSScriptRoot 'cargo.ps1') @arguments

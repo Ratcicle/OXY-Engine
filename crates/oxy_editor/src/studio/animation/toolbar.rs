@@ -468,43 +468,92 @@ mod tests {
 
     /// The texts, with their colours, the toolbar paints for `model`.
     fn drawn_with(width: f32, scale: f32, model: &Model) -> Vec<(String, Rect, Color32)> {
+        let ctx = context(scale);
+        for _ in 0..2 {
+            frame(&ctx, width, scale, model, Vec::new());
+        }
+        frame(&ctx, width, scale, model, Vec::new()).0
+    }
+
+    fn context(scale: f32) -> egui::Context {
         let ctx = egui::Context::default();
         theme::apply(&ctx);
         ctx.set_zoom_factor(scale);
-        let mut output = None;
-        for _ in 0..3 {
-            let input = egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600., 600.) * scale)),
-                ..Default::default()
-            };
-            output = Some(ctx.run(input, |ctx| {
-                egui::CentralPanel::default()
-                    .frame(egui::Frame::NONE)
-                    .show(ctx, |ui| {
-                        let rect = Rect::from_min_size(Pos2::new(10., 10.), vec2(width, 90.));
-                        let mut row = ui.new_child(
-                            egui::UiBuilder::new()
-                                .max_rect(rect)
-                                .layout(egui::Layout::top_down(egui::Align::Min)),
-                        );
-                        let mut time = 0.5;
-                        toolbar(&mut row, model, &mut time, |ui, width| {
-                            // The animation's selector as the editor draws it.
-                            egui::ComboBox::from_id_salt("clip")
-                                .width(widgets::combo_inner_width(ui, width))
-                                .selected_text(RichText::new("Andar").font(theme::medium(13.)))
-                                .truncate()
-                                .show_ui(ui, |_| {});
-                            icons::small(ui, Icon::Plus, "+ Nova animação", 26.);
-                        });
-                    });
-            }));
-        }
+        ctx
+    }
+
+    /// One frame of the toolbar: the texts it paints and what the clicks in `events` ask.
+    fn frame(
+        ctx: &egui::Context,
+        width: f32,
+        scale: f32,
+        model: &Model,
+        events: Vec<egui::Event>,
+    ) -> (Vec<(String, Rect, Color32)>, Vec<Action>) {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600., 600.) * scale)),
+            events,
+            ..Default::default()
+        };
+        let mut actions = Vec::new();
+        let output = ctx.run(input, |ctx| {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show(ctx, |ui| {
+                    let rect = Rect::from_min_size(Pos2::new(10., 10.), vec2(width, 90.));
+                    let mut row = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(rect)
+                            .layout(egui::Layout::top_down(egui::Align::Min)),
+                    );
+                    let mut time = 0.5;
+                    actions.extend(toolbar(&mut row, model, &mut time, |ui, width| {
+                        // The animation's selector as the editor draws it.
+                        egui::ComboBox::from_id_salt("clip")
+                            .width(widgets::combo_inner_width(ui, width))
+                            .selected_text(RichText::new("Andar").font(theme::medium(13.)))
+                            .truncate()
+                            .show_ui(ui, |_| {});
+                        icons::small(ui, Icon::Plus, "+ Nova animação", 26.);
+                    }));
+                });
+        });
         let mut found = Vec::new();
-        for shape in &output.unwrap().shapes {
+        for shape in &output.shapes {
             texts(&shape.shape, &mut found);
         }
-        found
+        (found, actions)
+    }
+
+    /// A click at `pos`, then frames for a menu to open or close: the texts left on screen and
+    /// what the click asked.
+    fn click(
+        ctx: &egui::Context,
+        width: f32,
+        model: &Model,
+        pos: Pos2,
+    ) -> (Vec<(String, Rect, Color32)>, Vec<Action>) {
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut actions = Vec::new();
+        let mut shown = Vec::new();
+        for events in [
+            vec![egui::Event::PointerMoved(pos)],
+            vec![button(true)],
+            vec![button(false)],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        ] {
+            let (texts, asked) = frame(ctx, width, 1., model, events);
+            shown = texts;
+            actions.extend(asked);
+        }
+        (shown, actions)
     }
 
     #[test]
@@ -556,6 +605,53 @@ mod tests {
             }
             let inline = texts.iter().any(|(text, _)| text == record::LABEL);
             assert_eq!(inline, width >= INLINE_POSE, "Gravar ao mover at {width}");
+        }
+    }
+
+    /// What a short row folds is in ⋯, first and in this order, and its clicks answer. Wide side
+    /// panels leave the timeline this narrow even in Full HD, with the interface at 125%.
+    #[test]
+    fn the_folded_pose_comes_first_in_the_menu_and_answers_clicks() {
+        let model = Model {
+            duration: 1.,
+            piece: true,
+            copied_pose: true,
+            ..Default::default()
+        };
+        for width in [ONE_ROW - 10., INLINE_POSE - 10.] {
+            // ⋯ is the last control of the first row.
+            let more = Pos2::new(
+                10. + width - 12.,
+                10. + (crate::studio::ROW_HEIGHT + 6.) / 2.,
+            );
+            let folded = [
+                (record::LABEL, Action::ToggleRecord),
+                (mirror_live::LABEL, Action::ToggleMirror),
+                ("Copiar pose", Action::Op(KeyOp::CopyPose)),
+                ("Colar pose", Action::Op(KeyOp::PastePose)),
+            ];
+            for (label, wanted) in &folded {
+                let ctx = context(1.);
+                let (closed, _) = frame(&ctx, width, 1., &model, Vec::new());
+                assert!(!closed.iter().any(|(text, _, _)| text == label));
+                let (open, asked) = click(&ctx, width, &model, more);
+                assert_eq!(asked, [], "opening ⋯ only opens it");
+                let place = |label: &str| {
+                    open.iter()
+                        .find(|(text, _, _)| text == label)
+                        .unwrap_or_else(|| panic!("{label} missing from ⋯ at {width}"))
+                        .1
+                };
+                let order: Vec<f32> = folded
+                    .iter()
+                    .map(|(label, _)| *label)
+                    .chain(["Colar quadro"])
+                    .map(|label| place(label).top())
+                    .collect();
+                assert!(order.is_sorted_by(|a, b| a < b), "{order:?} at {width}");
+                let (_, asked) = click(&ctx, width, &model, place(label).center());
+                assert_eq!(asked, std::slice::from_ref(wanted), "{label} at {width}");
+            }
         }
     }
 
