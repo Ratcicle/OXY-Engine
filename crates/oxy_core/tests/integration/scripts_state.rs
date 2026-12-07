@@ -1082,14 +1082,14 @@ return M
 
 #[test]
 fn graph_projects_stay_as_they_were_under_the_check_of_a_vm_made_anew() {
-    let project = persistence::load_project(&crate::parkour_example::fixture()).unwrap();
+    let project =
+        persistence::load_project(&crate::old_formats::fixture("com-nos/formato-5")).unwrap();
     let request = |vm: bool| -> SimulationRequest {
         serde_json::from_value(json!({
             "seconds": 8,
             "check_vm_reset": vm,
             "actions": "none",
-            "ui": false,
-            "inputs": [{ "type": "click", "at": 0.5, "entity": "Jogar" }]
+            "ui": false
         }))
         .unwrap()
     };

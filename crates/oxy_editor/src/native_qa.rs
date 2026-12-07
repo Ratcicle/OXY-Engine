@@ -449,8 +449,6 @@ impl NativeQa {
             Action::Key(Key::Y, true),
             Action::Check("paint_redo"),
             Action::Key(Key::S, true),
-            // The first save of the old example organizes it in folders, as the person chooses.
-            Action::Click("Organizar e salvar"),
             Action::Check("saved_roundtrip"),
             Action::Check("texture_controls_baseline"),
             Action::OptionalClick("Pintar"),
@@ -959,9 +957,8 @@ impl NativeQa {
                         "Comando ausente na tela inicial",
                     )?;
                 }
-                // The parkour comes first among the examples; the two in nodes carry the seal
-                // "Nós (legado)" in their card, on the title line, the parkour none. In a
-                // narrow window two cards share a line.
+                // The parkour comes first among the examples, the only two. In a narrow window
+                // two cards share a line.
                 let at = |label: &str| {
                     self.surface
                         .texts
@@ -969,13 +966,6 @@ impl NativeQa {
                         .find(|t| t.text == label)
                         .map(|t| t.rect)
                 };
-                let seals: Vec<Rect> = self
-                    .surface
-                    .texts
-                    .iter()
-                    .filter(|t| t.text == "Nós (legado)")
-                    .map(|t| t.rect)
-                    .collect();
                 let parkour = at("OXY Parkour").ok_or("OXY Parkour ausente na tela inicial")?;
                 let sample =
                     at("Projeto de exemplo").ok_or("Projeto de exemplo ausente na tela inicial")?;
@@ -984,31 +974,9 @@ impl NativeQa {
                         || (parkour.top() == sample.top() && parkour.left() < sample.left()),
                     "OXY Parkour não é o primeiro exemplo da tela inicial",
                 )?;
-                let card = |title: &str| {
-                    self.editor
-                        .qa_icon_rect(title)
-                        .ok_or(format!("Sem o cartão {title}"))
-                };
                 ensure(
-                    seals.len() == 2,
-                    "A tela inicial não mostra dois selos Nós (legado)",
-                )?;
-                for title in ["Projeto de exemplo", "Laboratório 3D · movimento"] {
-                    let rect = at(title).ok_or("Exemplo em nós ausente na tela inicial")?;
-                    let card = card(title)?;
-                    ensure(
-                        seals.iter().any(|seal| {
-                            card.contains_rect(*seal)
-                                && (seal.center().y - rect.center().y).abs() < 4.
-                                && seal.left() > rect.right()
-                        }),
-                        "Exemplo em nós sem o selo Nós (legado)",
-                    )?;
-                }
-                let card = card("OXY Parkour")?;
-                ensure(
-                    !seals.iter().any(|seal| card.intersects(*seal)),
-                    "O OXY Parkour mostra o selo Nós (legado)",
+                    at("Nós (legado)").is_none(),
+                    "A tela inicial mostra o selo Nós (legado)",
                 )?;
                 Ok(())
             }
@@ -1602,6 +1570,16 @@ impl NativeQa {
                 )
             }
             "clip_reference_baseline" => {
+                // A node of the model plays each of its animations.
+                let owner = self.editor.studio.owner.clone();
+                let model = owner.and_then(|id| self.editor.scene_mut().entity_mut(&id));
+                let model = model.ok_or("Proprietário de clip ausente")?;
+                for clip in &model.clips {
+                    let mut play = oxy_core::graph::Node::new("action.animation", [0.; 2]);
+                    let id = oxy_core::document::Value::Text(clip.id.clone());
+                    play.params.insert("clip".into(), id);
+                    model.graph.nodes.push(play);
+                }
                 self.base = Some(self.editor.state.clone());
                 Ok(())
             }
@@ -3332,6 +3310,12 @@ fn capture_surface(ctx: &egui::Context) -> Surface {
         surface.ports.retain(|point| canvas.contains(*point));
     }
     surface
+}
+
+/// A project saved by OXY 0.1: three scenes, images, a sound and a model in the old layout, and
+/// no logic. A flow that changes it copies it first.
+fn old_project() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../oxy_core/tests/fixtures/formato-1")
 }
 
 #[expect(

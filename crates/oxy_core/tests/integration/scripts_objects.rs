@@ -1,19 +1,16 @@
 //! The objects, the scene, the transform, the math and the attributes of the scripts' API
 //! (design §5.4, stage 4): each function on a small project, its errors named as the person
-//! reads them, copies and removals that replay alike, and the parkour's countdown hiding its
-//! panel by itself, without the graph of 3 nodes the vertical slice still needed.
+//! reads them, and copies and removals that replay alike.
 use oxy_core::{
     character::CharacterConfig,
-    command::{self, Command, ParamValue},
+    command::{self, Command},
     document::*,
     graph::{Edge, Node},
     headless::{self, SimulationRequest},
-    persistence,
     physics3d::{Collider3d, CollisionShape},
     runtime::{FIXED_DT, InputFrame, ObjectComponent, Runtime, RuntimeOptions},
     script::{ScriptCall, ScriptError, ScriptRef, ScriptSources},
     surface::{SurfaceMaterial, SurfacePreset},
-    variables,
 };
 use serde_json::json;
 use std::sync::Arc;
@@ -1151,141 +1148,6 @@ return M
         .filter(|e| e.name.starts_with("Bala"))
         .count();
     assert!(bullets > 0 && bullets < 8, "{bullets}");
-}
-
-/// The countdown of the parkour in Luau, hiding the panel of the countdown with `obj.visible`
-/// through an Objeto attribute (design §5.8): the graph of 3 nodes the vertical slice kept for
-/// it is no longer needed.
-const COUNTDOWN: &str = r#"--!strict
-local Contagem = {}
-Contagem.attributes = { Aviso = "", Painel = param.object() }
-
-function Contagem.on_start(self: Object)
-    vars.set("Largada liberada", false)
-    Contagem.show(self, 3)
-    self:sequence(1, Contagem.show, { 3, 2, 1, 0 })
-end
-
-function Contagem.show(self: Object, n: number)
-    vars.set("Contagem da largada", n)
-    if n > 0 then
-        self.attr.Aviso = tostring(n)
-    else
-        self.attr.Aviso = "Já!"
-        vars.set("Largada liberada", true)
-        self:after(1, Contagem.hide)
-    end
-end
-
-function Contagem.hide(self: Object)
-    local painel = self.attr.Painel
-    if painel then
-        painel.visible = false
-    end
-    self.attr.Aviso = ""
-end
-
-return Contagem
-"#;
-
-#[test]
-fn the_parkour_countdown_hides_its_panel_by_itself_step_for_step_with_the_graph() {
-    let graph = persistence::load_project(&crate::parkour_example::fixture()).unwrap();
-    let pista = graph
-        .scenes
-        .iter()
-        .find(|s| s.name == "Pista")
-        .unwrap()
-        .id
-        .clone();
-    let find = |project: &Project, name: &str| {
-        project
-            .scene(&pista)
-            .unwrap()
-            .entities
-            .iter()
-            .find(|e| e.name == name)
-            .unwrap()
-            .id
-            .clone()
-    };
-    let (control, panel) = (
-        find(&graph, "Controle da corrida"),
-        find(&graph, "Contagem"),
-    );
-    // The fixture: the graph of the countdown goes, the script comes, attached as an agent
-    // attaches it, and its panel is picked.
-    let mut scripted = graph.clone();
-    scripted
-        .scene_mut(&pista)
-        .unwrap()
-        .entity_mut(&control)
-        .unwrap()
-        .graph = Default::default();
-    let files = [("scripts/contagem.luau", COUNTDOWN)];
-    let sources = ScriptSources::from_texts(files);
-    command::apply_with_scripts(
-        &mut scripted,
-        &pista,
-        &[
-            Command::AttachScript {
-                scene: None,
-                entity: control.clone(),
-                path: "scripts/contagem.luau".into(),
-                index: None,
-            },
-            Command::SetAttribute {
-                scene: None,
-                entity: control.clone(),
-                name: "Painel".into(),
-                value: Some(ParamValue::Tagged(Value::Object(Some(panel.clone())))),
-            },
-        ],
-        &sources,
-    )
-    .unwrap();
-    let start = |project: &Project, files: &[(&str, &str)]| {
-        let options = RuntimeOptions {
-            scripts: Arc::new(ScriptSources::from_texts(files.iter().copied())),
-            ..Default::default()
-        };
-        Runtime::with_options(project, &pista, options).unwrap()
-    };
-    let mut by_graph = start(&graph, &[]);
-    let mut by_script = start(&scripted, &files);
-    let start_var = variables::find_named(&graph, "Largada liberada")
-        .unwrap()
-        .unwrap();
-    let count_var = variables::find_named(&graph, "Contagem da largada")
-        .unwrap()
-        .unwrap();
-    // Each step: the panel shown or not, the text of the countdown and the variables the
-    // player reads.
-    let seen = |rt: &Runtime| {
-        (
-            rt.scene().entity(&panel).unwrap().visible,
-            attribute(rt, &control, "Aviso"),
-            rt.variable(&start_var, "").cloned(),
-            rt.variable(&count_var, "").cloned(),
-        )
-    };
-    let mut hidden_at = None;
-    for n in 0..=300 {
-        if n > 0 {
-            step(&mut by_graph, 1);
-            step(&mut by_script, 1);
-        }
-        assert_eq!(seen(&by_script), seen(&by_graph), "passo {n}");
-        if hidden_at.is_none() && !seen(&by_script).0 {
-            hidden_at = Some(n);
-        }
-    }
-    assert_eq!(hidden_at, Some(240));
-    assert!(errors(&by_script).is_empty(), "{:?}", by_script.logs);
-    // The sounds the player plays from the variables come out alike.
-    let sounds =
-        |rt: &Runtime| -> Vec<String> { rt.sounds.iter().map(|s| s.asset.clone()).collect() };
-    assert_eq!(sounds(&by_script), sounds(&by_graph));
 }
 
 #[test]

@@ -443,16 +443,16 @@ fn placed_models_keep_the_scripts_of_their_pieces() {
 }
 
 #[test]
-fn graph_only_projects_keep_their_document_and_state_through_format_6() {
-    let file = crate::parkour_example::fixture();
-    let source = file.parent().unwrap().to_path_buf();
+fn projects_without_scripts_keep_their_document_and_state_through_format_6() {
+    let source = crate::old_formats::fixture("formato-5");
+    let file = source.join(persistence::PROJECT_FILE);
     let original: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     assert_eq!(original["schema_version"], 5);
     let (project, from) = persistence::load_project_lazy_report(&file).unwrap();
     assert_eq!(from, Some(5));
     assert!(!oxy_core::script::any_attached(&project));
-    let output = folder("parkour");
+    let output = folder("formato-5");
     let copy = output.join(persistence::PROJECT_FILE);
     let mut images = TextureCache::default();
     images.configure(&source, &project);
@@ -473,6 +473,6 @@ fn graph_only_projects_keep_their_document_and_state_through_format_6() {
     // The copy, opened in format 6, plays as the format 5 project does.
     let (reopened, from) = persistence::load_project_lazy_report(&copy).unwrap();
     assert_eq!((&reopened, from), (&project, None));
-    crate::parkour_example::assert_plays_as_the_fixture(&reopened);
+    crate::old_formats::assert_plays_as_the_fixture(&reopened);
     std::fs::remove_dir_all(output).unwrap();
 }

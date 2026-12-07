@@ -1,7 +1,7 @@
 //! The type check with a real luau-lsp (`script_types`): optional, only where `OXY_LUAU_LSP`
 //! names the executable (the engine's package ships it next to oxy-mcp; tests never download it).
-use oxy_core::document::new_id;
 use oxy_core::script_types::{self, Checker, Scope};
+use oxy_core::{document::new_id, persistence, texture_cache::TextureCache};
 use serde_json::{Map, Value as Json};
 use std::path::{Path, PathBuf};
 
@@ -173,11 +173,36 @@ fn script_types_with_luau_lsp_find_nothing_in_the_guide_recipes_in_script() {
             .join(format!("oxy-tipos-receita-{}", new_id()))
             .join(recipe.title);
         oxy_core::guide_recipes::write_script_recipe(recipe.key, &folder).unwrap();
-        let fields = check(&checker, &folder, Scope::Project, None);
-        assert!(fields.get("types_unavailable").is_none(), "{fields:?}");
-        let found = findings(&fields, "findings");
-        assert_eq!(found, Vec::<String>::new(), "{}", recipe.key);
-        assert!(fields["types"].get("lint").is_none(), "{fields:?}");
+        assert_clean(&checker, &folder, recipe.key);
         std::fs::remove_dir_all(folder.parent().unwrap()).unwrap();
+    }
+}
+
+/// luau-lsp tells no error and no lint in the scripts of the project in `folder`.
+fn assert_clean(checker: &Checker, folder: &Path, what: &str) {
+    let fields = check(checker, folder, Scope::Project, None);
+    assert!(fields.get("types_unavailable").is_none(), "{fields:?}");
+    let found = findings(&fields, "findings");
+    assert_eq!(found, Vec::<String>::new(), "{what}");
+    assert!(fields["types"].get("lint").is_none(), "{what}: {fields:?}");
+}
+
+#[test]
+fn script_types_with_luau_lsp_find_nothing_in_the_examples_of_the_home_screen() {
+    let Some(checker) = checker() else {
+        return;
+    };
+    for example in ["parkour", "validacao"] {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples")
+            .join(example);
+        let project = persistence::load_project_lazy(&source).unwrap();
+        let mut images = TextureCache::default();
+        images.configure(&source, &project);
+        let folder = std::env::temp_dir().join(format!("oxy-tipos-exemplo-{}", new_id()));
+        let copy = folder.join(persistence::PROJECT_FILE);
+        persistence::save_cached_copy(&copy, &project, &mut images, &source).unwrap();
+        assert_clean(&checker, &folder, example);
+        std::fs::remove_dir_all(folder).unwrap();
     }
 }

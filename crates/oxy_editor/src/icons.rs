@@ -98,7 +98,6 @@ pub enum Icon {
     Examples,
     /// Three lines, each with a dot: the Library shown as a list.
     List,
-    Track,
     Console,
     // The test an agent plays.
     Agent,
@@ -1430,20 +1429,6 @@ fn draw(ui: &Ui, r: Rect, icon: Icon, color: Color32) {
                 p.circle_filled(at(2. / 14., y / 14.), r.width() * 0.9 / 14., color);
                 line(at(5. / 14., y / 14.), at(12.5 / 14., y / 14.));
             }
-        }
-        Icon::Track => {
-            p.add(egui::Shape::line(
-                vec![
-                    at(0.06, 0.8),
-                    at(0.28, 0.8),
-                    at(0.5, 0.46),
-                    at(0.7, 0.46),
-                    at(0.94, 0.16),
-                ],
-                Stroke::new(1.3, color),
-            ));
-            p.circle_stroke(at(0.3, 0.58), r.width() * 0.09, Stroke::new(1.3, color));
-            line(at(0.66, 0.8), at(0.94, 0.8));
         }
         Icon::Console => {
             p.rect_stroke(

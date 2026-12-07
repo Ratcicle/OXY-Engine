@@ -50,7 +50,7 @@ fn native_portable_home_workflow() {
         Box::new(move |cc| {
             let mut qa = NativeQa::new(
                 cc,
-                workspace.join("examples/validacao/project.oxy.json"),
+                old_project().join("project.oxy.json"),
                 artifacts,
                 shared,
             );

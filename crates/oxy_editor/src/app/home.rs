@@ -120,14 +120,6 @@ enum HomeAction {
     OpenProject,
     Parkour,
     Sample,
-    Laboratory,
-}
-
-impl HomeAction {
-    /// The example's logic is a graph of nodes: its card has the seal "Nós (legado)".
-    fn legacy(self) -> bool {
-        matches!(self, Self::Sample | Self::Laboratory)
-    }
 }
 
 /// A card of the home screen: its icon, its title (which native QA clicks by), the sentence
@@ -155,8 +147,8 @@ const START: [HomeCard; 2] = [
     },
 ];
 
-/// The bundled examples: the one in scripts first, then those in nodes.
-const EXAMPLES: [HomeCard; 3] = [
+/// The bundled examples, in the order of the screen.
+const EXAMPLES: [HomeCard; 2] = [
     HomeCard {
         icon: Icon::Game,
         title: "OXY Parkour",
@@ -170,18 +162,7 @@ const EXAMPLES: [HomeCard; 3] = [
         text: "Três cenas para explorar. Abre como cópia; ao salvar, você escolhe a pasta.",
         action: HomeAction::Sample,
     },
-    HomeCard {
-        icon: Icon::Track,
-        title: "Laboratório 3D · movimento",
-        text: "Pista com rampas, gelo, plataformas e checkpoints.",
-        action: HomeAction::Laboratory,
-    },
 ];
-
-/// The seal of the examples in nodes and what pointing at it tells.
-const LEGACY_SEAL: &str = "Nós (legado)";
-const LEGACY_TIP: &str = "Este exemplo usa nós, o jeito antigo de fazer a lógica. Ele continua \
-                          funcionando; a lógica nova é escrita em scripts.";
 
 fn bundled_example(exe: &Path, example: Example) -> Option<PathBuf> {
     let dir = exe.parent()?;
@@ -252,21 +233,6 @@ impl Editor {
         if !self.home.visible {
             self.home.example_copy = true;
             self.log("Exemplo aberto como cópia. Salvar solicitará uma nova pasta; o exemplo original será preservado.");
-        }
-    }
-
-    fn open_laboratory(&mut self) {
-        let result = (|| {
-            let project = oxy_core::guide_recipes::movement_laboratory()?;
-            let path = std::env::temp_dir()
-                .join(format!("oxy-laboratory-{}", new_id()))
-                .join(persistence::PROJECT_FILE);
-            persistence::save_project(&path, &project)?;
-            Ok::<_, String>(path)
-        })();
-        match result {
-            Ok(path) => self.transition(Transition::Laboratory(path)),
-            Err(e) => self.home.error = Some(e),
         }
     }
 
@@ -451,7 +417,6 @@ impl Editor {
             }
             Some(HomeAction::Parkour) => self.open_example(PARKOUR),
             Some(HomeAction::Sample) => self.open_example(SAMPLE),
-            Some(HomeAction::Laboratory) => self.open_laboratory(),
             None => {}
         }
     }
@@ -764,42 +729,16 @@ fn action_card_text(ui: &egui::Ui, width: f32, text: &str) -> std::sync::Arc<egu
     )
 }
 
-/// The seal "Nós (legado)" of a card `width` wide whose title is `title`: its size, and whether
-/// it goes under the description because the title line has no room for it.
-fn legacy_seal(ui: &egui::Ui, width: f32, title: &str) -> (Vec2, bool) {
-    let text = ui.painter().layout_no_wrap(
-        LEGACY_SEAL.into(),
-        egui::FontId::proportional(11.5),
-        theme::WARNING,
-    );
-    let size = Vec2::new(text.size().x + 2. * 9., 18.);
-    let title = ui
-        .painter()
-        .layout_no_wrap(title.into(), theme::medium(13.), theme::TEXT);
-    let title_right = CARD_PADDING + CARD_ICON + 12. + title.size().x;
-    let seal_left = width - CARD_PADDING - size.x;
-    (size, title_right + 8. > seal_left)
-}
-
-/// The height of the block of title, description and, when it goes under them, the seal.
+/// The height of the block of title and description.
 fn action_card_body(ui: &egui::Ui, width: f32, card: &HomeCard) -> f32 {
-    let mut body = 18. + 2. + action_card_text(ui, width, card.text).size().y;
-    if card.action.legacy() {
-        let (size, below) = legacy_seal(ui, width, card.title);
-        if below {
-            body += 4. + size.y;
-        }
-    }
-    body
+    18. + 2. + action_card_text(ui, width, card.text).size().y
 }
 
 fn action_card_height(ui: &egui::Ui, width: f32, card: &HomeCard) -> f32 {
     action_card_body(ui, width, card).max(CARD_ICON) + 2. * 12.
 }
 
-/// Large button with an icon tile, a title and one explaining sentence; an example in nodes
-/// has the seal "Nós (legado)" on the title line, 14 points from the right edge (under the
-/// description when the title leaves no room).
+/// Large button with an icon tile, a title and one explaining sentence.
 fn action_card(
     ui: &mut egui::Ui,
     card: &HomeCard,
@@ -808,7 +747,7 @@ fn action_card(
     height: f32,
 ) -> egui::Response {
     let title = card.title;
-    let (rect, mut response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
     icons::register_qa(ui, title, rect);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, title));
     let hovered = response.hovered();
@@ -858,37 +797,7 @@ fn action_card(
         theme::medium(13.),
         Color32::from_rgb(240, 240, 242),
     );
-    let body_bottom = top + 20. + body.size().y;
     painter.galley(egui::pos2(left, top + 20.), body, theme::TEXT_MUTED);
-    if card.action.legacy() {
-        let (size, below) = legacy_seal(ui, width, title);
-        let seal = if below {
-            Rect::from_min_size(egui::pos2(left, body_bottom + 4.), size)
-        } else {
-            Rect::from_min_size(egui::pos2(rect.right() - CARD_PADDING - size.x, top), size)
-        };
-        painter.rect(
-            seal,
-            10.,
-            Color32::from_rgb(58, 51, 34),
-            Stroke::new(1., Color32::from_rgb(107, 90, 47)),
-            egui::StrokeKind::Inside,
-        );
-        painter.text(
-            seal.center(),
-            egui::Align2::CENTER_CENTER,
-            LEGACY_SEAL,
-            egui::FontId::proportional(11.5),
-            theme::WARNING,
-        );
-        // The card is one button: its seal explains itself while the pointer is on it.
-        if response
-            .hover_pos()
-            .is_some_and(|pointer| seal.contains(pointer))
-        {
-            response = response.on_hover_text(LEGACY_TIP);
-        }
-    }
     response
 }
 
@@ -897,110 +806,43 @@ mod tests {
     use super::*;
     #[test]
     fn each_card_does_what_its_title_says_in_the_order_of_the_screen() {
-        let cards = |cards: &[HomeCard]| -> Vec<(&str, HomeAction, bool)> {
-            cards
-                .iter()
-                .map(|c| (c.title, c.action, c.action.legacy()))
-                .collect()
+        let cards = |cards: &[HomeCard]| -> Vec<(&str, HomeAction)> {
+            cards.iter().map(|c| (c.title, c.action)).collect()
         };
         assert_eq!(
             cards(&START),
             [
-                ("Novo projeto", HomeAction::NewProject, false),
-                ("Abrir projeto", HomeAction::OpenProject, false),
+                ("Novo projeto", HomeAction::NewProject),
+                ("Abrir projeto", HomeAction::OpenProject),
             ]
         );
-        // The example in scripts first, without the seal; those in nodes after it, with it.
         assert_eq!(
             cards(&EXAMPLES),
             [
-                ("OXY Parkour", HomeAction::Parkour, false),
-                ("Projeto de exemplo", HomeAction::Sample, true),
-                ("Laboratório 3D · movimento", HomeAction::Laboratory, true),
+                ("OXY Parkour", HomeAction::Parkour),
+                ("Projeto de exemplo", HomeAction::Sample),
             ]
         );
         assert!(OPENING.ends_with("· Scripts em Luau"));
     }
 
     #[test]
-    fn the_seal_sits_on_the_title_line_and_the_cards_keep_their_heights() {
+    fn the_example_cards_are_as_tall_as_their_descriptions() {
         let ctx = egui::Context::default();
         crate::theme::apply(&ctx);
         let mut heights = Vec::new();
-        let mut rects = Vec::new();
-        let draw = |ctx: &egui::Context, heights: &mut Vec<Vec<f32>>, rects: &mut Vec<Rect>| {
-            ctx.run(
-                egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(920., 600.))),
-                    ..Default::default()
-                },
-                |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        heights.clear();
-                        rects.clear();
-                        for width in [436., 400.] {
-                            heights.push(
-                                EXAMPLES
-                                    .iter()
-                                    .map(|card| action_card_height(ui, width, card))
-                                    .collect(),
-                            );
-                        }
-                        for card in &EXAMPLES {
-                            rects.push(action_card(ui, card, false, 436., 76.).rect);
-                        }
-                    });
-                },
-            )
-        };
-        draw(&ctx, &mut heights, &mut rects);
-        let output = draw(&ctx, &mut heights, &mut rects);
-        // Two by two (436 points), the descriptions take 2, 2 and 1 lines; in the wide column
-        // (400 points) the parkour's takes 3. The seal never makes a card taller.
-        assert_eq!(heights, [vec![76., 76., 60.], vec![92., 76., 60.]]);
-        let mut seals = Vec::new();
-        let mut titles = Vec::new();
-        fn find(shape: &egui::Shape, out: &mut Vec<(String, Rect)>) {
-            match shape {
-                egui::Shape::Text(text) => out.push((
-                    text.galley.text().to_owned(),
-                    Rect::from_min_size(text.pos, text.galley.size()),
-                )),
-                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| find(s, out)),
-                _ => {}
-            }
+        for _ in 0..2 {
+            let _ = ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    heights = [436., 400.]
+                        .map(|width| EXAMPLES.map(|card| action_card_height(ui, width, &card)))
+                        .to_vec();
+                });
+            });
         }
-        let mut texts = Vec::new();
-        for shape in &output.shapes {
-            find(&shape.shape, &mut texts);
-        }
-        for (text, rect) in texts {
-            if text == LEGACY_SEAL {
-                seals.push(rect);
-            } else if EXAMPLES.iter().any(|c| c.title == text) {
-                titles.push((text, rect));
-            }
-        }
-        assert_eq!(seals.len(), 2, "{seals:?}");
-        for (card, rect) in EXAMPLES.iter().zip(&rects) {
-            let seal = seals.iter().find(|s| rect.contains(s.center()));
-            assert_eq!(seal.is_some(), card.action.legacy(), "{}", card.title);
-            if let Some(seal) = seal {
-                let (_, title) = titles.iter().find(|(t, _)| t == card.title).unwrap();
-                // On the title line, ending 14 points (plus the padding of 9) from the edge.
-                assert!(
-                    (seal.center().y - title.center().y).abs() < 3.,
-                    "{}",
-                    card.title
-                );
-                assert!(
-                    (rect.right() - 14. - 9. - seal.right()).abs() < 1.,
-                    "{}",
-                    card.title
-                );
-                assert!(title.right() < seal.left(), "{}", card.title);
-            }
-        }
+        // Two by two (436 points) both descriptions take 2 lines; in the wide column (400
+        // points) the parkour's takes 3.
+        assert_eq!(heights, [[76., 76.], [92., 76.]]);
     }
     #[test]
     fn recents_are_bounded_deduplicated_and_reordered() {
@@ -1051,7 +893,7 @@ mod tests {
         }
     }
     #[test]
-    fn examples_open_as_copies_in_folders_and_the_parkour_with_its_scripts() {
+    fn examples_open_as_copies_in_folders_with_their_scripts() {
         let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         for example in [SAMPLE, PARKOUR] {
             let source = repository
@@ -1086,17 +928,15 @@ mod tests {
             let attached = oxy_core::script::attached_paths(&project);
             assert!(scripts.unreadable.is_empty(), "{:?}", scripts.unreadable);
             assert!(attached.iter().all(|path| scripts.files.contains_key(path)));
-            if example.folder == PARKOUR.folder {
-                // The parkour is in folders already and runs on scripts, every one of them
-                // copied as the example has it.
-                let theirs = persistence::load_scripts(source.parent().unwrap()).unwrap();
-                assert!(!attached.is_empty());
-                assert_eq!(scripts, theirs);
-                assert_eq!(
-                    persistence::load_project_lazy(&source).unwrap(),
-                    persistence::load_project_lazy(&copy).unwrap()
-                );
-            }
+            // The examples are in folders already and run on scripts, every one of them copied
+            // as the example has it.
+            let theirs = persistence::load_scripts(source.parent().unwrap()).unwrap();
+            assert!(!attached.is_empty());
+            assert_eq!(scripts, theirs);
+            assert_eq!(
+                persistence::load_project_lazy(&source).unwrap(),
+                persistence::load_project_lazy(&copy).unwrap()
+            );
             std::fs::remove_dir_all(root).unwrap();
         }
     }

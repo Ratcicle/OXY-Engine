@@ -1,5 +1,7 @@
 use super::*;
 use oxy_core::{character::CameraMode, document::Project};
+#[path = "../../../oxy_core/examples/support/movement_track.rs"]
+mod track;
 struct MovementPlayerQa {
     player: Player,
     base: Project,
@@ -91,7 +93,7 @@ impl MovementPlayerQa {
                     .push_back(vec![Event::MouseMoved(egui::vec2(40., -10.))]);
             }
             2 => {
-                if state.position.distance([0., 0.02, 4.].into()) < 2. {
+                if state.position.distance(track::START.into()) < 2. {
                     return Err("W não movimentou personagem no player".into());
                 }
                 if state.look_yaw.abs() < 0.03 {
@@ -106,7 +108,7 @@ impl MovementPlayerQa {
                     return Err("Troca de câmera não chegou ao player".into());
                 }
                 let stats = self.player.renderer.as_ref().unwrap().stats();
-                if stats.triangles < 100 || stats.visible_objects < 20 {
+                if stats.triangles < 100 || stats.visible_objects < 15 {
                     return Err("Geometria da pista não foi renderizada".into());
                 }
                 self.report.lock().unwrap().steps.push(format!(
@@ -147,8 +149,8 @@ impl MovementPlayerQa {
                 if !self.shot {
                     return Ok(());
                 }
-                if state.position.distance([0., 0.02, 4.].into()) > 0.15 {
-                    return Err("Reinício por nós não restaurou origem".into());
+                if state.position.distance(track::START.into()) > 0.15 {
+                    return Err("R não restaurou a origem".into());
                 }
                 if persistence::load_project(&self.player.path)? != self.base {
                     return Err("Player alterou projeto".into());
@@ -156,7 +158,7 @@ impl MovementPlayerQa {
                 let mut report = self.report.lock().unwrap();
                 report.done = true;
                 report.screenshot = true;
-                report.steps.push("R restaurou checkpoint por nós; Escape/Retomar, interface a 120%, arquivo reaberto intacto. RawInput isolado, sem certificar mouse físico.".into());
+                report.steps.push("R restaurou a origem por um script; Escape/Retomar, interface a 120%, arquivo reaberto intacto. RawInput isolado, sem certificar mouse físico.".into());
                 self.finished = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
@@ -228,11 +230,10 @@ fn native_player_movement_v030() {
         .map(PathBuf::from)
         .unwrap_or_else(|| oxy_core::qa::output_dir("v0.3.0/m6"));
     std::fs::create_dir_all(&output).unwrap();
-    let fixture = std::env::temp_dir()
-        .join(format!("oxy-movement-player-{}", new_id()))
-        .join(persistence::PROJECT_FILE);
-    let base = oxy_core::guide_recipes::movement_laboratory().unwrap();
-    persistence::save_project(&fixture, &base).unwrap();
+    let root = std::env::temp_dir().join(format!("oxy-movement-player-{}", new_id()));
+    let base = track::fixture();
+    track::save(&root, &base);
+    let fixture = root.join(persistence::PROJECT_FILE);
     let report = Arc::new(Mutex::new(Report::default()));
     let shared = report.clone();
     let artifacts = output.clone();

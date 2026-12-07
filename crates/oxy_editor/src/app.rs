@@ -392,7 +392,6 @@ enum Transition {
     /// A copy of a recipe in script, opened in the Cena with the first object that runs a script
     /// selected, whose Properties show it.
     ScriptRecipe(PathBuf),
-    Laboratory(PathBuf),
     Close,
 }
 
@@ -1234,14 +1233,6 @@ impl Editor {
                         .find(|e| !e.scripts.is_empty())
                         .map(|e| e.id.clone());
                     self.select(scripted);
-                }
-                opened
-            }
-            Transition::Laboratory(path) => {
-                let opened = self.open_with_recent(path, false);
-                if !self.home.visible {
-                    self.home.example_copy = true;
-                    self.tab = Tab::Scene;
                 }
                 opened
             }

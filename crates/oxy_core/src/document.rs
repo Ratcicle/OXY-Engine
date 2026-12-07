@@ -1915,11 +1915,11 @@ mod tests {
             Background::Color(Background::DARK)
         );
         // A checkout may turn the file's line endings into CRLF; the rest is compared as is. The
-        // parkour of 0.6 is format 5, and format 6 leaves out the empty pieces of its images
+        // fixture of 0.6 is format 5, and format 6 leaves out the empty pieces of its images
         // and sounds; the one that ships is format 6, in folders.
         for (path, empty) in [
             (
-                "tests/fixtures/parkour-0.6/project.oxy.json",
+                "tests/fixtures/formato-5/project.oxy.json",
                 Some(",\n      \"model\": null"),
             ),
             ("../../examples/parkour/project.oxy.json", None),

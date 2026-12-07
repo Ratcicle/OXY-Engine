@@ -13,7 +13,7 @@
 //! over. It hands a first-person test to the person through Assumir, and then may pause the
 //! person's test but not stop it, resume it or send it inputs. Turning agents off turns their
 //! saving off.
-use super::*;
+use super::{movement_lab::track, *};
 use crate::app::Driver;
 use oxy_core::{document::Value, encoding, painting::PaintImage, query, random};
 use serde_json::{Value as Json, json};
@@ -104,11 +104,11 @@ fn live_reads(editor: &Editor) -> Vec<(&'static str, Json)> {
         .first()
         .map(|e| e.id.clone())
         .unwrap_or_default();
-    let scripted = scene
+    let last = scene
         .entities
-        .iter()
-        .find(|e| !e.graph.nodes.is_empty())
-        .map_or_else(|| first.clone(), |e| e.id.clone());
+        .last()
+        .map(|e| e.id.clone())
+        .unwrap_or_default();
     // oxy_studio's reads need a shape that becomes a mesh: a 3D one.
     let shaped = scene
         .entities
@@ -123,7 +123,7 @@ fn live_reads(editor: &Editor) -> Vec<(&'static str, Json)> {
         ),
         (
             "entity",
-            json!({"ids": [first, scripted],
+            json!({"ids": [first, last],
                    "fields": ["world", "graph", "collider_bounds", "visual_bounds"]}),
         ),
         ("catalog", json!({"operations": ["event."]})),
@@ -526,8 +526,7 @@ impl NativeQa {
                 {
                     return Err(format!("Resposta de salvar inesperada: {saved}"));
                 }
-                let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-                let original = std::fs::read(workspace.join("examples/validacao/project.oxy.json"))
+                let original = std::fs::read(old_project().join("project.oxy.json"))
                     .map_err(|e| e.to_string())?;
                 if std::fs::read(&backup).map_err(|e| e.to_string())? != original {
                     return Err("A versão anterior não foi guardada em .agente.bak".into());
@@ -630,11 +629,9 @@ impl NativeQa {
             }
             "agent_takeover" => {
                 // A first-person game, whose camera would hold the person's mouse.
-                let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-                let project = self.output.join("laboratorio");
+                let project = self.output.join("primeira-pessoa");
                 let _ = std::fs::remove_dir_all(&project);
-                copy_folder(&workspace.join("examples/laboratorio-3d"), &project)
-                    .map_err(|e| e.to_string())?;
+                track::save(&project, &track::fixture());
                 self.editor.open(project.join("project.oxy.json"));
                 self.unfocused = true;
                 std::thread::spawn(move || client(dir, vec![("play", json!({"action": "start"}))]));
@@ -1596,13 +1593,13 @@ fn copy_folder(from: &Path, to: &Path) -> std::io::Result<()> {
 #[cfg(target_os = "windows")]
 fn native_agents_live_channel() {
     use winit::platform::windows::EventLoopBuilderExtWindows;
-    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let output = oxy_core::qa::output_dir("v0.5/agents");
     std::fs::create_dir_all(&output).unwrap();
-    // Imports write into the project's assets folder: the example is copied, never touched.
+    // A project of the old layout, which the agent's first save organizes in folders. Imports
+    // write into its assets folder: it is copied, never touched.
     let project = output.join("projeto");
     let _ = std::fs::remove_dir_all(&project);
-    copy_folder(&workspace.join("examples/validacao"), &project).unwrap();
+    copy_folder(&old_project(), &project).unwrap();
     let report = Arc::new(Mutex::new(Report::default()));
     let shared = report.clone();
     let artifacts = output.clone();

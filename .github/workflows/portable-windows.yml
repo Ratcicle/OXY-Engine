@@ -64,9 +64,9 @@ jobs:
       # The ZIP's build is the only one with Luau's C++ in release with the static runtime (-MT):
       # ci.yml builds dev with -MD. The script tests of oxy_core run on it, among them the
       # engine's errors (Rust) crossing Luau's C++ exceptions to a script's pcall and back, the
-      # host's panic barrier and the parkour in Luau played against the 0.6 graph.
+      # host's panic barrier and the parkour in Luau played to the finish line.
       - name: Testar scripts em release
-        run: 'cargo test -p oxy_core --release --locked --target x86_64-pc-windows-msvc --lib --test integration -- script parkour_ab::'
+        run: 'cargo test -p oxy_core --release --locked --target x86_64-pc-windows-msvc --lib --test integration -- script parkour_luau::'
       # The long versions of tests that every run has shorter, on the build of the step above.
       - name: Testes pesados em release
         run: 'cargo test -p oxy_core --release --locked --target x86_64-pc-windows-msvc --lib --test integration -- --ignored heavy_'

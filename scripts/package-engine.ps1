@@ -38,9 +38,6 @@ New-Item -ItemType Directory -Path $tools -Force | Out-Null
 Get-ChildItem -LiteralPath (Join-Path $workspace 'ferramentas') -File | ForEach-Object {
     Copy-Item -LiteralPath $_.FullName -Destination $tools
 }
-$lab = Join-Path $destinationPath 'laboratorio-3d'
-New-Item -ItemType Directory -Path $lab -Force | Out-Null
-Copy-Item -LiteralPath (Join-Path $workspace 'examples/laboratorio-3d/project.oxy.json') -Destination $lab
 # OXY Parkour, which the home screen opens as a copy: the project's folder as the Library sees
 # it (sounds, models and scripts in their folders), never what stays out of a project: entries
 # starting with a dot (OXY's own .oxy, with the agent's copies and the backups, .vscode,
@@ -78,9 +75,8 @@ Projetos recentes: lista local em %LOCALAPPDATA%\OXY Engine.
 OXY Parkour: jogo completo em primeira pessoa (menu, pista, pausa, recorde e música),
 aberto como cópia, em pastas (Pista, Menu e Comum) e com a lógica em scripts Luau;
 R volta ao checkpoint e Esc abre o menu de pausa do jogo.
-Projeto de exemplo: sala 2D, oficina 3D e cartas; Salvar cria sua cópia.
-Laboratório 3D · movimento: pista editável; WASD, mouse, Espaço, Shift e C.
-V alterna primeira/terceira pessoa; Q muda ombro; R retorna ao checkpoint.
+Projeto de exemplo: sala 2D, oficina 3D e carta, com a lógica em scripts Luau; Salvar
+cria sua cópia.
 Jogador e Câmera principal são objetos separados, ligados pelo Alvo da câmera.
 Personagem 3D > Corpo de movimento: escolha cápsula, caixa, esfera ou convexo.
 Deslocamento local alinha a colisão sem mover a raiz ou a aparência.

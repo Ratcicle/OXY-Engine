@@ -23,9 +23,13 @@ foreach ($file in @('oxy_player.exe','data/project.oxy.json','LEIA-ME.txt','LICE
     if (!(Test-Path -LiteralPath (Join-Path $package $file) -PathType Leaf)) { throw "Arquivo ausente: $file" }
 }
 if ([version]([Diagnostics.FileVersionInfo]::GetVersionInfo($editor.FullName).ProductVersion) -ge [version]'0.3.0') {
-    foreach ($file in @('licenses/rapier-0.35.3.txt','licenses/parry-0.30.2.txt','laboratorio-3d/project.oxy.json')) {
+    foreach ($file in @('licenses/rapier-0.35.3.txt','licenses/parry-0.30.2.txt')) {
         if (!(Test-Path -LiteralPath (Join-Path $package $file) -PathType Leaf)) { throw "Arquivo da 0.3.0 ausente: $file" }
     }
+    # The Laboratório 3D went in 0.7.3, with the change that put the Projeto de exemplo (data) in
+    # folders: the example tells, also in a package built before the version goes up.
+    $example = Get-Content -LiteralPath (Join-Path $package 'data/project.oxy.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($example.layout -ne 'Tree' -and !(Test-Path -LiteralPath (Join-Path $package 'laboratorio-3d/project.oxy.json') -PathType Leaf)) { throw 'Arquivo da 0.3.0 ausente: laboratorio-3d/project.oxy.json' }
 }
 if ([version]([Diagnostics.FileVersionInfo]::GetVersionInfo($editor.FullName).ProductVersion) -ge [version]'0.5.0') {
     if (!(Test-Path -LiteralPath (Join-Path $package 'oxy-mcp.exe') -PathType Leaf)) { throw 'Arquivo da 0.5.0 ausente: oxy-mcp.exe' }

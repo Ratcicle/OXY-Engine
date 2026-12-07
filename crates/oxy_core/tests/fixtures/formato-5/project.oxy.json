@@ -1,0 +1,3019 @@
+{
+  "schema_version": 5,
+  "id": "58821b36-184d-440a-a8ce-79e78834977b",
+  "name": "OXY Parkour",
+  "start_scene": "e625004a-c3b0-4b04-a876-290e2c176f91",
+  "scenes": [
+    {
+      "id": "e625004a-c3b0-4b04-a876-290e2c176f91",
+      "name": "Menu",
+      "kind": "ThreeD",
+      "background": "Sky",
+      "entities": [
+        {
+          "id": "edb4fb7e-fa06-4c6b-ae9a-de9fbeb81dbe",
+          "name": "Câmera do menu",
+          "parent": null,
+          "transform": {
+            "position": [
+              0.0,
+              2.5,
+              8.0
+            ],
+            "rotation": [
+              -0.17453292,
+              0.0,
+              0.0
+            ],
+            "scale": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "pivot": [
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "primitive": null,
+          "dimensions": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "segments": 24,
+          "material": {
+            "color": [
+              0.45,
+              0.7,
+              0.8,
+              1.0
+            ],
+            "texture": null,
+            "nearest": true
+          },
+          "visible": true,
+          "layer": 0,
+          "attributes": {},
+          "collider": null,
+          "controller": null,
+          "camera": {
+            "active": true,
+            "orthographic_size": 7.5,
+            "fov": 60.0
+          },
+          "ui": null,
+          "graph": {
+            "nodes": [],
+            "edges": []
+          },
+          "clips": [],
+          "model_source": null
+        },
+        {
+          "id": "19b63d90-bc16-45b2-9fb1-1da51e27c260",
+          "name": "Chão do menu",
+          "parent": null,
+          "transform": {
+            "position": [
+              0.0,
+              -0.5,
+              -4.0
+            ],
+            "rotation": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "scale": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "pivot": [
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "primitive": "Cube",
+          "primitive_parameters": {
+            "latitude": 8,
+            "height_divisions": 1,
+            "plane_divisions": [
+              1,
+              1
+            ],
+            "wall_fraction": 0.25
+          },
+          "dimensions": [
+            30.0,
+            1.0,
+            30.0
+          ],
+          "segments": 8,
+          "material": {
+            "color": [
+              0.18,
+              0.2,
+              0.24,
+              1.0
+            ],
+            "texture": null,
+            "nearest": true
+          },
+          "visible": true,
+          "layer": 0,
+          "attributes": {},
+          "collider": null,
+          "controller": null,
+          "camera": null,
+          "ui": null,
+          "graph": {
+            "nodes": [],
+            "edges": []
+          },
+          "clips": [],
+          "model_source": null
+        },
+        {
+          "id": "8f083018-4017-4bd7-80fc-18b6a690289e",
+          "name": "Título",
+          "parent": "ea5c8da7-fb9b-4de2-ba29-e39f93563334",
+          "transform": {
+            "position": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "rotation": [
+              -0.0,
+              0.0,
+              -0.0
+            ],
+            "scale": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "pivot": [
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "primitive": null,
+          "dimensions": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "segments": 24,
+          "material": {
+            "color": [
+              0.45,
+              0.7,
+              0.8,
+              1.0
+            ],
+            "texture": null,
+            "nearest": true
+          },
+          "visible": true,
+          "layer": 5,
+          "attributes": {},
+          "collider": null,
+          "controller": null,
+          "camera": null,
+          "ui": {
+            "kind": "Text",
+            "anchor": "Center",
+            "position": [
+              0.0,
+              -205.0
+            ],
+            "size": [
+              420.0,
+              64.0
+            ],
+            "text": "OXY Parkour",
+            "color": [
+              1.0,
+              1.0,
+              1.0,
+              1.0
+            ],
+            "texture": null,
+            "binding_object": null,
+            "binding_attribute": "",
+            "max_value": 100.0,
+            "text_align": "Center",
+            "text_size": 56.0
+          },
+          "graph": {
+            "nodes": [],
+            "edges": []
+          },
+          "clips": [],
+          "model_source": null
+        },
+        {
+          "id": "ea5c8da7-fb9b-4de2-ba29-e39f93563334",
+          "name": "Menu principal",
+          "parent": null,
+          "transform": {
+            "position": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "rotation": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "scale": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "pivot": [
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "primitive": null,
+          "dimensions": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "segments": 24,
+          "material": {
+            "color": [
+              0.45,
+              0.7,
+              0.8,
+              1.0
+            ],
+            "texture": null,
+            "nearest": true
+          },
+          "visible": true,
+          "layer": 0,
+          "attributes": {},
+          "collider": null,
+          "controller": null,
+          "camera": null,
+          "ui": null,
+          "graph": {
+            "nodes": [],
+            "edges": []
+          },
+          "clips": [],
+          "model_source": null
+        },
+        {
+          "id": "624950f1-1089-4342-8be6-e8685bb7effe",
+          "name": "Jogar",
+          "parent": "ea5c8da7-fb9b-4de2-ba29-e39f93563334",
+          "transform": {
+            "position": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "rotation": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "scale": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "pivot": [
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "primitive": null,
+          "dimensions": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "segments": 24,
+          "material": {
+            "color": [
+              0.45,
+              0.7,
+              0.8,
+              1.0
+            ],
+            "texture": null,
+            "nearest": true
+          },
+          "visible": true,
+          "layer": 5,
+          "attributes": {},
+          "collider": null,
+          "controller": null,
+          "camera": null,
+          "ui": {
+            "kind": "Button",
+            "anchor": "Center",
+            "position": [
+              0.0,
+              -40.0
+            ],
+            "size": [
+              240.0,
+              50.0
+            ],
+            "text": "Jogar",
+            "color": [
+              1.0,
+              1.0,
+              1.0,
+              1.0
+            ],
+            "texture": null,
+            "binding_object": null,
+            "binding_attribute": "",
+            "max_value": 100.0
+          },
+          "graph": {
+            "nodes": [],
+            "edges": []
+          },
+          "clips": [],
+          "model_source": null
+        }
+      ]
+    },
+    {
+      "id": "9e9a8497-2455-4b3e-9764-e125a5bdd499",
+      "name": "Pista",
+      "kind": "ThreeD",
+      "background": "Sky",
+      "entities": [
+        {
+          "id": "7065412b-af52-4683-8d27-8e39a1fb157f",
+          "name": "Jogador",
+          "parent": null,
+          "transform": {
+            "position": [
+              0.0,
+              0.02,
+              3.0
+            ],
+            "rotation": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "scale": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "pivot": [
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "primitive": null,
+          "dimensions": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "segments": 24,
+          "material": {
+            "color": [
+              0.45,
+              0.7,
+              0.8,
+              1.0
+            ],
+            "texture": null,
+            "nearest": true
+          },
+          "visible": true,
+          "layer": 0,
+          "attributes": {
+            "Checkpoint atual": {
+              "Number": 0.0
+            },
+            "Contagem ouvida": {
+              "Number": 4.0
+            },
+            "Diferença texto": {
+              "Text": "00:00.00"
+            },
+            "Etapa": {
+              "Number": 0.0
+            },
+            "Jogador local": {
+              "Bool": true
+            },
+            "Ponto de largada": {
+              "Vector3": [
+                0.0,
+                0.02,
+                3.0
+              ]
+            },
+            "Ponto de retorno": {
+              "Vector3": [
+                0.0,
+                0.02,
+                3.0
+              ]
+            },
+            "Quedas": {
+              "Number": 0.0
+            },
+            "Recorde texto": {
+              "Text": "--:--.--"
+            },
+            "Tempo": {
+              "Number": 0.0
+            },
+            "Tempo texto": {
+              "Text": "00:00.00"
+            }
+          },
+          "collider": null,
+          "character3d": {
+            "body": {
+              "standing": {
+                "Capsule": {
+                  "height": 1.8,
+                  "radius": 0.3
+                }
+              },
+              "crouched": null,
+              "offset": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "filter": {
+                "category": 2,
+                "mask": 4294967295,
+                "blocks_character": true,
+                "blocks_camera": true
+              },
+              "surface": null,
+              "enabled": true
+            },
+            "enabled": true,
+            "automatic_input": true,
+            "actions": {
+              "left": "mover_esquerda",
+              "right": "mover_direita",
+              "forward": "mover_frente",
+              "back": "mover_tras",
+              "jump": "pular"
+            },
+            "reference": "Camera",
+            "speed": 6.0,
+            "gravity": 22.0,
+            "jump_speed": 8.0,
+            "margin": 0.01,
+            "slope_degrees": 45.0,
+            "step_height": 0.25,
+            "step_width": 0.2,
+            "snap": 0.15,
+            "ground_acceleration": 45.0,
+            "ground_braking": 12.0,
+            "ground_friction": 4.0,
+            "air_acceleration": 20.0,
+            "air_projected_limit": 6.0,
+            "absolute_speed_limit": 150.0,
+            "sprint_speed": 8.0,
+            "crouch_speed": 3.0,
+            "sprint_action": "correr",
+            "crouch_action": "agachar",
+            "crouch_height": 1.0,
+            "crouch_toggle": false,
+            "coyote_ms": 100.0,
+            "jump_buffer_ms": 120.0,
+            "inherit_platform": "All",
+            "recovery_distance": 0.5,
+            "jump_mode": "Manual",
+            "air_resistance": 0.02,
+            "horizontal_limit": 24.0,
+            "jump_retention": 1.0,
+            "landing_retention": 0.92,
+            "slide_enabled": true,
+            "slide_min_speed": 6.0,
+            "slide_exit_speed": 2.0,
+            "slide_duration": 0.9,
+            "slide_friction": 0.9,
+            "slide_control": 3.0,
+            "facing": "Movement",
+            "angular_speed": 720.0
+          },
+          "controller": null,
+          "camera": null,
+          "ui": null,
+          "graph": {
+            "nodes": [],
+            "edges": []
+          },
+          "clips": [],
+          "model_source": null
+        },
+        {
+          "id": "abc7ab7a-605d-441a-84ea-fd17ff968fa8",
+          "name": "Aparência editável",
+          "parent": "7065412b-af52-4683-8d27-8e39a1fb157f",
+          "transform": {
+            "position": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "rotation": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "scale": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "pivot": [
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "primitive": null,
+          "dimensions": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "segments": 24,
+          "material": {
+            "color": [
+              0.45,
+              0.7,
+              0.8,
+              1.0
+            ],
+            "texture": null,
+            "nearest": true
+          },
+          "visible": true,
+          "layer": 0,
+          "attributes": {},
+          "collider": null,
+          "controller": null,
+          "camera": null,
+          "ui": null,
+          "graph": {
+            "nodes": [],
+            "edges": []
+          },
+          "clips": [],
+          "model_source": null
+        },
+        {
+          "id": "64f58cc2-299c-4c75-86a7-c7f87ad681d9",
+          "name": "Câmera principal",
+          "parent": null,
+          "transform": {
+            "position": [
+              0.0,
+              1.62,
+              3.0
+            ],
+            "rotation": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "scale": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "pivot": [
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "primitive": null,
+          "dimensions": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "segments": 24,
+          "material": {
+            "color": [
+              0.45,
+              0.7,
+              0.8,
+              1.0
+            ],
+            "texture": null,
+            "nearest": true
+          },
+          "visible": true,
+          "layer": 0,
+          "attributes": {},
+          "collider": null,
+          "camera_rig": {
+            "target": "7065412b-af52-4683-8d27-8e39a1fb157f",
+            "eye_height": 1.6,
+            "sensitivity": 0.12,
+            "invert_x": false,
+            "invert_y": false,
+            "pitch_limit": 85.0,
+            "hidden": [
+              "abc7ab7a-605d-441a-84ea-fd17ff968fa8"
+            ],
+            "crouched_eye_height": 0.85,
+            "posture_smoothing": 0.1,
+            "mode": "FirstPerson",
+            "distance": 4.0,
+            "min_distance": 0.4,
+            "max_distance": 12.0,
+            "follow_height": 1.4,
+            "shoulder": 0.45,
+            "zoom_step": 0.5,
+            "position_smoothing": 0.06,
+            "obstruction_return": 0.15,
+            "transition_seconds": 0.25,
+            "collision_radius": 0.15,
+            "collision_margin": 0.02,
+            "shoulder_action": "",
+            "mode_action": "",
+            "rotation_smoothing": 0.0,
+            "hide_first_person_only": true
+          },
+          "controller": null,
+          "camera": {
+            "active": true,
+            "orthographic_size": 7.5,
+            "fov": 60.0
+          },
+          "ui": null,
+          "graph": {
+            "nodes": [],
+            "edges": []
+          },
+          "clips": [],
+          "model_source": null
+        },
+        {
+          "id": "496554a4-401d-4544-831b-604bd0fcda48",
+          "name": "Tronco",
+          "parent": "abc7ab7a-605d-441a-84ea-fd17ff968fa8",
+          "transform": {
+            "position": [
+              0.0,
+              1.03,
+              0.0
+            ],
+            "rotation": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "scale": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "pivot": [
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "primitive": "Cube",
+          "dimensions": [
+            0.44,
+            0.62,
+            0.28
+          ],
+          "segments": 24,
+          "material": {
+            "color": [
+              0.13,
+              0.49,
+              0.57,
+              1.0
+            ],
+            "texture": null,
+            "nearest": true
+          },
+          "visible": true,
+          "layer": 0,
+          "attributes": {},
+          "collider": null,
+          "controller": null,
+          "camera": null,
+          "ui": null,
+          "graph": {
+            "nodes": [],
+            "edges": []
+          },
+          "clips": [],
+          "model_source": null
+        },
+        {
+          "id": "11dd3317-7955-40b8-ac51-564d60d56aa5",
+          "name": "Largada",
+          "parent": null,
+          "transform": {
+            "position": [
+              0.0,
+              -0.5,
+              0.0
+            ],
+            "rotation": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "scale": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "pivot": [
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "primitive": "Cube",
+          "primitive_parameters": {
+            "latitude": 8,
+            "height_divisions": 1,
+            "plane_divisions": [
+              1,
+              1
+            ],
+            "wall_fraction": 0.25
+          },
+          "dimensions": [
+            8.0,
+            1.0,
+            12.0
+          ],
+          "segments": 8,
+          "material": {
+            "color": [
+              0.56,
+              0.6,
+              0.68,
+              1.0
+            ],
+            "texture": null,
+            "nearest": true
+          },
+          "visible": true,
+          "layer": 0,
+          "attributes": {},
+          "collider": null,
+          "physics3d": {
+            "shape": {
+              "Box": {
+                "size": [
+                  8.0,
+                  1.0,
+                  12.0
+                ]
+              }
+            },
+            "center": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "enabled": true,
+            "sensor": false,
+            "filter": {
+              "category": 1,
+              "mask": 4294967295,
+              "blocks_character": true,
+              "blocks_camera": true
+            },
+            "surface": null
+          },
+          "controller": null,
+          "camera": null,
+          "ui": null,
+          "graph": {
+            "nodes": [],
+            "edges": []
+          },
+          "clips": [],
+          "model_source": null
+        },
+        {
+          "id": "a303202d-fcbd-41ef-9675-9747cabe6e31",
+          "name": "Bloco 1",
+          "parent": null,
+          "transform": {
+            "position": [
+              0.0,
+              -0.5,
+              -12.0
+            ],
+            "rotation": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "scale": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "pivot": [
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "primitive": "Cube",
+          "primitive_parameters": {
+            "latitude": 8,
+            "height_divisions": 1,
+            "plane_divisions": [
+              1,
+              1
+            ],
+            "wall_fraction": 0.25
+          },
+          "dimensions": [
+            4.0,
+            1.0,
+            8.0
+          ],
+          "segments": 8,
+          "material": {
+            "color": [
+              0.95,
+              0.55,
+              0.2,
+              1.0
+            ],
+            "texture": null,
+            "nearest": true
+          },
+          "visible": true,
+          "layer": 0,
+          "attributes": {},
+          "collider": null,
+          "physics3d": {
+            "shape": {
+              "Box": {
+                "size": [
+                  4.0,
+                  1.0,
+                  8.0
+                ]
+              }
+            },
+            "center": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "enabled": true,
+            "sensor": false,
+            "filter": {
+              "category": 1,
+              "mask": 4294967295,
+              "blocks_character": true,
+              "blocks_camera": true
+            },
+            "surface": null
+          },
+          "controller": null,
+          "camera": null,
+          "ui": null,
+          "graph": {
+            "nodes": [],
+            "edges": []
+          },
+          "clips": [],
+          "model_source": null
+        },
+        {
+          "id": "076a9f04-ba1c-4b5e-bf85-34ba9bd4019c",
+          "name": "Bloco 2",
+          "parent": null,
+          "transform": {
+            "position": [
+              0.0,
+              -0.5,
+              -21.0
+            ],
+            "rotation": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "scale": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "pivot": [
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "primitive": "Cube",
+          "primitive_parameters": {
+            "latitude": 8,
+            "height_divisions": 1,
+            "plane_divisions": [
+              1,
+              1
+            ],
+            "wall_fraction": 0.25
+          },
+          "dimensions": [
+            4.0,
+            1.0,
+            6.0
+          ],
+          "segments": 8,
+          "material": {
+            "color": [
+              0.95,
+              0.55,
+              0.2,
+              1.0
+            ],
+            "texture": null,
+            "nearest": true
+          },
+          "visible": true,
+          "layer": 0,
+          "attributes": {},
+          "collider": null,
+          "physics3d": {
+            "shape": {
+              "Box": {
+                "size": [
+                  4.0,
+                  1.0,
+                  6.0
+                ]
+              }
+            },
+            "center": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "enabled": true,
+            "sensor": false,
+            "filter": {
+              "category": 1,
+              "mask": 4294967295,
+              "blocks_character": true,
+              "blocks_camera": true
+            },
+            "surface": null
+          },
+          "controller": null,
+          "camera": null,
+          "ui": null,
+          "graph": {
+            "nodes": [],
+            "edges": []
+          },
+          "clips": [],
+          "model_source": null
+        },
+        {
+          "id": "0275f8a0-fe1b-4e7d-a809-d8207e11b0b8",
+          "name": "Bloco 3",
+          "parent": null,
+          "transform": {
+            "position": [
+              0.0,
+              -0.5,
+              -29.5
+            ],
+            "rotation": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "scale": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "pivot": [
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "primitive": "Cube",
+          "primitive_parameters": {
+            "latitude": 8,
+            "height_divisions": 1,
+            "plane_divisions": [
+              1,
+              1
+            ],
+            "wall_fraction": 0.25
+          },
+          "dimensions": [
+            4.0,
+            1.0,
+            6.0
+          ],
+          "segments": 8,
+          "material": {
+            "color": [
+              0.95,
+              0.55,
+              0.2,
+              1.0
+            ],
+            "texture": null,
+            "nearest": true
+          },
+          "visible": true,
+          "layer": 0,
+          "attributes": {},
+          "collider": null,
+          "physics3d": {
+            "shape": {
+              "Box": {
+                "size": [
+                  4.0,
+                  1.0,
+                  6.0
+                ]
+              }
+            },
+            "center": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "enabled": true,
+            "sensor": false,
+            "filter": {
+              "category": 1,
+              "mask": 4294967295,
+              "blocks_character": true,
+              "blocks_camera": true
+            },
+            "surface": null
+          },
+          "controller": null,
+          "camera": null,
+          "ui": null,
+          "graph": {
+            "nodes": [],
+            "edges": []
+          },
+          "clips": [],
+          "model_source": null
+        },
+        {
+          "id": "e0fd763b-c540-433b-9159-e64ac1ee1030",
+          "name": "Disco giratório 1",
+          "parent": null,
+          "transform": {
+            "position": [
+              0.0,
+              0.25,
+              -171.5
+            ],
+            "rotation": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "scale": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "pivot": [
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "primitive": "Cylinder",
+          "dimensions": [
+            9.0,
+            0.5,
+            9.0
+          ],
+          "segments": 32,
+          "material": {
+            "color": [
+              0.2,
+              0.75,
+              0.7,
+              1.0
+            ],
+            "texture": null,
+            "nearest": true
+          },
+          "visible": true,
+          "layer": 0,
+          "attributes": {},
+          "collider": null,
+          "physics3d": {
+            "shape": {
+              "Convex": {
+                "geometry": {
+                  "vertices": [
+                    [
+                      0.0,
+                      0.25,
+                      4.5
+                    ],
+                    [
+                      0.87790644,
+                      0.25,
+                      4.4135337
+                    ],
+                    [
+                      1.7220756,
+                      0.25,
+                      4.157458
+                    ],
+                    [
+                      2.500066,
+                      0.25,
+                      3.7416131
+                    ],
+                    [
+                      3.1819804,
+                      0.25,
+                      3.1819804
+                    ],
+                    [
+                      3.7416134,
+                      0.25,
+                      2.5000658
+                    ],
+                    [
+                      4.157458,
+                      0.25,
+                      1.7220755
+                    ],
+                    [
+                      4.4135337,
+                      0.25,
+                      0.8779061
+                    ],
+                    [
+                      4.5,
+                      0.25,
+                      -1.9670125e-7
+                    ],
+                    [
+                      4.4135337,
+                      0.25,
+                      -0.87790644
+                    ],
+                    [
+                      4.157458,
+                      0.25,
+                      -1.7220758
+                    ],
+                    [
+                      3.741613,
+                      0.25,
+                      -2.5000668
+                    ],
+                    [
+                      3.1819804,
+                      0.25,
+                      -3.1819804
+                    ],
+                    [
+                      2.5000658,
+                      0.25,
+                      -3.7416134
+                    ],
+                    [
+                      1.7220747,
+                      0.25,
+                      -4.1574583
+                    ],
+                    [
+                      0.8779064,
+                      0.25,
+                      -4.4135337
+                    ],
+                    [
+                      -3.934025e-7,
+                      0.25,
+                      -4.5
+                    ],
+                    [
+                      -0.8779072,
+                      0.25,
+                      -4.4135337
+                    ],
+                    [
+                      -1.7220755,
+                      0.25,
+                      -4.157458
+                    ],
+                    [
+                      -2.5000663,
+                      0.25,
+                      -3.741613
+                    ],
+                    [
+                      -3.181981,
+                      0.25,
+                      -3.18198
+                    ],
+                    [
+                      -3.7416139,
+                      0.25,
+                      -2.500065
+                    ],
+                    [
+                      -4.157459,
+                      0.25,
+                      -1.722074
+                    ],
+                    [
+                      -4.4135337,
+                      0.25,
+                      -0.87790674
+                    ],
+                    [
+                      -4.5,
+                      0.25,
+                      5.3661964e-8
+                    ],
+                    [
+                      -4.4135337,
+                      0.25,
+                      0.87790686
+                    ],
+                    [
+                      -4.1574574,
+                      0.25,
+                      1.7220762
+                    ],
+                    [
+                      -3.7416127,
+                      0.25,
+                      2.500067
+                    ],
+                    [
+                      -3.1819794,
+                      0.25,
+                      3.1819816
+                    ],
+                    [
+                      -2.5000663,
+                      0.25,
+                      3.7416131
+                    ],
+                    [
+                      -1.7220755,
+                      0.25,
+                      4.157458
+                    ],
+                    [
+                      -0.8779061,
+                      0.25,
+                      4.4135337
+                    ],
+                    [
+                      0.0,
+                      -0.25,
+                      4.5
+                    ],
+                    [
+                      0.87790644,
+                      -0.25,
+                      4.4135337
+                    ],
+                    [
+                      1.7220756,
+                      -0.25,
+                      4.157458
+                    ],
+                    [
+                      2.500066,
+                      -0.25,
+                      3.7416131
+                    ],
+                    [
+                      3.1819804,
+                      -0.25,
+                      3.1819804
+                    ],
+                    [
+                      3.7416134,
+                      -0.25,
+                      2.5000658
+                    ],
+                    [
+                      4.157458,
+                      -0.25,
+                      1.7220755
+                    ],
+                    [
+                      4.4135337,
+                      -0.25,
+                      0.8779061
+                    ],
+                    [
+                      4.5,
+                      -0.25,
+                      -1.9670125e-7
+                    ],
+                    [
+                      4.4135337,
+                      -0.25,
+                      -0.87790644
+                    ],
+                    [
+                      4.157458,
+                      -0.25,
+                      -1.7220758
+                    ],
+                    [
+                      3.741613,
+                      -0.25,
+                      -2.5000668
+                    ],
+                    [
+                      3.1819804,
+                      -0.25,
+                      -3.1819804
+                    ],
+                    [
+                      2.5000658,
+                      -0.25,
+                      -3.7416134
+                    ],
+                    [
+                      1.7220747,
+                      -0.25,
+                      -4.1574583
+                    ],
+                    [
+                      0.8779064,
+                      -0.25,
+                      -4.4135337
+                    ],
+                    [
+                      -3.934025e-7,
+                      -0.25,
+                      -4.5
+                    ],
+                    [
+                      -0.8779072,
+                      -0.25,
+                      -4.4135337
+                    ],
+                    [
+                      -1.7220755,
+                      -0.25,
+                      -4.157458
+                    ],
+                    [
+                      -2.5000663,
+                      -0.25,
+                      -3.741613
+                    ],
+                    [
+                      -3.181981,
+                      -0.25,
+                      -3.18198
+                    ],
+                    [
+                      -3.7416139,
+                      -0.25,
+                      -2.500065
+                    ],
+                    [
+                      -4.157459,
+                      -0.25,
+                      -1.722074
+                    ],
+                    [
+                      -4.4135337,
+                      -0.25,
+                      -0.87790674
+                    ],
+                    [
+                      -4.5,
+                      -0.25,
+                      5.3661964e-8
+                    ],
+                    [
+                      -4.4135337,
+                      -0.25,
+                      0.87790686
+                    ],
+                    [
+                      -4.1574574,
+                      -0.25,
+                      1.7220762
+                    ],
+                    [
+                      -3.7416127,
+                      -0.25,
+                      2.500067
+                    ],
+                    [
+                      -3.1819794,
+                      -0.25,
+                      3.1819816
+                    ],
+                    [
+                      -2.5000663,
+                      -0.25,
+                      3.7416131
+                    ],
+                    [
+                      -1.7220755,
+                      -0.25,
+                      4.157458
+                    ],
+                    [
+                      -0.8779061,
+                      -0.25,
+                      4.4135337
+                    ]
+                  ],
+                  "triangles": [
+                    [
+                      1,
+                      0,
+                      32
+                    ],
+                    [
+                      1,
+                      32,
+                      33
+                    ],
+                    [
+                      2,
+                      1,
+                      33
+                    ],
+                    [
+                      2,
+                      33,
+                      34
+                    ],
+                    [
+                      3,
+                      2,
+                      34
+                    ],
+                    [
+                      3,
+                      34,
+                      35
+                    ],
+                    [
+                      4,
+                      3,
+                      35
+                    ],
+                    [
+                      4,
+                      35,
+                      36
+                    ],
+                    [
+                      5,
+                      4,
+                      36
+                    ],
+                    [
+                      5,
+                      36,
+                      37
+                    ],
+                    [
+                      6,
+                      5,
+                      37
+                    ],
+                    [
+                      6,
+                      37,
+                      38
+                    ],
+                    [
+                      7,
+                      6,
+                      38
+                    ],
+                    [
+                      7,
+                      38,
+                      39
+                    ],
+                    [
+                      8,
+                      7,
+                      39
+                    ],
+                    [
+                      8,
+                      39,
+                      40
+                    ],
+                    [
+                      9,
+                      8,
+                      40
+                    ],
+                    [
+                      9,
+                      40,
+                      41
+                    ],
+                    [
+                      10,
+                      9,
+                      41
+                    ],
+                    [
+                      10,
+                      41,
+                      42
+                    ],
+                    [
+                      11,
+                      10,
+                      42
+                    ],
+                    [
+                      11,
+                      42,
+                      43
+                    ],
+                    [
+                      12,
+                      11,
+                      43
+                    ],
+                    [
+                      12,
+                      43,
+                      44
+                    ],
+                    [
+                      13,
+                      12,
+                      44
+                    ],
+                    [
+                      13,
+                      44,
+                      45
+                    ],
+                    [
+                      14,
+                      13,
+                      45
+                    ],
+                    [
+                      14,
+                      45,
+                      46
+                    ],
+                    [
+                      15,
+                      14,
+                      46
+                    ],
+                    [
+                      15,
+                      46,
+                      47
+                    ],
+                    [
+                      16,
+                      15,
+                      47
+                    ],
+                    [
+                      16,
+                      47,
+                      48
+                    ],
+                    [
+                      17,
+                      16,
+                      48
+                    ],
+                    [
+                      17,
+                      48,
+                      49
+                    ],
+                    [
+                      18,
+                      17,
+                      49
+                    ],
+                    [
+                      18,
+                      49,
+                      50
+                    ],
+                    [
+                      19,
+                      18,
+                      50
+                    ],
+                    [
+                      19,
+                      50,
+                      51
+                    ],
+                    [
+                      20,
+                      19,
+                      51
+                    ],
+                    [
+                      20,
+                      51,
+                      52
+                    ],
+                    [
+                      21,
+                      20,
+                      52
+                    ],
+                    [
+                      21,
+                      52,
+                      53
+                    ],
+                    [
+                      22,
+                      21,
+                      53
+                    ],
+                    [
+                      22,
+                      53,
+                      54
+                    ],
+                    [
+                      23,
+                      22,
+                      54
+                    ],
+                    [
+                      23,
+                      54,
+                      55
+                    ],
+                    [
+                      24,
+                      23,
+                      55
+                    ],
+                    [
+                      24,
+                      55,
+                      56
+                    ],
+                    [
+                      25,
+                      24,
+                      56
+                    ],
+                    [
+                      25,
+                      56,
+                      57
+                    ],
+                    [
+                      26,
+                      25,
+                      57
+                    ],
+                    [
+                      26,
+                      57,
+                      58
+                    ],
+                    [
+                      27,
+                      26,
+                      58
+                    ],
+                    [
+                      27,
+                      58,
+                      59
+                    ],
+                    [
+                      28,
+                      27,
+                      59
+                    ],
+                    [
+                      28,
+                      59,
+                      60
+                    ],
+                    [
+                      29,
+                      28,
+                      60
+                    ],
+                    [
+                      29,
+                      60,
+                      61
+                    ],
+                    [
+                      30,
+                      29,
+                      61
+                    ],
+                    [
+                      30,
+                      61,
+                      62
+                    ],
+                    [
+                      31,
+                      30,
+                      62
+                    ],
+                    [
+                      31,
+                      62,
+                      63
+                    ],
+                    [
+                      0,
+                      31,
+                      63
+                    ],
+                    [
+                      0,
+                      63,
+                      32
+                    ],
+                    [
+                      0,
+                      1,
+                      2
+                    ],
+                    [
+                      0,
+                      2,
+                      3
+                    ],
+                    [
+                      0,
+                      3,
+                      4
+                    ],
+                    [
+                      0,
+                      4,
+                      5
+                    ],
+                    [
+                      0,
+                      5,
+                      6
+                    ],
+                    [
+                      0,
+                      6,
+                      7
+                    ],
+                    [
+                      0,
+                      7,
+                      8
+                    ],
+                    [
+                      0,
+                      8,
+                      9
+                    ],
+                    [
+                      0,
+                      9,
+                      10
+                    ],
+                    [
+                      0,
+                      10,
+                      11
+                    ],
+                    [
+                      0,
+                      11,
+                      12
+                    ],
+                    [
+                      0,
+                      12,
+                      13
+                    ],
+                    [
+                      0,
+                      13,
+                      14
+                    ],
+                    [
+                      0,
+                      14,
+                      15
+                    ],
+                    [
+                      0,
+                      15,
+                      16
+                    ],
+                    [
+                      0,
+                      16,
+                      17
+                    ],
+                    [
+                      0,
+                      17,
+                      18
+                    ],
+                    [
+                      0,
+                      18,
+                      19
+                    ],
+                    [
+                      0,
+                      19,
+                      20
+                    ],
+                    [
+                      0,
+                      20,
+                      21
+                    ],
+                    [
+                      0,
+                      21,
+                      22
+                    ],
+                    [
+                      0,
+                      22,
+                      23
+                    ],
+                    [
+                      0,
+                      23,
+                      24
+                    ],
+                    [
+                      0,
+                      24,
+                      25
+                    ],
+                    [
+                      0,
+                      25,
+                      26
+                    ],
+                    [
+                      0,
+                      26,
+                      27
+                    ],
+                    [
+                      0,
+                      27,
+                      28
+                    ],
+                    [
+                      0,
+                      28,
+                      29
+                    ],
+                    [
+                      0,
+                      29,
+                      30
+                    ],
+                    [
+                      0,
+                      30,
+                      31
+                    ],
+                    [
+                      63,
+                      62,
+                      61
+                    ],
+                    [
+                      63,
+                      61,
+                      60
+                    ],
+                    [
+                      63,
+                      60,
+                      59
+                    ],
+                    [
+                      63,
+                      59,
+                      58
+                    ],
+                    [
+                      63,
+                      58,
+                      57
+                    ],
+                    [
+                      63,
+                      57,
+                      56
+                    ],
+                    [
+                      63,
+                      56,
+                      55
+                    ],
+                    [
+                      63,
+                      55,
+                      54
+                    ],
+                    [
+                      63,
+                      54,
+                      53
+                    ],
+                    [
+                      63,
+                      53,
+                      52
+                    ],
+                    [
+                      63,
+                      52,
+                      51
+                    ],
+                    [
+                      63,
+                      51,
+                      50
+                    ],
+                    [
+                      63,
+                      50,
+                      49
+                    ],
+                    [
+                      63,
+                      49,
+                      48
+                    ],
+                    [
+                      63,
+                      48,
+                      47
+                    ],
+                    [
+                      63,
+                      47,
+                      46
+                    ],
+                    [
+                      63,
+                      46,
+                      45
+                    ],
+                    [
+                      63,
+                      45,
+                      44
+                    ],
+                    [
+                      63,
+                      44,
+                      43
+                    ],
+                    [
+                      63,
+                      43,
+                      42
+                    ],
+                    [
+                      63,
+                      42,
+                      41
+                    ],
+                    [
+                      63,
+                      41,
+                      40
+                    ],
+                    [
+                      63,
+                      40,
+                      39
+                    ],
+                    [
+                      63,
+                      39,
+                      38
+                    ],
+                    [
+                      63,
+                      38,
+                      37
+                    ],
+                    [
+                      63,
+                      37,
+                      36
+                    ],
+                    [
+                      63,
+                      36,
+                      35
+                    ],
+                    [
+                      63,
+                      35,
+                      34
+                    ],
+                    [
+                      63,
+                      34,
+                      33
+                    ],
+                    [
+                      63,
+                      33,
+                      32
+                    ]
+                  ],
+                  "source_fingerprint": 17949391947329722909
+                }
+              }
+            },
+            "center": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "enabled": true,
+            "sensor": false,
+            "filter": {
+              "category": 1,
+              "mask": 4294967295,
+              "blocks_character": true,
+              "blocks_camera": true
+            },
+            "surface": null
+          },
+          "platform": {
+            "enabled": true,
+            "mode": "Animation",
+            "velocity": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "space": "World",
+            "max_transport_per_step": 1.0
+          },
+          "controller": null,
+          "camera": null,
+          "ui": null,
+          "graph": {
+            "nodes": [],
+            "edges": []
+          },
+          "clips": [
+            {
+              "id": "5a2a0535-2943-4a23-8902-7714a7829ef1",
+              "name": "Giro",
+              "duration": 12.0,
+              "looping": true,
+              "tracks": [
+                {
+                  "target": "e0fd763b-c540-433b-9159-e64ac1ee1030",
+                  "keyframes": [
+                    {
+                      "time": 0.0,
+                      "transform": {
+                        "position": [
+                          0.0,
+                          0.25,
+                          -171.5
+                        ],
+                        "rotation": [
+                          0.0,
+                          0.0,
+                          0.0
+                        ],
+                        "scale": [
+                          1.0,
+                          1.0,
+                          1.0
+                        ],
+                        "pivot": [
+                          0.0,
+                          0.0,
+                          0.0
+                        ]
+                      },
+                      "interpolation": "Linear"
+                    },
+                    {
+                      "time": 3.0,
+                      "transform": {
+                        "position": [
+                          0.0,
+                          0.25,
+                          -171.5
+                        ],
+                        "rotation": [
+                          0.0,
+                          1.5707964,
+                          0.0
+                        ],
+                        "scale": [
+                          1.0,
+                          1.0,
+                          1.0
+                        ],
+                        "pivot": [
+                          0.0,
+                          0.0,
+                          0.0
+                        ]
+                      },
+                      "interpolation": "Linear"
+                    },
+                    {
+                      "time": 6.0,
+                      "transform": {
+                        "position": [
+                          0.0,
+                          0.25,
+                          -171.5
+                        ],
+                        "rotation": [
+                          0.0,
+                          3.1415927,
+                          0.0
+                        ],
+                        "scale": [
+                          1.0,
+                          1.0,
+                          1.0
+                        ],
+                        "pivot": [
+                          0.0,
+                          0.0,
+                          0.0
+                        ]
+                      },
+                      "interpolation": "Linear"
+                    },
+                    {
+                      "time": 9.0,
+                      "transform": {
+                        "position": [
+                          0.0,
+                          0.25,
+                          -171.5
+                        ],
+                        "rotation": [
+                          0.0,
+                          4.712389,
+                          0.0
+                        ],
+                        "scale": [
+                          1.0,
+                          1.0,
+                          1.0
+                        ],
+                        "pivot": [
+                          0.0,
+                          0.0,
+                          0.0
+                        ]
+                      },
+                      "interpolation": "Linear"
+                    },
+                    {
+                      "time": 12.0,
+                      "transform": {
+                        "position": [
+                          0.0,
+                          0.25,
+                          -171.5
+                        ],
+                        "rotation": [
+                          0.0,
+                          6.2831855,
+                          0.0
+                        ],
+                        "scale": [
+                          1.0,
+                          1.0,
+                          1.0
+                        ],
+                        "pivot": [
+                          0.0,
+                          0.0,
+                          0.0
+                        ]
+                      },
+                      "interpolation": "Linear"
+                    }
+                  ]
+                }
+              ],
+              "events": []
+            }
+          ],
+          "model_source": null
+        },
+        {
+          "id": "5683b111-3bb0-4768-bb65-69f2febd0a01",
+          "name": "Checkpoint 1",
+          "parent": null,
+          "transform": {
+            "position": [
+              0.0,
+              2.0,
+              -76.0
+            ],
+            "rotation": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "scale": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "pivot": [
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "primitive": null,
+          "dimensions": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "segments": 24,
+          "material": {
+            "color": [
+              0.45,
+              0.7,
+              0.8,
+              1.0
+            ],
+            "texture": null,
+            "nearest": true
+          },
+          "visible": true,
+          "layer": 0,
+          "attributes": {
+            "Ordem": {
+              "Number": 1.0
+            }
+          },
+          "collider": null,
+          "physics3d": {
+            "shape": {
+              "Box": {
+                "size": [
+                  6.0,
+                  3.0,
+                  2.0
+                ]
+              }
+            },
+            "center": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "enabled": true,
+            "sensor": true,
+            "filter": {
+              "category": 4,
+              "mask": 2,
+              "blocks_character": true,
+              "blocks_camera": true
+            },
+            "surface": null
+          },
+          "controller": null,
+          "camera": null,
+          "ui": null,
+          "graph": {
+            "nodes": [],
+            "edges": []
+          },
+          "clips": [],
+          "model_source": null
+        },
+        {
+          "id": "4ca542ba-ad9d-47a8-ba5a-16b6f5c9961a",
+          "name": "Marco esquerdo",
+          "parent": "5683b111-3bb0-4768-bb65-69f2febd0a01",
+          "transform": {
+            "position": [
+              -1.85,
+              0.0,
+              0.0
+            ],
+            "rotation": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "scale": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "pivot": [
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "primitive": "Cube",
+          "primitive_parameters": {
+            "latitude": 8,
+            "height_divisions": 1,
+            "plane_divisions": [
+              1,
+              1
+            ],
+            "wall_fraction": 0.25
+          },
+          "dimensions": [
+            0.15,
+            3.0,
+            0.15
+          ],
+          "segments": 8,
+          "material": {
+            "color": [
+              0.3,
+              0.9,
+              1.0,
+              1.0
+            ],
+            "texture": null,
+            "nearest": true
+          },
+          "visible": true,
+          "layer": 0,
+          "attributes": {},
+          "collider": null,
+          "controller": null,
+          "camera": null,
+          "ui": null,
+          "graph": {
+            "nodes": [],
+            "edges": []
+          },
+          "clips": [],
+          "model_source": null
+        },
+        {
+          "id": "f7a4f5b0-a86d-410d-9482-6a7395962f01",
+          "name": "Marco direito",
+          "parent": "5683b111-3bb0-4768-bb65-69f2febd0a01",
+          "transform": {
+            "position": [
+              1.85,
+              0.0,
+              0.0
+            ],
+            "rotation": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "scale": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "pivot": [
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "primitive": "Cube",
+          "primitive_parameters": {
+            "latitude": 8,
+            "height_divisions": 1,
+            "plane_divisions": [
+              1,
+              1
+            ],
+            "wall_fraction": 0.25
+          },
+          "dimensions": [
+            0.15,
+            3.0,
+            0.15
+          ],
+          "segments": 8,
+          "material": {
+            "color": [
+              0.3,
+              0.9,
+              1.0,
+              1.0
+            ],
+            "texture": null,
+            "nearest": true
+          },
+          "visible": true,
+          "layer": 0,
+          "attributes": {},
+          "collider": null,
+          "controller": null,
+          "camera": null,
+          "ui": null,
+          "graph": {
+            "nodes": [],
+            "edges": []
+          },
+          "clips": [],
+          "model_source": null
+        }
+      ]
+    }
+  ],
+  "assets": [
+    {
+      "id": "1d76fcf6-74c0-40ed-8168-64ef00b254fb",
+      "name": "Clique",
+      "path": "assets/1d76fcf6-74c0-40ed-8168-64ef00b254fb.wav",
+      "kind": "Audio",
+      "model": null
+    },
+    {
+      "id": "4b608d23-f88d-486f-809f-4ab6452296eb",
+      "name": "Pulo",
+      "path": "assets/4b608d23-f88d-486f-809f-4ab6452296eb.wav",
+      "kind": "Audio",
+      "model": null
+    },
+    {
+      "id": "643cd392-774c-4407-b876-3ff162a82456",
+      "name": "Checkpoint",
+      "path": "assets/643cd392-774c-4407-b876-3ff162a82456.wav",
+      "kind": "Audio",
+      "model": null
+    },
+    {
+      "id": "375acea9-b8ed-40e3-905c-620929d3f7ac",
+      "name": "Ladrilho que cai",
+      "path": "",
+      "kind": "Model",
+      "model": [
+        {
+          "id": "782a7cb8-5dc7-4e82-ad70-aee6009ab66d",
+          "name": "Ladrilho que cai",
+          "parent": null,
+          "transform": {
+            "position": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "rotation": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "scale": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "pivot": [
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "primitive": "Cube",
+          "primitive_parameters": {
+            "latitude": 8,
+            "height_divisions": 1,
+            "plane_divisions": [
+              1,
+              1
+            ],
+            "wall_fraction": 0.25
+          },
+          "dimensions": [
+            3.0,
+            0.4,
+            2.5
+          ],
+          "segments": 8,
+          "material": {
+            "color": [
+              0.55,
+              0.8,
+              1.0,
+              1.0
+            ],
+            "texture": null,
+            "nearest": true
+          },
+          "visible": true,
+          "layer": 0,
+          "attributes": {},
+          "collider": null,
+          "physics3d": {
+            "shape": {
+              "Box": {
+                "size": [
+                  3.0,
+                  0.4,
+                  2.5
+                ]
+              }
+            },
+            "center": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "enabled": true,
+            "sensor": false,
+            "filter": {
+              "category": 1,
+              "mask": 4294967295,
+              "blocks_character": true,
+              "blocks_camera": true
+            },
+            "surface": null
+          },
+          "controller": null,
+          "camera": null,
+          "ui": null,
+          "graph": {
+            "nodes": [],
+            "edges": []
+          },
+          "clips": [],
+          "model_source": null
+        },
+        {
+          "id": "86fd4e1e-93b2-4c98-8312-7346c2c8a67a",
+          "name": "Gatilho",
+          "parent": "782a7cb8-5dc7-4e82-ad70-aee6009ab66d",
+          "transform": {
+            "position": [
+              0.0,
+              0.5,
+              0.0
+            ],
+            "rotation": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "scale": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "pivot": [
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "primitive": null,
+          "dimensions": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "segments": 24,
+          "material": {
+            "color": [
+              0.45,
+              0.7,
+              0.8,
+              1.0
+            ],
+            "texture": null,
+            "nearest": true
+          },
+          "visible": true,
+          "layer": 0,
+          "attributes": {},
+          "collider": null,
+          "physics3d": {
+            "shape": {
+              "Box": {
+                "size": [
+                  3.0,
+                  0.6,
+                  2.5
+                ]
+              }
+            },
+            "center": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "enabled": true,
+            "sensor": true,
+            "filter": {
+              "category": 4,
+              "mask": 2,
+              "blocks_character": true,
+              "blocks_camera": true
+            },
+            "surface": null
+          },
+          "controller": null,
+          "camera": null,
+          "ui": null,
+          "graph": {
+            "nodes": [],
+            "edges": []
+          },
+          "clips": [],
+          "model_source": null
+        }
+      ]
+    },
+    {
+      "id": "60e92dc5-8192-433a-9a89-d22d84e0b0b6",
+      "name": "Checkpoint",
+      "path": "",
+      "kind": "Model",
+      "model": [
+        {
+          "id": "31cb0097-c566-4f0d-8cc0-c9118a3ab433",
+          "name": "Checkpoint",
+          "parent": null,
+          "transform": {
+            "position": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "rotation": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "scale": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "pivot": [
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "primitive": null,
+          "dimensions": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "segments": 24,
+          "material": {
+            "color": [
+              0.45,
+              0.7,
+              0.8,
+              1.0
+            ],
+            "texture": null,
+            "nearest": true
+          },
+          "visible": true,
+          "layer": 0,
+          "attributes": {
+            "Ordem": {
+              "Number": 1.0
+            }
+          },
+          "collider": null,
+          "physics3d": {
+            "shape": {
+              "Box": {
+                "size": [
+                  6.0,
+                  3.0,
+                  2.0
+                ]
+              }
+            },
+            "center": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "enabled": true,
+            "sensor": true,
+            "filter": {
+              "category": 4,
+              "mask": 2,
+              "blocks_character": true,
+              "blocks_camera": true
+            },
+            "surface": null
+          },
+          "controller": null,
+          "camera": null,
+          "ui": null,
+          "graph": {
+            "nodes": [],
+            "edges": []
+          },
+          "clips": [],
+          "model_source": null
+        },
+        {
+          "id": "0c39fb96-94a4-4653-806c-88ce499347fa",
+          "name": "Marco esquerdo",
+          "parent": "31cb0097-c566-4f0d-8cc0-c9118a3ab433",
+          "transform": {
+            "position": [
+              -1.85,
+              0.0,
+              0.0
+            ],
+            "rotation": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "scale": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "pivot": [
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "primitive": "Cube",
+          "primitive_parameters": {
+            "latitude": 8,
+            "height_divisions": 1,
+            "plane_divisions": [
+              1,
+              1
+            ],
+            "wall_fraction": 0.25
+          },
+          "dimensions": [
+            0.15,
+            3.0,
+            0.15
+          ],
+          "segments": 8,
+          "material": {
+            "color": [
+              0.3,
+              0.9,
+              1.0,
+              1.0
+            ],
+            "texture": null,
+            "nearest": true
+          },
+          "visible": true,
+          "layer": 0,
+          "attributes": {},
+          "collider": null,
+          "controller": null,
+          "camera": null,
+          "ui": null,
+          "graph": {
+            "nodes": [],
+            "edges": []
+          },
+          "clips": [],
+          "model_source": null
+        },
+        {
+          "id": "f92ca510-cd9c-499b-b5b4-1bbb4dd4d8d1",
+          "name": "Marco direito",
+          "parent": "31cb0097-c566-4f0d-8cc0-c9118a3ab433",
+          "transform": {
+            "position": [
+              1.85,
+              0.0,
+              0.0
+            ],
+            "rotation": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "scale": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "pivot": [
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "primitive": "Cube",
+          "primitive_parameters": {
+            "latitude": 8,
+            "height_divisions": 1,
+            "plane_divisions": [
+              1,
+              1
+            ],
+            "wall_fraction": 0.25
+          },
+          "dimensions": [
+            0.15,
+            3.0,
+            0.15
+          ],
+          "segments": 8,
+          "material": {
+            "color": [
+              0.3,
+              0.9,
+              1.0,
+              1.0
+            ],
+            "texture": null,
+            "nearest": true
+          },
+          "visible": true,
+          "layer": 0,
+          "attributes": {},
+          "collider": null,
+          "controller": null,
+          "camera": null,
+          "ui": null,
+          "graph": {
+            "nodes": [],
+            "edges": []
+          },
+          "clips": [],
+          "model_source": null
+        }
+      ]
+    }
+  ],
+  "input_bindings": {
+    "agachar": "C",
+    "b83f01a0-7e9f-4c8e-8aab-b0778d763043": "R",
+    "correr": "Shift",
+    "mover_direita": "D",
+    "mover_esquerda": "A",
+    "mover_frente": "W",
+    "mover_tras": "S",
+    "pular": "Space"
+  },
+  "input_labels": {
+    "agachar": "Agachar",
+    "b83f01a0-7e9f-4c8e-8aab-b0778d763043": "Voltar ao checkpoint",
+    "correr": "Correr",
+    "mover_direita": "Mover à direita",
+    "mover_esquerda": "Mover à esquerda",
+    "mover_frente": "Mover para frente",
+    "mover_tras": "Mover para trás",
+    "pular": "Pular"
+  },
+  "surfaces": [
+    {
+      "id": "3f1c207b-23a1-41f4-9653-5fa912b93cdf",
+      "name": "Esteira contra",
+      "friction": 1.0,
+      "traction": 1.0,
+      "speed_multiplier": 1.0,
+      "conveyor": [
+        0.0,
+        0.0,
+        2.5
+      ],
+      "conveyor_space": "World"
+    }
+  ],
+  "variables": [
+    {
+      "id": "dd4edb55-5e1c-4d26-b81e-026f55d144fe",
+      "name": "Melhor tempo",
+      "value": {
+        "Number": 0.0
+      },
+      "persistent": true
+    },
+    {
+      "id": "4e687113-1b21-4382-86cb-96f459f296eb",
+      "name": "Volume da música",
+      "value": {
+        "Number": 0.8
+      },
+      "persistent": true
+    },
+    {
+      "id": "a9a04bec-1ad8-44c4-8309-43388822d373",
+      "name": "Volume dos efeitos",
+      "value": {
+        "Number": 1.0
+      },
+      "persistent": true
+    },
+    {
+      "id": "abf26536-8449-4c1a-8154-53f2beb6dc2a",
+      "name": "Largada liberada",
+      "value": {
+        "Bool": false
+      },
+      "persistent": false
+    },
+    {
+      "id": "552b6957-c6a9-45ce-804c-84118a300d8c",
+      "name": "Contagem da largada",
+      "value": {
+        "Number": 3.0
+      },
+      "persistent": false
+    }
+  ],
+  "game": {
+    "title": "OXY Parkour",
+    "window": [
+      1280,
+      720
+    ],
+    "fullscreen": false
+  }
+}

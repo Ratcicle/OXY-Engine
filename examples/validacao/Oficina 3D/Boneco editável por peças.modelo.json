@@ -1,0 +1,703 @@
+{
+  "oxy": "modelo",
+  "schema_version": 6,
+  "id": "ed048625-ec9a-4829-97d1-b6e228f84f6b",
+  "entities": [
+    {
+      "id": "bdf87fb7-680d-4ee6-819d-52c5f98d32be",
+      "name": "Boneco · modelo por peças",
+      "parent": null,
+      "transform": {
+        "position": [
+          -1.1,
+          1.05,
+          0.0
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "pivot": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "primitive": null,
+      "dimensions": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "segments": 24,
+      "material": {
+        "color": [
+          0.45,
+          0.7,
+          0.8,
+          1.0
+        ],
+        "texture": null,
+        "nearest": true
+      },
+      "visible": true,
+      "layer": 0,
+      "attributes": {
+        "Região de acerto": {
+          "Object": "ba8fdcb9-4cda-47d5-b07d-288056808457"
+        },
+        "Vida": {
+          "Number": 100.0
+        }
+      },
+      "collider": {
+        "size": [
+          0.8,
+          2.1,
+          0.6
+        ],
+        "offset": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "is_trigger": false,
+        "enabled": true
+      },
+      "controller": {
+        "actions": {
+          "left": "mover_esquerda",
+          "right": "mover_direita",
+          "forward": "mover_frente",
+          "back": "mover_tras",
+          "jump": "pular"
+        },
+        "speed": 3.0,
+        "jump": 8.0,
+        "gravity": 22.0,
+        "enabled": true
+      },
+      "camera": null,
+      "ui": null,
+      "graph": {
+        "nodes": [],
+        "edges": []
+      },
+      "scripts": [
+        {
+          "path": "Comum/ataque.luau"
+        }
+      ],
+      "clips": [
+        {
+          "id": "48684203-552d-40e3-a6d3-02d72a1a4d95",
+          "name": "Ataque",
+          "duration": 0.5,
+          "looping": false,
+          "tracks": [
+            {
+              "target": "5396d7fb-02f9-43ce-bc53-254f8df002e6",
+              "keyframes": [
+                {
+                  "time": 0.0,
+                  "transform": {
+                    "position": [
+                      0.48,
+                      0.55,
+                      0.0
+                    ],
+                    "rotation": [
+                      0.0,
+                      0.0,
+                      -0.65
+                    ],
+                    "scale": [
+                      1.0,
+                      1.0,
+                      1.0
+                    ],
+                    "pivot": [
+                      0.0,
+                      0.35,
+                      0.0
+                    ]
+                  },
+                  "interpolation": "Linear"
+                },
+                {
+                  "time": 0.12,
+                  "transform": {
+                    "position": [
+                      0.48,
+                      0.55,
+                      0.0
+                    ],
+                    "rotation": [
+                      0.0,
+                      0.0,
+                      -1.1
+                    ],
+                    "scale": [
+                      1.0,
+                      1.0,
+                      1.0
+                    ],
+                    "pivot": [
+                      0.0,
+                      0.35,
+                      0.0
+                    ]
+                  },
+                  "interpolation": "Linear"
+                },
+                {
+                  "time": 0.22,
+                  "transform": {
+                    "position": [
+                      0.48,
+                      0.55,
+                      0.0
+                    ],
+                    "rotation": [
+                      0.0,
+                      0.0,
+                      0.8
+                    ],
+                    "scale": [
+                      1.0,
+                      1.0,
+                      1.0
+                    ],
+                    "pivot": [
+                      0.0,
+                      0.35,
+                      0.0
+                    ]
+                  },
+                  "interpolation": "Linear"
+                },
+                {
+                  "time": 0.5,
+                  "transform": {
+                    "position": [
+                      0.48,
+                      0.55,
+                      0.0
+                    ],
+                    "rotation": [
+                      0.0,
+                      0.0,
+                      -0.65
+                    ],
+                    "scale": [
+                      1.0,
+                      1.0,
+                      1.0
+                    ],
+                    "pivot": [
+                      0.0,
+                      0.35,
+                      0.0
+                    ]
+                  },
+                  "interpolation": "Linear"
+                }
+              ]
+            }
+          ],
+          "events": [
+            {
+              "time": 0.2,
+              "name": "Impacto"
+            }
+          ]
+        }
+      ],
+      "model_source": null
+    },
+    {
+      "id": "fd6daa10-bde7-417d-b4d4-a21a1834de9f",
+      "name": "Espada · lâmina",
+      "parent": "5396d7fb-02f9-43ce-bc53-254f8df002e6",
+      "transform": {
+        "position": [
+          0.0,
+          -0.5,
+          0.0
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "pivot": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "primitive": "Cube",
+      "dimensions": [
+        0.14,
+        0.9,
+        0.07
+      ],
+      "segments": 24,
+      "material": {
+        "color": [
+          0.82,
+          0.9,
+          0.93,
+          1.0
+        ],
+        "texture": null,
+        "nearest": true
+      },
+      "visible": true,
+      "layer": 0,
+      "attributes": {},
+      "collider": null,
+      "controller": null,
+      "camera": null,
+      "ui": null,
+      "graph": {
+        "nodes": [],
+        "edges": []
+      },
+      "clips": [],
+      "model_source": null
+    },
+    {
+      "id": "ba8fdcb9-4cda-47d5-b07d-288056808457",
+      "name": "Região de acerto 3D",
+      "parent": "bdf87fb7-680d-4ee6-819d-52c5f98d32be",
+      "transform": {
+        "position": [
+          1.15,
+          0.0,
+          0.0
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "pivot": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "primitive": null,
+      "dimensions": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "segments": 24,
+      "material": {
+        "color": [
+          0.45,
+          0.7,
+          0.8,
+          1.0
+        ],
+        "texture": null,
+        "nearest": true
+      },
+      "visible": true,
+      "layer": 0,
+      "attributes": {
+        "Dano": {
+          "Number": 25.0
+        }
+      },
+      "collider": {
+        "size": [
+          1.5,
+          1.35,
+          1.2
+        ],
+        "offset": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "is_trigger": true,
+        "enabled": false
+      },
+      "controller": null,
+      "camera": null,
+      "ui": null,
+      "graph": {
+        "nodes": [],
+        "edges": []
+      },
+      "scripts": [
+        {
+          "path": "Comum/regiao_de_acerto.luau"
+        }
+      ],
+      "clips": [],
+      "model_source": null
+    },
+    {
+      "id": "e1971f39-dd73-4d61-b7a9-40201ad8b9dd",
+      "name": "Tronco · textura pintável",
+      "parent": "bdf87fb7-680d-4ee6-819d-52c5f98d32be",
+      "transform": {
+        "position": [
+          0.0,
+          0.2,
+          0.0
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "pivot": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "primitive": "Cube",
+      "dimensions": [
+        0.7,
+        0.8,
+        0.4
+      ],
+      "segments": 24,
+      "material": {
+        "color": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "texture": "48e8bc75-63b7-4af3-a8c7-19f1a36ce915",
+        "nearest": true
+      },
+      "visible": true,
+      "layer": 0,
+      "attributes": {},
+      "collider": null,
+      "controller": null,
+      "camera": null,
+      "ui": null,
+      "graph": {
+        "nodes": [],
+        "edges": []
+      },
+      "clips": [],
+      "model_source": null
+    },
+    {
+      "id": "23d6fcdf-c6fa-43d6-a262-29165a160ba8",
+      "name": "Cabeça",
+      "parent": "bdf87fb7-680d-4ee6-819d-52c5f98d32be",
+      "transform": {
+        "position": [
+          0.0,
+          0.92,
+          0.0
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "pivot": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "primitive": "Sphere",
+      "dimensions": [
+        0.52,
+        0.52,
+        0.52
+      ],
+      "segments": 24,
+      "material": {
+        "color": [
+          0.91,
+          0.72,
+          0.48,
+          1.0
+        ],
+        "texture": null,
+        "nearest": true
+      },
+      "visible": true,
+      "layer": 0,
+      "attributes": {},
+      "collider": null,
+      "controller": null,
+      "camera": null,
+      "ui": null,
+      "graph": {
+        "nodes": [],
+        "edges": []
+      },
+      "clips": [],
+      "model_source": null
+    },
+    {
+      "id": "e117e358-1720-4cb2-b74a-7d3217f225d6",
+      "name": "Braço esquerdo",
+      "parent": "bdf87fb7-680d-4ee6-819d-52c5f98d32be",
+      "transform": {
+        "position": [
+          -0.48,
+          0.22,
+          0.0
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "pivot": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "primitive": "Cylinder",
+      "dimensions": [
+        0.2,
+        0.7,
+        0.2
+      ],
+      "segments": 24,
+      "material": {
+        "color": [
+          0.33,
+          0.62,
+          0.63,
+          1.0
+        ],
+        "texture": null,
+        "nearest": true
+      },
+      "visible": true,
+      "layer": 0,
+      "attributes": {},
+      "collider": null,
+      "controller": null,
+      "camera": null,
+      "ui": null,
+      "graph": {
+        "nodes": [],
+        "edges": []
+      },
+      "clips": [],
+      "model_source": null
+    },
+    {
+      "id": "5396d7fb-02f9-43ce-bc53-254f8df002e6",
+      "name": "Braço direito · pivô no ombro",
+      "parent": "bdf87fb7-680d-4ee6-819d-52c5f98d32be",
+      "transform": {
+        "position": [
+          0.48,
+          0.55,
+          0.0
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "pivot": [
+          0.0,
+          0.35,
+          0.0
+        ]
+      },
+      "primitive": "Cylinder",
+      "dimensions": [
+        0.22,
+        0.78,
+        0.22
+      ],
+      "segments": 24,
+      "material": {
+        "color": [
+          0.33,
+          0.62,
+          0.63,
+          1.0
+        ],
+        "texture": null,
+        "nearest": true
+      },
+      "visible": true,
+      "layer": 0,
+      "attributes": {},
+      "collider": null,
+      "controller": null,
+      "camera": null,
+      "ui": null,
+      "graph": {
+        "nodes": [],
+        "edges": []
+      },
+      "clips": [],
+      "model_source": null
+    },
+    {
+      "id": "8640a2d8-5fb6-4e9f-a57c-c6aa51a8a7f9",
+      "name": "Perna esquerda",
+      "parent": "bdf87fb7-680d-4ee6-819d-52c5f98d32be",
+      "transform": {
+        "position": [
+          -0.21,
+          -0.66,
+          0.0
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "pivot": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "primitive": "Cube",
+      "dimensions": [
+        0.25,
+        0.78,
+        0.3
+      ],
+      "segments": 24,
+      "material": {
+        "color": [
+          0.25,
+          0.37,
+          0.47,
+          1.0
+        ],
+        "texture": null,
+        "nearest": true
+      },
+      "visible": true,
+      "layer": 0,
+      "attributes": {},
+      "collider": null,
+      "controller": null,
+      "camera": null,
+      "ui": null,
+      "graph": {
+        "nodes": [],
+        "edges": []
+      },
+      "clips": [],
+      "model_source": null
+    },
+    {
+      "id": "709e5ab3-3fba-4f74-b34d-5ba22e1c91b1",
+      "name": "Perna direita",
+      "parent": "bdf87fb7-680d-4ee6-819d-52c5f98d32be",
+      "transform": {
+        "position": [
+          0.21,
+          -0.66,
+          0.0
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "pivot": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "primitive": "Cube",
+      "dimensions": [
+        0.25,
+        0.78,
+        0.3
+      ],
+      "segments": 24,
+      "material": {
+        "color": [
+          0.25,
+          0.37,
+          0.47,
+          1.0
+        ],
+        "texture": null,
+        "nearest": true
+      },
+      "visible": true,
+      "layer": 0,
+      "attributes": {},
+      "collider": null,
+      "controller": null,
+      "camera": null,
+      "ui": null,
+      "graph": {
+        "nodes": [],
+        "edges": []
+      },
+      "clips": [],
+      "model_source": null
+    }
+  ]
+}

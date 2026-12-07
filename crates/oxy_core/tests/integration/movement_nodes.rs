@@ -864,9 +864,7 @@ fn independent_camera_presets_roundtrip_and_target_motion_is_applied_once() {
 #[test]
 fn published_movement_projects_have_camera_roots_and_explicit_targets() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
-    let paths = (6..=12)
-        .map(|i| root.join(format!("guia/{i:02}-movimento-3d")))
-        .chain([root.join("laboratorio-3d")]);
+    let paths = (6..=12).map(|i| root.join(format!("guia/{i:02}-movimento-3d")));
     for path in paths {
         let p = oxy_core::persistence::load_project(&path).unwrap();
         for scene in &p.scenes {

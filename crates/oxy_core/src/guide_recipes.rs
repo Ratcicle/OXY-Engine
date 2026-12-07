@@ -287,11 +287,3 @@ pub fn write_script_recipe(key: &str, folder: &Path) -> Result<PathBuf, String> 
     }
     Ok(file)
 }
-pub fn movement_laboratory() -> Result<Project, String> {
-    let project = crate::migration::read(include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../examples/laboratorio-3d/project.oxy.json"
-    )))?;
-    crate::document::validate_project(&project)?;
-    Ok(project)
-}

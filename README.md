@@ -2,7 +2,7 @@
 
 Editor e runtime de jogos desktop escritos em Rust, sem outra engine como núcleo. Um mesmo projeto reúne cenas 2D/3D, modelagem por peças e polígonos, pintura de texturas PNG, animação rígida, física de personagem e scripts em Luau. O editor e o player compartilham egui/eframe 0.33.3 e wgpu 27.0.1.
 
-![Editor da OXY Engine com o Laboratório 3D aberto](assets/screenshots/editor.png)
+![Editor da OXY Engine com uma cena 3D aberta](assets/screenshots/editor.png)
 
 **Versão atual: 0.7.2.** Veja as novidades no [CHANGELOG](CHANGELOG.md), o uso detalhado no [guia do editor](docs/guia-do-editor.md) e os próximos passos no [roadmap](docs/roadmap.md).
 
@@ -17,7 +17,7 @@ Editor e runtime de jogos desktop escritos em Rust, sem outra engine como núcle
 - **Guia** offline: como escrever scripts, a referência das 175 funções da API e receitas prontas, em script e em nós.
 - **Biblioteca** em lista ou em ícones, com as pastas reais do projeto: imagens, sons, modelos e scripts juntos como você quiser, cada arquivo com o nome que você vê; renomear e mover na OXY muda o disco, com Ctrl+Z. Uma cópia de um modelo, mudada na cena, pode atualizar o modelo.
 - **Som** com mixador próprio: música e efeitos em canais, loops com transição e volumes pela lógica.
-- **Personagem 3D** com corpo de movimento configurável, câmeras em primeira/terceira pessoa, plataformas móveis que levam o personagem também quando giram e um laboratório de movimento editável.
+- **Personagem 3D** com corpo de movimento configurável, câmeras em primeira/terceira pessoa e plataformas móveis que levam o personagem também quando giram.
 - **Jogos exportados** pelo editor: uma pasta com o executável do jogo (o player, `oxy_player.exe`, com o nome do jogo), os dados e as licenças, para distribuir só o jogo, sem o editor.
 - **OXY Parkour**, um jogo completo em primeira pessoa (menu, pista, cronômetro, pausa, recorde salvo e música) feito com os componentes da engine e 16 scripts em Luau, organizado nas pastas `Pista/`, `Menu/` e `Comum/`, que abre como exemplo na tela inicial.
 - **Agentes de IA** pelo servidor MCP (`oxy-mcp.exe`): leem, editam, escrevem os scripts e conferem os tipos deles, trazem modelos de outro projeto, modelam, pintam e animam com as ferramentas do Estúdio, testam (com um bot que percorre a fase) e capturam o projeto (também nas vistas do Estúdio e sobre as UVs, sem rodar o jogo), ao vivo no editor e com as edições desfazíveis, e criam projetos e exportam o jogo quando você pede. Veja [Agentes de IA (MCP)](docs/agentes-mcp.md).
@@ -28,7 +28,7 @@ Requisitos: Windows 10/11 x64, driver gráfico atualizado e GPU compatível com 
 
 1. Baixe o ZIP da [última Release](https://github.com/Ratcicle/OXY-Engine/releases/latest) e extraia tudo em uma pasta gravável.
 2. Abra **`OXY Engine.exe`**. Mantenha as pastas `data` e `parkour` junto dos executáveis.
-3. Na tela inicial, escolha **Novo projeto**, **Abrir projeto**, **OXY Parkour**, **Projeto de exemplo** ou **Laboratório 3D · movimento**.
+3. Na tela inicial, escolha **Novo projeto**, **Abrir projeto**, **OXY Parkour** ou **Projeto de exemplo**.
 
 Os exemplos abrem como cópias seguras. Projetos recentes e preferências ficam em `%LOCALAPPDATA%/OXY Engine`, fora do projeto.
 

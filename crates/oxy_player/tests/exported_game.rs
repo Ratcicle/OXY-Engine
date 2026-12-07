@@ -66,7 +66,7 @@ fn the_exported_example_checks_itself_and_names_a_missing_file() {
     let sound = project
         .assets
         .iter()
-        .find(|asset| asset.path == "assets/impacto_local.wav")
+        .find(|asset| asset.path == "Comum/Impacto sintetizado local.wav")
         .unwrap();
     std::fs::remove_file(exported.folder.join("data").join(&sound.path)).unwrap();
     let (passed, checked) = check(&exported.executable, &report);

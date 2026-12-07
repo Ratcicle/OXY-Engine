@@ -1731,7 +1731,7 @@ fn the_palette_is_kept_in_the_project_and_left_out_while_empty() {
 
     // A project saved without a palette reads and writes to the same bytes.
     for path in [
-        "tests/fixtures/parkour-0.6/project.oxy.json",
+        "tests/fixtures/formato-5/project.oxy.json",
         "../../examples/parkour/project.oxy.json",
     ] {
         let text =
