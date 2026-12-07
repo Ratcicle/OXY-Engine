@@ -9,7 +9,7 @@
 //! counted from 0 in errors and answers too. Nodes added without a position are laid out when
 //! the batch ends ([`graph::arrange`]).
 use crate::{
-    animation::{AnimationEvent, Clip, Interpolation, Keyframe, Track},
+    animation::{AnimationEvent, Clip, Interpolation, Keyframe, Track, play_only_on_start},
     authoring::{self, ComponentKind},
     character::MovementProfile,
     document::*,
@@ -566,6 +566,10 @@ pub enum Command {
         duration: f32,
         #[serde(default)]
         looping: bool,
+        /// Whether it plays from the scene's start; true turns the object's other animations
+        /// off. Left out, a replaced animation keeps its own and a new one does not.
+        #[serde(default)]
+        play_on_start: Option<bool>,
         tracks: Vec<TrackSpec>,
         #[serde(default)]
         events: Vec<MarkerSpec>,
@@ -4455,6 +4459,7 @@ fn apply_one(
             name,
             duration,
             looping,
+            play_on_start,
             tracks,
             events,
         } => {
@@ -4467,6 +4472,7 @@ fn apply_one(
                     name,
                     duration: *duration,
                     looping: *looping,
+                    play_on_start: *play_on_start,
                     tracks,
                     events,
                 },
@@ -4819,6 +4825,14 @@ fn apply_one(
             // no longer matches the new one. Once it stays behind, later patches add nothing.
             let matched = stale_geometry(e) == Some(false);
             *e = serde_json::from_value(value).map_err(|e| format!("Patch inválido: {e}"))?;
+            let mut starting = e.clips.iter().filter(|clip| clip.play_on_start);
+            if let (Some(one), Some(other)) = (starting.next(), starting.next()) {
+                return Err(format!(
+                    "Patch inválido: {} toca uma animação por vez, e só uma pode tocar ao iniciar \
+                     (play_on_start); o patch deixa {} e {} marcadas",
+                    e.name, one.name, other.name
+                ));
+            }
             if matched && stale_geometry(e) == Some(true) {
                 checks.push(Check::StaleGeneratedCollider {
                     scene: id.clone(),
@@ -6061,6 +6075,7 @@ struct ClipSpec<'a> {
     name: &'a str,
     duration: f32,
     looping: bool,
+    play_on_start: Option<bool>,
     tracks: &'a [TrackSpec],
     events: &'a [MarkerSpec],
 }
@@ -6096,6 +6111,9 @@ fn set_clip(
         name: name.into(),
         duration: spec.duration,
         looping: spec.looping,
+        play_on_start: spec
+            .play_on_start
+            .unwrap_or_else(|| index.is_some_and(|i| entity.clips[i].play_on_start)),
         tracks: Vec::new(),
         events: Vec::new(),
     };
@@ -6199,17 +6217,16 @@ fn set_clip(
     }
     clip.events.sort_by(|a, b| a.time.total_cmp(&b.time));
     let id = clip.id.clone();
+    let starts = clip.play_on_start;
     let clips = &mut scene.entity_mut(owner).unwrap().clips;
     match index {
-        Some(i) => {
-            clips[i] = clip;
-            Ok(vec![])
-        }
-        None => {
-            clips.push(clip);
-            Ok(vec![id])
-        }
+        Some(i) => clips[i] = clip,
+        None => clips.push(clip),
     }
+    if starts {
+        play_only_on_start(clips, &id);
+    }
+    Ok(if index.is_some() { vec![] } else { vec![id] })
 }
 
 fn check_time(time: f32, duration: f32, what: &str) -> Result<(), String> {

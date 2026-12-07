@@ -1,9 +1,8 @@
-//! Optional authored assemblies. Runtime sees ordinary components, clips and graphs.
+//! Optional authored assemblies. Runtime sees ordinary components and clips.
 use crate::{
     animation::{Clip, Interpolation, Keyframe, Track},
     character::*,
     document::*,
-    graph::{Edge, Node},
     physics3d::*,
     surface::*,
 };
@@ -231,21 +230,11 @@ pub fn create_with(
         let period = options.period;
         clip.duration = period * periods as f32;
         clip.looping = true;
+        clip.play_on_start = true;
         clip.tracks.push(Track {
             target: id.clone(),
             keyframes: platform_keyframes(position, &options, periods),
         });
-        let start = Node::new("event.scene_start", [30., 40.]);
-        let mut play = Node::new("action.animation", [340., 40.]);
-        play.params
-            .insert("clip".into(), Value::Text(clip.id.clone()));
-        root.graph.edges.push(Edge {
-            from_node: start.id.clone(),
-            from_port: "exec".into(),
-            to_node: play.id.clone(),
-            to_port: "exec".into(),
-        });
-        root.graph.nodes = vec![start, play];
         root.clips.push(clip);
         project.scene_mut(scene_id).unwrap().entities.push(root);
         return Ok(id);

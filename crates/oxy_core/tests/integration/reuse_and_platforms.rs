@@ -611,7 +611,7 @@ fn copies_go_to_another_level_keeping_their_place_and_their_references() {
         Some(block_copy)
     );
 
-    // A moving platform keeps playing its own path, the node playing the copied clip.
+    // A moving platform keeps playing its own path, from the scene's start.
     let moved = apply(
         &mut project,
         &first,
@@ -628,7 +628,7 @@ fn copies_go_to_another_level_keeping_their_place_and_their_references() {
             .all(|(a, b)| near(*a, b)),
         "{keys:?}"
     );
-    assert_eq!(copy.graph.nodes[1].text("clip"), copy.clips[0].id);
+    assert!(copy.clips[0].play_on_start);
     validate_project(&project).unwrap();
 
     // Shapes go only to scenes of their kind.
@@ -1401,7 +1401,8 @@ fn movement_profiles_are_applied_by_command_and_described_in_the_catalog() {
     );
     let creates = platform["creates"][0].as_str().unwrap();
     assert!(
-        creates.contains("platform") && creates.contains("Translação de ida e volta"),
+        creates.contains("platform")
+            && creates.contains("Translação de ida e volta (toca ao iniciar)"),
         "{creates}"
     );
     assert_eq!(

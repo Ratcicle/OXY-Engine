@@ -2808,9 +2808,11 @@ pub static API: &[ApiFn] = &[
         summary: "Toca um clipe do objeto pelo nome.",
         doc: "Como Reproduzir animação: o nome vale sem diferenciar maiúsculas. Os marcadores do \
               clipe chegam a `on_marker`; um objeto que um clipe tocando posiciona não aceita \
-              `position` até ele parar.",
+              `position` até ele parar. Um clipe com Tocar ao iniciar ligado no Estúdio já \
+              começa sozinho, sem script.",
         help_en: "Plays a clip of the object by name, any case (action.animation); restart \
-                  false lets a clip already playing go on.",
+                  false lets a clip already playing go on. A clip with play_on_start (set_clip) \
+                  starts with the scene, with no script.",
         errors: &[
             "um clipe que o objeto não tem (o erro lista os clipes)",
             "o objeto não existe mais",

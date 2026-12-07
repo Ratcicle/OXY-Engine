@@ -190,6 +190,25 @@ impl Runtime {
         Ok(())
     }
 
+    /// The clips marked Tocar ao iniciar play on their objects, the ones in `copied` (the IDs of
+    /// a copy just made) or all of the scene's, before any on_start, which may play another. An
+    /// object whose file marks several plays the first.
+    pub(super) fn play_starting_animations(&mut self, copied: Option<&HashSet<Id>>) {
+        let starting: Vec<(Id, Id)> = self
+            .scene()
+            .entities
+            .iter()
+            .filter(|e| copied.is_none_or(|copied| copied.contains(&e.id)))
+            .filter_map(|e| {
+                let clip = e.clips.iter().find(|clip| clip.play_on_start)?;
+                Some((e.id.clone(), clip.id.clone()))
+            })
+            .collect();
+        for (owner, clip) in starting {
+            self.animations.insert(owner, AnimationPlayer::new(clip));
+        }
+    }
+
     /// The clip `target` plays, by its ID, and whether it is playing (a paused clip keeps its
     /// place); none before a clip first plays on it.
     pub fn animation_playing(&self, target: &str) -> Option<(&str, bool)> {
@@ -370,6 +389,7 @@ impl Runtime {
         self.run.script_spawns.insert(key, count + 1);
         let descendants: HashSet<_> = self.scene().descendants(&root).into_iter().collect();
         self.record_copy(&descendants);
+        self.play_starting_animations(Some(&descendants));
         self.start_copied_scripts(&descendants);
         Ok(root)
     }
@@ -473,6 +493,7 @@ impl Runtime {
                 }
             }
         }
+        self.play_starting_animations(Some(&descendants));
         self.start_copied_scripts(&descendants);
     }
 

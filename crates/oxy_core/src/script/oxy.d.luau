@@ -492,7 +492,7 @@ export type Controller = {
 --- As animações (clipes) de um objeto, por `obj.animation`.
 export type Animation = {
     --- Toca um clipe do objeto pelo nome.
-    --- Como Reproduzir animação: o nome vale sem diferenciar maiúsculas. Os marcadores do clipe chegam a `on_marker`; um objeto que um clipe tocando posiciona não aceita `position` até ele parar.
+    --- Como Reproduzir animação: o nome vale sem diferenciar maiúsculas. Os marcadores do clipe chegam a `on_marker`; um objeto que um clipe tocando posiciona não aceita `position` até ele parar. Um clipe com Tocar ao iniciar ligado no Estúdio já começa sozinho, sem script.
     --- A conferência avisa de um clipe que nenhum objeto tem.
     play: (self: Animation, clip: string, restart: boolean?) -> (),
     --- Se o clipe do objeto está tocando: false pausa onde está, true retoma.

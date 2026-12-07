@@ -1688,7 +1688,7 @@ fn presets() -> Json {
         (
             "platform",
             MovementPreset::Platform,
-            "Plataforma móvel (não é um personagem): um bloco sólido de 3 × 0,4 × 3 m que vai e volta a partir de onde é posto, sem parar ou parando nas pontas, e pode girar, levando junto o que estiver em cima. O percurso é uma animação comum, editável com set_clip; set_transform move a plataforma com o percurso.",
+            "Plataforma móvel (não é um personagem): um bloco sólido de 3 × 0,4 × 3 m que vai e volta a partir de onde é posto, sem parar ou parando nas pontas, e pode girar, levando junto o que estiver em cima. O percurso é uma animação comum que toca ao iniciar (play_on_start), editável com set_clip; set_transform move a plataforma com o percurso.",
             json!({
                 "travel": {"default": [4., 0., 0.], "description": "Quanto a plataforma anda a partir de onde é posta, em metros, antes de voltar. [0, 0, 0] com spin faz uma plataforma que só gira (a animação se chama Giro)."},
                 "period": {"default": 4., "description": "Segundos da ida e da volta, com as paradas."},
@@ -1726,6 +1726,9 @@ fn presets() -> Json {
                 }
                 for clip in &e.clips {
                     text.push_str(&format!(", animação {}", clip.name));
+                    if clip.play_on_start {
+                        text.push_str(" (toca ao iniciar)");
+                    }
                 }
                 text
             })

@@ -469,7 +469,7 @@ impl Editor {
             self.studio.animation.queued.push(op);
         }
     }
-    /// Name, length and repetition of the chosen animation.
+    /// Name, length, repetition and Tocar ao iniciar of the chosen animation.
     fn animation_clip_card(&mut self, ui: &mut egui::Ui, clip: &mut Clip) {
         let end = clip
             .tracks
@@ -549,6 +549,13 @@ impl Editor {
                     "Para no último instante."
                 },
             );
+            widgets::toggle_row(
+                ui,
+                "Tocar ao iniciar",
+                "O objeto toca uma animação por vez: ligar aqui desliga nas outras animações dele.",
+                &mut clip.play_on_start,
+            );
+            widgets::hint(ui, "Começa sozinha quando a cena abre.");
         });
     }
 }

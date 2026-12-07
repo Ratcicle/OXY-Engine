@@ -72,6 +72,11 @@ pub struct Clip {
     pub name: String,
     pub duration: f32,
     pub looping: bool,
+    /// Tocar ao iniciar: the object plays it from the scene's start, or from being copied into
+    /// the scene, before any on_start. At most one clip of an object has it
+    /// ([`play_only_on_start`]). Left out of the file when off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub play_on_start: bool,
     pub tracks: Vec<Track>,
     pub events: Vec<AnimationEvent>,
 }
@@ -82,6 +87,7 @@ impl Clip {
             name: name.into(),
             duration: 1.,
             looping: false,
+            play_on_start: false,
             tracks: Vec::new(),
             events: Vec::new(),
         }
@@ -153,6 +159,13 @@ impl Clip {
             track.keyframes.push(key)
         }
         track.keyframes.sort_by(|a, b| a.time.total_cmp(&b.time));
+    }
+}
+/// The clip `id` of an object's `clips` is the one that plays on start: the others stop doing
+/// so, since an object plays one clip at a time.
+pub fn play_only_on_start(clips: &mut [Clip], id: &str) {
+    for clip in clips {
+        clip.play_on_start = clip.id == id;
     }
 }
 pub fn interpolate(a: &Transform, b: &Transform, t: f32) -> Transform {

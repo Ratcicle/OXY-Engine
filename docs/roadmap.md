@@ -136,7 +136,7 @@ Cada jogo constrói sistemas que o seguinte reaproveita. Combate, IA e animaçã
    **Decisões (30/11/2026):**
    - **"Guia dividido"** já tinha sido entregue na 0.7.0; sobra a arrumação das chaves dos tópicos.
    - **"Painel de código":** quem escreve os scripts são os agentes, então o editor de código dentro da OXY sai do roteiro, junto com o diálogo "Configurar VS Code" (os arquivos do VS Code continuam sendo gravados quando um agente grava ou anexa um script, ou pede por eles). Um leitor de código melhor, com busca, copiar e avisos, e o Console com a pilha do erro na tela ficam para a 0.9.
-   - **Para a 0.8:** "Tocar ao iniciar" nas animações e a seção de scripts no Desempenho.
+   - **Para a 0.8:** a seção de scripts no Desempenho. "Tocar ao iniciar" nas animações, que ia junto, entrou na própria 0.7.3.
    - **Para a 0.9, no desenho de animação do jogo:** canais separados e aceleração por trecho, junto com a mistura de animações; e o inspetor da memória dos scripts na tela.
    - **Fase seguinte do Estúdio, sem versão:** o Arredondar em faixas para os vértices e os cantos com três ou mais arestas (a saída continua sendo arredondar em duas operações), as costuras salvas com a ferramenta de costura e o gráfico de curvas com alças.
 
@@ -155,7 +155,7 @@ Cada jogo constrói sistemas que o seguinte reaproveita. Combate, IA e animaçã
    - **partículas básicas:** emissores que o jogo e o pincel de espalhar usam, como fumaça, faíscas e poeira;
    - **simulação com muitos objetos:** o custo de cada passo com um personagem na cena cresce com o número de objetos, e uma consulta de física depois de um script mover algo refaz o mundo; o pincel de espalhar bate nisso antes de bater no desenho;
    - **personagem no terreno:** hoje ele escorrega parado em rampas e bordas e é lançado de lado em quinas, e o terreno facetado é feito de rampas e quinas;
-   - **o que veio da 0.7.3:** "Tocar ao iniciar" nas animações, para os objetos animados que o pincel espalha sem um script em cada, e a seção de scripts na janela Desempenho, que a base de render refaz.
+   - **o que veio da 0.7.3:** a seção de scripts na janela Desempenho, que a base de render refaz. Os objetos animados que o pincel espalha usam o "Tocar ao iniciar", já pronto na 0.7.3, sem um script em cada.
 
    **Decisões (08/11/2026):**
    - **Só no editor:** o terreno se molda no editor e fica fixo no jogo. Nenhum jogo escava durante a partida, e a rede não precisa replicar o terreno.

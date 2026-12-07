@@ -1041,7 +1041,7 @@ fn clip(scene: &Scene, owner: &Entity, query: &Query) -> Result<Json, String> {
     answer.insert(
         "clip".into(),
         json!({"id": clip.id, "name": clip.name, "duration": clip.duration,
-               "looping": clip.looping}),
+               "looping": clip.looping, "play_on_start": clip.play_on_start}),
     );
     let name = |id: &str| scene.entity(id).map(|e| e.name.clone());
     let keys: Vec<Json> = clip

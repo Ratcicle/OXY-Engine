@@ -654,7 +654,7 @@ another, up to 256, overlaps_total) and overlapping_faces, then islands [{faces,
 max}, area (px²), texel_density}] paged, or with select the corners of those faces [{face, \
 island (index), corners [{vertex, uv, px}]}] paged; texture: size and what at, box, palette and \
 faces ask (the whole image's colours in image when none is asked), colours as #RRGGBB or \
-#RRGGBBAA; clip: clip {id, name, duration, looping}, keys {items [{target, name, time, \
+#RRGGBBAA; clip: clip {id, name, duration, looping, play_on_start}, keys {items [{target, name, time, \
 interpolation, position, rotation (radians), rotation_degrees, scale}], total, next_offset?} in \
 track order, events, long_turns [{target, name, turns [[start, end]]}] (Linear segments \
 turning more than half a turn, which play the short way: edit_keys split_long_turns) and, with \
@@ -1629,7 +1629,7 @@ files; one no texture has, with the closest names; the colour \
 tints the texture, multiplying each pixel; texture create gives a white material, a texture \
 given here keeps the colour, and one not white is warned unless color comes with it; \
 update_entity's material.texture warns the same unless the patch gives material.color)
-- set_clip {entity, clip?, name, duration (s), looping?, tracks: [{target?: \"self\" (default) or \
+- set_clip {entity, clip?, name, duration (s), looping?, play_on_start?, tracks: [{target?: \"self\" (default) or \
 a piece under entity, keyframes: [{time, position?, rotation? (degrees), scale?, \
 interpolation?: linear|hold|smooth}]}], events?: [{time, name}]}: creates an animation of entity \
 (answers its ID) or replaces its animation `clip` (ID or name), keeping the ID logic uses. \
@@ -1637,7 +1637,9 @@ Keyframes are local transforms; channels left out are the target's current ones.
 is how a keyframe goes on to the next: linear (default; rotation takes the short way), hold \
 (keeps it until the next) or smooth (a curve through the keyframes with no corner at them; \
 rotation follows the stored degrees, so 0 to 360 is a whole turn; a project holding one does \
-not open in OXY 0.7.0). A script plays it with \
+not open in OXY 0.7.0). play_on_start: true \
+plays it from the scene's start (and from a copy's) with no script, before on_start, and turns \
+the object's other clips off; left out, a replaced clip keeps its own. A script plays it with \
 obj.animation:play(name); events reach on_marker. A clip poses its tracks while it plays and on \
 the step it ends; ended or paused, it leaves them where logic puts them (obj.position and \
 transform.write refuse what a playing clip poses). delete_clip {entity, clip}, refused while a \

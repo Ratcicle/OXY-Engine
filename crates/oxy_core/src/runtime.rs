@@ -553,6 +553,7 @@ impl Runtime {
         runtime.initialize_character_states()?;
         runtime.begin_camera_input(&InputFrame::default());
         runtime.start_scripts();
+        runtime.play_starting_animations(None);
         runtime.emit(RuntimeEvent::SceneStart);
         let mut budget = MAX_NODE_WORK;
         runtime.process_tasks(&mut budget);
@@ -1801,6 +1802,7 @@ impl Runtime {
         self.initialize_character_states()?;
         self.begin_camera_input(&InputFrame::default());
         self.start_scripts();
+        self.play_starting_animations(None);
         self.emit(RuntimeEvent::SceneStart);
         Ok(())
     }

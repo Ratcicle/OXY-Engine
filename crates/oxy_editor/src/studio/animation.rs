@@ -29,6 +29,7 @@ use oxy_core::{
     animation::{
         Clip, SAME_INSTANT,
         keys::{CopiedKeys, KeySelection},
+        play_only_on_start,
         pose::Pose,
         sample_clip,
     },
@@ -301,6 +302,8 @@ fn duplicate_animation(clips: &[Clip], id: &str) -> Option<Clip> {
     let mut copy = source.clone();
     copy.id = new_id();
     copy.name = unique_name(clips, &format!("{} (cópia)", source.name));
+    // One animation of the object plays on start, and it stays the original.
+    copy.play_on_start = false;
     Some(copy)
 }
 
@@ -1045,17 +1048,18 @@ impl Editor {
         self.animation_reference_dialog(&ctx);
         self.animation_speed_dialog(&ctx);
     }
-    /// Writes an edited copy of the chosen animation back to its model.
+    /// Writes an edited copy of the chosen animation back to its model. One that plays on start
+    /// turns the model's other animations off, in the same step of the undo.
     fn store_animation(&mut self, clip: Clip) {
         if let Some(owner) = self.studio.owner.clone()
-            && let Some(existing) = self.scene_mut().entity_mut(&owner).and_then(|entity| {
-                entity
-                    .clips
-                    .iter_mut()
-                    .find(|existing| existing.id == clip.id)
-            })
+            && let Some(entity) = self.scene_mut().entity_mut(&owner)
+            && let Some(index) = entity.clips.iter().position(|old| old.id == clip.id)
         {
-            *existing = clip;
+            let starts = clip.play_on_start.then(|| clip.id.clone());
+            entity.clips[index] = clip;
+            if let Some(id) = starts {
+                play_only_on_start(&mut entity.clips, &id);
+            }
         }
     }
     /// Timeline, Console and notices share the bottom of the Animation; the zoom of the
@@ -1608,6 +1612,62 @@ mod tests {
         duplicate.name = "Novo nome legível".into();
         assert_eq!(duplicate.tracks[0].target, piece);
         assert_eq!(scene.entity(&root).unwrap().clips[0], original);
+    }
+
+    /// The switch in the Animação card, under Repetir: turning it on in one animation turns it
+    /// off in the model's other ones, in one step of the undo.
+    #[test]
+    fn tocar_ao_iniciar_is_on_in_one_animation_at_a_time_in_one_step() {
+        use crate::app::headless::Headless;
+        let (scene, root, ..) = rig();
+        let mut project = Project::new("Ao iniciar");
+        project.start_scene = scene.id.clone();
+        project.scenes = vec![scene];
+        let model = project.scenes[0].entity_mut(&root).unwrap();
+        model.clips.push(Clip::new("Parado"));
+        model.clips[1].play_on_start = true;
+        let mut app = Headless::new(project, Default::default(), None);
+        app.editor.select(Some(root.clone()));
+        app.editor.set_tab(crate::app::Tab::Studio);
+        app.editor.studio.tab = crate::studio::StudioTab::Animation;
+        let rest = |app: &mut Headless| {
+            for _ in 0..3 {
+                app.frame(Vec::new());
+            }
+        };
+        let marks = |app: &Headless| -> Vec<bool> {
+            let model = app.editor.scene().entity(&root).unwrap();
+            model.clips.iter().map(|clip| clip.play_on_start).collect()
+        };
+        rest(&mut app);
+        assert_eq!(app.editor.chosen_animation().unwrap().name, "Ataque");
+        assert!(app.shows("Começa sozinha quando a cena abre."));
+        let switch = app.control("Tocar ao iniciar").expect("the switch");
+        assert!(switch.top() > app.control("Repetir").unwrap().bottom());
+        let click = |app: &mut Headless| {
+            app.frame(vec![egui::Event::PointerMoved(switch.center())]);
+            app.frame(vec![app.button(switch.center(), true)]);
+            app.frame(vec![app.button(switch.center(), false)]);
+            rest(app);
+        };
+        let (before, _) = app.steps();
+        click(&mut app);
+        assert_eq!(marks(&app), [true, false]);
+        assert_eq!(app.steps(), (before + 1, false));
+        // Duplicar animação leaves the original as the one that plays.
+        let clips = &app.editor.scene().entity(&root).unwrap().clips;
+        let copy = duplicate_animation(clips, &clips[0].id).unwrap();
+        assert!(!copy.play_on_start);
+        app.key(
+            egui::Key::Z,
+            egui::Modifiers::CTRL | egui::Modifiers::COMMAND,
+        );
+        assert_eq!(marks(&app), [false, true]);
+        assert_eq!(app.steps(), (before, false));
+        // On and off again leaves none.
+        click(&mut app);
+        click(&mut app);
+        assert_eq!(marks(&app), [false, false]);
     }
 
     #[test]

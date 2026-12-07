@@ -60,6 +60,7 @@ mod parkour_example;
 mod physics3d;
 mod physics_authoring;
 mod pieces;
+mod play_on_start;
 mod portable_copy;
 mod project_files;
 mod queries;
