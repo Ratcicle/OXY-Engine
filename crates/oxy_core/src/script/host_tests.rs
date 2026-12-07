@@ -577,7 +577,7 @@ fn a_script_that_does_not_load_is_told_once_and_its_objects_run_without_it() {
 
 #[test]
 fn projects_without_scripts_create_no_vm_and_keep_their_state_parts() {
-    let mut project = Project::new("Só grafo");
+    let mut project = Project::new("Sem scripts");
     project.scenes[0].entities.push(Entity::new("Caixa", None));
     let scene = project.start_scene.clone();
     let mut rt = Runtime::new(&project, &scene).unwrap();

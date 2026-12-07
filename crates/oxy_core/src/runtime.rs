@@ -2,17 +2,17 @@
 //!
 //! Runtime state has three lifetimes; a new field picks one and follows its rules:
 //! - Per run: survives `change_scene` and dies with the `Runtime` (Parar, a new player run).
-//!   The clock (`time`), activation serials, the host pause, logs and traces with their
-//!   counters, the host queues (`sounds`, `save_requests`, `scene_starts`, `recording`), the
-//!   quit request, the scripts' sources with the Luau VM that caches their modules and what
-//!   each module hears (`stop` drops both), what each script file cost (measured, never
-//!   state), and `run`, the `RunState` (draws, copy counts and timer numbers of the graph and
-//!   of scripts, game variables, saved progress, time spent in the game pause, music and
-//!   volumes, script errors told) that new run-wide state goes into. `stop` resets `run`.
+//!   The clock (`time`), activation serials, the host pause, the log with its count, the host
+//!   queues (`sounds`, `save_requests`, `scene_starts`, `recording`), the quit request, the
+//!   scripts' sources with the Luau VM that caches their modules and what each module hears (`stop`
+//!   drops both), what each script file cost (measured, never state), and `run`, the `RunState`
+//!   (the scripts' draws, copy counts and timer numbers, game variables, saved progress, time spent
+//!   in the game pause, music and volumes, script errors told) that new run-wide state goes into.
+//!   `stop` resets `run`.
 //! - Per scene: cleared in `change_scene` and in `stop`, though `stop` leaves the scene copy
-//!   and its lookups readable (`change_scene` re-reads the copy from `source`). Prepared
-//!   graphs, input in flight, tasks, controller bodies, animations, characters, cameras,
-//!   stopped behaviors and scripts, the scripts' memory and messages, area pairs, activations,
+//!   and its lookups readable (`change_scene` re-reads the copy from `source`). Input
+//!   in flight, tasks, controller bodies, animations, characters, cameras, stopped scripts,
+//!   the scripts' memory and messages, area pairs, activations,
 //!   hit leases, the game pause, the cursor shown by logic and the effect loops (kept with the
 //!   music in `run`, which `change_scene` ends).
 //! - Per object: the entries of per-scene structures keyed by an object, pruned in
@@ -22,8 +22,8 @@
 //! Two pauses are kept apart and may hold together: the host's (`paused`, the editor's Pausar
 //! and the player's window) stops everything, while the game's own (`game_paused`, set by
 //! logic or by Esc in a scene with a pause menu) freezes only the world. Gameplay clocks read
-//! `game_time`, which stands still in the game pause; `time` keeps running for input, traces
-//! and hosts.
+//! `game_time`, which stands still in the game pause; `time` keeps running for input and
+//! hosts.
 //!
 //! Anything whose order reaches events, tasks, logs, the recording or physics is walked in
 //! an order the scene fixes (scene order, as `emit` visits owners), a BTreeMap or a Vec,
@@ -35,22 +35,21 @@ use crate::{
     audio::SoundRequest,
     collision::{Aabb, move_and_slide},
     document::{Id, Project, Scene, SceneKind, Value, validate_project},
-    graph::Node,
+    script::{Callback, Callbacks, ScriptTask},
 };
 use glam::Vec3;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 type HitLease = Arc<Mutex<HashSet<Id>>>;
-use crate::prepared_graph::PreparedGraph;
 mod cameras;
 pub use cameras::{CameraDebug, CameraPreview};
-mod audio_nodes;
+mod audio;
 mod characters;
-mod game_nodes;
-mod math_nodes;
-mod movement_nodes;
+mod game;
 mod operations;
+mod queries;
+mod random;
 mod script_state;
 mod script_view;
 mod scripts;
@@ -58,8 +57,8 @@ mod state_hash;
 mod step_timing;
 mod transforms;
 pub use characters::SensorCrossing;
-pub use movement_nodes::{SceneQuery, SceneQueryShape};
 pub use operations::ObjectComponent;
+pub use queries::{SceneQuery, SceneQueryShape};
 pub use script_state::{SCRIPT_ENTRIES_WARNING, ScriptCost};
 pub use script_view::{ScriptState, ScriptTimer};
 pub use scripts::ScriptErrorCount;
@@ -70,10 +69,7 @@ pub use transforms::{TransformPart, TransformSpace, look_of, yaw_of};
 
 pub const FIXED_DT: f32 = 1.0 / 60.0;
 pub const MAX_STEPS: usize = 8;
-/// The logic work of each fixed step, in nodes run and data read (a new runtime's scene start
-/// has its own): the flows left when it runs out go on in the next step.
-pub const MAX_NODE_WORK: usize = 1024;
-/// The longest Esperar sem bloquear waits, in seconds: a day.
+/// The longest a script's timer waits, in seconds: a day.
 pub const MAX_WAIT: f64 = 86_400.;
 /// Tasks queued at once: past them the queued ones are dropped, and a script's new timer is
 /// refused (the calls still to come of its sequences count as tasks).
@@ -114,7 +110,6 @@ pub enum RuntimeEvent {
     Movement(crate::character::MovementRecord),
     SceneStart,
     Input(String),
-    InputHeld(String),
     InputReleased(String),
     Click(Id),
     AreaEnter {
@@ -142,15 +137,15 @@ pub enum RuntimeEvent {
 pub struct LogLine {
     pub text: String,
     /// How serious it is: a script's `warn` is a warning, the script errors told once are
-    /// errors, the rest (prints, nodes, the engine's own) plain lines.
+    /// errors, the rest (prints, the engine's own) plain lines.
     pub level: LogLevel,
     /// The game time when it was written ([`Runtime::time`], which advances at the start of
     /// each fixed step).
     pub time: f64,
-    /// The object that wrote it, when known: a script's owner, a node's object, the object an
-    /// engine warning is about.
+    /// The object that wrote it, when known: a script's owner, the object an engine warning
+    /// is about.
     pub object: Option<LogObject>,
-    /// The script line that wrote it; none for the engine's own lines and the nodes'.
+    /// The script line that wrote it; none for the engine's own lines.
     pub script: Option<ScriptLocation>,
 }
 /// How serious a log line is, in increasing order.
@@ -176,16 +171,6 @@ pub struct ScriptLocation {
     pub path: String,
     pub line: u32,
 }
-#[derive(Clone, Debug)]
-pub struct NodeTrace {
-    pub object: Id,
-    /// The object's name when the node ran: a spawned copy may be gone by the time the trace is
-    /// read. People are shown the name, never the ID.
-    pub name: String,
-    pub node: Id,
-    pub operation: String,
-    pub time: f64,
-}
 /// An area crossing as the runtime emits it, for 2D triggers and 3D sensors alike.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AreaCrossing {
@@ -193,7 +178,7 @@ pub struct AreaCrossing {
     pub other: Id,
     pub entered: bool,
 }
-/// An object created by `action.spawn`, enough to name it once it is gone.
+/// An object of a copy made while the game runs, enough to name it once it is gone.
 #[derive(Clone, Debug)]
 pub struct SpawnedObject {
     pub id: Id,
@@ -220,54 +205,38 @@ pub struct Recording {
     /// loop started right before the change or a music the next scene replaced, was never
     /// heard either: its start is left out.
     pub audio: Vec<crate::audio::AudioChange>,
-    /// The object whose first Sair do jogo ran.
+    /// The object that first asked to quit the game.
     pub quit: Option<Id>,
 }
 #[derive(Clone, Debug)]
 struct Context {
-    owner: Id,
     other: Option<Id>,
     activation: u64,
-    outputs: Arc<BTreeMap<(Id, String), Value>>,
     hits: Option<HitLease>,
     /// While an event waits to run: the character whose trajectory it comes from, and which
     /// one (see [`crate::character::CharacterState`]): the character of a movement event, the
     /// one that crossed an area, a character's own step and input events. Teleporting that
     /// character drops those events, since its old path no longer happened and its input for
-    /// the step is spent. Once the event runs it is cleared: the flow it starts is logic like
-    /// any other, and goes on, waits included, whoever is teleported later.
+    /// the step is spent. A timer the event's call asks for hangs on no trajectory, and goes
+    /// on whoever is teleported later.
     trajectory: Option<(Id, u64)>,
 }
+/// A function of a script `owner` attaches, to call: a callback an event calls or a timer's.
 #[derive(Clone, Debug)]
 struct Task {
     due: f64,
     owner: Id,
-    target: TaskTarget,
+    script: ScriptTask,
     context: Context,
 }
-impl Task {
-    fn is_node(&self) -> bool {
-        matches!(self.target, TaskTarget::Node(_))
-    }
-}
-/// What a task runs, for its owner.
-#[derive(Clone, Debug)]
-enum TaskTarget {
-    /// A node of the owner's graph.
-    Node(Id),
-    /// A function of a script the owner attaches: a callback an event calls or a timer's.
-    Script(crate::script::ScriptTask),
-}
+/// The scripts an object attaches that hear an event, in its list's order.
+type HearingScripts = Vec<(Arc<str>, Callbacks)>;
 #[derive(Default)]
 struct EventCatalog {
-    /// The events the scene hears, its scripts' included, as the graph names them.
-    operations: HashSet<String>,
-    /// Scene order; invalidated with the existing event/structural revision.
-    owners: Vec<usize>,
-    /// For each of `owners`, the scripts it attaches that hear an event, in its list's order.
-    scripts: Vec<Vec<(Arc<str>, crate::script::Callbacks)>>,
-    /// Whether a script hears on_input, which takes the release of every action.
-    input: bool,
+    /// What the scene's scripts hear, all together.
+    heard: Callbacks,
+    /// The objects with scripts that hear something, by their place in the scene, in its order.
+    owners: Vec<(usize, HearingScripts)>,
 }
 /// What one script file wrote in the step in progress (see [`SCRIPT_LINES_PER_STEP`]).
 #[derive(Debug, Default)]
@@ -289,34 +258,27 @@ struct BodyState {
 /// `Runtime::forget_copies`), and the effect loops with their scene.
 #[derive(Debug, Default)]
 pub(crate) struct RunState {
-    /// What Sortear número draws from, with the draws so far of each (owner, node): a node's
-    /// numbers depend on the seed and on that node alone. Definir semente aleatória sets the
-    /// seed and starts the counts over.
+    /// What the scripts draw from. `random.seed` sets it and starts the counts over.
     seed: u64,
-    rolls: BTreeMap<(Id, Id), u64>,
-    /// Copies made so far by each (owner, Criar cópia node), which name the IDs of the next
-    /// one (see `spawn_ids`). The seed plays no part.
-    spawns: BTreeMap<(Id, Id), u64>,
-    /// The scripts' draws so far, by (owner, script, stream), apart from the graph's: one more
-    /// draw in a script changes no one else's numbers.
+    /// The scripts' draws so far, by (owner, script, stream): one more draw in a script changes
+    /// no one else's numbers.
     script_rolls: BTreeMap<(Id, String, String), u64>,
-    /// The scripts' copies so far, by (owner, script).
+    /// The scripts' copies so far, by (owner, script), which name the IDs of the next one (see
+    /// `spawn_ids`). The seed plays no part.
     script_spawns: BTreeMap<(Id, String), u64>,
     /// The last number a script's timer got.
     timers: u64,
     /// The game variables' values by (variable, key): the empty key is the variable's own
     /// value, which starts at the declared one; a key never written reads the declared value.
     variables: BTreeMap<(Id, String), Value>,
-    /// The saved progress as the host gave it, then as Salvar progresso and Apagar progresso
-    /// left it; Ler progresso salvo reads whether there is any.
+    /// The saved progress as the host gave it, then as `save.write` and `save.clear` left it;
+    /// `save.exists` reads whether there is any.
     save: crate::save::SaveSlot,
     /// Seconds of `time` spent in the game pause, in every scene of the run: the game clock is
     /// `time` minus them (see `Runtime::game_time`).
     paused_for: f64,
     /// The music, the effect loops and the volumes, which the hosts play.
     audio: crate::audio::AudioState,
-    /// The (owner, node) actions whose failure no one read and the log already told.
-    failures_logged: BTreeSet<(Id, Id)>,
     /// The script errors the log told, by object (empty for a script that did not load) and
     /// place, with the line told and how many times each happened: a repeat only counts.
     script_errors: BTreeMap<(Id, scripts::ErrorPlace), (String, u64)>,
@@ -344,7 +306,7 @@ impl RunState {
 pub struct RuntimeOptions {
     /// Keep a [`Recording`] from the scene start logic on, as [`Runtime::recorded`] does.
     pub record: bool,
-    /// What Sortear número draws from: hosts that play pass entropy, a headless run the seed
+    /// What the scripts draw from: hosts that play pass entropy, a headless run the seed
     /// asked for, 0 by default. The same seed and inputs give the same draws.
     pub seed: u64,
     /// The progress saved by earlier runs, which starts the persistent game variables before
@@ -359,42 +321,40 @@ pub struct Runtime {
     project: Project,
     scene_id: Id,
     index: OnceLock<Result<SceneIndex, String>>,
-    graphs: HashMap<Id, Arc<PreparedGraph>>,
     pub paused: bool,
     pub logs: Vec<LogLine>,
-    pub traces: Vec<NodeTrace>,
-    /// Lines ever added to `logs` and `traces`, those dropped or taken included: a host that
-    /// reads them across frames finds the new ones with [`Runtime::logs_written`].
+    /// Lines ever added to `logs`, those dropped or taken included: a host that reads them
+    /// across frames finds the new ones with [`Runtime::logs_written`].
     logs_written: u64,
-    traces_written: u64,
     /// What each script file wrote with `print` and `warn` in the step in progress, by path
     /// (an empty path for lines with no script line): see [`SCRIPT_LINES_PER_STEP`].
     script_lines: BTreeMap<String, ScriptLines>,
     /// Sounds requested since the host last took them, scene changes included: a sound
     /// played right before a restart is heard.
     pub sounds: Vec<SoundRequest>,
-    /// How many of `sounds` came before the first `action.scene` of this step. A later one in
-    /// the same step drops the rest: they belong to scenes that started and ended within the
-    /// step, as in a scene that restarts itself as it starts until the work budget runs out.
+    /// How many of `sounds` came before the first scene change logic asked for in this step. A
+    /// later one in the same step drops the rest: they belong to scenes that started and ended
+    /// within the step, as in a scene that restarts itself as it starts until the work budget runs
+    /// out.
     sounds_before_change: Option<usize>,
     /// The same for the recording's audio changes.
     audio_before_change: Option<usize>,
     /// How many of the recording's audio changes came before this step.
     audio_step_start: usize,
-    /// What Salvar progresso and Apagar progresso asked since the host last took them, oldest
+    /// What `save.write` and `save.clear` asked since the host last took them, oldest
     /// first. Unlike sounds, scene changes and `stop` never drop them: they are the game's state.
     pub save_requests: Vec<crate::save::SaveRequest>,
     /// Scenes started by `change_scene` (reloads included), oldest first, until a host takes them.
     pub scene_starts: Vec<Id>,
     /// Off unless the runtime was created with `recorded`.
     pub recording: Option<Recording>,
-    /// Sair do jogo ran: the player closes, the editor test stops, a simulation ends.
+    /// Logic asked to quit: the player closes, the editor test stops, a simulation ends.
     pub quit_requested: bool,
     /// The run clock, which the game pause does not stop (see `game_time`).
     pub time: f64,
     /// The game's own pause (see the module docs); a scene starts without it.
     game_paused: bool,
-    /// Mostrar / esconder cursor showed the cursor: the mouse is free and turns no camera,
+    /// Logic showed the cursor: the mouse is free and turns no camera,
     /// while the game runs on. A scene starts with the camera's own capture.
     cursor_shown: bool,
     source: Project,
@@ -407,15 +367,13 @@ pub struct Runtime {
     cameras: cameras::Cameras,
     physics_dirty: bool,
     input_timeline: crate::input_timeline::InputTimeline,
-    input_modes: OnceLock<BTreeMap<String, u8>>,
-    event_operations: OnceLock<EventCatalog>,
+    event_catalog: OnceLock<EventCatalog>,
     step_input: InputFrame,
     query_work: usize,
     ready: VecDeque<Task>,
     waiting: Vec<Task>,
     bodies: HashMap<Id, BodyState>,
     animations: HashMap<Id, AnimationPlayer>,
-    disabled_behaviors: HashSet<Id>,
     overlap_pairs: HashSet<(Id, Id)>,
     area_activations: HashMap<Id, u64>,
     damage_hits: HashMap<(Id, u64), Weak<Mutex<HashSet<Id>>>>,
@@ -451,7 +409,7 @@ pub struct Runtime {
     /// The copies made during the call in progress, whose scripts start when it ends.
     copies_to_start: Vec<HashSet<Id>>,
     /// The area and the hits of the area event whose script call runs: `first_hit` on that area
-    /// counts in them, as the node's flow does.
+    /// counts in them.
     script_hits: Option<(Id, HitLease)>,
 }
 
@@ -484,14 +442,11 @@ impl Runtime {
         let project = &*project;
         let mut runtime = Self {
             index: OnceLock::new(),
-            graphs: HashMap::new(),
             project: project.clone(),
             scene_id: scene_id.into(),
             paused: false,
             logs: Vec::new(),
-            traces: Vec::new(),
             logs_written: 0,
-            traces_written: 0,
             script_lines: BTreeMap::new(),
             sounds: Vec::new(),
             sounds_before_change: None,
@@ -514,15 +469,13 @@ impl Runtime {
             cameras: Default::default(),
             physics_dirty: true,
             input_timeline: Default::default(),
-            input_modes: OnceLock::new(),
-            event_operations: OnceLock::new(),
+            event_catalog: OnceLock::new(),
             step_input: InputFrame::default(),
             query_work: 0,
             ready: VecDeque::new(),
             waiting: Vec::new(),
             bodies: HashMap::new(),
             animations: HashMap::new(),
-            disabled_behaviors: HashSet::new(),
             overlap_pairs: HashSet::new(),
             area_activations: HashMap::new(),
             damage_hits: HashMap::new(),
@@ -554,8 +507,7 @@ impl Runtime {
         runtime.start_scripts();
         runtime.play_starting_animations(None);
         runtime.emit(RuntimeEvent::SceneStart);
-        let mut budget = MAX_NODE_WORK;
-        runtime.process_tasks(&mut budget);
+        runtime.process_tasks();
         runtime.script_costs.end_step();
         runtime.summarize_script_lines();
         runtime.settle_audio_changes();
@@ -590,9 +542,7 @@ impl Runtime {
     pub fn scene_mut(&mut self) -> &mut Scene {
         self.physics_dirty = true;
         self.index.take();
-        self.graphs.clear();
-        self.input_modes.take();
-        self.event_operations.take();
+        self.event_catalog.take();
         self.scene_mut_internal()
     }
     fn scene_mut_internal(&mut self) -> &mut Scene {
@@ -635,7 +585,6 @@ impl Runtime {
             wheel,
         } = &self.step_input;
         [
-            ("graphs", self.graphs.is_empty()),
             ("input_timeline", self.input_timeline.is_empty()),
             ("pending_pressed", self.pending_pressed.is_empty()),
             ("pending_released", self.pending_released.is_empty()),
@@ -662,7 +611,6 @@ impl Runtime {
             ("waiting", self.waiting.is_empty()),
             ("bodies", self.bodies.is_empty()),
             ("animations", self.animations.is_empty()),
-            ("disabled_behaviors", self.disabled_behaviors.is_empty()),
             ("disabled_scripts", self.disabled_scripts.is_empty()),
             ("script_memory", self.script_memory.is_empty()),
             ("messages", self.messages.is_empty()),
@@ -694,12 +642,10 @@ impl Runtime {
     pub fn stop(&mut self) {
         self.stopped = true;
         self.set_paused(true);
-        self.graphs.clear();
         self.ready.clear();
         self.waiting.clear();
         self.sounds.clear();
         self.animations.clear();
-        self.disabled_behaviors.clear();
         self.disabled_scripts.clear();
         self.scripts = None;
         self.script_callbacks.clear();
@@ -726,8 +672,8 @@ impl Runtime {
             return;
         }
         if self.entity(entity).is_none() {
-            // An object the game removed is named as the project had it; a copy action.spawn
-            // has not made has no name, and its ID is not shown.
+            // An object the game removed is named as the project had it; a copy not made
+            // yet has no name, and its ID is not shown.
             let name = [&self.project, &self.source]
                 .into_iter()
                 .flat_map(|project| &project.scenes)
@@ -828,12 +774,11 @@ impl Runtime {
         self.update_presentation(elapsed);
     }
     /// One step. In the game pause only the clock, input events, logic and activations run:
-    /// the camera, Ao passo, movement, animations and areas wait, and so do waits, whose due
+    /// the camera, on_step, movement, animations and areas wait, and so do timers, whose due
     /// times are in game time. A pause that logic starts in the first logic phase skips the
     /// world phase of that same step; one it ends takes effect on the next step. Both logic
-    /// phases share the step's own work budget, so a run does the same at any frame rate.
+    /// phases share the scripts' work of the step, so a run does the same at any frame rate.
     fn fixed_step(&mut self, input: &InputFrame) {
-        let mut budget = MAX_NODE_WORK;
         if let Some(host) = &self.scripts {
             host.begin_step();
         }
@@ -854,24 +799,19 @@ impl Runtime {
         self.run.audio.prune(self.time);
         if paused {
             self.run.paused_for += f64::from(FIXED_DT);
-        } else if self.event_used("event.step") {
+        } else if self.hears(Callback::Step) {
             self.emit(RuntimeEvent::FixedStep);
         }
         for action in &input.pressed {
             self.emit(RuntimeEvent::Input(action.clone()));
         }
-        for action in &input.held {
-            if self.input_mode_used(action, 1) {
-                self.emit(RuntimeEvent::InputHeld(action.clone()));
-            }
-        }
-        for action in &input.released {
-            if self.input_mode_used(action, 2) || self.event_catalog().input {
+        if self.hears(Callback::Input) {
+            for action in &input.released {
                 self.emit(RuntimeEvent::InputReleased(action.clone()));
             }
         }
         self.timed_phase(Phase::Logic, |r| {
-            crate::metrics::timed(|| r.process_tasks(&mut budget), |c, ns| c.tasks_ns += ns);
+            crate::metrics::timed(|| r.process_tasks(), |c, ns| c.tasks_ns += ns);
         });
         if paused || self.game_paused {
             self.collect_activations();
@@ -899,7 +839,7 @@ impl Runtime {
                 .extend_from_slice(self.movement_records());
             self.recording = Some(recording);
         }
-        if self.event_used("event.character") {
+        if self.hears(Callback::Character) {
             for record in self.movement_records().to_vec() {
                 self.emit(RuntimeEvent::Movement(record));
             }
@@ -915,7 +855,7 @@ impl Runtime {
             );
         });
         self.timed_phase(Phase::Logic, |r| {
-            crate::metrics::timed(|| r.process_tasks(&mut budget), |c, ns| c.tasks_ns += ns);
+            crate::metrics::timed(|| r.process_tasks(), |c, ns| c.tasks_ns += ns);
         });
         self.collect_activations();
     }
@@ -953,10 +893,6 @@ impl Runtime {
     /// `logs`.
     pub fn logs_written(&self) -> u64 {
         self.logs_written
-    }
-    /// Node traces written since the runtime started; the last `traces.len()` are in `traces`.
-    pub fn traces_written(&self) -> u64 {
-        self.traces_written
     }
     /// A plain log line of the engine's own, from no object.
     pub(crate) fn log(&mut self, message: String) {
@@ -1039,25 +975,6 @@ impl Runtime {
             self.logs.drain(..100);
         }
     }
-    fn input_mode_used(&self, action: &str, bit: u8) -> bool {
-        let modes = self.input_modes.get_or_init(|| {
-            let mut result = BTreeMap::new();
-            for entity in &self.scene().entities {
-                for node in &entity.graph.nodes {
-                    if node.operation == "event.input" {
-                        let mode = match node.text("mode") {
-                            "held" => 1,
-                            "released" => 2,
-                            _ => 0,
-                        };
-                        *result.entry(node.text("action").to_owned()).or_insert(0) |= mode;
-                    }
-                }
-            }
-            result
-        });
-        modes.get(action).is_some_and(|m| m & bit != 0)
-    }
     fn next_serial(&mut self) -> u64 {
         self.serial = self.serial.wrapping_add(1).max(1);
         self.serial
@@ -1100,108 +1017,29 @@ impl Runtime {
         // own strong leases; completed activations cannot accumulate here.
         self.damage_hits.retain(|_, hits| hits.strong_count() > 0);
     }
-    /// Queues the tasks of `event`: in scene order, each object's graph nodes that hear it and
-    /// then, in the order of its list, its scripts' callbacks.
+    pub fn step_input(&self) -> &InputFrame {
+        &self.step_input
+    }
+    /// Queues the tasks of `event`: in scene order and, for each object, in the order of its list,
+    /// the callbacks of its scripts that hear it.
     pub fn emit(&mut self, event: RuntimeEvent) {
         if self.stopped {
             return;
         }
         let generated_activation = self.next_serial();
         let mut found = Vec::new();
-        let catalog = self.event_catalog();
-        for (slot, &index) in catalog.owners.iter().enumerate() {
-            let entity = &self.scene().entities[index];
+        for (index, scripts) in &self.event_catalog().owners {
+            let entity = &self.scene().entities[*index];
             crate::metrics::count(|c| c.event_entity_visits += 1);
-            // A graph that stopped hears nothing; the object's scripts still do.
-            let nodes: &[Node] = if self.disabled_behaviors.contains(&entity.id) {
-                &[]
-            } else {
-                &entity.graph.nodes
-            };
-            for node in nodes {
-                let matches = match &event {
-                    RuntimeEvent::FixedStep => node.operation == "event.step",
-                    RuntimeEvent::Movement(record) => {
-                        node.operation == "event.character"
-                            && node
-                                .params
-                                .get("target")
-                                .and_then(Value::object)
-                                .unwrap_or(&entity.id)
-                                == record.object
-                            && node.text("kind") == movement_nodes::event_kind(&record.event)
-                    }
-                    RuntimeEvent::SceneStart => node.operation == "event.scene_start",
-                    RuntimeEvent::Input(action) => {
-                        node.operation == "event.input"
-                            && node.text("action") == action
-                            && matches!(node.text("mode"), "" | "pressed")
-                    }
-                    RuntimeEvent::InputHeld(action) => {
-                        node.operation == "event.input"
-                            && node.text("action") == action
-                            && node.text("mode") == "held"
-                    }
-                    RuntimeEvent::InputReleased(action) => {
-                        node.operation == "event.input"
-                            && node.text("action") == action
-                            && node.text("mode") == "released"
-                    }
-                    RuntimeEvent::Click(id) => entity.id == *id && node.operation == "event.click",
-                    RuntimeEvent::AreaEnter { area, .. } => {
-                        entity.id == *area && node.operation == "event.area_enter"
-                    }
-                    RuntimeEvent::AreaExit { area, .. } => {
-                        entity.id == *area && node.operation == "event.area_exit"
-                    }
-                    RuntimeEvent::Animation { object, marker, .. } => {
-                        entity.id == *object
-                            && node.operation == "event.animation"
-                            && node.text("marker") == marker
-                    }
-                    RuntimeEvent::Pause(paused) => {
-                        node.operation == "event.pause"
-                            && node.text("when") == if *paused { "pause" } else { "resume" }
-                    }
-                };
-                if matches {
-                    let (other, activation, trajectory) =
-                        self.event_context(&event, &entity.id, generated_activation);
-                    let values = movement_nodes::event_values(&event, self.game_time())
-                        .into_iter()
-                        .map(|(key, value)| ((node.id.clone(), key.into()), value))
-                        .collect();
-                    found.push(Task {
-                        due: self.game_time(),
-                        owner: entity.id.clone(),
-                        target: TaskTarget::Node(node.id.clone()),
-                        context: Context {
-                            owner: entity.id.clone(),
-                            other,
-                            activation,
-                            outputs: Arc::new(values),
-                            hits: None,
-                            trajectory,
-                        },
-                    });
-                }
-            }
-            self.script_event_tasks(
-                &event,
-                entity,
-                &catalog.scripts[slot],
-                generated_activation,
-                &mut found,
-            );
+            self.script_event_tasks(&event, entity, scripts, generated_activation, &mut found);
         }
-        // A graph's flow holds the hits of its activation, and so does a script's call of an
-        // area's event, which `first_hit` counts in.
-        let area_event = matches!(
+        // The call of an area's event holds the hits of its activation, which `first_hit`
+        // counts in.
+        if matches!(
             event,
             RuntimeEvent::AreaEnter { .. } | RuntimeEvent::AreaExit { .. }
-        );
-        for task in &mut found {
-            if task.is_node() || area_event {
+        ) {
+            for task in &mut found {
                 task.context.hits = Some(self.lease(&task.owner, task.context.activation));
             }
         }
@@ -1215,8 +1053,8 @@ impl Runtime {
             self.waiting.clear();
         }
     }
-    /// What a flow of `event` run for `owner` reads as its context object, its activation and
-    /// the character trajectory it hangs on.
+    /// What a task of `event` for `owner` keeps as the object it is about, its activation and the
+    /// character trajectory it hangs on.
     fn event_context(
         &self,
         event: &RuntimeEvent,
@@ -1244,22 +1082,17 @@ impl Runtime {
                 .states
                 .get(other)
                 .map(|s| (other.clone(), s.trajectory)),
-            RuntimeEvent::FixedStep
-            | RuntimeEvent::Input(_)
-            | RuntimeEvent::InputHeld(_)
-            | RuntimeEvent::InputReleased(_) => self
-                .characters
-                .states
-                .get(owner)
-                .map(|s| (owner.clone(), s.trajectory)),
+            RuntimeEvent::FixedStep | RuntimeEvent::Input(_) | RuntimeEvent::InputReleased(_) => {
+                self.characters
+                    .states
+                    .get(owner)
+                    .map(|s| (owner.clone(), s.trajectory))
+            }
             _ => None,
         };
         (other, activation, trajectory)
     }
-    fn process_tasks(&mut self, budget: &mut usize) {
-        if *budget == 0 {
-            return;
-        }
+    fn process_tasks(&mut self) {
         let mut future = Vec::new();
         let now = self.game_time();
         for task in std::mem::take(&mut self.waiting) {
@@ -1289,391 +1122,16 @@ impl Runtime {
             {
                 continue;
             }
-            match &task.target {
-                TaskTarget::Node(node) => {
-                    if self.disabled_behaviors.contains(&task.owner)
-                        || self.entity(&task.owner).is_none()
-                    {
-                        continue;
-                    }
-                    let owner = task.owner.clone();
-                    let node = node.clone();
-                    let result = self.execute(task, budget);
-                    if let Err(error) = result {
-                        // The owner is still in the scene (checked above): its name is kept
-                        // with the line, for a copy removed before the editor reads it.
-                        let line = format!(
-                            "Objeto {} / nó {}: {error}. Comportamento interrompido.",
-                            owner, node
-                        );
-                        self.log_from(LogLevel::Log, line, Some(&owner), None);
-                        self.disabled_behaviors.insert(owner.clone());
-                        // The graph's tasks: the object's scripts go on.
-                        self.ready
-                            .retain(|queued| queued.owner != owner || !queued.is_node());
-                        self.waiting
-                            .retain(|queued| queued.owner != owner || !queued.is_node());
-                    }
-                }
-                TaskTarget::Script(_) => {
-                    if self.entity(&task.owner).is_none() {
-                        continue;
-                    }
-                    // The step's work for scripts ran out: this task and those after it go on
-                    // in the next step, in their order.
-                    if let Some(task) = self.run_script_task(task) {
-                        self.ready.push_front(task);
-                        break;
-                    }
-                }
+            if self.entity(&task.owner).is_none() {
+                continue;
             }
-            if *budget == 0 {
-                if !self.ready.is_empty() {
-                    self.log("Limite de trabalho por atualização atingido; demais tarefas retomam no próximo passo.".into());
-                }
+            // The step's work for scripts ran out: this task and those after it go on in the
+            // next step, in their order.
+            if let Some(task) = self.run_script_task(task) {
+                self.ready.push_front(task);
                 break;
             }
         }
-    }
-    fn spend(budget: &mut usize) -> Result<(), String> {
-        if *budget == 0 {
-            return Err(format!(
-                "Limite de {MAX_NODE_WORK} operações por atualização"
-            ));
-        }
-        *budget -= 1;
-        Ok(())
-    }
-    fn input_value(
-        &self,
-        graph: &PreparedGraph,
-        node: &Node,
-        input: &str,
-        context: &Context,
-        budget: &mut usize,
-        depth: usize,
-    ) -> Result<Value, String> {
-        if depth > 64 {
-            return Err("Profundidade de dados excede 64 nós".into());
-        }
-        if let Some(edge) = graph.input(&node.id, input) {
-            return self.output_value(
-                graph,
-                &edge.from_node,
-                &edge.from_port,
-                context,
-                budget,
-                depth + 1,
-            );
-        }
-        node.params
-            .get(input)
-            .cloned()
-            .ok_or_else(|| format!("Entrada {input} sem conexão ou parâmetro"))
-    }
-    fn target(
-        &self,
-        graph: &PreparedGraph,
-        node: &Node,
-        context: &Context,
-        budget: &mut usize,
-        depth: usize,
-    ) -> Result<Id, String> {
-        match self.input_value(graph, node, "target", context, budget, depth)? {
-            Value::Object(None) if graph.input(&node.id,"target").is_some() => Err("A porta Objeto recebeu uma referência vazia; o responsável não será usado como substituto.".into()),
-            Value::Object(value) => Ok(value.unwrap_or_else(|| context.owner.clone())),
-            _ => Err("Entrada objeto precisa de referência de objeto".into()),
-        }
-    }
-    fn output_value(
-        &self,
-        graph: &PreparedGraph,
-        id: &str,
-        output: &str,
-        context: &Context,
-        budget: &mut usize,
-        depth: usize,
-    ) -> Result<Value, String> {
-        Self::spend(budget)?;
-        let node = graph.node(id).ok_or("Nó de dados não existe")?;
-        if let Some(value) = context.outputs.get(&(id.into(), output.into())) {
-            return Ok(value.clone());
-        }
-        if node.operation.starts_with("event.") {
-            return match output {
-                "context" => Ok(Value::Object(context.other.clone())),
-                "self" => Ok(Value::Object(Some(context.owner.clone()))),
-                _ => Err("Saída de evento não contém dados".into()),
-            };
-        }
-        match node.operation.as_str() {
-            "value.number" | "value.text" | "value.bool" | "value.object" | "value.vector2"
-            | "value.vector3" | "value.surface" => node
-                .params
-                .get("value")
-                .cloned()
-                .ok_or("Constante sem valor".into()),
-            "attribute.get" => {
-                let target = self.target(graph, node, context, budget, depth + 1)?;
-                self.attribute(&target, node.text("attribute"))?
-                    .cloned()
-                    .ok_or_else(|| {
-                        format!(
-                            "Atributo {} não existe no objeto {target}",
-                            node.text("attribute")
-                        )
-                    })
-            }
-            "condition.compare" => {
-                let a = self.input_value(graph, node, "a", context, budget, depth + 1)?;
-                let b = self.input_value(graph, node, "b", context, budget, depth + 1)?;
-                let result = match node.text("operator") {
-                    "==" => a == b,
-                    "!=" => a != b,
-                    operator => {
-                        let a = a.number().ok_or("Comparação de ordem precisa de números")?;
-                        let b = b.number().ok_or("Comparação de ordem precisa de números")?;
-                        match operator {
-                            ">" => a > b,
-                            ">=" => a >= b,
-                            "<" => a < b,
-                            "<=" => a <= b,
-                            _ => return Err("Comparador inválido".into()),
-                        }
-                    }
-                };
-                Ok(Value::Bool(result))
-            }
-            _ => self.game_data(graph, node, output, context, budget, depth),
-        }
-    }
-    fn outputs(
-        &mut self,
-        graph: &PreparedGraph,
-        node: &Node,
-        ports: &[&str],
-        context: Context,
-        delay: f64,
-    ) {
-        let mut tasks = Vec::new();
-        for port in ports {
-            for edge in graph.outputs(&node.id, port) {
-                tasks.push(Task {
-                    due: self.game_time() + delay,
-                    owner: context.owner.clone(),
-                    target: TaskTarget::Node(edge.to_node.clone()),
-                    context: context.clone(),
-                });
-            }
-        }
-        if delay > 0.0 {
-            self.waiting.extend(tasks);
-        } else {
-            for task in tasks.into_iter().rev() {
-                self.ready.push_front(task);
-            }
-        }
-    }
-    fn execute(&mut self, task: Task, budget: &mut usize) -> Result<(), String> {
-        crate::metrics::count(|c| c.actions += 1);
-        Self::spend(budget)?;
-        let graph = if let Some(graph) = self.graphs.get(&task.owner) {
-            graph.clone()
-        } else {
-            let graph = Arc::new(PreparedGraph::new(
-                self.entity(&task.owner)
-                    .ok_or("Objeto removido")?
-                    .graph
-                    .clone(),
-            ));
-            self.graphs.insert(task.owner.clone(), graph.clone());
-            graph
-        };
-        let TaskTarget::Node(node) = &task.target else {
-            unreachable!("only a node's task reaches execute");
-        };
-        let node = graph.node(node).ok_or("Nó não encontrado")?;
-        let mut context = task.context;
-        self.traces_written += 1;
-        let name = self
-            .entity(&task.owner)
-            .map(|e| e.name.clone())
-            .unwrap_or_default();
-        self.traces.push(NodeTrace {
-            object: task.owner.clone(),
-            name,
-            node: node.id.clone(),
-            operation: node.operation.clone(),
-            time: self.time,
-        });
-        if self.traces.len() > 256 {
-            self.traces.drain(..64);
-        }
-        let mut ports = vec!["exec"];
-        let mut delay = 0.0;
-        match node.operation.as_str() {
-            // The event ran: what follows no longer hangs on the trajectory it came from.
-            operation if operation.starts_with("event.") => context.trajectory = None,
-            "condition.branch" => {
-                let condition = self
-                    .input_value(&graph, node, "condition", &context, budget, 0)?
-                    .boolean()
-                    .ok_or("Condição precisa ser booleana")?;
-                ports = vec![if condition { "then" } else { "else" }];
-            }
-            "control.sequence" => ports = vec!["first", "second", "third"],
-            "control.wait" => {
-                delay = self
-                    .input_value(&graph, node, "seconds", &context, budget, 0)?
-                    .number()
-                    .ok_or("Espera precisa de segundos numéricos")?;
-                if !delay.is_finite() || !(0.0..=MAX_WAIT).contains(&delay) {
-                    return Err(format!("Espera deve estar entre 0 e {MAX_WAIT} segundos"));
-                }
-                delay = delay.max(f64::from(FIXED_DT));
-            }
-            "debug.message" => {
-                let mut message = node.text("message").to_owned();
-                if graph.input(&node.id, "value").is_some() {
-                    let value = self.input_value(&graph, node, "value", &context, budget, 0)?;
-                    let value = self.logged_value(&value);
-                    message = if message.is_empty() {
-                        value
-                    } else {
-                        format!("{message}: {value}")
-                    };
-                }
-                let line = format!("[{} / {}] {message}", task.owner, node.id);
-                self.log_from(LogLevel::Log, line, Some(&task.owner), None);
-            }
-            "attribute.set" => {
-                let target = self.target(&graph, node, &context, budget, 0)?;
-                let value = self.input_value(&graph, node, "value", &context, budget, 0)?;
-                self.set_attribute(&target, node.text("attribute"), value)?;
-            }
-            "action.damage" => {
-                let target = self.target(&graph, node, &context, budget, 0)?;
-                let amount = self
-                    .input_value(&graph, node, "amount", &context, budget, 0)?
-                    .number()
-                    .ok_or("Dano precisa ser numérico")?;
-                operations::check_damage(amount)?;
-                let hits = context
-                    .hits
-                    .as_ref()
-                    .ok_or("Ativação sem contexto de acerto")?;
-                // Once per activation and target, unless the node says otherwise.
-                if !node.boolean("once", true) || !hits.lock().unwrap().contains(&target) {
-                    self.damage(&target, node.text("attribute"), amount)?;
-                    hits.lock().unwrap().insert(target);
-                }
-            }
-            "action.animation" => {
-                let target = self.target(&graph, node, &context, budget, 0)?;
-                self.play_animation(&target, node.text("clip"), node.boolean("restart", true))?;
-            }
-            "action.spawn" => {
-                let template = self.target(&graph, node, &context, budget, 0)?;
-                let offset = Vec3::new(
-                    node.number("x", 0.0) as f32,
-                    node.number("y", 0.0) as f32,
-                    node.number("z", 0.0) as f32,
-                );
-                let root = self.spawn_copy(&template, offset, (&context.owner, &node.id))?;
-                Arc::make_mut(&mut context.outputs).insert(
-                    (node.id.clone(), "created".into()),
-                    Value::Object(Some(root)),
-                );
-            }
-            "action.remove" => {
-                let target = self.target(&graph, node, &context, budget, 0)?;
-                self.remove_object(&target);
-                if self.entity(&context.owner).is_none() {
-                    return Ok(());
-                }
-            }
-            "action.component" => {
-                // The physics view is refreshed even when the target or the component fails.
-                self.physics_dirty = true;
-                let target = self.target(&graph, node, &context, budget, 0)?;
-                let enabled = node.boolean("enabled", true);
-                let component = ObjectComponent::from_id(node.text("component")).ok_or(
-                    "Componente desconhecido; use collider/controller/visible/behavior/animation/platform",
-                )?;
-                self.set_component_enabled(&target, component, enabled)?;
-            }
-            "action.scene" => {
-                let scene = self.scene_destination(&graph, node, &context, budget)?;
-                self.change_scene_from_logic(&scene)?;
-                return Ok(());
-            }
-            _ => {
-                if !self.game_action(&graph, node, &mut context, budget)? {
-                    return Err(format!("Operação {} não é executável", node.operation));
-                }
-            }
-        }
-        self.report_unread_failure(&graph, &task.owner, node, &context);
-        self.outputs(&graph, node, &ports, context, delay);
-        Ok(())
-    }
-    /// A value as Mensagem de diagnóstico writes it: numbers in full, texts as they are,
-    /// objects and surfaces by name.
-    fn logged_value(&self, value: &Value) -> String {
-        let numbers = |values: &[f32]| {
-            let numbers: Vec<String> = values.iter().map(|v| (v + 0.).to_string()).collect();
-            format!("({})", numbers.join("; "))
-        };
-        match value {
-            Value::Number(number) => (number + 0.).to_string(),
-            Value::Text(text) => text.clone(),
-            Value::Bool(true) => "verdadeiro".into(),
-            Value::Bool(false) => "falso".into(),
-            Value::Object(Some(id)) => self
-                .entity(id)
-                .map_or_else(|| "objeto ausente".into(), |e| e.name.clone()),
-            Value::Object(None) => "nenhum objeto".into(),
-            Value::Vector2(v) => numbers(v),
-            Value::Vector3(v) => numbers(v),
-            Value::Surface(Some(id)) => self
-                .project
-                .surfaces
-                .iter()
-                .find(|s| s.id == *id)
-                .map_or_else(|| "superfície ausente".into(), |s| s.name.clone()),
-            Value::Surface(None) => "nenhuma superfície".into(),
-        }
-    }
-    /// An action that answers its failure in Sucesso and Motivo de recusa (Teleportar com
-    /// segurança, the queries) failed and its graph reads neither: nothing would show it, so
-    /// the log says it once per node in the run, naming the object, the node and the reason.
-    fn report_unread_failure(
-        &mut self,
-        graph: &PreparedGraph,
-        owner: &str,
-        node: &Node,
-        context: &Context,
-    ) {
-        let output = |port: &str| context.outputs.get(&(node.id.clone(), port.to_owned()));
-        if output("success") != Some(&Value::Bool(false))
-            || ["success", "error"]
-                .iter()
-                .any(|port| graph.outputs(&node.id, port).next().is_some())
-            || !self
-                .run
-                .failures_logged
-                .insert((owner.to_owned(), node.id.clone()))
-        {
-            return;
-        }
-        let reason = match output("error") {
-            Some(Value::Text(reason)) if !reason.is_empty() => reason.clone(),
-            _ => "sem motivo informado".into(),
-        };
-        let object = self.entity(owner).map_or(owner, |e| e.name.as_str());
-        let label = crate::graph::definition(&node.operation).map_or("", |def| def.label);
-        let line = format!("{object} · {label} falhou: {reason}");
-        self.log_from(LogLevel::Log, line, Some(owner), None);
     }
     pub fn remove_object(&mut self, id: &str) {
         self.physics_dirty = true;
@@ -1682,10 +1140,8 @@ impl Runtime {
         characters.remove_entities(&ids, self.scene(), self.game_time());
         self.characters = characters;
         self.index.take();
-        self.input_modes.take();
-        self.event_operations.take();
+        self.event_catalog.take();
         self.scene_mut_internal().remove_subtree(id);
-        self.graphs.retain(|owner, _| !ids.contains(owner));
         self.area_hits.retain(|owner, _| !ids.contains(owner));
         self.area_activations
             .retain(|owner, _| !ids.contains(owner));
@@ -1693,7 +1149,6 @@ impl Runtime {
         self.waiting.retain(|task| !ids.contains(&task.owner));
         self.bodies.retain(|owner, _| !ids.contains(owner));
         self.animations.retain(|owner, _| !ids.contains(owner));
-        self.disabled_behaviors.retain(|owner| !ids.contains(owner));
         self.disabled_scripts
             .retain(|(owner, _)| !ids.contains(owner));
         if let Some(host) = &self.scripts {
@@ -1729,11 +1184,8 @@ impl Runtime {
                     })
                     .contains(owner.as_str())
         };
-        self.run.rolls.retain(|(owner, _), _| keep(owner));
-        self.run.spawns.retain(|(owner, _), _| keep(owner));
         self.run.script_rolls.retain(|(owner, ..), _| keep(owner));
         self.run.script_spawns.retain(|(owner, _), _| keep(owner));
-        self.run.failures_logged.retain(|(owner, _)| keep(owner));
         self.run
             .script_errors
             .retain(|(owner, _), _| owner.is_empty() || keep(owner));
@@ -1743,9 +1195,7 @@ impl Runtime {
     }
     pub fn change_scene(&mut self, id: &str) -> Result<(), String> {
         self.index.take();
-        self.input_modes.take();
-        self.event_operations.take();
-        self.graphs.clear();
+        self.event_catalog.take();
         let scene = self
             .source
             .scene(id)
@@ -1772,7 +1222,6 @@ impl Runtime {
         self.waiting.clear();
         self.bodies.clear();
         self.animations.clear();
-        self.disabled_behaviors.clear();
         self.disabled_scripts.clear();
         self.script_memory.clear();
         self.messages.clear();
@@ -1782,7 +1231,7 @@ impl Runtime {
         self.area_hits.clear();
         self.pending_pressed.clear();
         self.pending_released.clear();
-        // The new scene starts unpaused, without Ao pausar ou retomar: the menu that showed
+        // The new scene starts unpaused, without calling on_pause: the menu that showed
         // the pause went with the old one.
         if std::mem::take(&mut self.game_paused)
             && let Some(recording) = &mut self.recording
@@ -1792,8 +1241,8 @@ impl Runtime {
         // The camera of the new scene captures the mouse as it does by itself.
         self.cursor_shown = false;
         // Sounds already requested still play ("play a sound, then restart"): the host takes
-        // them after the step. action.scene drops those of scenes left within the step. The
-        // music and the volumes go on; the effect loops end with the scene.
+        // them after the step. A change logic asks for drops those of scenes left within the step.
+        // The music and the volumes go on; the effect loops end with the scene.
         self.run.audio.change_scene();
         self.physics_dirty = true;
         self.step_input = InputFrame::default();
@@ -2090,8 +1539,8 @@ impl Runtime {
             }
         }
         // Preserve pair state for future listeners, but do not compute a full
-        // difference of dense sets when no graph consumes exit events (or records them).
-        let listened = self.event_used("event.area_exit");
+        // difference of dense sets when no script hears exits (and no recording keeps them).
+        let listened = self.hears(Callback::AreaExit);
         if listened || self.recording.is_some() {
             let mut exited: Vec<_> = self
                 .overlap_pairs
@@ -2154,25 +1603,20 @@ pub fn collider_box(scene: &Scene, id: &str) -> Option<Aabb> {
     crate::spatial::collider_bounds(scene, id).ok()
 }
 
-/// The IDs of copy number `count` made by the Criar cópia node of `(owner, node)`: each comes
-/// from the ID of the original object, clip or node, so a run that makes the same copies gives
-/// them the same IDs, in any order and whatever the seed. An ID the scene already has is
-/// asked again and salted. `domain` tells who copies: `b"oxy.spawn"` for nodes, another for
-/// scripts, whose `(owner, script)` never meets a node's IDs.
-fn spawn_ids(
-    domain: &'static [u8],
-    (owner, node): &(Id, String),
-    count: u64,
-) -> impl FnMut(&str) -> Id {
-    let (owner, node) = (owner.clone(), node.clone());
+/// The IDs of copy number `count` that the script of `(owner, script)` makes: each comes from the
+/// ID of the original object or clip, so a run that makes the same copies gives them the same
+/// IDs, in any order and whatever the seed. An ID the scene already has is asked again and
+/// salted.
+fn spawn_ids((owner, script): &(Id, String), count: u64) -> impl FnMut(&str) -> Id {
+    let (owner, script) = (owner.clone(), script.clone());
     let mut salts: HashMap<Id, u64> = HashMap::new();
     move |original: &str| {
         let salt = salts.entry(original.into()).or_insert(0);
         let (count, extra) = (count.to_le_bytes(), salt.to_le_bytes());
         let mut parts = vec![
-            domain,
+            b"oxy.script.spawn".as_slice(),
             owner.as_bytes(),
-            node.as_bytes(),
+            script.as_bytes(),
             &count,
             original.as_bytes(),
         ];
@@ -2597,157 +2041,5 @@ mod tests {
                 .position,
             [5.0, 2.0, 3.0]
         );
-    }
-}
-
-/// The tests of the node graph, which go with it.
-#[cfg(test)]
-mod node_tests {
-    use super::*;
-    use crate::{
-        document::{Collider, Entity, Primitive},
-        graph::{Edge, Graph},
-    };
-    fn connect(graph: &mut Graph, from: &Node, port: &str, to: &Node, input: &str) {
-        graph.edges.push(Edge {
-            from_node: from.id.clone(),
-            from_port: port.into(),
-            to_node: to.id.clone(),
-            to_port: input.into(),
-        });
-    }
-    fn waiting_graph() -> (Project, Id) {
-        let mut project = Project::new("Isolamento");
-        let mut entity = Entity::new("Objeto", Some(Primitive::Rectangle));
-        entity
-            .attributes
-            .insert("contador".into(), Value::Number(0.0));
-        let start = Node::new("event.scene_start", [0.0; 2]);
-        let mut wait = Node::new("control.wait", [200.0, 0.0]);
-        wait.params.insert("seconds".into(), Value::Number(0.1));
-        let mut set = Node::new("attribute.set", [400.0, 0.0]);
-        set.params
-            .insert("attribute".into(), Value::Text("contador".into()));
-        set.params.insert("value".into(), Value::Number(42.0));
-        connect(&mut entity.graph, &start, "exec", &wait, "exec");
-        connect(&mut entity.graph, &wait, "exec", &set, "exec");
-        entity.graph.nodes = vec![start, wait, set];
-        let id = entity.id.clone();
-        project.scenes[0].entities.push(entity);
-        (project, id)
-    }
-    #[test]
-    fn area_hit_is_once_per_activation_and_target() {
-        let mut project = Project::new("Acerto");
-        let mut area = Entity::new("Área", None);
-        area.collider = Some(Collider {
-            is_trigger: true,
-            ..Collider::default()
-        });
-        let event = Node::new("event.area_enter", [0.0; 2]);
-        let damage = Node::new("action.damage", [200.0, 0.0]);
-        connect(&mut area.graph, &event, "exec", &damage, "exec");
-        connect(&mut area.graph, &event, "context", &damage, "target");
-        area.graph.nodes = vec![event, damage];
-        let aid = area.id.clone();
-        let mut target = Entity::new("Alvo", None);
-        target.collider = Some(Collider::default());
-        target
-            .attributes
-            .insert("Vida".into(), Value::Number(100.0));
-        let tid = target.id.clone();
-        project.scenes[0].entities = vec![area, target];
-        let mut runtime = Runtime::new(&project, &project.start_scene).unwrap();
-        for _ in 0..30 {
-            runtime.advance(FIXED_DT, &InputFrame::default());
-        }
-        assert_eq!(
-            runtime.scene().entity(&tid).unwrap().attributes["Vida"],
-            Value::Number(90.0)
-        );
-        let activation = runtime.area_activations[&aid];
-        runtime.emit(RuntimeEvent::AreaEnter {
-            area: aid.clone(),
-            other: tid.clone(),
-            activation,
-        });
-        runtime.advance(FIXED_DT, &InputFrame::default());
-        assert_eq!(
-            runtime.scene().entity(&tid).unwrap().attributes["Vida"],
-            Value::Number(90.0)
-        );
-        runtime.emit(RuntimeEvent::AreaEnter {
-            area: aid,
-            other: tid.clone(),
-            activation: activation + 100,
-        });
-        runtime.advance(FIXED_DT, &InputFrame::default());
-        assert_eq!(
-            runtime.scene().entity(&tid).unwrap().attributes["Vida"],
-            Value::Number(80.0)
-        );
-    }
-    #[test]
-    fn data_type_failure_identifies_owner_and_stops_only_affected_behavior() {
-        let (mut project, id) = waiting_graph();
-        let broken = project.scenes[0].entity_mut(&id).unwrap();
-        let set = broken
-            .graph
-            .nodes
-            .iter_mut()
-            .find(|node| node.operation == "attribute.set")
-            .unwrap();
-        set.params
-            .insert("value".into(), Value::Text("não é número".into()));
-        let mut runtime = Runtime::new(&project, &project.start_scene).unwrap();
-        runtime.advance(0.2, &InputFrame::default());
-        assert!(runtime.disabled_behaviors.contains(&id));
-        assert!(
-            runtime
-                .logs
-                .iter()
-                .any(|line| line.text.contains(&id) && line.text.contains("incompatível"))
-        );
-        assert_eq!(
-            runtime.scene().entity(&id).unwrap().attributes["contador"],
-            Value::Number(0.0)
-        );
-    }
-    #[test]
-    fn task_budget_bounds_large_graph_without_blocking_fixed_steps() {
-        let mut project = Project::new("Orçamento");
-        // Together longer than the work of the most steps an advance takes, since each step
-        // has its own.
-        let mut ids = Vec::new();
-        for _ in 0..3 {
-            let mut entity = Entity::new("Fluxo longo", None);
-            let start = Node::new("event.click", [0.0; 2]);
-            let mut previous = start.clone();
-            entity.graph.nodes.push(start);
-            for index in 0..MAX_NODE_WORK * MAX_STEPS / 3 + 20 {
-                let next = Node::new("debug.message", [index as f32, 0.0]);
-                connect(&mut entity.graph, &previous, "exec", &next, "exec");
-                previous = next.clone();
-                entity.graph.nodes.push(next);
-            }
-            ids.push(entity.id.clone());
-            project.scenes[0].entities.push(entity);
-        }
-        let mut runtime = Runtime::new(&project, &project.start_scene).unwrap();
-        for id in &ids {
-            runtime.click(id);
-        }
-        runtime.advance(0.2, &InputFrame::default());
-        assert_eq!(runtime.pending_tasks(), 1);
-        assert!(runtime.time >= f64::from(FIXED_DT) * 7.9);
-        assert_eq!(runtime.traces_written(), (MAX_NODE_WORK * MAX_STEPS) as u64);
-        assert!(
-            runtime
-                .logs
-                .iter()
-                .any(|line| line.text.contains("Limite de trabalho"))
-        );
-        runtime.advance(FIXED_DT, &InputFrame::default());
-        assert_eq!(runtime.pending_tasks(), 0);
     }
 }

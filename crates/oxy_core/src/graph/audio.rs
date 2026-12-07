@@ -8,12 +8,6 @@ pub const STOP_CHANNELS: [(&str, &str); 3] = [
     ("effects", "Efeitos"),
     ("all", "Todos"),
 ];
-/// The volume Volume do canal sets and Ler volumes gives.
-pub const VOLUME_CHANNELS: [(&str, &str); 3] = [
-    ("master", "Geral"),
-    ("music", "Música"),
-    ("effects", "Efeitos"),
-];
 pub(super) fn definitions() -> Vec<OperationDef> {
     use PortType::*;
     let exec = || port("exec", "Executar", Exec);
@@ -89,7 +83,7 @@ pub fn audio_choices(
     Some(match (operation, parameter) {
         ("action.sound_loop", "channel") => &SOUND_CHANNELS,
         ("action.sound_stop", "channel") => &STOP_CHANNELS,
-        ("action.volume", "channel") => &VOLUME_CHANNELS,
+        ("action.volume", "channel") => &crate::audio::VOLUME_CHANNELS,
         _ => return None,
     })
 }

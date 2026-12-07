@@ -118,8 +118,8 @@ pub use registry::NameKind;
 pub(crate) use timers::{Repeat, ScriptTask, Share, Timer, TimerRoom, TimerStep};
 
 /// The fixed names a module's table gives the functions that hear events (design §3.6). The
-/// runtime calls them in tasks, on the object's turn in scene order, after its graph and in the
-/// order of its list of scripts.
+/// runtime calls them in tasks, on the object's turn in scene order, in the order of its
+/// list of scripts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Callback {
     /// The scene starts, or a copy that attaches the script appears.
@@ -164,24 +164,6 @@ impl Callback {
             Self::Message => "on_message",
         }
     }
-
-    /// The graph's event for the same happening, by which the runtime knows what its scene
-    /// hears (whether Esc pauses the game, whether exits are worked out); none for messages,
-    /// which the graph never hears.
-    pub(crate) fn event(self) -> Option<&'static str> {
-        Some(match self {
-            Self::Start => "event.scene_start",
-            Self::Step => "event.step",
-            Self::Input => "event.input",
-            Self::Click => "event.click",
-            Self::AreaEnter => "event.area_enter",
-            Self::AreaExit => "event.area_exit",
-            Self::Marker => "event.animation",
-            Self::Character => "event.character",
-            Self::Pause => "event.pause",
-            Self::Message => return None,
-        })
-    }
 }
 
 /// The callbacks a module defines.
@@ -194,6 +176,10 @@ impl Callbacks {
     }
     pub(crate) fn contains(self, callback: Callback) -> bool {
         self.0 & (1 << callback as u16) != 0
+    }
+    /// These and those of `other`.
+    pub(crate) fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
     }
     pub(crate) fn is_empty(self) -> bool {
         self.0 == 0

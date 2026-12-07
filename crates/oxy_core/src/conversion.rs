@@ -700,8 +700,8 @@ pub fn preview(path: &Path, project: &Project) -> Preview {
                 text: format!(
                     "Este projeto está no formato antigo da OXY. Ao salvar, a OXY o organiza em \
                      pastas{what}, cada arquivo com o nome que aparece na Biblioteca, e antes \
-                     guarda uma cópia completa dele em .oxy/backup/. Os objetos, os scripts e os \
-                     nós continuam funcionando."
+                     guarda uma cópia completa dele em .oxy/backup/. Os objetos e os scripts \
+                     continuam funcionando."
                 ),
                 informational: true,
             }

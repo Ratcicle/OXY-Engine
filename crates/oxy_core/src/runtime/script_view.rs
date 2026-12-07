@@ -2,7 +2,7 @@
 //! each script (`Module.state`) and the timers it queued, as structured values. Objects and
 //! surfaces a value holds read as `{id, name}`, so an agent can follow them and a person is
 //! never shown an ID; vectors read as attributes are reported (`{"Vector3": [x, y, z]}`).
-use super::{Runtime, TaskTarget};
+use super::Runtime;
 use crate::document::Value;
 use crate::script::memory::Key;
 use crate::script::{Repeat, ScriptArg, ScriptTask, ScriptValue, Timer};
@@ -85,18 +85,18 @@ impl Runtime {
             .iter()
             .chain(&self.waiting)
             .filter(|task| task.owner == owner)
-            .filter_map(|task| match &task.target {
-                TaskTarget::Script(ScriptTask {
+            .filter_map(|task| {
+                let ScriptTask {
                     script,
                     function,
                     args,
                     timer: Some(timer),
-                }) => Some((
-                    task.due,
-                    &**script,
-                    view.timer(task.due, function, args, timer),
-                )),
-                _ => None,
+                } = &task.script
+                else {
+                    return None;
+                };
+                let timer = view.timer(task.due, function, args, timer);
+                Some((task.due, &**script, timer))
             })
             .collect();
         timers.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.2.id.cmp(&b.2.id)));

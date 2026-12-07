@@ -198,11 +198,8 @@ impl Editor {
                 (
                     "Índices",
                     format!(
-                        "{} construídos · {} candidatos · {} sobreposições · {} ações",
-                        counters.index_builds,
-                        counters.candidates,
-                        counters.overlaps,
-                        counters.actions
+                        "{} construídos · {} candidatos · {} sobreposições",
+                        counters.index_builds, counters.candidates, counters.overlaps
                     ),
                     "",
                 ),

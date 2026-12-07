@@ -366,7 +366,7 @@ fn oxy_validate_tells_what_oxy_scripts_check_warns_of_the_events() {
 }
 
 fn project_without_scripts() -> (Project, Id) {
-    let mut project = Project::new("Só nós");
+    let mut project = Project::new("Sem scripts");
     let door = Entity::new("Porta", None);
     let id = door.id.clone();
     project.scenes[0].entities.push(door);

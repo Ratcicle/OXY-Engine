@@ -253,17 +253,15 @@ impl Runtime {
                 self.ready.push_back(Task {
                     due: self.game_time(),
                     owner: to.clone(),
-                    target: TaskTarget::Script(ScriptTask {
+                    script: ScriptTask {
                         script,
                         function: Cow::Borrowed(Callback::Message.name()),
                         args,
                         timer: None,
-                    }),
+                    },
                     context: Context {
-                        owner: to.clone(),
                         other: Some(from.clone()),
                         activation: 0,
-                        outputs: scripts::no_outputs(),
                         hits: None,
                         trajectory: None,
                     },
@@ -508,7 +506,7 @@ impl Runtime {
                 )
             })
             .collect();
-        self.event_operations.take();
+        self.event_catalog.take();
         self.scripts = Some(host);
         self.script_sources = Arc::new(running);
         Ok(report)

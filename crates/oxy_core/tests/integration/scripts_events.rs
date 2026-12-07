@@ -1,11 +1,10 @@
 //! Scripts hear events through callbacks with fixed names, as tasks of the runtime: on each
-//! object's turn in scene order, after its graph and in the order of its list of scripts. A
-//! script adds its tasks and nothing else to a graph project's state.
+//! object's turn in scene order, in the order of its list of scripts. A script that only reads
+//! adds nothing to the state but its place in the document.
 use oxy_core::{
     animation::{AnimationEvent, Clip},
     character::{CharacterConfig, MovementEvent},
     document::*,
-    graph::{Edge, Node},
     physics3d::{Collider3d, CollisionShape},
     runtime::{FIXED_DT, InputFrame, Runtime, RuntimeOptions},
     script::{ScriptRef, ScriptSources},
@@ -26,29 +25,6 @@ fn step(rt: &mut Runtime, steps: usize) {
     }
 }
 
-fn node(e: &mut Entity, operation: &str, params: &[(&str, Value)]) -> Id {
-    let mut node = Node::new(operation, [0.; 2]);
-    for (key, value) in params {
-        node.params.insert((*key).into(), value.clone());
-    }
-    let id = node.id.clone();
-    e.graph.nodes.push(node);
-    id
-}
-
-fn link(e: &mut Entity, from: &Id, to: &Id) {
-    e.graph.edges.push(Edge {
-        from_node: from.clone(),
-        from_port: "exec".into(),
-        to_node: to.clone(),
-        to_port: "exec".into(),
-    });
-}
-
-fn text(text: &str) -> Value {
-    Value::Text(text.into())
-}
-
 fn attach(e: &mut Entity, paths: &[&str]) {
     e.scripts = paths.iter().copied().map(ScriptRef::new).collect();
 }
@@ -64,51 +40,6 @@ fn lines_since(rt: &Runtime, from: u64) -> Vec<String> {
 
 fn attribute(rt: &Runtime, id: &str, name: &str) -> Value {
     rt.scene().entity(id).unwrap().attributes[name].clone()
-}
-
-#[test]
-fn each_object_runs_its_graph_then_its_scripts_in_scene_order() {
-    let mut project = Project::new("Ordem");
-    let mut ids = Vec::new();
-    for name in ["A", "B"] {
-        let mut e = Entity::new(name, None);
-        let start = node(&mut e, "event.scene_start", &[]);
-        let started = node(&mut e, "debug.message", &[("message", text("início"))]);
-        link(&mut e, &start, &started);
-        let tick = node(&mut e, "event.step", &[]);
-        let ticked = node(&mut e, "debug.message", &[("message", text("passo"))]);
-        link(&mut e, &tick, &ticked);
-        attach(&mut e, &["scripts/um.luau", "scripts/dois.luau"]);
-        ids.push((e.id.clone(), started, ticked));
-        project.scenes[0].entities.push(e);
-    }
-    let script = |name: &str| {
-        format!(
-            "local M = {{}}\nfunction M.on_start(self) print('{name} início') end\n\
-             function M.on_step(self) print('{name} passo') end\nreturn M\n"
-        )
-    };
-    let (one, two) = (script("um"), script("dois"));
-    let mut rt = run(
-        &project,
-        &[("scripts/um.luau", &one), ("scripts/dois.luau", &two)],
-    );
-    let expected = |what: &str, graph_node: fn(&(Id, Id, Id)) -> &Id| -> Vec<String> {
-        ids.iter()
-            .zip(["A", "B"])
-            .flat_map(|(ids, name)| {
-                [
-                    format!("[{} / {}] {what}", ids.0, graph_node(ids)),
-                    format!("{name} · um {what}"),
-                    format!("{name} · dois {what}"),
-                ]
-            })
-            .collect()
-    };
-    assert_eq!(lines_since(&rt, 0), expected("início", |ids| &ids.1));
-    let from = rt.logs_written();
-    step(&mut rt, 1);
-    assert_eq!(lines_since(&rt, from), expected("passo", |ids| &ids.2));
 }
 
 #[test]
@@ -197,7 +128,7 @@ fn every_callback_hears_its_event() {
         ],
     );
     assert_eq!(lines_since(&rt, 0), ["Ouvinte · start"]);
-    // A script that hears on_pause gives the scene a pause menu, as the node does.
+    // A script that hears on_pause gives the scene a pause menu.
     assert!(rt.has_pause_menu());
     let from = rt.logs_written();
     rt.play_animation(&listener_id, &clip_id, true).unwrap();
@@ -466,91 +397,35 @@ fn copies_hear_on_start_once_the_queue_reaches_them() {
 }
 
 #[test]
-fn a_graph_that_stops_leaves_the_objects_scripts_running() {
-    let mut project = Project::new("Misto");
-    let mut broken = Entity::new("Quebrado", None);
-    broken.attributes.insert("Passos".into(), Value::Number(0.));
-    let tick = node(&mut broken, "event.step", &[]);
-    let fail = node(
-        &mut broken,
-        "attribute.set",
-        &[("attribute", text("Nada")), ("value", Value::Number(1.))],
-    );
-    link(&mut broken, &tick, &fail);
-    attach(&mut broken, &["scripts/conta.luau"]);
-    // Turning the graph off once the script's timer waits leaves the scripts and their timers.
-    let mut off = Entity::new("Desligado", None);
-    off.attributes.insert("Passos".into(), Value::Number(0.));
-    let start = node(&mut off, "event.scene_start", &[]);
-    let wait = node(
-        &mut off,
-        "control.wait",
-        &[("seconds", Value::Number(0.05))],
-    );
-    let stop = node(
-        &mut off,
-        "action.component",
-        &[
-            ("component", text("behavior")),
-            ("enabled", Value::Bool(false)),
-        ],
-    );
-    link(&mut off, &start, &wait);
-    link(&mut off, &wait, &stop);
-    attach(&mut off, &["scripts/conta.luau"]);
-    let (broken_id, off_id) = (broken.id.clone(), off.id.clone());
-    project.scenes[0].entities.extend([broken, off]);
-    let source = "local M = {}\nfunction M.on_start(self) self:every(0.1, M.tick) end\n\
-                  function M.on_step(self) self.attr.Passos += 1 end\nfunction M.tick(self) \
-                  self.attr.Passos += 100 end\nreturn M\n";
-    let mut rt = run(&project, &[("scripts/conta.luau", source)]);
-    step(&mut rt, 60);
-    assert!(
-        rt.logs
-            .iter()
-            .any(|l| l.text.ends_with("Comportamento interrompido.")),
-        "{:?}",
-        rt.logs
-    );
-    for id in [&broken_id, &off_id] {
-        assert_eq!(attribute(&rt, id, "Passos"), Value::Number(60. + 1000.));
-    }
-}
-
-#[test]
-fn a_script_adds_nothing_but_its_document_to_a_graph_projects_state() {
+fn a_script_that_only_reads_adds_nothing_but_its_document_to_the_state() {
     let mut project = Project::new("Contador");
     let mut counter = Entity::new("Contador", None);
     counter
         .attributes
         .insert("Passos".into(), Value::Number(0.));
-    let tick = node(&mut counter, "event.step", &[]);
-    let wait = node(
-        &mut counter,
-        "control.wait",
-        &[("seconds", Value::Number(0.2))],
-    );
-    let message = node(&mut counter, "debug.message", &[("message", text("tique"))]);
-    link(&mut counter, &tick, &wait);
-    link(&mut counter, &wait, &message);
+    attach(&mut counter, &["scripts/tique.luau"]);
     project.scenes[0].entities.push(counter);
-    let mut scripted = project.clone();
+    let mut watched = project.clone();
     attach(
-        &mut scripted.scenes[0].entities[0],
-        &["scripts/quieto.luau"],
+        &mut watched.scenes[0].entities[0],
+        &["scripts/tique.luau", "scripts/quieto.luau"],
     );
-    let source = "local M = {}\nfunction M.on_start(self) local _ = self.attr.Passos end\n\
-                  function M.on_step(self, dt) local _ = self.attr.Passos + dt end\nreturn M\n";
-    let digest = |with_script: bool| {
-        let project = if with_script { &scripted } else { &project };
-        let mut rt = run(project, &[("scripts/quieto.luau", source)]);
-        assert_eq!(rt.has_script_host(), with_script);
+    let tick = "local M = {}\nfunction M.on_start() end\nfunction M.on_step(self)\n    \
+                self.attr.Passos += 1\n    self:after(0.2, M.tick)\nend\n\
+                function M.tick(self) print('tique', self.attr.Passos) end\nreturn M\n";
+    let quiet = "local M = {}\nfunction M.on_start(self) local _ = self.attr.Passos end\n\
+                 function M.on_step(self, dt) local _ = self.attr.Passos + dt end\nreturn M\n";
+    let digest = |project: &Project| {
+        let files = [("scripts/tique.luau", tick), ("scripts/quieto.luau", quiet)];
+        let mut rt = run(project, &files);
         step(&mut rt, 45);
+        assert!(rt.logs.len() > 20 && rt.script_errors().count() == 0);
+        assert!(rt.pending_tasks() > 0);
         rt.state_digest()
             .parts
             .into_iter()
             .filter(|p| p.name != "document")
             .collect::<Vec<_>>()
     };
-    assert_eq!(digest(true), digest(false));
+    assert_eq!(digest(&watched), digest(&project));
 }

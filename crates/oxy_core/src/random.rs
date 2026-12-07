@@ -111,7 +111,7 @@ pub fn derived_id(parts: &[&[u8]]) -> Id {
 }
 
 /// Whether `id` is shaped like the IDs [`derived_id`] makes (a version 8 UUID), such as those
-/// of the copies `action.spawn` makes while a game runs; the editor's IDs are version 4.
+/// of the copies scripts make while a game runs; the editor's IDs are version 4.
 pub fn is_derived_id(id: &str) -> bool {
     uuid::Uuid::parse_str(id).is_ok_and(|id| id.get_version_num() == 8)
 }
@@ -201,16 +201,34 @@ mod tests {
 
     #[test]
     fn derived_ids_are_stable_version_8_uuids() {
-        let id = derived_id(&[b"oxy.spawn", b"owner", b"node", &0_u64.to_le_bytes(), b"o"]);
+        let id = derived_id(&[
+            b"oxy.script.spawn",
+            b"owner",
+            b"script",
+            &0_u64.to_le_bytes(),
+            b"o",
+        ]);
         assert_eq!(
             id,
-            derived_id(&[b"oxy.spawn", b"owner", b"node", &0_u64.to_le_bytes(), b"o"])
+            derived_id(&[
+                b"oxy.script.spawn",
+                b"owner",
+                b"script",
+                &0_u64.to_le_bytes(),
+                b"o"
+            ])
         );
         assert_ne!(
             id,
-            derived_id(&[b"oxy.spawn", b"owner", b"node", &1_u64.to_le_bytes(), b"o"])
+            derived_id(&[
+                b"oxy.script.spawn",
+                b"owner",
+                b"script",
+                &1_u64.to_le_bytes(),
+                b"o"
+            ])
         );
-        assert_ne!(id, derived_id(&[b"oxy.spawn", b"owner", b"node2"]));
+        assert_ne!(id, derived_id(&[b"oxy.script.spawn", b"owner", b"script2"]));
         // Lower-case hex with dashes at 8, 13, 18 and 23, as the headless report and the
         // editor recognize IDs; version 8 and the RFC variant.
         assert_eq!(id.len(), 36);

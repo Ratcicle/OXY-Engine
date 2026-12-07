@@ -618,7 +618,6 @@ fn moved(
     group: &Transform,
     piece: &Transform,
     part: TransformPart,
-    add: bool,
     space: TransformSpace,
     value: [f32; 3],
 ) -> Result<(Mat4, Transform, Transform), String> {
@@ -635,7 +634,7 @@ fn moved(
     let at = |r: &Runtime| r.scene().entity(&id).unwrap().transform.clone();
     let mut r = Runtime::new(&p, &p.start_scene).unwrap();
     let result = r
-        .write_transform(&id, part, space, value.into(), add, false)
+        .write_transform(&id, part, space, value.into(), false)
         .map(|()| at(&r));
     if result.is_err() {
         assert_eq!(at(&r), *piece);
@@ -647,21 +646,11 @@ fn moved(
         (TransformPart::Scale, TransformSpace::Local) => "scale",
         _ => return result.map(|after| (group.matrix(), piece.clone(), after)),
     };
-    // Adding to the world position reads it first, which a piece its group shears refuses.
-    if add && space == TransformSpace::World && world_pose(group.matrix() * piece.matrix()).is_err()
-    {
-        return result.map(|after| (group.matrix(), piece.clone(), after));
-    }
-    let write = match (add, part) {
-        (false, _) => "=",
-        (true, TransformPart::Scale) => "*=",
-        (true, _) => "+=",
-    };
     let [x, y, z] = value;
     qa::on(
         &mut p.scenes[0].entities[0],
         "on_start",
-        &format!("self:get_child(\"Peça\").{property} {write} vector.create({x}, {y}, {z})"),
+        &format!("self:get_child(\"Peça\").{property} = vector.create({x}, {y}, {z})"),
     );
     let r = qa::runtime(&p);
     match &result {
@@ -674,7 +663,7 @@ fn moved(
                     .iter()
                     .zip(parts(after))
                     .all(|(a, b)| a.abs_diff_eq(b, 1e-5)),
-                "{property} {write}: {written:?} != {after:?}"
+                "{property}: {written:?} != {after:?}"
             );
         }
         Err(error) => {
@@ -687,7 +676,7 @@ fn moved(
 }
 
 #[test]
-fn transform_write_sets_and_adds_each_part_in_the_world_and_under_the_parent() {
+fn transform_write_sets_each_part_in_the_world_and_under_the_parent() {
     use TransformPart::{Position, Rotation, Scale};
     use TransformSpace::{Local, World};
     use glam::{EulerRot, Quat};
@@ -721,95 +710,64 @@ fn transform_write_sets_and_adds_each_part_in_the_world_and_under_the_parent() {
     );
     for group in [&Transform::default(), &turned, &stretched] {
         for space in [Local, World] {
-            for add in [false, true] {
-                let case = format!("{space:?}, add {add}");
-                let v = [0.5, -2., 3.];
-                let (parent, before, after) =
-                    moved(group, &piece, Position, add, space, v).unwrap();
-                assert_eq!(
-                    (after.rotation, after.scale),
-                    (before.rotation, before.scale)
-                );
-                let expected = match (space, add) {
-                    (_, false) => Vec3::from(v),
-                    (Local, true) => Vec3::from(before.position) + Vec3::from(v),
-                    (World, true) => pivot(parent, &before) + Vec3::from(v),
-                };
-                let found = if space == Local {
-                    Vec3::from(after.position)
-                } else {
-                    pivot(parent, &after)
-                };
-                assert!(found.abs_diff_eq(expected, 1e-4), "{case}: {found}");
+            let v = [0.5, -2., 3.];
+            let (parent, before, after) = moved(group, &piece, Position, space, v).unwrap();
+            assert_eq!(
+                (after.rotation, after.scale),
+                (before.rotation, before.scale)
+            );
+            let found = if space == Local {
+                Vec3::from(after.position)
+            } else {
+                pivot(parent, &after)
+            };
+            assert!(found.abs_diff_eq(Vec3::from(v), 1e-4), "{space:?}: {found}");
 
-                let v = [10., 30., -20.];
-                let result = moved(group, &piece, Rotation, add, space, v);
+            let v = [10., 30., -20.];
+            let result = moved(group, &piece, Rotation, space, v);
+            if space == World && group == &stretched {
+                // Turned under a group scaled unevenly, Peça would shear.
+                let error = result.unwrap_err();
+                assert!(
+                    error.contains("Peça não pode girar no espaço Mundo")
+                        && error.contains("escala não uniforme"),
+                    "{error}"
+                );
+            } else {
+                let (parent, before, after) = result.unwrap();
+                assert_eq!(
+                    (after.position, after.scale),
+                    (before.position, before.scale)
+                );
                 if space == Local {
-                    let (_, before, after) = result.unwrap();
-                    assert_eq!(
-                        (after.position, after.scale),
-                        (before.position, before.scale)
-                    );
-                    let expected: [f32; 3] = if add {
-                        std::array::from_fn(|i| before.rotation[i] + degrees(v)[i])
-                    } else {
-                        degrees(v)
-                    };
-                    assert_eq!(after.rotation, expected);
-                } else if group == &stretched {
-                    // Turned under a group scaled unevenly, Peça would shear.
-                    let error = result.unwrap_err();
-                    assert!(
-                        error.contains("Peça não pode girar no espaço Mundo")
-                            && error.contains("escala não uniforme"),
-                        "{error}"
-                    );
+                    assert_eq!(after.rotation, degrees(v));
                 } else {
-                    let (parent, before, after) = result.unwrap();
-                    assert_eq!(
-                        (after.position, after.scale),
-                        (before.position, before.scale)
-                    );
-                    let expected = if add {
-                        turn * rotation(parent, &before)
-                    } else {
-                        turn
-                    };
-                    assert!(
-                        near(rotation(parent, &after), expected),
-                        "{case}: {after:?}"
-                    );
+                    assert!(near(rotation(parent, &after), turn), "{after:?}");
                 }
-
-                let v = [2., 0.5, 3.];
-                let result = moved(group, &piece, Scale, add, space, v);
-                if space == World {
-                    let error = result.unwrap_err();
-                    assert!(error.contains("A escala de Peça só muda no espaço Local"));
-                    continue;
-                }
-                let (_, before, after) = result.unwrap();
-                assert_eq!(
-                    (after.position, after.rotation),
-                    (before.position, before.rotation)
-                );
-                let expected = if add {
-                    Vec3::from(before.scale) * Vec3::from(v)
-                } else {
-                    Vec3::from(v)
-                };
-                assert_eq!(Vec3::from(after.scale), expected);
             }
+
+            let v = [2., 0.5, 3.];
+            let result = moved(group, &piece, Scale, space, v);
+            if space == World {
+                let error = result.unwrap_err();
+                assert!(error.contains("A escala de Peça só muda no espaço Local"));
+                continue;
+            }
+            let (_, before, after) = result.unwrap();
+            assert_eq!(
+                (after.position, after.rotation),
+                (before.position, before.rotation)
+            );
+            assert_eq!(after.scale, v);
         }
     }
     // A turn that keeps the axes on the axes is fine under the stretched group.
-    let (parent, _, after) =
-        moved(&stretched, &piece, Rotation, false, World, [0., 90., 0.]).unwrap();
+    let (parent, _, after) = moved(&stretched, &piece, Rotation, World, [0., 90., 0.]).unwrap();
     assert!(near(
         rotation(parent, &after),
         Quat::from_rotation_y(90f32.to_radians())
     ));
-    let error = moved(&turned, &piece, Scale, true, Local, [1., 0., 1.]).unwrap_err();
+    let error = moved(&turned, &piece, Scale, Local, [1., 0., 1.]).unwrap_err();
     assert!(
         error.contains("A escala de Peça chegaria a zero"),
         "{error}"
@@ -846,18 +804,15 @@ fn a_mirrored_object_or_group_turns_in_the_world_like_any_other() {
         let id = mirror.id.clone();
         p.scenes[0].entities.push(mirror);
         let mut r = Runtime::new(&p, &p.start_scene).unwrap();
-        for (turn, add) in [(v, false), ([0., 30., 0.], true)] {
-            r.write_transform(&id, Rotation, World, turn.into(), add, false)
-                .unwrap();
-        }
+        r.write_transform(&id, Rotation, World, v.into(), false)
+            .unwrap();
         clean(&r);
         let after = r.scene().entity(&id).unwrap().transform.clone();
-        let expected = Quat::from_rotation_y(30f32.to_radians()) * wanted;
         assert!(
-            after.quaternion().dot(expected).abs() > 1. - 1e-6,
+            after.quaternion().dot(wanted).abs() > 1. - 1e-6,
             "{after:?}"
         );
-        assert!(aligned(after.matrix(), expected), "{scale:?}");
+        assert!(aligned(after.matrix(), wanted), "{scale:?}");
         assert_eq!(after.scale, scale);
         let piece = Transform {
             rotation: degrees([0., 20., 0.]),
@@ -865,13 +820,8 @@ fn a_mirrored_object_or_group_turns_in_the_world_like_any_other() {
             ..Default::default()
         };
         let root = Transform::default();
-        let (_, _, after) = moved(&root, &piece, Rotation, false, World, v).unwrap();
+        let (_, _, after) = moved(&root, &piece, Rotation, World, v).unwrap();
         assert!(close(after.rotation, degrees(v)), "{scale:?}: {after:?}");
-        let (_, _, after) = moved(&root, &piece, Rotation, true, World, [0., 30., 0.]).unwrap();
-        assert!(
-            close(after.rotation, degrees([0., 50., 0.])),
-            "{scale:?}: {after:?}"
-        );
     }
     // Under a mirrored group, it reaches the rotation the world reads back.
     let piece = Transform {
@@ -887,24 +837,15 @@ fn a_mirrored_object_or_group_turns_in_the_world_like_any_other() {
             scale,
             ..Default::default()
         };
-        for add in [false, true] {
-            let (parent, before, after) = moved(&group, &piece, Rotation, add, World, v)
-                .unwrap_or_else(|error| panic!("{scale:?} add {add}: {error}"));
-            let read = |t: &Transform| world_pose(parent * t.matrix()).unwrap().1;
-            let expected = if add { wanted * read(&before) } else { wanted };
-            assert!(
-                aligned(parent * after.matrix(), expected),
-                "{scale:?} add {add}"
-            );
-            assert!(
-                read(&after).dot(expected).abs() > 1. - 1e-5,
-                "{scale:?} add {add}: {after:?}"
-            );
-            assert_eq!(
-                (after.position, after.scale),
-                (before.position, before.scale)
-            );
-        }
+        let (parent, before, after) = moved(&group, &piece, Rotation, World, v)
+            .unwrap_or_else(|error| panic!("{scale:?}: {error}"));
+        let read = world_pose(parent * after.matrix()).unwrap().1;
+        assert!(aligned(parent * after.matrix(), wanted), "{scale:?}");
+        assert!(read.dot(wanted).abs() > 1. - 1e-5, "{scale:?}: {after:?}");
+        assert_eq!(
+            (after.position, after.scale),
+            (before.position, before.scale)
+        );
     }
 }
 
@@ -969,7 +910,7 @@ fn an_object_with_a_pivot_reads_and_writes_the_same_world_position() {
 }
 
 #[test]
-fn a_turn_every_step_stays_on_its_axis_and_the_engines_own_wraps_past_a_full_turn() {
+fn a_turn_every_step_stays_on_its_axis() {
     let mut p = Project::new("Hélice");
     p.scenes[0].kind = SceneKind::ThreeD;
     let mut fan = Entity::new("Hélice", Some(Primitive::Cube));
@@ -980,28 +921,12 @@ fn a_turn_every_step_stays_on_its_axis_and_the_engines_own_wraps_past_a_full_tur
         "self.rotation += vector.create(0, 7, 0)",
     );
     p.scenes[0].entities.push(fan);
-    let turned = |r: &Runtime| {
-        let [x, y, z] = r.scene().entity(&id).unwrap().transform.rotation;
-        assert_eq!([x, z], [0., 0.]);
-        y
-    };
     // A script sets the angle it added up.
     let mut r = qa::runtime(&p);
     ticks(&mut r, 60);
-    let y = turned(&r);
+    let [x, y, z] = r.scene().entity(&id).unwrap().transform.rotation;
+    assert_eq!([x, z], [0., 0.]);
     assert!((y - 420f32.to_radians()).abs() < 1e-4, "{}", y.to_degrees());
-    clean(&r);
-    // Added by the engine, 420° comes back as 60°.
-    p.scenes[0].entities[0].scripts.clear();
-    let mut r = Runtime::new(&p, &p.start_scene).unwrap();
-    let (part, space) = (TransformPart::Rotation, TransformSpace::Local);
-    for _ in 0..60 {
-        r.write_transform(&id, part, space, Vec3::Y * 7., true, false)
-            .unwrap();
-        ticks(&mut r, 1);
-    }
-    let y = turned(&r);
-    assert!((y - 60f32.to_radians()).abs() < 1e-4, "{}", y.to_degrees());
     clean(&r);
 }
 
@@ -1074,16 +999,16 @@ fn a_write_refuses_a_character_and_what_a_playing_clip_poses() {
     assert_eq!(r.logs.len(), 2, "{:?}", r.logs);
     assert!(
         r.logs[0].text.contains(
-            "Jogador é um personagem 3D: mova-o com Teleportar com segurança e gire-o com \
-             Definir giro horizontal do personagem"
+            "Jogador é um personagem 3D: mova-o com obj.character:teleport e gire-o com \
+             obj.character:set_yaw"
         ),
         "{:?}",
         r.logs
     );
     assert!(
         r.logs[1].text.contains(
-            "Hélice é movido pela animação Sobe e desce, que está tocando: pause-a com Ativar / \
-             desativar componente (Reprodução da animação) ou mova um grupo acima dele"
+            "Hélice é movido pela animação Sobe e desce, que está tocando: pause-a \
+             (obj.animation.playing = false) ou mova um grupo acima dele"
         ),
         "{:?}",
         r.logs

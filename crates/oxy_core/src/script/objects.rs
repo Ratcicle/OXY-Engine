@@ -466,7 +466,6 @@ pub(crate) fn jump_to(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<Function> 
                 TransformPart::Position,
                 TransformSpace::World,
                 position,
-                false,
                 true,
             )
         })

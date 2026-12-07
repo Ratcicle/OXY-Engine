@@ -102,7 +102,7 @@ fn use_engine_host(rt: &mut Runtime, files: &[(&str, &str)]) {
 }
 
 #[test]
-fn scripts_draw_apart_from_the_graph_each_other_and_their_streams() {
+fn scripts_draw_apart_from_each_other_and_their_streams() {
     let a = "local M = {}\nfunction M.draw(self, stream)\n    local n = test.roll(stream, 1, \
              1000000)\n    self.attr.Resultado ..= tostring(n) .. ' '\nend\nreturn M\n";
     let b = "local M = {}\nfunction M.draw(self)\n    test.roll('', 1, 1000000)\nend\nreturn M\n";
@@ -145,7 +145,6 @@ fn scripts_draw_apart_from_the_graph_each_other_and_their_streams() {
     );
     assert_ne!(run(false, 8).2, alone);
     let state = busy.run_state_debug();
-    assert!(state.contains("rolls: {}"), "{state}");
     assert!(
         state.contains(&format!(
             "script_rolls: {{(\"{id}\", \"scripts/a.luau\", \"\"): 2, (\"{id}\", \
@@ -215,7 +214,6 @@ fn scripts_copy_with_ids_of_their_own_and_copies_start_their_scripts() {
     let (rt, maker, copies) = run();
     assert_eq!(run().2, copies, "os IDs das cópias se repetem");
     let state = rt.run_state_debug();
-    assert!(state.contains("spawns: {}"), "{state}");
     assert!(
         state.contains(&format!(
             "script_spawns: {{(\"{maker}\", \"scripts/fabrica.luau\"): 2}}"

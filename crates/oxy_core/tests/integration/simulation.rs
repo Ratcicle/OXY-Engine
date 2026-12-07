@@ -3767,7 +3767,7 @@ fn clicks_and_scenes_go_by_name_and_a_click_elsewhere_says_so() {
         error.starts_with("until: scene_change recebeu \"Nada\""),
         "{error}"
     );
-    // A copy action.spawn makes is clicked by its ID, though it does not exist yet; the line
+    // A copy a script makes is clicked by its ID, though it does not exist yet; the line
     // does not show the ID.
     let copy = oxy_core::random::derived_id(&[b"copia"]);
     let report = run(

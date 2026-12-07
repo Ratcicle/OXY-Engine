@@ -168,10 +168,6 @@ impl ConsoleFeed {
             object: object.id.clone(),
             name: object.name.clone(),
         });
-        // "[object / node] message", as a node writes it: the IDs stay out of the text.
-        if let Some((_, _, message)) = oxy_core::headless::node_line(&log.text) {
-            line.text = message.to_owned();
-        }
         if log.level != LogLevel::Error {
             self.push(line);
             return;
@@ -647,9 +643,8 @@ mod tests {
                 line: 4,
             }),
         });
-        // A node's line: the IDs stay out of its text.
         feed.copy_log(&LogLine {
-            text: "[porta / no-1] Abriu".into(),
+            text: "Porta · Abriu".into(),
             time: 2.,
             object: porta,
             ..LogLine::default()
@@ -661,7 +656,7 @@ mod tests {
                 {"seq": 1, "origin": "jogo", "text": "Porta · cuidado", "level": "warn",
                  "time": 1.2346, "object": {"id": "porta", "name": "Porta"},
                  "script": {"path": DOOR, "line": 4}},
-                {"seq": 2, "origin": "jogo", "text": "Abriu", "time": 2.0,
+                {"seq": 2, "origin": "jogo", "text": "Porta · Abriu", "time": 2.0,
                  "object": {"id": "porta", "name": "Porta"}},
             ])
         );

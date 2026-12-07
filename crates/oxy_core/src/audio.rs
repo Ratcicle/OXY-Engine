@@ -1,6 +1,6 @@
 //! Sound requests, what the game keeps playing, and WAV decoding. The runtime only queues
 //! one-shots and keeps the [`AudioState`] its logic asks for; playing them is the hosts'
-//! (oxy_audio), so neither runtime nor graph code depends on an audio device.
+//! (oxy_audio), so the runtime depends on no audio device.
 use crate::document::Id;
 use serde::Serialize;
 use std::{collections::BTreeMap, path::Path};
@@ -25,6 +25,13 @@ pub enum Channel {
     Music,
     Effects,
 }
+
+/// The volumes of the run, by name, with what people read.
+pub const VOLUME_CHANNELS: [(&str, &str); 3] = [
+    ("master", "Geral"),
+    ("music", "Música"),
+    ("effects", "Efeitos"),
+];
 
 /// The run's volumes, 0 to 1. A sound is heard at the master volume times its channel's times
 /// its own.
@@ -127,7 +134,7 @@ impl AudioState {
         self.generation = self.generation.wrapping_add(1).max(1);
         self.generation
     }
-    /// Tocar em loop. On the music, the audio playing goes on and takes `volume`, so a scene
+    /// Plays `asset` in a loop. On the music, the audio playing goes on and takes `volume`, so a scene
     /// restart does not restart it; another one takes its place, the old one fading out over
     /// `fade` seconds as the new one fades in. On the effects, one loop per audio, at most
     /// [`MAX_LOOPS`]; one playing takes `volume`.
@@ -154,7 +161,7 @@ impl AudioState {
         }
         if channel == Channel::Effects && self.loops.len() >= MAX_LOOPS {
             return Err(format!(
-                "Já há {MAX_LOOPS} sons em loop nos efeitos, o limite: pare um com Parar som \
+                "Já há {MAX_LOOPS} sons em loop nos efeitos, o limite: pare um com audio.stop \
                  antes de tocar outro"
             ));
         }
@@ -176,7 +183,7 @@ impl AudioState {
         }
         Ok(LoopChange::Started)
     }
-    /// Parar som: the loops of `asset` (every one when None) on `channels`, going silent over
+    /// Stops the loops of `asset` (every one when None) on `channels`, going silent over
     /// `fade` seconds. False when none was playing.
     pub fn stop(
         &mut self,
@@ -258,14 +265,14 @@ pub enum ChangeKind {
     Volume,
 }
 
-/// A change logic made to what plays (Tocar em loop, Parar som, Volume do canal), kept for a
+/// A change a script made to what plays (a loop, a stop or a volume), kept for a
 /// host that reports a run.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AudioChange {
     pub kind: ChangeKind,
     /// The audio; none for a stop of every loop of the channel and for a volume.
     pub asset: Option<Id>,
-    /// The node's channel: music or effects, all for a stop, master for a volume.
+    /// The channel: music or effects, all for a stop, master for a volume.
     pub channel: &'static str,
     pub volume: f64,
     pub fade: f64,

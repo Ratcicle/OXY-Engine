@@ -1,8 +1,8 @@
 //! A fingerprint of the running game, to tell whether two runs stayed the same: a hash of
 //! everything that shapes the steps to come, and a digest that names the part where two runs
-//! differ. Left out are the host's queues (logs, traces, sounds, save requests, scene starts,
+//! differ. Left out are the host's queues (logs, sounds, save requests, scene starts,
 //! the recording), which the host takes whenever it likes, and caches rebuilt from the scene
-//! (lookups, prepared graphs, physics worlds). Maps and sets are read sorted, never in their
+//! (lookups, physics worlds). Maps and sets are read sorted, never in their
 //! own order, and floats exactly: JSON and Debug text both write the shortest form that reads
 //! back the same number. The hash is the portable one of `random`: a build gives the same one
 //! in every process.
@@ -15,10 +15,9 @@ use std::fmt::{self, Write as _};
 /// tasks, areas, characters, random, variables.<name> for each game variable, save, audio,
 /// camera, script_errors), then each object's in scene order: transform, visible,
 /// attributes.<name>, document (its whole document form), character, platform, body (2D
-/// movement), animation, behavior (stopped by an error or by logic), scripts (those a limit
-/// stopped) and script:<path> (the memory of each script, by path). Parts a project without
-/// scripts never has are left out, not written empty, and so is what scripts add to a part
-/// (their tasks, timer numbers, messages, draws and copies).
+/// movement), animation, scripts (those a limit stopped) and script:<path> (the memory of each
+/// script, by path). Parts a project without scripts never has are left out, not written empty, and
+/// so is what scripts add to a part (their tasks, timer numbers, messages, draws and copies).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StateDigest {
     pub parts: Vec<StatePart>,
@@ -169,6 +168,9 @@ impl Sink {
     }
 }
 
+/// An empty set, written where the state of the node graph was.
+const NO_NODES: BTreeSet<()> = BTreeSet::new();
+
 impl Runtime {
     /// A hash of the game state: runs that reached the same state have the same one, in this
     /// process or in another. The [`state_digest`](Self::state_digest) in one number.
@@ -187,13 +189,10 @@ impl Runtime {
             scene_id,
             // Rebuilt from the scene when needed.
             index: _,
-            graphs: _,
-            input_modes: _,
-            event_operations: _,
+            event_catalog: _,
             physics_dirty: _,
             // The host's, taken whenever it likes.
             logs: _,
-            traces: _,
             sounds: _,
             save_requests: _,
             scene_starts: _,
@@ -209,7 +208,6 @@ impl Runtime {
             quit_requested,
             stopped,
             logs_written,
-            traces_written,
             // Only within a step: the lines it kept are counted in `logs_written`, and its
             // summary line too.
             script_lines: _,
@@ -227,7 +225,6 @@ impl Runtime {
             waiting,
             bodies,
             animations,
-            disabled_behaviors,
             overlap_pairs,
             area_activations,
             damage_hits,
@@ -257,8 +254,6 @@ impl Runtime {
         } = self;
         let RunState {
             seed,
-            rolls,
-            spawns,
             script_rolls,
             script_spawns,
             timers,
@@ -266,7 +261,6 @@ impl Runtime {
             save,
             paused_for,
             audio,
-            failures_logged,
             script_errors,
             // The stack and Luau's text of each error told, for the reports: they decide no line
             // of the log, and the scrubbed text and the stack are left out so that a run with
@@ -292,38 +286,29 @@ impl Runtime {
                 .debug(step_input);
         });
         digest.add(None, "tasks", |s| {
-            // Lines and nodes run so far, which the host's taking leaves as they are, and the
-            // failures already told, which no later line repeats.
-            s.debug(&(logs_written, traces_written, ready.len()))
-                .debug(failures_logged);
+            // Lines written so far, which the host's taking leaves as they are. The zero and
+            // the empty sets here and in "random" are what the node graph kept in a project
+            // without nodes: they go, and the hash changes, with the next format.
+            s.debug(&(logs_written, 0, ready.len())).debug(&NO_NODES);
             for task in ready.iter().chain(waiting) {
                 let Task {
                     due,
                     owner,
-                    target,
+                    script,
                     context,
                 } = task;
                 let Context {
-                    owner: runs_as,
                     other,
                     activation,
-                    outputs,
                     hits,
                     trajectory,
                 } = context;
                 let hits = hits
                     .as_ref()
                     .map(|hits| sorted(hits.lock().unwrap().iter().cloned()));
-                // A node's task reads as it did before tasks had targets; a script's adds its
-                // own: the script, the function, what it passes and its timer.
-                match target {
-                    TaskTarget::Node(node) => s.debug(&(
-                        due, owner, node, runs_as, other, activation, outputs, hits, trajectory,
-                    )),
-                    TaskTarget::Script(script) => s.debug(&(
-                        due, owner, script, runs_as, other, activation, outputs, hits, trajectory,
-                    )),
-                };
+                s.debug(&(
+                    due, owner, script, owner, other, activation, &NO_NODES, hits, trajectory,
+                ));
             }
             // The last number a script's timer got, which names the next one.
             if *timers > 0 {
@@ -348,7 +333,7 @@ impl Runtime {
             let _ = characters.write_shared(s);
         });
         digest.add(None, "random", |s| {
-            s.debug(seed).debug(rolls).debug(spawns);
+            s.debug(seed).debug(&NO_NODES).debug(&NO_NODES);
             if !script_rolls.is_empty() || !script_spawns.is_empty() {
                 s.debug(script_rolls).debug(script_spawns);
             }
@@ -365,7 +350,7 @@ impl Runtime {
                 }
             });
         }
-        // What a new run would start from, and whether Ler progresso salvo finds any.
+        // What a new run would start from, and whether `save.exists` finds any.
         digest.add(None, "save", |s| {
             s.debug(save);
         });
@@ -409,9 +394,6 @@ impl Runtime {
                 animations
                     .get(&entity.id)
                     .map(|player| write!(s, "{player:?}"))
-            });
-            digest.add_some(id, "behavior", |_| {
-                disabled_behaviors.contains(&entity.id).then_some(Ok(()))
             });
             digest.add_some(id, "scripts", |s| {
                 if disabled_scripts.is_empty() {
@@ -491,14 +473,14 @@ mod tests {
 
         // A part only one of them has, either way round.
         let mut stopped = base.clone();
-        stopped.parts.insert(3, part(Some("a"), "behavior", 0));
+        stopped.parts.insert(3, part(Some("a"), "scripts", 0));
         assert_eq!(
             difference(&base, &stopped),
-            Some((object("a"), "behavior".into()))
+            Some((object("a"), "scripts".into()))
         );
         assert_eq!(
             difference(&stopped, &base),
-            Some((object("a"), "behavior".into()))
+            Some((object("a"), "scripts".into()))
         );
 
         // An object only one of them has, wherever it is, and objects in another order.

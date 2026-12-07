@@ -18,7 +18,7 @@ use crate::{
     command::{self, Applied, Command},
     document::*,
     game_ui::{self, UiState},
-    graph, input_actions,
+    input_actions,
     input_timeline::{InputChange, InputTimeline, TimedInput},
     random,
     runtime::{
@@ -94,8 +94,8 @@ pub enum InputEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         point: Option<[f32; 2]>,
     },
-    /// What Esc does in the game: pauses or resumes it when the scene has a pause menu (logic
-    /// listening to Ao pausar ou retomar); otherwise a log line says there is none.
+    /// What Esc does in the game: pauses or resumes it when the scene has a pause menu (a
+    /// script that hears on_pause); otherwise a log line says there is none.
     Escape {
         at: f64,
     },
@@ -1056,19 +1056,6 @@ fn value_text(value: &Value) -> String {
     }
 }
 
-/// Splits the runtime's log lines that name an object and a logic node: "[object / node]
-/// message" from a diagnostic message and "Objeto object / nó node: error" from a failure.
-/// The editor's console feed for agents splits them the same way.
-pub fn node_line(line: &str) -> Option<(&str, &str, &str)> {
-    if let Some(rest) = line.strip_prefix('[') {
-        let (head, message) = rest.split_once("] ")?;
-        let (object, node) = head.split_once(" / ")?;
-        return Some((object, node, message));
-    }
-    let (object, rest) = line.strip_prefix("Objeto ")?.split_once(" / nó ")?;
-    let (node, error) = rest.split_once(": ")?;
-    Some((object, node, error))
-}
 fn is_id(bytes: &[u8]) -> bool {
     bytes.len() == 36
         && bytes.iter().enumerate().all(|(i, b)| match i {
@@ -1098,9 +1085,8 @@ fn with_names<'a>(text: &str, mut name: impl FnMut(&str) -> Option<&'a str>) -> 
     named
 }
 
-/// The text of a line of the log of `runtime` as a person reads it, without IDs: a node's as
-/// "Objeto · mensagem", and the engine's own with the names of what it is about. A script's is
-/// already so.
+/// The text of a line of the log of `runtime` as a person reads it, without IDs: the engine's
+/// own with the names of what it is about. A script's is already so.
 pub fn person_line(runtime: Option<&Runtime>, line: &LogLine) -> String {
     let text = line.text.as_str();
     if line.script.is_some() || line.level == LogLevel::Error {
@@ -1125,8 +1111,8 @@ pub fn person_line(runtime: Option<&Runtime>, line: &LogLine) -> String {
             .unwrap_or(REMOVED)
     };
     let named = |text: &str| with_names(text, |id| Some(name(id)));
-    // A node that failed already starts with its object's name, which may be "Câmera principal":
-    // no ID follows that "Câmera ".
+    // A script's line without its place already starts with its object's name, which may be
+    // "Câmera principal": no ID follows that "Câmera ".
     let starts_named = line
         .object
         .as_ref()
@@ -1134,9 +1120,6 @@ pub fn person_line(runtime: Option<&Runtime>, line: &LogLine) -> String {
         .is_some_and(|rest| rest.starts_with(" · "));
     if starts_named {
         return named(text);
-    }
-    if let Some((object, _, message)) = node_line(text) {
-        return format!("{} · {}", name(object), named(message));
     }
     // These name their object by its ID, whatever form it has.
     for what in ["Personagem ", "Câmera "] {
@@ -1168,15 +1151,6 @@ fn log_entry(lookup: Lookup, time: f64, log: &LogLine) -> Log {
         object: None,
         script: log.script.clone(),
     };
-    if let Some((object, _, message)) = node_line(line)
-        && let Some(name) = lookup.name(object)
-    {
-        entry.object = Some(Named {
-            id: object.into(),
-            name: name.into(),
-        });
-        entry.text = message.into();
-    }
     let text = std::mem::take(&mut entry.text);
     entry.text = with_names(&text, |id| {
         if let Some(name) = lookup.name(id) {
@@ -1441,7 +1415,7 @@ fn sound_change(
 ) -> SoundEvent {
     let text = match (change.kind, &change.asset) {
         (_, Some(asset)) => name(asset),
-        (ChangeKind::Volume, None) => graph::VOLUME_CHANNELS
+        (ChangeKind::Volume, None) => crate::audio::VOLUME_CHANNELS
             .iter()
             .find(|(id, _)| *id == change.channel)
             .map_or(change.channel, |(_, label)| label)
@@ -2011,13 +1985,12 @@ impl Stop {
                     (_, value) => value.clone(),
                 };
                 if std::mem::discriminant(current) != std::mem::discriminant(&value) {
-                    let kind = |value: &Value| graph::value_type(value).label().to_lowercase();
                     return Err(format!(
                         "until: o atributo {} de {} é {}, mas o valor informado é {}",
                         condition.name,
                         target.name,
-                        kind(current),
-                        kind(&value)
+                        crate::variables::kind(current),
+                        crate::variables::kind(&value)
                     ));
                 }
                 Some((
@@ -2465,7 +2438,7 @@ impl Direct {
             }
             Self::Escape if runtime.has_pause_menu() => runtime.toggle_game_pause(),
             Self::Escape => runtime.log(
-                "Esc: a cena não tem menu de pausa (nenhum objeto usa Ao pausar ou retomar); no \
+                "Esc: a cena não tem menu de pausa (nenhum script dela define on_pause); no \
                  jogo, Esc abriria a pausa da engine."
                     .into(),
             ),
@@ -2477,7 +2450,7 @@ impl Direct {
 pub type PlannedInputs = (Vec<TimedInput>, Vec<(f64, Direct)>);
 
 /// The object a click names: the ID of an object of any scene of `project`, or the name (any
-/// case) of exactly one. An ID no object has is refused, but for the copies `action.spawn`
+/// case) of exactly one. An ID no object has is refused, but for the copies a script
 /// makes, which exist only while the game runs ([`random::is_derived_id`]).
 fn clicked(project: &Project, text: &str) -> Result<Id, String> {
     if random::is_derived_id(text) {
@@ -3267,7 +3240,7 @@ mod tests {
         project.scenes[0].entities.push(entity);
         (project, id)
     }
-    /// A line the engine or a node wrote, as the runtime keeps it.
+    /// A line the engine wrote, as the runtime keeps it.
     fn line(text: impl Into<String>) -> LogLine {
         LogLine {
             text: text.into(),
@@ -3410,39 +3383,6 @@ mod tests {
         };
         let entry = log_entry(lookup, 0.5, &line(format!("Personagem {copy}: sem chão")));
         assert_eq!(entry.text, "Personagem Bala (cópia): sem chão");
-        assert_eq!(entry.object.unwrap().name, "Bala (cópia)");
-    }
-
-    /// The lines of the nodes, which go with them.
-    #[test]
-    fn node_lines_name_their_object() {
-        let (project, id) = project();
-        let node_id = new_id();
-        let runtime = Runtime::new(&project, &project.start_scene).unwrap();
-        let copy = new_id();
-        let spawned = HashMap::from([(copy.clone(), "Bala (cópia)".to_owned())]);
-        let lookup = Lookup {
-            runtime: &runtime,
-            source: &project,
-            spawned: &spawned,
-        };
-        let debug = log_entry(lookup, 0.5, &line(format!("[{id} / {node_id}] Abriu")));
-        assert_eq!(debug.text, "Abriu");
-        assert_eq!(debug.object.as_ref().unwrap().name, "Porta");
-        let failure = log_entry(
-            lookup,
-            0.5,
-            &line(format!(
-                "Objeto {id} / nó {node_id}: Divisão por zero. Comportamento interrompido."
-            )),
-        );
-        assert_eq!(
-            failure.text,
-            "Divisão por zero. Comportamento interrompido."
-        );
-        // A copy already removed.
-        let entry = log_entry(lookup, 0.5, &line(format!("[{copy} / {node_id}] acertou")));
-        assert_eq!(entry.text, "acertou");
         assert_eq!(entry.object.unwrap().name, "Bala (cópia)");
     }
 
@@ -3643,7 +3583,6 @@ mod tests {
     #[test]
     fn a_person_reads_names_where_the_log_has_ids() {
         let (project, id) = project();
-        let node = new_id();
         let runtime = Runtime::new(&project, &project.start_scene).unwrap();
         let scene = &project.scenes[0];
         let gone = crate::document::new_id();
@@ -3656,21 +3595,17 @@ mod tests {
             ..LogLine::default()
         };
         for (line, expected) in [
-            (
-                line(format!("[{id} / {node}] Abriu"), None),
-                "Porta · Abriu".to_owned(),
-            ),
             // A copy that already left keeps the name it had.
             (
                 line(
-                    format!("Objeto {gone} / nó {node}: falta {id}. Comportamento interrompido."),
+                    format!("Personagem {gone}: parado."),
                     Some((&gone, "Cópia")),
                 ),
-                "Cópia · falta Porta. Comportamento interrompido.".into(),
+                "Personagem Cópia: parado.".to_owned(),
             ),
             (
-                line(format!("[{gone} / {node}] Abriu"), None),
-                "objeto removido · Abriu".into(),
+                line(format!("Personagem {gone}: perto de {id}."), None),
+                "Personagem objeto removido: perto de Porta.".into(),
             ),
             // IDs of any form, as the examples have.
             (
@@ -3688,21 +3623,21 @@ mod tests {
                 ),
                 "Animação Andar: trilha de Porta ignorada porque a raiz se move.".into(),
             ),
-            // A node that failed writes the name itself, which may read as the start of another
-            // line.
+            // A script's line without its place starts with the name of its object, which may
+            // read as the start of another line.
             (
                 line(
-                    format!("Câmera 1: lado · Mudar de cena falhou: falta {id}"),
+                    format!("Câmera 1: lado · falta {id}"),
                     Some((&gone, "Câmera 1: lado")),
                 ),
-                "Câmera 1: lado · Mudar de cena falhou: falta Porta".into(),
+                "Câmera 1: lado · falta Porta".into(),
             ),
             (
                 line(
-                    "Personagem azul · Saltar falhou: sem motivo informado".into(),
+                    "Personagem azul · saltou: alto".into(),
                     Some(("corpo", "Personagem azul")),
                 ),
-                "Personagem azul · Saltar falhou: sem motivo informado".into(),
+                "Personagem azul · saltou: alto".into(),
             ),
             (
                 line("Limite de trabalho atingido.".into(), None),

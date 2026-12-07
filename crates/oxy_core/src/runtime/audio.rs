@@ -1,58 +1,10 @@
-//! Sound operations exposed by the typed graph adapter: one-shots, loops on the music and
-//! effects channels and the run's volumes. The runtime queues one-shots and keeps what should
-//! play in `run.audio`; the hosts play them.
+//! Sound operations: one-shots, loops on the music and effects channels and the run's volumes. The
+//! runtime queues one-shots and keeps what should play in `run.audio`; the hosts play them.
 use super::*;
-use crate::audio::{AudioChange, AudioState, ChangeKind, Channel, LoopChange, MAX_FADE};
+use crate::audio::{
+    AudioChange, AudioState, ChangeKind, Channel, LoopChange, MAX_FADE, VOLUME_CHANNELS,
+};
 impl Runtime {
-    /// Runs `node` when it is one of these actions, else hands it to the math ones; false when
-    /// no one runs it.
-    pub(super) fn audio_action(
-        &mut self,
-        graph: &PreparedGraph,
-        node: &Node,
-        context: &mut Context,
-        budget: &mut usize,
-    ) -> Result<bool, String> {
-        match node.operation.as_str() {
-            "action.sound" => {
-                let asset = self.audio_asset(node)?;
-                self.play_sound(&asset, node.number("volume", 1.0))?;
-            }
-            "action.sound_loop" => {
-                let asset = self.audio_asset(node)?;
-                let channel = match node.text("channel") {
-                    "music" => Channel::Music,
-                    "effects" => Channel::Effects,
-                    _ => return Err("Canal desconhecido; use music/effects".into()),
-                };
-                let volume = self.volume(graph, node, context, budget)?;
-                let fade = fade(node.number("fade", 0.))?;
-                self.play_sound_loop(&asset, channel, volume, fade)?;
-            }
-            "action.sound_stop" => {
-                let asset = match node.text("asset") {
-                    "" => None,
-                    _ => Some(self.audio_asset(node)?),
-                };
-                let channel = match node.text("channel") {
-                    "music" => Some(Channel::Music),
-                    "effects" => Some(Channel::Effects),
-                    "all" => None,
-                    _ => return Err("Canal desconhecido; use music/effects/all".into()),
-                };
-                let fade = fade(node.number("fade", 0.))?;
-                self.stop_sounds(asset.as_deref(), channel, fade)?;
-            }
-            "action.volume" => {
-                let channel = volume_channel(node.text("channel"))?;
-                let volume = self.volume(graph, node, context, budget)?;
-                self.set_volume(channel, volume)?;
-            }
-            _ => return self.math_action(graph, node, context, budget),
-        }
-        Ok(true)
-    }
-
     /// Plays the audio asset `asset` once, on the effects, at `volume`, a finite number kept
     /// within 0 and 1.
     pub fn play_sound(&mut self, asset: &str, volume: f64) -> Result<(), String> {
@@ -159,41 +111,9 @@ impl Runtime {
         Ok(())
     }
 
-    pub(super) fn audio_data(
-        &self,
-        graph: &PreparedGraph,
-        node: &Node,
-        output: &str,
-        context: &Context,
-        budget: &mut usize,
-        depth: usize,
-    ) -> Result<Value, String> {
-        match node.operation.as_str() {
-            "audio.read" => self
-                .run
-                .audio
-                .settings
-                .get(output)
-                .map(Value::Number)
-                .ok_or_else(|| format!("Ler volumes não tem a saída {output}")),
-            _ => self.math_data(graph, node, output, context, budget, depth),
-        }
-    }
-
     /// What the game keeps playing and its volumes, for the hosts to play.
     pub fn audio(&self) -> &AudioState {
         &self.run.audio
-    }
-
-    /// The WAV asset a sound node names.
-    fn audio_asset(&self, node: &Node) -> Result<Id, String> {
-        let label = crate::graph::definition(&node.operation).map_or("", |def| def.label);
-        match node.text("asset") {
-            "" => Err(format!(
-                "{label} sem áudio escolhido: escolha o áudio no nó"
-            )),
-            id => self.audio_asset_id(id),
-        }
     }
 
     /// The WAV asset `id` of the project.
@@ -205,21 +125,6 @@ impl Runtime {
             }
             Some(asset) => Ok(asset.id.clone()),
         }
-    }
-
-    /// A node's Volume: its input when connected, else its parameter, kept within 0 and 1.
-    fn volume(
-        &self,
-        graph: &PreparedGraph,
-        node: &Node,
-        context: &Context,
-        budget: &mut usize,
-    ) -> Result<f64, String> {
-        level(
-            self.input_value(graph, node, "volume", context, budget, 0)?
-                .number()
-                .ok_or("Volume precisa ser um número finito")?,
-        )
     }
 
     fn record_audio(&mut self, change: AudioChange) {
@@ -265,7 +170,7 @@ fn level(volume: f64) -> Result<f64, String> {
 
 /// The volume channel `channel` names: master, music or effects.
 fn volume_channel(channel: &str) -> Result<&'static str, String> {
-    crate::graph::VOLUME_CHANNELS
+    VOLUME_CHANNELS
         .iter()
         .map(|(id, _)| *id)
         .find(|id| *id == channel)

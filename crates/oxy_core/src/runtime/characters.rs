@@ -4,8 +4,10 @@ use crate::physics3d::{ColliderOverride, PhysicsWorld, QueryOptions};
 use glam::{Mat4, Quat, Vec2};
 mod commands;
 mod motor;
+mod parameters;
 mod platforms;
 mod sensors;
+pub(super) mod state;
 mod teleport;
 pub use sensors::SensorCrossing;
 

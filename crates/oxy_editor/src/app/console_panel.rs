@@ -531,8 +531,8 @@ mod tests {
         );
         let says_aviso = log("Porta · aviso: sem chave", Some(("scripts/porta.luau", 3)));
         assert_eq!(log_row(&says_aviso, &errors).mark, Mark::Script);
-        let node = log("[porta / no] Abriu", None);
-        let row = log_row(&node, &errors);
+        let engine = log("Limite de tarefas", None);
+        let row = log_row(&engine, &errors);
         assert_eq!((row.mark, row.script, row.place), (Mark::Jogo, false, None));
     }
 

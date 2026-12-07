@@ -1,9 +1,10 @@
 //! The `Runtime`'s side of scripts (see `crate::script`): the host, kept out of the state as a
 //! cache and created only when a scene attaches a script; the callbacks events call and the
-//! timers scripts ask for, which are tasks in the same queues as the graph's (in the state);
+//! timers scripts ask for, which are the tasks of the runtime's queues (in the state);
 //! the scripts stopped on an object by a limit (per scene, in the state); and the errors told
 //! once per run with how often they happened (in the run's state, since they decide which
 //! lines the log gets).
+use super::characters::state;
 use super::*;
 use crate::character::{CharacterState, MovementEvent};
 use crate::script::{
@@ -13,7 +14,6 @@ use crate::script::{
 use std::borrow::Cow;
 use std::collections::btree_map::Entry;
 use std::rc::Rc;
-use std::sync::LazyLock;
 
 /// A script error a run told (see [`Runtime::script_error_counts`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -96,12 +96,6 @@ fn sentence(error: &ScriptError) -> String {
     }
 }
 
-/// The outputs of a script's task: none, shared.
-pub(super) fn no_outputs() -> Arc<BTreeMap<(Id, String), Value>> {
-    static NONE: LazyLock<Arc<BTreeMap<(Id, String), Value>>> = LazyLock::new(Arc::default);
-    NONE.clone()
-}
-
 /// The callback `event` calls on the scripts of `owner`; none when it is not `owner`'s to hear.
 fn callback_of(event: &RuntimeEvent, owner: &str) -> Option<Callback> {
     Some(match event {
@@ -120,7 +114,7 @@ fn callback_of(event: &RuntimeEvent, owner: &str) -> Option<Callback> {
 
 /// What `event` passes its callback after `self`: an input action by its name in `project`, as
 /// the person named it.
-fn callback_args(event: &RuntimeEvent, time: f64, project: &Project) -> Vec<ScriptArg> {
+fn callback_args(event: &RuntimeEvent, project: &Project) -> Vec<ScriptArg> {
     let text = |text: &str| ScriptArg::Value(Value::Text(text.to_owned()));
     let action = |id: &str| text(&crate::input_actions::label(project, id));
     match event {
@@ -132,33 +126,22 @@ fn callback_args(event: &RuntimeEvent, time: f64, project: &Project) -> Vec<Scri
         }
         RuntimeEvent::Animation { marker, clip, .. } => vec![text(marker), text(clip)],
         RuntimeEvent::Movement(record) => vec![ScriptArg::Record(character_event(
-            event,
             &record.event,
             &record.state,
-            time,
         ))],
         RuntimeEvent::Pause(paused) => vec![ScriptArg::Value(Value::Bool(*paused))],
         _ => Vec::new(),
     }
 }
 
-/// The fields of `on_character`'s event (the `CharacterEvent` type): the kind, the values the
-/// graph's Evento de personagem gives under its ports' names, which stay as synonyms, and the
-/// names of `obj.character`'s properties. `support_point` and `support_normal` are always the
-/// support's, zero in the air, as the properties read; in a "side" event the node's `point` and
-/// `normal` are the contact's, and `contact_point` and `contact_normal` name them, present only
-/// there. The node graph's values are left as they are: it is frozen.
-fn character_event(
-    event: &RuntimeEvent,
-    movement: &MovementEvent,
-    state: &CharacterState,
-    time: f64,
-) -> Vec<(&'static str, Value)> {
-    let mut fields = vec![(
-        "kind",
-        Value::Text(movement_nodes::event_kind(movement).into()),
-    )];
-    let values = movement_nodes::event_values(event, time);
+/// The fields of `on_character`'s event (the `CharacterEvent` type): the kind, the values of
+/// `event_values` under their old names, which stay as synonyms, and the names of
+/// `obj.character`'s properties. `support_point` and `support_normal` are always the support's,
+/// zero in the air, as the properties read; in a "side" event `point` and `normal` are the
+/// contact's, and `contact_point` and `contact_normal` name them, present only there.
+fn character_event(movement: &MovementEvent, state: &CharacterState) -> Vec<(&'static str, Value)> {
+    let mut fields = vec![("kind", Value::Text(state::event_kind(movement).into()))];
+    let values = state::event_values(movement, state);
     let value = |key: &str| {
         values
             .iter()
@@ -166,8 +149,7 @@ fn character_event(
             .map(|(_, v)| v.clone())
             .expect("a field of the character event")
     };
-    let state_value =
-        |key: &str| movement_nodes::state_value(state, key).expect("a character state field");
+    let state_value = |key: &str| state::state_value(state, key).expect("a character state field");
     let mut aliases = vec![
         ("own_velocity", value("relative")),
         ("horizontal_velocity", value("horizontal")),
@@ -266,7 +248,7 @@ impl Runtime {
             Some((module.path.clone(), module.callbacks)),
         );
         // What the scene hears may grow with it.
-        self.event_operations.take();
+        self.event_catalog.take();
         for (name, line, near) in &module.unknown {
             let error = crate::script::unknown_callback(path, name, *line, *near);
             self.tell_error_once(String::new(), &error, sentence(&error));
@@ -294,8 +276,36 @@ impl Runtime {
                 .any(|(o, p)| o == owner && p == path)
     }
 
+    /// Whether a script of the scene defines `callback`.
+    pub(super) fn hears(&self, callback: Callback) -> bool {
+        self.event_catalog().heard.contains(callback)
+    }
+
+    pub(super) fn event_catalog(&self) -> &EventCatalog {
+        self.event_catalog.get_or_init(|| {
+            let mut catalog = EventCatalog::default();
+            for (i, e) in self.scene().entities.iter().enumerate() {
+                // The scripts loaded that hear something; one that did not load hears nothing.
+                let scripts: Vec<_> = e
+                    .scripts
+                    .iter()
+                    .filter_map(|s| self.script_callbacks.get(&s.path)?.as_ref())
+                    .filter(|(_, callbacks)| !callbacks.is_empty())
+                    .cloned()
+                    .collect();
+                for (_, callbacks) in &scripts {
+                    catalog.heard = catalog.heard.union(*callbacks);
+                }
+                if !scripts.is_empty() {
+                    catalog.owners.push((i, scripts));
+                }
+            }
+            catalog
+        })
+    }
+
     /// The tasks `event` gives the scripts `entity` attaches (`scripts`, from the catalog), in
-    /// their order, after its graph's.
+    /// their order.
     pub(super) fn script_event_tasks(
         &self,
         event: &RuntimeEvent,
@@ -315,23 +325,21 @@ impl Runtime {
             let ((other, activation, trajectory), args) = heard.get_or_insert_with(|| {
                 (
                     self.event_context(event, &entity.id, generated_activation),
-                    callback_args(event, self.game_time(), &self.project),
+                    callback_args(event, &self.project),
                 )
             });
             found.push(Task {
                 due: self.game_time(),
                 owner: entity.id.clone(),
-                target: TaskTarget::Script(ScriptTask {
+                script: ScriptTask {
                     script: script.clone(),
                     function: Cow::Borrowed(callback.name()),
                     args: args.clone(),
                     timer: None,
-                }),
+                },
                 context: Context {
-                    owner: entity.id.clone(),
                     other: other.clone(),
                     activation: *activation,
-                    outputs: no_outputs(),
                     hits: None,
                     trajectory: trajectory.clone(),
                 },
@@ -370,17 +378,15 @@ impl Runtime {
                 self.ready.push_back(Task {
                     due: self.game_time(),
                     owner: owner.clone(),
-                    target: TaskTarget::Script(ScriptTask {
+                    script: ScriptTask {
                         script,
                         function: Cow::Borrowed(Callback::Start.name()),
                         args: Vec::new(),
                         timer: None,
-                    }),
+                    },
                     context: Context {
-                        owner: owner.clone(),
                         other: Some(owner.clone()),
                         activation: 0,
-                        outputs: no_outputs(),
                         hits: None,
                         trajectory: None,
                     },
@@ -396,12 +402,9 @@ impl Runtime {
         let Task {
             due,
             owner,
-            target: TaskTarget::Script(script),
+            script,
             context,
-        } = task
-        else {
-            unreachable!("only a script's task reaches run_script_task");
-        };
+        } = task;
         if self.script_stopped(&owner, &script.script) {
             return None;
         }
@@ -413,7 +416,7 @@ impl Runtime {
             return Some(Task {
                 due,
                 owner,
-                target: TaskTarget::Script(script),
+                script,
                 context,
             });
         }
@@ -544,11 +547,8 @@ impl Runtime {
         if stops {
             self.disabled_scripts
                 .insert((owner.to_owned(), path.to_owned()));
-            // Its tasks go; the graph and the object's other scripts go on.
-            let its = |task: &Task| {
-                task.owner == owner
-                    && matches!(&task.target, TaskTarget::Script(s) if &*s.script == path)
-            };
+            // Its tasks go; the object's other scripts go on.
+            let its = |task: &Task| task.owner == owner && &*task.script.script == path;
             self.ready.retain(|task| !its(task));
             self.waiting.retain(|task| !its(task));
         }
@@ -618,9 +618,7 @@ impl Runtime {
     /// (the numbers are the run's); whether any of it was still to come.
     pub(crate) fn cancel_script_timer(&mut self, owner: &str, id: u64) -> bool {
         let its = |task: &Task| {
-            task.owner == owner
-                && matches!(&task.target, TaskTarget::Script(s)
-                    if s.timer.as_ref().is_some_and(|t| t.id == id))
+            task.owner == owner && task.script.timer.as_ref().is_some_and(|t| t.id == id)
         };
         let before = self.ready.len() + self.waiting.len();
         self.ready.retain(|task| !its(task));
@@ -730,13 +728,9 @@ impl Runtime {
         self.ready
             .iter()
             .chain(&self.waiting)
-            .filter_map(|task| match &task.target {
-                TaskTarget::Script(ScriptTask {
-                    script,
-                    timer: Some(timer),
-                    ..
-                }) => Some((task.owner.as_str(), &**script, timer.id)),
-                _ => None,
+            .filter_map(|task| {
+                let timer = task.script.timer.as_ref()?;
+                Some((task.owner.as_str(), &*task.script.script, timer.id))
             })
             .collect()
     }
@@ -751,7 +745,7 @@ impl Runtime {
     pub(crate) fn replace_script_host(&mut self, host: ScriptHost) {
         self.scripts = Some(host);
         self.script_callbacks.clear();
-        self.event_operations.take();
+        self.event_catalog.take();
         for path in self.attached_scripts() {
             self.load_script(&path);
         }
@@ -776,17 +770,15 @@ fn timer_task(
     Task {
         due,
         owner: owner.to_owned(),
-        target: TaskTarget::Script(ScriptTask {
+        script: ScriptTask {
             script,
             function,
             args,
             timer: Some(timer),
-        }),
+        },
         context: Context {
-            owner: owner.to_owned(),
             other: None,
             activation: 0,
-            outputs: no_outputs(),
             hits: None,
             trajectory: None,
         },
@@ -796,7 +788,6 @@ fn timer_task(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::character::MovementRecord;
     use crate::script::registry::{TYPES, TypeDef};
     use std::collections::BTreeSet;
 
@@ -817,13 +808,7 @@ mod tests {
 
     /// The keys `on_character` gets for `movement`, in order.
     fn keys(movement: MovementEvent) -> Vec<&'static str> {
-        let record = MovementRecord {
-            object: "personagem".into(),
-            event: movement,
-            state: Arc::new(CharacterState::new(Vec3::ZERO, 0.)),
-        };
-        let event = RuntimeEvent::Movement(record.clone());
-        character_event(&event, &record.event, &record.state, 0.)
+        character_event(&movement, &CharacterState::new(Vec3::ZERO, 0.))
             .into_iter()
             .map(|(key, _)| key)
             .collect()

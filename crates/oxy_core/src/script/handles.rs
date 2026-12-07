@@ -811,7 +811,6 @@ fn write_property(
             TransformSpace::Local,
             Vec3::from(angles),
             false,
-            false,
         );
     }
     let In::Vector(v) = value else {
@@ -828,7 +827,7 @@ fn write_property(
     };
     let runtime = door(shared)?;
     let id = object_id(shared, runtime, key)?;
-    runtime.write_transform(&id, part, space, Vec3::from(v), false, false)
+    runtime.write_transform(&id, part, space, Vec3::from(v), false)
 }
 
 fn run(

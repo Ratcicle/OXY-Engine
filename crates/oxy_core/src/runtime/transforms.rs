@@ -1,8 +1,6 @@
-//! Moving, turning and scaling any object from logic (Mover / girar / escalar objeto), and
-//! reading where it stands.
+//! Moving, turning and scaling any object from logic, and reading where it stands.
 use super::*;
 use glam::{EulerRot, Mat4, Quat};
-use std::f32::consts::TAU;
 
 /// The part of a transform a write changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,13 +20,13 @@ pub enum TransformSpace {
 }
 
 /// The horizontal turn, in degrees, that points an object's forward (-Z) along `direction`, as
-/// Ler transformação reads it (yaw): 0 is -Z, 90 is -X.
+/// `obj.yaw` reads it: 0 is -Z, 90 is -X.
 pub fn yaw_of(direction: Vec3) -> f32 {
     (-direction.x).atan2(-direction.z).to_degrees()
 }
 
-/// The turn and the pitch, in degrees, of a view along `direction` (length 1), as Ler câmera de
-/// jogo reads the look: the turn as [`yaw_of`], the pitch positive upward.
+/// The turn and the pitch, in degrees, of a view along `direction` (length 1), as
+/// `camera.look` reads it: the turn as [`yaw_of`], the pitch positive upward.
 pub fn look_of(direction: Vec3) -> [f32; 2] {
     [
         yaw_of(direction),
@@ -39,7 +37,7 @@ pub fn look_of(direction: Vec3) -> [f32; 2] {
 impl Runtime {
     /// Where `id` stands and how it is turned, in `space`. In the world, where its pivot is, as
     /// Properties shows it and `write_transform` places it, or a 3D character's origin, where
-    /// Teleportar com segurança puts it; locally, its own transform.
+    /// `teleport_character` puts it; locally, its own transform.
     pub fn object_pose(&self, id: &str, space: TransformSpace) -> Result<(Vec3, Quat), String> {
         let e = self.entity(id).ok_or("Objeto ausente")?;
         Ok(match space {
@@ -61,19 +59,17 @@ impl Runtime {
         let (_, rotation, _) = crate::physics3d::world_pose(self.scene().world_matrix(id)?)?;
         Ok(rotation)
     }
-    /// Writes one part of `id`'s transform, as Mover / girar / escalar objeto does, in `space`:
-    /// sets it, or with `add` adds `value` to it (scale: multiplies it). A world position is
-    /// where the pivot is, as Properties and the agents read it. A 3D character's root and an
-    /// object a playing clip poses are refused, since their own motion would undo the write.
-    /// `jump` makes the move a jump for the platforms in the moved hierarchy, which drop
-    /// whoever rides them without launching them.
+    /// Sets one part of `id`'s transform, in `space`. A world position is where the pivot is, as
+    /// Properties and the agents read it. A 3D character's root and an object a playing clip
+    /// poses are refused, since their own motion would undo the write. `jump` makes the move a
+    /// jump for the platforms in the moved hierarchy, which drop whoever rides them without
+    /// launching them.
     pub fn write_transform(
         &mut self,
         id: &str,
         part: TransformPart,
         space: TransformSpace,
         value: Vec3,
-        add: bool,
         jump: bool,
     ) -> Result<(), String> {
         let e = self.writable_transform(id, value)?;
@@ -87,39 +83,20 @@ impl Runtime {
         let mut transform = e.transform.clone();
         match part {
             TransformPart::Position => {
-                let position = Vec3::from(transform.position);
-                let moved = match (world, add) {
-                    (false, false) => value,
-                    (false, true) => position + value,
-                    (true, _) if !parent.is_finite() || parent.determinant().abs() < 1e-8 => {
-                        return Err(format!(
-                            "A escala de um grupo acima de {name} é zero; use o espaço Local"
-                        ));
-                    }
-                    // The pivot's world position plus the value, without a trip through the
-                    // world and back.
-                    (true, true) => position + parent.inverse().transform_vector3(value),
-                    (true, false) => parent.inverse().transform_point3(value),
+                if world && (!parent.is_finite() || parent.determinant().abs() < 1e-8) {
+                    return Err(format!(
+                        "A escala de um grupo acima de {name} é zero; use o espaço Local"
+                    ));
+                }
+                let moved = if world {
+                    parent.inverse().transform_point3(value)
+                } else {
+                    value
                 };
                 transform.position = moved.to_array();
             }
             TransformPart::Rotation if !world => {
-                let radians = value.to_array().map(f32::to_radians);
-                transform.rotation = if add {
-                    // Angle by angle, as Properties shows them: exact for a turn about one
-                    // axis, with no drift from a trip through a quaternion. Past a full turn an
-                    // angle comes back by whole turns.
-                    std::array::from_fn(|i| {
-                        let angle = transform.rotation[i] + radians[i];
-                        if angle.abs() > TAU {
-                            angle.rem_euclid(TAU)
-                        } else {
-                            angle
-                        }
-                    })
-                } else {
-                    radians
-                };
+                transform.rotation = value.to_array().map(f32::to_radians);
             }
             TransformPart::Rotation => {
                 let refused = |reason: &str| {
@@ -137,10 +114,7 @@ impl Runtime {
                     }
                 };
                 let [x, y, z] = value.to_array().map(f32::to_radians);
-                let mut rotation = Quat::from_euler(EulerRot::XYZ, x, y, z);
-                if add {
-                    rotation = rotation * parent_rotation * mirrored(transform.quaternion());
-                }
+                let rotation = Quat::from_euler(EulerRot::XYZ, x, y, z);
                 let local = mirrored(parent_rotation.inverse() * rotation);
                 // The angles nearest the current ones, so that a turn goes on smoothly.
                 transform.rotation = crate::editing::angles_near(local, transform.rotation);
@@ -158,18 +132,13 @@ impl Runtime {
                         "A escala de {name} só muda no espaço Local, relativa ao pai"
                     ));
                 }
-                let scale = if add {
-                    Vec3::from(transform.scale) * value
-                } else {
-                    value
-                };
-                if scale.abs().min_element() <= 0.00001 {
+                if value.abs().min_element() <= 0.00001 {
                     return Err(format!(
                         "A escala de {name} chegaria a zero: cada eixo precisa ficar acima de \
                          0,00001 (em valor absoluto)"
                     ));
                 }
-                transform.scale = scale.to_array();
+                transform.scale = value.to_array();
             }
         }
         if !transform.finite() {
@@ -188,48 +157,6 @@ impl Runtime {
         }
         Ok(())
     }
-    /// `write_transform` with the part, the mode and the space a node names: position, rotation
-    /// or scale; set or add; world or local. One it does not know is refused where the write
-    /// used to read it: after the checks of the object and the value, the mode, then the space,
-    /// then the part.
-    pub(in crate::runtime) fn write_named_transform(
-        &mut self,
-        id: &str,
-        part: &str,
-        mode: &str,
-        space: &str,
-        value: Vec3,
-        jump: bool,
-    ) -> Result<(), String> {
-        let add = match mode {
-            "set" => Some(false),
-            "add" => Some(true),
-            _ => None,
-        };
-        let space = match space {
-            "world" => Some(TransformSpace::World),
-            "local" => Some(TransformSpace::Local),
-            _ => None,
-        };
-        let part = match part {
-            "position" => Some(TransformPart::Position),
-            "rotation" => Some(TransformPart::Rotation),
-            "scale" => Some(TransformPart::Scale),
-            _ => None,
-        };
-        if let (Some(part), Some(space), Some(add)) = (part, space, add) {
-            return self.write_transform(id, part, space, value, add, jump);
-        }
-        let e = self.writable_transform(id, value)?;
-        add.ok_or("Como deve ser Definir ou Somar")?;
-        let space = space.ok_or("Espaço deve ser Mundo ou Local")?;
-        if let Some(parent) = e.parent.as_deref()
-            && space == TransformSpace::World
-        {
-            self.scene().world_matrix(parent)?;
-        }
-        Err("O que muda deve ser Posição, Rotação ou Escala".into())
-    }
     /// The object `id`, when a write of `value` to its transform may go on: it exists, logic
     /// may move it, and `value` is finite.
     fn writable_transform(
@@ -241,14 +168,14 @@ impl Runtime {
         let name = &e.name;
         if e.character3d.is_some() {
             return Err(format!(
-                "{name} é um personagem 3D: mova-o com Teleportar com segurança e gire-o com \
-                 Definir giro horizontal do personagem"
+                "{name} é um personagem 3D: mova-o com obj.character:teleport e gire-o com \
+                 obj.character:set_yaw"
             ));
         }
         if let Some(clip) = self.posing_clip(id) {
             return Err(format!(
-                "{name} é movido pela animação {clip}, que está tocando: pause-a com Ativar / \
-                 desativar componente (Reprodução da animação) ou mova um grupo acima dele"
+                "{name} é movido pela animação {clip}, que está tocando: pause-a \
+                 (obj.animation.playing = false) ou mova um grupo acima dele"
             ));
         }
         if !value.is_finite() {
@@ -257,7 +184,7 @@ impl Runtime {
         Ok(e)
     }
     /// Moves and turns `id` so that its origin stands at `position`, turned by `rotation`, in
-    /// the world, as Mover / girar / escalar objeto would; the scale stays. All or nothing.
+    /// the world, as `write_transform` would; the scale stays. All or nothing.
     pub(in crate::runtime) fn place_at(
         &mut self,
         id: &str,
@@ -274,7 +201,6 @@ impl Runtime {
                 TransformSpace::World,
                 degrees.into(),
                 false,
-                false,
             )
             .and_then(|()| {
                 // The pivot, which the write places, lies off the origin by the turned pivot.
@@ -286,7 +212,6 @@ impl Runtime {
                     TransformPart::Position,
                     TransformSpace::World,
                     position + offset,
-                    false,
                     false,
                 )
             });

@@ -185,48 +185,6 @@ fn reactivation_does_not_expire_old_timers_and_they_hit_no_one_twice() {
 }
 
 #[test]
-#[cfg(feature = "profiling")]
-fn steady_actions_do_not_clone_prepared_graphs() {
-    use oxy_core::graph::{Edge, Node};
-    let mut p = Project::new("Lifetimes");
-    let mut e = Entity::new("Origin", None);
-    e.attributes.insert("Vida".into(), Value::Number(100000.));
-    e.graph.nodes = [
-        "event.input",
-        "action.damage",
-        "control.wait",
-        "action.damage",
-    ]
-    .map(|operation| Node::new(operation, [0.; 2]))
-    .into();
-    e.graph.nodes[2]
-        .params
-        .insert("seconds".into(), Value::Number(0.05));
-    for pair in e.graph.nodes.windows(2) {
-        e.graph.edges.push(Edge {
-            from_node: pair[0].id.clone(),
-            from_port: "exec".into(),
-            to_node: pair[1].id.clone(),
-            to_port: "exec".into(),
-        });
-    }
-    p.scenes[0].entities.push(e);
-    let mut rt = Runtime::new(&p, &p.start_scene).unwrap();
-    let input = InputFrame {
-        pressed: ["atacar".into()].into(),
-        ..Default::default()
-    };
-    rt.advance(FIXED_DT, &input);
-    oxy_core::metrics::take();
-    for _ in 0..10 {
-        rt.advance(FIXED_DT, &input);
-    }
-    let work = oxy_core::metrics::take();
-    assert_eq!(work.graph_nodes_copied, 0);
-    assert_eq!(work.entity_scans, 0);
-    assert!(work.actions > 0);
-}
-#[test]
 fn active_area_keeps_hits_across_exit_reentry_and_releases_when_disabled() {
     let (p, id) = attacks(true);
     let target = p.scenes[0].entities[1].id.clone();
@@ -358,10 +316,9 @@ fn standing_pair(order: [&str; 2]) -> Project {
     s.entities.push(platform);
     p
 }
-/// A 3D level that fills the per-scene structures (all but the graphs, which the project has
-/// none of, the ready queue, the messages and the released keys, empty between steps, pending
-/// look, with no camera rig to take it, and the effect loops), and an empty 2D menu to change
-/// to.
+/// A 3D level that fills the per-scene structures (all but the ready queue, the messages and
+/// the released keys, empty between steps, pending look, with no camera rig to take it, and the
+/// effect loops), and an empty 2D menu to change to.
 fn busy_level() -> (Project, Id) {
     let mut p = standing_pair(ORDERS[0]);
     let mut clock = Entity::new("Relógio", None);

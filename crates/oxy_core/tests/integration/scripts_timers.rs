@@ -3,7 +3,6 @@
 //! a scene change drop, and a replay repeats.
 use oxy_core::{
     document::*,
-    graph::{Edge, Node},
     headless::{self, SimulationRequest},
     runtime::{FIXED_DT, InputFrame, Runtime, RuntimeOptions},
     script::{ScriptCall, ScriptRef, ScriptSources},
@@ -244,44 +243,6 @@ fn a_replay_with_scripts_stays_identical_and_runs_repeat() {
     assert!(rt.has_script_host() && rt.script_errors().count() == 0);
 }
 
-fn start_node(e: &mut Entity) -> Id {
-    let node = Node::new("event.scene_start", [0.; 2]);
-    let id = node.id.clone();
-    e.graph.nodes.push(node);
-    id
-}
-
-/// `attribute.set` of `Aviso` to `n` on the object running the graph.
-fn show_node(e: &mut Entity, n: f64) -> Id {
-    let mut node = Node::new("attribute.set", [0.; 2]);
-    node.params
-        .insert("attribute".into(), Value::Text("Aviso".into()));
-    node.params.insert("value".into(), Value::Number(n));
-    let id = node.id.clone();
-    e.graph.nodes.push(node);
-    id
-}
-
-fn wait_node(e: &mut Entity, seconds: f64) -> Id {
-    let mut node = Node::new("control.wait", [0.; 2]);
-    node.params.insert("seconds".into(), Value::Number(seconds));
-    let id = node.id.clone();
-    e.graph.nodes.push(node);
-    id
-}
-
-/// Links `nodes` one after the other.
-fn chain(e: &mut Entity, nodes: &[&Id]) {
-    for pair in nodes.windows(2) {
-        e.graph.edges.push(Edge {
-            from_node: pair[0].clone(),
-            from_port: "exec".into(),
-            to_node: pair[1].clone(),
-            to_port: "exec".into(),
-        });
-    }
-}
-
 fn counter(name: &str) -> Entity {
     let mut e = Entity::new(name, None);
     e.attributes.insert("Aviso".into(), Value::Number(-1.));
@@ -298,8 +259,8 @@ end
 return M
 "#;
 
-/// The countdown of the parkour ported from its graph: the 3 right at the start, as the graph
-/// sets it, then the sequence (whose first item repeats it on the next step) and the end.
+/// The countdown of the parkour: the 3 right at the start, then the sequence (whose first item
+/// repeats it on the next step) and the end.
 const START_COUNTDOWN: &str = r#"local M = {}
 function M.on_start(self)
     M.show(self, 3)
@@ -312,8 +273,7 @@ end
 return M
 "#;
 
-/// The same countdown with a wait that asks for the next one, as a chain of Esperar sem
-/// bloquear does.
+/// The same countdown with a wait that asks for the next one.
 const CHAINED_COUNTDOWN: &str = r#"local M = {}
 function M.on_start(self)
     M.show(self, 3)
@@ -355,7 +315,7 @@ fn changes(values: &[Value]) -> Vec<(usize, f64)> {
     found
 }
 
-/// The steps of a 3-2-1 countdown, those the waits of a graph give (the test below): the first
+/// The steps of a 3-2-1 countdown, as the 0.7.2 games gave them, with nodes or scripts: the first
 /// item of self:sequence runs on the next step, each other a second after the one before, and
 /// so does a wait asked for where another ended.
 #[test]
@@ -380,69 +340,4 @@ fn countdowns_with_sequences_and_chained_waits_run_at_these_steps() {
     assert_eq!(changes(&seen[1]), start);
     assert_eq!(changes(&seen[2]), start);
     assert_eq!(rt.script_errors().count(), 0);
-}
-
-/// A 3-2-1 countdown with self:sequence keeps the steps of the waits of a graph on the same
-/// project: item k waits (k-1) s from the call, the first as Esperar sem bloquear with 0 s
-/// waits (the next step). The countdown of the parkour, which sets the 3 at the start and then
-/// waits a second between items, ports to a script step for step; a replay repeats it all.
-#[test]
-fn a_sequence_keeps_the_steps_of_the_waits_of_an_equivalent_graph() {
-    let mut project = Project::new("Contagem");
-    // As the sequence: Esperar 0 s → 3; and from the start, 1 s → 2 → 1 s → 1 → 1 s → 0.
-    let mut graph = counter("Grafo");
-    let start = start_node(&mut graph);
-    let (first, three) = (wait_node(&mut graph, 0.), show_node(&mut graph, 3.));
-    chain(&mut graph, &[&start, &first, &three]);
-    let mut waits = vec![start];
-    for n in [2., 1., 0.] {
-        waits.push(wait_node(&mut graph, 1.));
-        waits.push(show_node(&mut graph, n));
-    }
-    chain(&mut graph, &waits.iter().collect::<Vec<_>>());
-    let mut script = counter("Script");
-    script.scripts = vec![ScriptRef::new("scripts/contagem.luau")];
-    // The parkour's: the 3 at the start, then 1 s between items and 1 s more to clear it.
-    let mut parkour = counter("Grafo do parkour");
-    let mut flow = vec![start_node(&mut parkour)];
-    flow.push(show_node(&mut parkour, 3.));
-    for n in [2., 1., 0., -1.] {
-        flow.push(wait_node(&mut parkour, 1.));
-        flow.push(show_node(&mut parkour, n));
-    }
-    chain(&mut parkour, &flow.iter().collect::<Vec<_>>());
-    let mut ported = counter("Script do parkour");
-    ported.scripts = vec![ScriptRef::new("scripts/largada.luau")];
-    let mut chained = counter("Corrente");
-    chained.scripts = vec![ScriptRef::new("scripts/corrente.luau")];
-    let ids: Vec<Id> = [&graph, &script, &parkour, &ported, &chained]
-        .iter()
-        .map(|e| e.id.clone())
-        .collect();
-    project.scenes[0]
-        .entities
-        .extend([graph, script, parkour, ported, chained]);
-    let files = [
-        ("scripts/contagem.luau", COUNTDOWN),
-        ("scripts/largada.luau", START_COUNTDOWN),
-        ("scripts/corrente.luau", CHAINED_COUNTDOWN),
-    ];
-    let mut rt = run(&project, &files);
-    let seen = countdowns(&mut rt, &ids);
-    assert_eq!(seen[1], seen[0], "the sequence and its graph");
-    assert_eq!(seen[3], seen[2], "the parkour's countdown and its port");
-    assert_eq!(seen[4], seen[2], "the parkour's countdown in chained waits");
-    assert_eq!(rt.script_errors().count(), 0);
-    let request: SimulationRequest = serde_json::from_value(json!({
-        "seconds": 5, "check_replay": true, "ui": false
-    }))
-    .unwrap();
-    let scripts = Arc::new(ScriptSources::from_texts(files));
-    let (report, rt) = headless::run_with_scripts(&project, scripts, &request).unwrap();
-    let replay = report.replay.as_ref().unwrap();
-    assert!(replay.identical, "{replay:?}");
-    assert_eq!(replay.steps, 300);
-    for (id, values) in ids.iter().zip(&seen) {
-        assert_eq!(attribute(&rt, id, "Aviso"), values[250], "{id}");
-    }
 }

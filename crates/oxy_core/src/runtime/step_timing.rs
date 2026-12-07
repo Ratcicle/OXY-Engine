@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 pub(super) enum Phase {
     /// The whole step.
     Total,
-    /// Running the queued tasks: logic nodes, script callbacks and timers, and messages.
+    /// Running the queued tasks: script callbacks and timers, and messages.
     Logic,
     /// The script calls among them.
     Scripts,

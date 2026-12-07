@@ -5,7 +5,6 @@ use oxy_core::{
     character::CharacterConfig,
     command::{self, Command},
     document::*,
-    graph::{Edge, Node},
     headless::{self, SimulationRequest},
     physics3d::{Collider3d, CollisionShape},
     runtime::{FIXED_DT, InputFrame, ObjectComponent, Runtime, RuntimeOptions},
@@ -415,83 +414,6 @@ return M
     assert!(errors(&rt).is_empty(), "{:?}", rt.logs);
 }
 
-/// `from.from_port → to.to_port` in `e`'s graph.
-fn wire(e: &mut Entity, from: &Node, from_port: &str, to: &Node, to_port: &str) {
-    e.graph.edges.push(Edge {
-        from_node: from.id.clone(),
-        from_port: from_port.into(),
-        to_node: to.id.clone(),
-        to_port: to_port.into(),
-    });
-}
-
-#[test]
-fn first_hit_shares_the_graphs_hits_and_its_events_activation() {
-    // The area's graph damages whoever enters, once per activation, and turns the area off;
-    // its script asks first_hit in the same event, after the graph.
-    let mut area = object("Área");
-    area.collider = Some(Collider {
-        is_trigger: true,
-        ..Default::default()
-    });
-    let enter = Node::new("event.area_enter", [0.; 2]);
-    let damage = Node::new("action.damage", [0.; 2]);
-    let mut off = Node::new("action.component", [0.; 2]);
-    off.params
-        .insert("component".into(), Value::Text("collider".into()));
-    off.params.insert("enabled".into(), Value::Bool(false));
-    wire(&mut area, &enter, "exec", &damage, "exec");
-    wire(&mut area, &enter, "context", &damage, "target");
-    wire(&mut area, &damage, "exec", &off, "exec");
-    area.graph.nodes = vec![enter, damage, off];
-    let mut target = Entity::new("Alvo", None);
-    target.collider = Some(Collider::default());
-    target.attributes.insert("Vida".into(), Value::Number(100.));
-    let witness = Entity::new("Testemunha", None);
-    let (area_id, target_id) = (area.id.clone(), target.id.clone());
-    let mut project = Project::new("Acertos juntos");
-    project.scenes[0].entities.extend([area, target, witness]);
-    let source = r#"local M = {}
-function M.on_area_enter(self, other)
-    local testemunha = scene.get("Testemunha")
-    self.attr.Resultado ..= tostring(self:first_hit(other)) .. tostring(self:first_hit(testemunha))
-        .. tostring(self:first_hit(testemunha)) .. " "
-end
-function M.later(self, other) self.attr.Resultado ..= tostring(self:first_hit(other)) .. " " end
-return M
-"#;
-    let mut rt = run(&project, &[(PATH, source)]);
-    step(&mut rt, 2);
-    // The graph hit the target first; the area went off, and the script still counts in the
-    // event's activation.
-    assert_eq!(result(&rt, &area_id), "falsetruefalse ");
-    assert_eq!(attribute(&rt, &target_id, "Vida"), Value::Number(90.));
-    let area_on = |rt: &Runtime| {
-        rt.scene()
-            .entity(&area_id)
-            .and_then(|e| e.collider.as_ref())
-            .is_some_and(|c| c.enabled)
-    };
-    assert!(!area_on(&rt));
-    // Out of the event, an area that is off hits nothing.
-    let other = [Value::Object(Some(target_id.clone()))];
-    assert_eq!(
-        rt.call_script(&area_id, PATH, "later", &other),
-        ScriptCall::Done
-    );
-    assert_eq!(result(&rt, &area_id), "falsetruefalse false ");
-    // Back on, a new activation: the graph hits again first, the witness is new to it.
-    rt.set_component_enabled(&area_id, ObjectComponent::Collider, true)
-        .unwrap();
-    step(&mut rt, 2);
-    assert_eq!(
-        result(&rt, &area_id),
-        "falsetruefalse false falsetruefalse "
-    );
-    assert_eq!(attribute(&rt, &target_id, "Vida"), Value::Number(80.));
-    assert!(errors(&rt).is_empty(), "{:?}", rt.logs);
-}
-
 #[test]
 fn the_scene_finds_objects_and_changes_when_the_function_ends() {
     let mut project = Project::new("Cenas");
@@ -704,7 +626,7 @@ return M
         e.message,
         "orientation recebe um quatérnio, como quat.from_euler(0, 90, 0), não vetor"
     );
-    // A 3D character turns by its own yaw, as the node refuses.
+    // A 3D character turns by its own yaw.
     let e = failed(call(&mut rt, &runner_id, "turn"));
     assert!(e.message.starts_with("Corredor é um personagem 3D"), "{e}");
 }

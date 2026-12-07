@@ -1,3 +1,4 @@
+//! Questions about the scene's physics: rays, casts and free space, and the surfaces.
 use super::*;
 use crate::physics3d::{CollisionShape, QueryHit, QueryOptions};
 #[derive(Clone, Debug)]

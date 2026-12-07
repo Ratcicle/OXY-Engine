@@ -349,23 +349,17 @@ impl Editor {
                 index,
                 &event.name,
             );
-            widgets::property_row(
-                ui,
-                "Nome",
-                "Nome lido pelo nó Marcador de animação.",
-                |ui| {
-                    let buffer = self.studio.animation.event_name.as_mut().unwrap();
-                    ui.add(
-                        egui::TextEdit::singleline(&mut buffer.text)
-                            .desired_width(ui.available_width()),
-                    );
-                    if buffer.apply(&mut event.name) {
-                        // The selection follows the marker by its name.
-                        self.studio.animation.selection =
-                            KeySelection::event(event.time, &event.name);
-                    }
-                },
-            );
+            widgets::property_row(ui, "Nome", "Nome que on_marker recebe nos scripts.", |ui| {
+                let buffer = self.studio.animation.event_name.as_mut().unwrap();
+                ui.add(
+                    egui::TextEdit::singleline(&mut buffer.text)
+                        .desired_width(ui.available_width()),
+                );
+                if buffer.apply(&mut event.name) {
+                    // The selection follows the marker by its name.
+                    self.studio.animation.selection = KeySelection::event(event.time, &event.name);
+                }
+            });
             if self
                 .studio
                 .animation

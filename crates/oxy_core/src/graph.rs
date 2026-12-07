@@ -7,7 +7,7 @@ mod audio;
 mod game;
 mod math;
 mod movement;
-pub use audio::{SOUND_CHANNELS, STOP_CHANNELS, VOLUME_CHANNELS, audio_choices};
+pub use audio::{SOUND_CHANNELS, STOP_CHANNELS, audio_choices};
 pub use game::game_choices;
 pub use math::{ARITHMETIC, math_choices};
 pub use movement::movement_choices;

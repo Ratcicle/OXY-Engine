@@ -1,33 +1,17 @@
-//! The shared operations layer (runtime/operations.rs): the `Runtime` methods that the nodes
-//! call and the script API will call. Called directly they act as the nodes do, with the same
-//! draws, the same copies and the same messages; the nodes keep refusing in the order they
-//! always did.
+//! The operations layer (runtime/operations.rs): the `Runtime` methods the script API calls.
+//! Called directly they act as a script does, with the same draws, the same copies and the
+//! messages people read.
 use glam::Vec3;
 use oxy_core::{
     character::CharacterConfig,
     document::*,
-    graph::*,
     qa,
     random::MAX_SEED,
-    runtime::{ObjectComponent, Runtime, TransformPart, TransformSpace},
+    runtime::{ObjectComponent, Runtime, RuntimeOptions, TransformPart, TransformSpace},
     save::SaveRequest,
     variables::GameVariable,
 };
 
-fn node(op: &str, params: &[(&str, Value)]) -> Node {
-    let mut n = Node::new(op, [0., 0.]);
-    n.params
-        .extend(params.iter().map(|(k, v)| ((*k).into(), v.clone())));
-    n
-}
-fn wire(g: &mut Graph, a: &Node, out: &str, b: &Node, input: &str) {
-    g.edges.push(Edge {
-        from_node: a.id.clone(),
-        from_port: out.into(),
-        to_node: b.id.clone(),
-        to_port: input.into(),
-    });
-}
 fn text(value: &str) -> Value {
     Value::Text(value.into())
 }
@@ -36,105 +20,6 @@ fn n(value: f64) -> Value {
 }
 fn object(id: &str) -> Value {
     Value::Object(Some(id.into()))
-}
-
-/// A Gerador that draws a number into Sorteio and copies the Moeda as the scene starts, the
-/// copy into Cópia; the Gerador's, the draw's, the copy node's and the Moeda's IDs.
-fn generator() -> (Project, [Id; 4]) {
-    let mut project = Project::new("Gerador");
-    let mut coin = Entity::new("Moeda", Some(Primitive::Rectangle));
-    coin.transform.position = [1., 2., 0.];
-    let mut owner = Entity::new("Gerador", None);
-    owner.attributes.insert("Sorteio".into(), n(0.));
-    owner.attributes.insert("Cópia".into(), Value::Object(None));
-    let start = node("event.scene_start", &[]);
-    let draw = node(
-        "random.number",
-        &[("min", n(1.)), ("max", n(1000.)), ("mode", text("integer"))],
-    );
-    let keep = node("attribute.set", &[("attribute", text("Sorteio"))]);
-    let copy = node(
-        "action.spawn",
-        &[("target", object(&coin.id)), ("x", n(3.)), ("y", n(-1.))],
-    );
-    let name = node("attribute.set", &[("attribute", text("Cópia"))]);
-    let g = &mut owner.graph;
-    wire(g, &start, "exec", &draw, "exec");
-    wire(g, &draw, "exec", &keep, "exec");
-    wire(g, &draw, "value", &keep, "value");
-    wire(g, &keep, "exec", &copy, "exec");
-    wire(g, &copy, "exec", &name, "exec");
-    wire(g, &copy, "created", &name, "value");
-    let ids = [
-        owner.id.clone(),
-        draw.id.clone(),
-        copy.id.clone(),
-        coin.id.clone(),
-    ];
-    g.nodes = vec![start, draw, keep, copy, name];
-    project.scenes[0].entities = vec![coin, owner];
-    validate_project(&project).unwrap();
-    (project, ids)
-}
-
-#[test]
-fn direct_calls_draw_and_copy_as_the_nodes_do() {
-    let (project, [owner, draw, copy, coin]) = generator();
-    let by_nodes = Runtime::new(&project, &project.start_scene).unwrap();
-    assert!(by_nodes.logs.is_empty(), "{:?}", by_nodes.logs);
-    let attributes = &by_nodes.scene().entity(&owner).unwrap().attributes;
-    let Value::Object(Some(made)) = &attributes["Cópia"] else {
-        panic!("{attributes:?}");
-    };
-    // The same project without logic, its operations called in the same order.
-    let mut quiet = project.clone();
-    quiet.scenes[0].entities[1].graph = Graph::default();
-    let mut direct = Runtime::new(&quiet, &quiet.start_scene).unwrap();
-    let drawn = direct
-        .random_number((&owner, &draw), 1., 1000., true)
-        .unwrap();
-    assert_eq!(attributes["Sorteio"], n(drawn));
-    let copied = direct
-        .spawn_copy(&coin, Vec3::new(3., -1., 0.), (&owner, &copy))
-        .unwrap();
-    assert_eq!(&copied, made);
-    assert_eq!(
-        direct.scene().entity(&copied).unwrap().transform.position,
-        by_nodes.scene().entity(made).unwrap().transform.position
-    );
-    assert_eq!(
-        direct.scene().entity(&copied).unwrap().transform.position,
-        [4., 1., 0.]
-    );
-    // Each caller has its own draws: the next one of the node's stream differs from the first,
-    // and another caller starts its own.
-    let next = direct
-        .random_number((&owner, &draw), 1., 1000., true)
-        .unwrap();
-    let other = direct
-        .random_number((&owner, "outro"), 1., 1000., true)
-        .unwrap();
-    let mut again = Runtime::new(&quiet, &quiet.start_scene).unwrap();
-    assert_eq!(
-        again.random_number((&owner, "outro"), 1., 1000., true),
-        Ok(other)
-    );
-    assert_eq!(
-        again.random_number((&owner, &draw), 1., 1000., true),
-        Ok(drawn)
-    );
-    assert_eq!(
-        again.random_number((&owner, &draw), 1., 1000., true),
-        Ok(next)
-    );
-    again.set_random_seed(7.).unwrap();
-    assert_ne!(
-        (
-            again.random_number((&owner, &draw), 1., 1000., true),
-            again.random_number((&owner, &draw), 1., 1000., true)
-        ),
-        (Ok(drawn), Ok(next))
-    );
 }
 
 #[test]
@@ -220,7 +105,7 @@ fn panel() -> (Project, Id, Id) {
 }
 
 #[test]
-fn direct_calls_refuse_with_the_messages_of_the_nodes() {
+fn direct_calls_refuse_with_the_messages_people_read() {
     let (project, owner, boxed) = panel();
     let variable = project.variables[0].id.clone();
     let mut rt = Runtime::new(&project, &project.start_scene).unwrap();
@@ -256,23 +141,6 @@ fn direct_calls_refuse_with_the_messages_of_the_nodes() {
     assert_eq!(rt.attribute(&owner, "Alvo"), Ok(Some(&object(&boxed))));
 
     refused(
-        rt.damage(&owner, "Vida", -1.),
-        "Dano deve ser um número não negativo",
-    );
-    refused(
-        rt.damage(&owner, "Nome", 1.),
-        "Atributo de dano precisa ser numérico",
-    );
-    refused(
-        rt.damage(&boxed, "Vida", 1.),
-        "Alvo não possui o atributo de dano configurado",
-    );
-    rt.damage(&owner, "Vida", 12.).unwrap();
-    assert_eq!(rt.attribute(&owner, "Vida"), Ok(Some(&n(18.))));
-    rt.damage(&owner, "Vida", 100.).unwrap();
-    assert_eq!(rt.attribute(&owner, "Vida"), Ok(Some(&n(0.))));
-
-    refused(
         rt.set_variable("nenhuma", "", n(1.)),
         "Variável do jogo não encontrada.",
     );
@@ -282,7 +150,8 @@ fn direct_calls_refuse_with_the_messages_of_the_nodes() {
     );
     let error = rt.set_variable(&variable, "", text("dez")).unwrap_err();
     assert!(
-        error.starts_with("Valor incompatível com o tipo da variável Pontos: ela guarda"),
+        error.starts_with("Valor incompatível com o tipo da variável Pontos: ela guarda")
+            && error.ends_with("e o valor novo é texto"),
         "{error}"
     );
     rt.set_variable(&variable, "fase 2", n(5.)).unwrap();
@@ -315,7 +184,6 @@ fn direct_calls_refuse_with_the_messages_of_the_nodes() {
     );
 
     refused(rt.play_sound("nenhum", 1.), "Asset de áudio não existe");
-    // A volume no node can give: the scripts' calls refuse it as the loops and volumes do.
     let beep = project.assets[0].id.clone();
     refused(
         rt.play_sound(&beep, f64::NAN),
@@ -351,7 +219,6 @@ fn direct_calls_refuse_with_the_messages_of_the_nodes() {
             TransformSpace::World,
             Vec3::ONE,
             false,
-            false,
         ),
         "A escala de Caixa só muda no espaço Local, relativa ao pai",
     );
@@ -371,7 +238,6 @@ fn direct_calls_reach_the_scene_the_saved_progress_and_the_host() {
         TransformPart::Position,
         TransformSpace::Local,
         Vec3::new(2., 0., 0.),
-        true,
         false,
     )
     .unwrap();
@@ -399,88 +265,124 @@ fn direct_calls_reach_the_scene_the_saved_progress_and_the_host() {
     assert!(rt.logs.is_empty(), "{:?}", rt.logs);
 }
 
-/// What logging a scene start that runs `action` on its owner, `owner`, leaves.
-fn refusal(mut owner: Entity, kind: SceneKind, action: Node) -> Vec<String> {
-    let mut project = Project::new("Recusas");
-    project.scenes[0].kind = kind;
-    let start = node("event.scene_start", &[]);
-    wire(&mut owner.graph, &start, "exec", &action, "exec");
-    owner.graph.nodes = vec![start, action];
-    project.scenes[0].entities = vec![owner];
-    validate_project(&project).unwrap();
-    let runtime = Runtime::new(&project, &project.start_scene).unwrap();
-    runtime.logs.into_iter().map(|l| l.text).collect()
+#[test]
+fn time_is_truncated_and_written_with_a_dot() {
+    for (seconds, format, expected) in [
+        (0., "mm:ss.cc", "00:00.00"),
+        (1.15, "mm:ss.cc", "00:01.15"),
+        (59.999, "mm:ss.cc", "00:59.99"),
+        (61.5, "mm:ss.cc", "01:01.50"),
+        (3725., "mm:ss.cc", "62:05.00"),
+        (-1., "mm:ss.cc", "-00:01.00"),
+        (-0.001, "mm:ss.cc", "00:00.00"),
+        (3725., "h:mm:ss", "1:02:05"),
+        (59.999, "h:mm:ss", "0:00:59"),
+        (61.5, "m:ss.cc", "1:01.50"),
+        (3725., "m:ss.cc", "62:05.00"),
+        (61.5, "mm:ss", "01:01"),
+        (59.999, "mm:ss", "00:59"),
+        // ss.cc counts every second, with two digits at least.
+        (0.5, "ss.cc", "00.50"),
+        (125., "ss.cc", "125.00"),
+        (-0.5, "ss.cc", "-00.50"),
+        (1.15, "mm:ss.mmm", "00:01.150"),
+        (59.9999, "mm:ss.mmm", "00:59.999"),
+    ] {
+        assert_eq!(
+            Runtime::format_time(seconds, format).as_deref(),
+            Ok(expected),
+            "{seconds} {format}"
+        );
+    }
+    assert_eq!(
+        Runtime::format_time(1e300, "mm:ss.cc"),
+        Err("Tempo grande demais para formatar".into())
+    );
+    assert_eq!(
+        Runtime::format_time(f64::NAN, "mm:ss.cc"),
+        Err("Segundos precisam ser um número finito".into())
+    );
 }
-fn refused_with(logs: &[String], message: &str) {
+
+/// The first `count` numbers the Painel's script "dado" draws from `min` to `max` in `rt`.
+fn draws(rt: &mut Runtime, count: usize, min: f64, max: f64, integer: bool) -> Vec<f64> {
+    (0..count)
+        .map(|_| {
+            rt.script_random_number("painel", "dado", "", min, max, integer)
+                .unwrap()
+        })
+        .collect()
+}
+
+#[test]
+fn draws_keep_to_their_bounds() {
+    let (project, ..) = panel();
+    let mut rt = Runtime::new(&project, &project.start_scene).unwrap();
+    // Both ends included, only integers.
+    let die = draws(&mut rt, 120, 1., 6., true);
     assert!(
-        logs.len() == 1 && logs[0].contains(message),
-        "{message}: {logs:?}"
+        (1..=6).all(|face| die.contains(&f64::from(face))),
+        "{die:?}"
+    );
+    assert!(
+        die.iter()
+            .all(|v| v.fract() == 0. && (1. ..=6.).contains(v))
+    );
+    // Bounds with decimals keep the integers between them.
+    let between = draws(&mut rt, 120, 0.5, 3.5, true);
+    assert!(
+        [1., 2., 3.].iter().all(|k| between.contains(k)),
+        "{between:?}"
+    );
+    assert!(
+        between.iter().all(|v| [1., 2., 3.].contains(v)),
+        "{between:?}"
+    );
+    // Real numbers never reach the maximum.
+    let real = draws(&mut rt, 120, -2., 3., false);
+    assert!(real.iter().all(|v| (-2. ..3.).contains(v)), "{real:?}");
+    assert!(real.iter().any(|v| v.fract() != 0.), "{real:?}");
+    assert_eq!(draws(&mut rt, 3, 4., 4., false), [4.; 3]);
+    let wide = draws(&mut rt, 3, -1e308, 1e308, false);
+    assert!(wide.iter().all(|v| v.is_finite()), "{wide:?}");
+    // A zero is never -0, which the interface would show.
+    assert!(draws(&mut rt, 3, -0., -0., false)[0].is_sign_positive());
+    assert_eq!(
+        rt.script_random_number("painel", "dado", "", -1e300, 1., true),
+        Err(format!(
+            "No modo Inteiro, mínimo e máximo precisam estar entre -{MAX_SEED} e {MAX_SEED}"
+        ))
     );
 }
 
 #[test]
-fn nodes_refuse_unknown_choices_where_they_always_did() {
-    let write = |channel: &str, mode: &str, space: &str| {
-        node(
-            "transform.write",
-            &[
-                ("channel", text(channel)),
-                ("mode", text(mode)),
-                ("space", text(space)),
-            ],
-        )
+fn a_seed_set_by_logic_draws_as_a_run_started_with_it() {
+    let (project, ..) = panel();
+    let seeded = |seed| {
+        let options = RuntimeOptions {
+            seed,
+            ..Default::default()
+        };
+        Runtime::with_options(&project, &project.start_scene, options).unwrap()
     };
-    let plain = || Entity::new("Caixa", None);
-    let mut body = Entity::new("Corpo", None);
-    body.character3d = Some(CharacterConfig::default());
-    // The object comes before the choices, and the mode, the space and the part in that order.
-    refused_with(
-        &refusal(body, SceneKind::ThreeD, write("girar", "?", "?")),
-        "Corpo é um personagem 3D",
-    );
-    refused_with(
-        &refusal(plain(), SceneKind::ThreeD, write("girar", "?", "?")),
-        "Como deve ser Definir ou Somar",
-    );
-    refused_with(
-        &refusal(plain(), SceneKind::ThreeD, write("girar", "set", "?")),
-        "Espaço deve ser Mundo ou Local",
-    );
-    refused_with(
-        &refusal(plain(), SceneKind::ThreeD, write("girar", "set", "world")),
-        "O que muda deve ser Posição, Rotação ou Escala",
-    );
-    // A draw reads its range before its mode.
-    let draw = |min: f64, max: f64| {
-        node(
-            "random.number",
-            &[("min", n(min)), ("max", n(max)), ("mode", text("dado"))],
-        )
-    };
-    refused_with(
-        &refusal(plain(), SceneKind::TwoD, draw(5., 1.)),
-        "Mínimo 5 maior que o máximo 1",
-    );
-    refused_with(
-        &refusal(plain(), SceneKind::TwoD, draw(1., 5.)),
-        "Modo de sorteio inválido",
-    );
-    refused_with(
-        &refusal(
-            plain(),
-            SceneKind::TwoD,
-            node("action.component", &[("component", text("luz"))]),
-        ),
-        "Componente desconhecido; use collider/controller/visible/behavior/animation/platform",
-    );
-    refused_with(
-        &refusal(
-            plain(),
-            SceneKind::TwoD,
-            node("action.sound_loop", &[("channel", text("música"))]),
-        ),
-        "Tocar em loop sem áudio escolhido: escolha o áudio no nó",
-    );
+    let five = |rt: &mut Runtime| draws(rt, 5, 1., 1000., true);
+    for seed in [42, MAX_SEED] {
+        let plain = five(&mut seeded(seed));
+        let mut late = seeded(0);
+        assert_ne!(five(&mut late), plain);
+        // Set again, it starts the count over.
+        for _ in 0..2 {
+            late.set_random_seed(seed as f64).unwrap();
+            assert_eq!(five(&mut late), plain);
+        }
+    }
+    for seed in [-1., 1.5, (MAX_SEED + 1) as f64, f64::NAN] {
+        let error = seeded(0).set_random_seed(seed).unwrap_err();
+        assert!(
+            error.starts_with("A semente precisa ser um inteiro de 0 a 9007199254740991"),
+            "{seed}: {error}"
+        );
+    }
 }
 
 #[test]

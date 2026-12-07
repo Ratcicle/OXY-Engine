@@ -1,4 +1,4 @@
-//! Atomic, bounded relocation shared by graphs and native callers.
+//! Atomic, bounded relocation shared by scripts and native callers.
 use super::*;
 impl Runtime {
     /// The world the queries of logic see, every character's body where it stands. The
