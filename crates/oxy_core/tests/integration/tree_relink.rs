@@ -286,6 +286,13 @@ fn opening_finds_a_sound_moved_outside_oxy_by_the_name_scripts_play() {
         persistence::open_project(&root.join(persistence::PROJECT_FILE)).unwrap();
     assert!(report.assets.is_empty(), "{:?}", report.assets);
     assert!(project.asset(&largada).is_none());
+    // What opening tells is true of a sound a script plays: no object uses it.
+    let told = report.fixes.join("\n");
+    assert!(
+        told.contains("Largada (som): o arquivo ")
+            && told.contains("não existe mais, e nenhum objeto usava o recurso"),
+        "{told}"
+    );
     assert_eq!(
         played(&project, &root),
         [("Bip", "Sons/Bip.wav"), ("Largada", "Sons/Largada.wav")]

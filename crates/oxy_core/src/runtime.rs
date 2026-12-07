@@ -193,12 +193,11 @@ pub struct AreaCrossing {
     pub other: Id,
     pub entered: bool,
 }
-/// An object created by `action.spawn`, enough to name it and read its logic once it is gone.
+/// An object created by `action.spawn`, enough to name it once it is gone.
 #[derive(Clone, Debug)]
 pub struct SpawnedObject {
     pub id: Id,
     pub name: String,
-    pub graph: crate::graph::Graph,
 }
 /// Kept only for a host that reports a run (see `Runtime::recorded`). The lists fill as things
 /// happen, so logic that later in the same step removes the objects involved or changes scene

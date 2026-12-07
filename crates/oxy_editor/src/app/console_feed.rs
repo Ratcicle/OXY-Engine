@@ -1,4 +1,4 @@
-//! The console as agents read it (oxy_console): editor, agent, game and logic lines, each with a
+//! The console as agents read it (oxy_console): editor, agent and game lines, each with a
 //! number that grows while the editor stays open, so an agent asks only for what came after its
 //! last read. Numbering starts over when the editor is reopened: `session` names each run, and
 //! a `since` past the last line reads from the start again (`reset`). Lines are copied from the
@@ -13,18 +13,13 @@ use oxy_core::script::StackFrame;
 use serde_json::{Value as Json, json};
 use std::collections::{HashMap, HashSet, VecDeque};
 
-/// Editor, agent and game lines kept.
+/// Lines kept.
 const KEPT: usize = 1000;
-/// Logic lines, kept apart: logic that runs every step would otherwise push the rest out.
-const LOGIC_KEPT: usize = 300;
 
-/// The object a game or logic line comes from, with the node that logged it or the
-/// operation that ran.
+/// The object a game line comes from.
 struct Source {
     object: Id,
     name: String,
-    node: Option<Id>,
-    operation: Option<String>,
 }
 
 /// How often a script error happened so far, as its test counts it, and what the test keeps of
@@ -49,7 +44,7 @@ struct Line {
     text: String,
     /// A game line's level; an editor or agent message that also became a notice is a warning.
     level: LogLevel,
-    /// The game time of a game or logic line.
+    /// The game time of a game line.
     time: Option<f64>,
     /// A game error's count, which the test that told it keeps current.
     told: Option<Told>,
@@ -75,15 +70,13 @@ impl Line {
 
 pub(crate) struct ConsoleFeed {
     lines: VecDeque<Line>,
-    logic: VecDeque<Line>,
     last_seq: u64,
     /// Names this run of the editor: `seq` restarts from 1 in another.
     session: Id,
     /// What was already copied, counted as each source counts it: console messages (see
-    /// [`ConsoleLog::written`]), and the play test's logs and node traces.
+    /// [`ConsoleLog::written`]), and the play test's logs.
     editor_seen: u64,
     game_seen: u64,
-    logic_seen: u64,
     /// The current test's errors by the text its log has of each: the object whose script it
     /// was (empty when none) and the number of its latest line, whose count follows the test's.
     told: HashMap<String, Vec<(Id, u64)>>,
@@ -93,12 +86,10 @@ impl Default for ConsoleFeed {
     fn default() -> Self {
         Self {
             lines: VecDeque::new(),
-            logic: VecDeque::new(),
             last_seq: 0,
             session: new_id(),
             editor_seen: 0,
             game_seen: 0,
-            logic_seen: 0,
             told: HashMap::new(),
         }
     }
@@ -121,28 +112,21 @@ impl ConsoleFeed {
     fn push(&mut self, mut line: Line) -> u64 {
         self.last_seq += 1;
         line.seq = self.last_seq;
-        let (list, kept) = if line.origin == ConsoleOrigin::Logica {
-            (&mut self.logic, LOGIC_KEPT)
-        } else {
-            (&mut self.lines, KEPT)
-        };
-        list.push_back(line);
-        while list.len() > kept {
-            list.pop_front();
+        self.lines.push_back(line);
+        while self.lines.len() > KEPT {
+            self.lines.pop_front();
         }
         self.last_seq
     }
-    /// A new play test: its logs and traces count from zero, and the last test's errors keep
-    /// the counts they had.
+    /// A new play test: its logs count from zero, and the last test's errors keep the counts
+    /// they had.
     pub(crate) fn new_test(&mut self) {
         self.game_seen = 0;
-        self.logic_seen = 0;
         self.told.clear();
     }
     /// The console was cleared: agents no longer read its lines either. Numbers keep growing.
     pub(crate) fn clear(&mut self) {
         self.lines.clear();
-        self.logic.clear();
     }
     /// Copies the console messages written since the last copy. Those that also became notices
     /// (`warnings`) read as warnings, as in the Console.
@@ -163,86 +147,31 @@ impl ConsoleFeed {
         }
         self.editor_seen = written;
     }
-    /// Copies the play test's logs and the logic actions it ran since the last copy, and the
-    /// current counts of its errors.
+    /// Copies the play test's logs since the last copy, and the current counts of its errors.
     fn copy_test(&mut self, rt: &Runtime) {
-        // An object gone from the scene is named by the last trace that ran on it; its ID is
-        // never shown.
-        let name = |id: &str| {
-            rt.scene()
-                .entity(id)
-                .map(|e| e.name.clone())
-                .or_else(|| {
-                    rt.traces
-                        .iter()
-                        .rev()
-                        .find(|t| t.object == id)
-                        .map(|t| t.name.clone())
-                })
-                .unwrap_or_else(|| "objeto removido".to_owned())
-        };
         let written = rt.logs_written();
         for line in unseen(&rt.logs, written, self.game_seen) {
-            self.copy_log(line, name);
+            self.copy_log(line);
         }
         self.game_seen = written;
         self.count_errors(&rt.script_error_counts());
-        let written = rt.traces_written();
-        let new = unseen(&rt.traces, written, self.logic_seen);
-        if !new.is_empty() {
-            let operations = oxy_core::graph::registry();
-            for trace in new {
-                let label = operations
-                    .iter()
-                    .find(|op| op.id == trace.operation)
-                    .map_or("Ação não reconhecida", |op| op.label);
-                // The name when the node ran: a copy may be gone already.
-                let object = trace.name.clone();
-                // As the Console writes them.
-                let mut line = Line::new(
-                    ConsoleOrigin::Logica,
-                    format!("{:.3} s · {object} · {label}", trace.time),
-                );
-                line.time = Some(trace.time);
-                line.source = Some(Source {
-                    object: trace.object.clone(),
-                    name: object,
-                    node: Some(trace.node.clone()),
-                    operation: Some(trace.operation.clone()),
-                });
-                self.push(line);
-            }
-        }
-        self.logic_seen = written;
     }
     /// A play test's log line, with its level, time, object and the script line it came from.
-    /// "[object / node] message" from debug.message, or a node's error: the IDs go to their own
-    /// fields. An error starts counted once, until the test's count is read.
-    fn copy_log(&mut self, log: &LogLine, name: impl Fn(&str) -> String) {
+    /// An error starts counted once, until the test's count is read.
+    fn copy_log(&mut self, log: &LogLine) {
         let mut line = Line::new(ConsoleOrigin::Jogo, log.text.clone());
         line.level = log.level;
         line.time = Some(log.time);
         line.script = log.script.clone();
         // The object's name as it was when the line was written.
-        let object = log.object.as_ref().map(|o| (o.id.clone(), o.name.clone()));
-        line.source = match oxy_core::headless::node_line(&log.text) {
-            Some((id, node, message)) => {
-                line.text = message.to_owned();
-                let (object, name) = object.unwrap_or_else(|| (id.to_owned(), name(id)));
-                Some(Source {
-                    object,
-                    name,
-                    node: Some(node.to_owned()),
-                    operation: None,
-                })
-            }
-            None => object.map(|(object, name)| Source {
-                object,
-                name,
-                node: None,
-                operation: None,
-            }),
-        };
+        line.source = log.object.as_ref().map(|object| Source {
+            object: object.id.clone(),
+            name: object.name.clone(),
+        });
+        // "[object / node] message", as a node writes it: the IDs stay out of the text.
+        if let Some((_, _, message)) = oxy_core::headless::node_line(&log.text) {
+            line.text = message.to_owned();
+        }
         if log.level != LogLevel::Error {
             self.push(line);
             return;
@@ -307,16 +236,14 @@ impl ConsoleFeed {
             since,
             ..query.clone()
         };
-        let mut wanted: Vec<&Line> = self
+        let wanted: Vec<&Line> = self
             .lines
             .iter()
-            .chain(&self.logic)
             .filter(|line| {
                 let script = line.script.as_ref().map(|s| s.path.as_str());
                 query.wants(line.seq, line.origin, line.level, script)
             })
             .collect();
-        wanted.sort_by_key(|line| line.seq);
         let omitted = wanted.len().saturating_sub(query.limit);
         let lines: Vec<Json> = wanted[omitted..]
             .iter()
@@ -342,12 +269,6 @@ impl ConsoleFeed {
                 }
                 if let Some(source) = &line.source {
                     entry["object"] = json!({"id": source.object, "name": source.name});
-                    if let Some(node) = &source.node {
-                        entry["node"] = json!(node);
-                    }
-                    if let Some(operation) = &source.operation {
-                        entry["operation"] = json!(operation);
-                    }
                 }
                 if let Some(script) = &line.script {
                     entry["script"] = json!(script);
@@ -368,8 +289,7 @@ impl ConsoleFeed {
 }
 
 impl Editor {
-    /// Copies the console messages and the play test's logs and logic actions that arrived
-    /// since the last copy, with the test's current error counts. Called every frame, before a
+    /// Copies the console messages and the play test's logs that arrived since the last copy, with the test's current error counts. Called every frame, before a
     /// test stops and when an agent reads.
     pub(crate) fn sync_console_feed(&mut self) {
         let warnings: HashSet<&str> = self.notices.texts().collect();
@@ -402,14 +322,11 @@ mod tests {
     }
 
     fn texts(feed: &ConsoleFeed, origin: ConsoleOrigin) -> Vec<&str> {
-        let mut lines: Vec<&Line> = feed
-            .lines
+        feed.lines
             .iter()
-            .chain(&feed.logic)
             .filter(|line| line.origin == origin)
-            .collect();
-        lines.sort_by_key(|line| line.seq);
-        lines.iter().map(|line| line.text.as_str()).collect()
+            .map(|line| line.text.as_str())
+            .collect()
     }
 
     /// A play test whose object "Falante" prints "Passo" every step.
@@ -419,26 +336,6 @@ mod tests {
         qa::on(&mut speaker, "on_step", "print('Passo')");
         project.scenes[0].entities.push(speaker);
         qa::runtime(&project)
-    }
-    /// `chatty_test` by nodes: two logic actions and one log line a step.
-    fn chatty_nodes() -> Runtime {
-        let mut project = editing::blank_project("Console", SceneKind::TwoD).unwrap();
-        let scene = project.start_scene.clone();
-        oxy_core::command::apply(
-            &mut project,
-            &scene,
-            &oxy_core::command::parse(&json!([
-                {"op": "create_entity", "kind": {"type": "group"}, "name": "Falante"},
-                {"op": "add_node", "entity": "$0", "operation": "event.step"},
-                {"op": "add_node", "entity": "$0", "operation": "debug.message",
-                 "params": {"message": {"Text": "Passo"}}},
-                {"op": "connect", "entity": "$0", "from_node": "$1", "from_port": "exec",
-                 "to_node": "$2", "to_port": "exec"},
-            ]))
-            .unwrap(),
-        )
-        .unwrap();
-        Runtime::new(&project, &scene).unwrap()
     }
 
     const DOOR: &str = "scripts/porta.luau";
@@ -477,14 +374,14 @@ mod tests {
             (Editor, "Projeto aberto"),
             (Agente, "Criar objeto"),
             (Jogo, "Olá"),
-            (Logica, "0.000 s · Porta · Mensagem"),
+            (Editor, "Cena salva"),
             (Jogo, "Tchau"),
         ]);
         let read = |args: Json| feed.answer(&ConsoleQuery::parse(&args).unwrap());
         let all = read(json!({}));
         assert_eq!(all["last_seq"], 5);
         assert_eq!(all["lines"].as_array().unwrap().len(), 5);
-        assert_eq!(all["lines"][3]["origin"], "logica", "merged in seq order");
+        assert_eq!(all["lines"][3]["seq"], 4, "in seq order");
         assert!(all.get("omitted").is_none());
         let game = read(json!({"origin": "jogo", "since": 3}));
         assert_eq!(
@@ -494,7 +391,8 @@ mod tests {
         let last = read(json!({"origin": ["agente", "jogo"], "limit": 1}));
         assert_eq!(last["lines"][0]["text"], "Tchau");
         assert_eq!(last["omitted"], 2);
-        assert!(ConsoleQuery::parse(&json!({"origin": "lógica"})).is_err());
+        // The nodes' origin went with them.
+        assert!(ConsoleQuery::parse(&json!({"origin": "logica"})).is_err());
         assert!(ConsoleQuery::parse(&json!({"since": -1})).is_err());
     }
 
@@ -525,25 +423,21 @@ mod tests {
     }
 
     #[test]
-    fn logic_lines_cannot_push_the_others_out_and_clearing_keeps_numbering() {
+    fn the_oldest_lines_go_past_the_limit_and_clearing_keeps_numbering() {
         let mut feed = feed(&[(ConsoleOrigin::Jogo, "Olá")]);
-        for step in 0..LOGIC_KEPT + 50 {
-            let mut line = Line::new(ConsoleOrigin::Logica, format!("passo {step}"));
+        for step in 0..KEPT + 50 {
+            let mut line = Line::new(ConsoleOrigin::Jogo, format!("passo {step}"));
             line.source = Some(Source {
                 object: "porta".into(),
                 name: "Porta".into(),
-                node: Some("no".into()),
-                operation: Some("event.step".into()),
             });
             feed.push(line);
         }
         let all = feed.answer(&ConsoleQuery::parse(&json!({"limit": 10_000})).unwrap());
         let lines = all["lines"].as_array().unwrap();
-        assert_eq!(lines.len(), 1 + LOGIC_KEPT);
-        assert_eq!(lines[0]["text"], "Olá");
-        assert_eq!(lines[1]["object"], json!({"id": "porta", "name": "Porta"}));
-        assert_eq!(lines[1]["operation"], "event.step");
-        assert_eq!(lines[1]["node"], "no");
+        assert_eq!(lines.len(), KEPT);
+        assert_eq!(lines[0]["text"], "passo 50");
+        assert_eq!(lines[0]["object"], json!({"id": "porta", "name": "Porta"}));
         feed.clear();
         let mut warning = Line::new(ConsoleOrigin::Editor, "Depois".into());
         warning.level = LogLevel::Warn;
@@ -551,7 +445,7 @@ mod tests {
         let after = feed.answer(&ConsoleQuery::parse(&json!({})).unwrap());
         assert_eq!(
             after["lines"],
-            json!([{"seq": LOGIC_KEPT as u64 + 52, "origin": "editor", "text": "Depois",
+            json!([{"seq": KEPT as u64 + 52, "origin": "editor", "text": "Depois",
                     "level": "warn"}])
         );
     }
@@ -646,21 +540,8 @@ mod tests {
 
     #[test]
     fn a_play_test_is_copied_once_past_the_runtimes_drains_clears_and_restarts() {
-        let feed = copied_once(chatty_test, "Falante · Passo");
-        assert!(feed.logic.is_empty(), "scripts have no logic lines");
-        // Past the nodes' 256 traces too, whose lines are kept apart.
-        let feed = copied_once(chatty_nodes, "Passo");
-        assert_eq!(
-            feed.logic.back().unwrap().source.as_ref().unwrap().name,
-            "Falante"
-        );
-    }
-
-    /// Copies tests made by `test`, which write `said` every step, as the editor does, and
-    /// checks that each line is copied once.
-    fn copied_once(test: fn() -> Runtime, said: &str) -> ConsoleFeed {
         let mut feed = ConsoleFeed::default();
-        let mut runtime = test();
+        let mut runtime = chatty_test();
         let frame = |runtime: &mut Runtime, feed: &mut ConsoleFeed| {
             runtime.advance(FIXED_DT, &InputFrame::default());
             feed.copy_test(runtime);
@@ -673,17 +554,14 @@ mod tests {
         assert!(logs > 500, "{logs}");
         let game = texts(&feed, ConsoleOrigin::Jogo);
         assert_eq!(game.len() as u64, logs, "every log line, once");
-        assert!(game.iter().all(|text| *text == said), "{game:?}");
-        assert_eq!(
-            feed.last_seq,
-            logs + runtime.traces_written(),
-            "every line copied once, none lost"
+        assert!(
+            game.iter().all(|text| *text == "Falante · Passo"),
+            "{game:?}"
         );
-        let logic = (runtime.traces_written() as usize).min(LOGIC_KEPT);
-        assert_eq!(texts(&feed, ConsoleOrigin::Logica).len(), logic);
+        assert_eq!(feed.last_seq, logs, "every line copied once, none lost");
         // Clearing the Console during the test (as clear_console does): the lines after it only.
         let seq = feed.last_seq;
-        let (logs, traces) = (runtime.logs_written(), runtime.traces_written());
+        let logs = runtime.logs_written();
         runtime.logs.clear();
         feed.clear();
         feed.copy_test(&runtime);
@@ -695,96 +573,52 @@ mod tests {
             texts(&feed, ConsoleOrigin::Jogo).len() as u64,
             runtime.logs_written() - logs
         );
-        assert_eq!(
-            feed.last_seq - seq,
-            runtime.logs_written() - logs + runtime.traces_written() - traces
-        );
+        assert_eq!(feed.last_seq - seq, runtime.logs_written() - logs);
         // A new test counts from zero; its lines come after the last one's.
         let seq = feed.last_seq;
-        let mut runtime = test();
+        let mut runtime = chatty_test();
         feed.new_test();
         for _ in 0..10 {
             frame(&mut runtime, &mut feed);
         }
-        assert_eq!(
-            feed.last_seq - seq,
-            runtime.logs_written() + runtime.traces_written()
-        );
+        assert_eq!(feed.last_seq - seq, runtime.logs_written());
         assert!(runtime.logs_written() >= 9, "{}", runtime.logs_written());
-        feed
     }
 
     #[test]
-    fn logic_lines_name_an_object_removed_in_the_same_frame() {
+    fn game_lines_name_an_object_removed_in_the_same_frame() {
         // Bala says "Passo" and removes itself on the first step, before the feed copies it.
         let mut project = editing::blank_project("Console", SceneKind::TwoD).unwrap();
-        let scene = project.start_scene.clone();
-        oxy_core::command::apply(
-            &mut project,
-            &scene,
-            &oxy_core::command::parse(&json!([
-                {"op": "create_entity", "kind": {"type": "group"}, "name": "Bala"},
-                {"op": "add_node", "entity": "$0", "operation": "event.step"},
-                {"op": "add_node", "entity": "$0", "operation": "debug.message",
-                 "params": {"message": {"Text": "Passo"}}},
-                {"op": "add_node", "entity": "$0", "operation": "action.remove"},
-                {"op": "connect", "entity": "$0", "from_node": "$1", "from_port": "exec",
-                 "to_node": "$2", "to_port": "exec"},
-                {"op": "connect", "entity": "$0", "from_node": "$2", "from_port": "exec",
-                 "to_node": "$3", "to_port": "exec"},
-            ]))
-            .unwrap(),
-        )
-        .unwrap();
-        let bullet = project.scenes[0]
-            .entities
-            .iter()
-            .find(|e| e.name == "Bala")
-            .unwrap()
-            .id
-            .clone();
-        let mut runtime = Runtime::new(&project, &scene).unwrap();
+        let mut object = Entity::new("Bala", None);
+        qa::on(&mut object, "on_step", "print('Passo')\n    self:destroy()");
+        let bullet = object.id.clone();
+        project.scenes[0].entities.push(object);
+        let mut runtime = qa::runtime(&project);
         runtime.advance(FIXED_DT, &InputFrame::default());
         assert!(runtime.scene().entity(&bullet).is_none(), "removed");
         let mut feed = ConsoleFeed::default();
         feed.copy_test(&runtime);
         let read = feed.answer(&ConsoleQuery::parse(&json!({})).unwrap());
         let lines = read["lines"].as_array().unwrap();
-        let logic: Vec<&Json> = lines.iter().filter(|l| l["origin"] == "logica").collect();
-        assert_eq!(logic.len(), 3, "{lines:#?}");
-        for line in &logic {
-            assert_eq!(line["object"]["name"], "Bala");
-            assert_eq!(line["object"]["id"], bullet.as_str());
-            assert!(line["text"].as_str().unwrap().contains(" · Bala · "));
-        }
-        let said = lines.iter().find(|l| l["text"] == "Passo").unwrap();
-        assert_eq!(said["object"]["name"], "Bala");
-        // No text a person reads shows the ID.
-        let shown = serde_json::to_string(
-            &lines
-                .iter()
-                .map(|l| (&l["text"], &l["object"]["name"]))
-                .collect::<Vec<_>>(),
-        )
-        .unwrap();
-        assert!(!shown.contains(bullet.as_str()), "{shown}");
+        assert_eq!(lines.len(), 1, "{lines:#?}");
+        assert_eq!(lines[0]["text"], "Bala · Passo");
+        assert_eq!(lines[0]["object"], json!({"id": bullet, "name": "Bala"}));
     }
 
     #[test]
     fn game_lines_keep_the_script_line_they_came_from() {
         let mut feed = ConsoleFeed::default();
-        let name = |id: &str| id.to_owned();
         let line = |text: &str, script: Option<ScriptLocation>| LogLine {
             text: text.into(),
             script,
             ..LogLine::default()
         };
-        feed.copy_log(&line("Abriu", None), name);
+        feed.copy_log(&line("Abriu", None));
         let script = ScriptLocation {
             path: "scripts/porta.luau".into(),
             line: 12,
         };
-        feed.copy_log(&line("Porta aberta", Some(script)), name);
+        feed.copy_log(&line("Porta aberta", Some(script)));
         let read = feed.answer(&ConsoleQuery::parse(&json!({})).unwrap());
         assert_eq!(
             read["lines"],
@@ -799,35 +633,27 @@ mod tests {
     #[test]
     fn game_lines_carry_their_level_time_and_the_objects_name_when_written() {
         let mut feed = ConsoleFeed::default();
-        // The object was renamed or went since: the line keeps the name it had.
-        let now = |_: &str| "Renomeada".to_owned();
         let porta = Some(LogObject {
             id: "porta".into(),
             name: "Porta".into(),
         });
-        feed.copy_log(
-            &LogLine {
-                text: "Porta · cuidado".into(),
-                level: LogLevel::Warn,
-                time: 1.234_567,
-                object: porta.clone(),
-                script: Some(ScriptLocation {
-                    path: DOOR.into(),
-                    line: 4,
-                }),
-            },
-            now,
-        );
-        // A node's line: the object as the line has it, the node from the text.
-        feed.copy_log(
-            &LogLine {
-                text: "[porta / no-1] Abriu".into(),
-                time: 2.,
-                object: porta,
-                ..LogLine::default()
-            },
-            now,
-        );
+        feed.copy_log(&LogLine {
+            text: "Porta · cuidado".into(),
+            level: LogLevel::Warn,
+            time: 1.234_567,
+            object: porta.clone(),
+            script: Some(ScriptLocation {
+                path: DOOR.into(),
+                line: 4,
+            }),
+        });
+        // A node's line: the IDs stay out of its text.
+        feed.copy_log(&LogLine {
+            text: "[porta / no-1] Abriu".into(),
+            time: 2.,
+            object: porta,
+            ..LogLine::default()
+        });
         let read = feed.answer(&ConsoleQuery::parse(&json!({})).unwrap());
         assert_eq!(
             read["lines"],
@@ -836,7 +662,7 @@ mod tests {
                  "time": 1.2346, "object": {"id": "porta", "name": "Porta"},
                  "script": {"path": DOOR, "line": 4}},
                 {"seq": 2, "origin": "jogo", "text": "Abriu", "time": 2.0,
-                 "object": {"id": "porta", "name": "Porta"}, "node": "no-1"},
+                 "object": {"id": "porta", "name": "Porta"}},
             ])
         );
     }
@@ -944,7 +770,7 @@ mod tests {
         runtime.advance(FIXED_DT, &InputFrame::default());
         let written = runtime.logs_written();
         for line in unseen(&runtime.logs, written, feed.game_seen) {
-            feed.copy_log(line, |_| "objeto removido".to_owned());
+            feed.copy_log(line);
         }
         feed.game_seen = written;
         let read = |feed: &ConsoleFeed| {

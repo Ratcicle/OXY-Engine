@@ -44,8 +44,7 @@ fn area_name(area: Area) -> String {
 }
 
 /// A row in full: its name, signature, kind, area and help in English, whether a script may
-/// assign it, what its texts name in the project (the lint of names checks them) and the legacy
-/// nodes that do the same.
+/// assign it and what its texts name in the project (the lint of names checks them).
 fn row(f: &ApiFn) -> Json {
     let mut entry = json!({
         "name": f.name,
@@ -60,9 +59,6 @@ fn row(f: &ApiFn) -> Json {
     let names = f.names();
     if !names.is_empty() {
         entry["names"] = json!(names);
-    }
-    if !f.nodes.is_empty() {
-        entry["nodes"] = json!(f.nodes);
     }
     entry
 }
@@ -276,7 +272,6 @@ mod tests {
                 .starts_with("audio.play(")
         );
         assert!(!entry["help"].as_str().unwrap().is_empty());
-        assert_eq!(entry["nodes"], json!(["action.sound"]));
         let position = section(&["obj.position".into()], None, Page::ALL).unwrap();
         assert_eq!(position["api"][0]["writable"], true);
         let audio = section(

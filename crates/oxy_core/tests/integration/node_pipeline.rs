@@ -229,7 +229,6 @@ fn a_scene_named_by_any_node_is_guarded_in_scenes_and_models() {
         project.scenes.push(level);
         let mut owner = Entity::new("Portal", None);
         owner.graph.nodes.push(node(operation, param, &second));
-        let owner_id = owner.id.clone();
         project.scene_mut(&first).unwrap().entities.push(owner);
         validate_project(&project).unwrap();
         let before = project.clone();
@@ -269,38 +268,6 @@ fn a_scene_named_by_any_node_is_guarded_in_scenes_and_models() {
                 "{operation}: {error}"
             );
         }
-
-        // A copy into the other level still opens the level it left.
-        let mut project = before;
-        project
-            .scene_mut(&first)
-            .unwrap()
-            .entity_mut(&owner_id)
-            .unwrap()
-            .graph
-            .nodes[0]
-            .params
-            .insert(param.into(), Value::Text(first.clone()));
-        let applied = command::apply(
-            &mut project,
-            &first,
-            &batch(json!([{"op": "copy_entities", "ids": [owner_id], "to_scene": second}])),
-        )
-        .unwrap();
-        let copy = &applied[0].created[0];
-        let copied = &project
-            .scene(&second)
-            .unwrap()
-            .entity(copy)
-            .unwrap()
-            .graph
-            .nodes[0];
-        let warning = applied[0].warnings.join("\n");
-        assert!(
-            warning.contains(&format!("→ nó {operation} ({})", copied.id))
-                && warning.contains(&format!("set_node_params com {param} ")),
-            "{operation}: {warning}"
-        );
     }
 }
 
@@ -346,18 +313,6 @@ fn an_input_action_named_by_any_node_is_listed_where_it_is_used() {
             "{operation}"
         );
         assert_eq!(project, before);
-
-        // Naming an action the project lacks is only a warning: the node never fires.
-        project.scenes[0].entities[0].graph.nodes[0]
-            .params
-            .insert(param.into(), Value::Text("acao-inexistente".into()));
-        let warnings = command::warnings(&project);
-        assert!(
-            warnings.iter().any(|w| w
-                .message
-                .contains("a ação de entrada \"acao-inexistente\" não existe no projeto")),
-            "{operation}: {warnings:?}"
-        );
     }
 }
 
@@ -551,33 +506,5 @@ fn a_variable_named_by_any_node_is_listed_where_it_is_used_and_must_exist() {
                 "{operation}: {error}"
             );
         }
-        // Commands take the name and keep the ID; an unknown name is refused with the list.
-        let applied = command::apply(
-            &mut project,
-            &start,
-            &batch(
-                json!([{"op": "add_node", "entity": owner_id, "operation": operation,
-                           "params": {param: "PONTOS"}}]),
-            ),
-        )
-        .unwrap();
-        let added = &project.scenes[0].entities[0].graph.nodes[1];
-        assert_eq!(added.id, applied[0].created[0]);
-        assert_eq!(added.text(param), points, "{operation}");
-        let error = command::apply(
-            &mut project,
-            &start,
-            &batch(
-                json!([{"op": "add_node", "entity": owner_id, "operation": operation,
-                           "params": {param: "Vidas"}}]),
-            ),
-        )
-        .unwrap_err();
-        assert!(
-            error
-                .message
-                .contains("A variável do jogo \"Vidas\" não existe no projeto. Variáveis: Pontos"),
-            "{operation}: {error}"
-        );
     }
 }

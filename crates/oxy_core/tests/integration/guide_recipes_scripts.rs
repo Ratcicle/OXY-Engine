@@ -333,7 +333,6 @@ fn each_script_recipe_plays_as_its_node_recipe_repeats_itself_and_keeps_nothing_
         assert!(plays().iter().any(|(key, ..)| *key == folder), "{folder}");
     }
     for (key, name, mut request, expect) in plays() {
-        request["actions"] = json!("none");
         request["check_replay"] = json!(true);
         request["check_vm_reset"] = json!(true);
         let request: SimulationRequest = serde_json::from_value(request).unwrap();

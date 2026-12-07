@@ -1,4 +1,4 @@
-//! The node graph in the headless simulation: the actions the report lists, scene changes wired
+//! The node graph in the headless simulation: scene changes wired
 //! to a scene and the IDs of the copies nodes make. It goes with the graph.
 use crate::simulation::{derived_uuid, near, run, solid, trigger};
 use oxy_core::{
@@ -6,7 +6,7 @@ use oxy_core::{
     command,
     document::*,
     graph::{Edge, Node},
-    headless::{self, Actions, SimulationReport},
+    headless::SimulationReport,
     runtime::{FIXED_DT, InputFrame, Runtime, RuntimeOptions},
 };
 use serde_json::json;
@@ -101,14 +101,9 @@ fn a_restart_wired_to_the_current_scene_reloads_it() {
         "{:?}",
         report.scene_changes
     );
-    // The beep right before each restart is still heard, and each change has its action.
+    // The beep right before each restart is still heard.
     assert_eq!(report.sounds.len(), 2, "{:?}", report.sounds);
     assert!(report.logs.is_empty(), "{:?}", report.logs);
-    assert!(
-        summary(&report).contains(&("Controle · Mudar de cena".into(), 2)),
-        "{:?}",
-        summary(&report)
-    );
 }
 
 #[test]
@@ -248,7 +243,6 @@ fn a_scene_the_input_does_not_name_stops_the_node_with_a_clear_error() {
         };
         assert!(log.text.contains(expected), "{}", log.text);
         assert_eq!(log.object.as_ref().unwrap().name, "Saída");
-        assert_eq!(log.node.as_ref().unwrap().operation, "action.scene");
     }
     // Unconnected, an empty parameter stays an error, as before the input existed.
     let mut project = project;
@@ -370,130 +364,6 @@ fn a_scene_reference_gives_the_scene_change_the_scene_picked() {
         log.text
     );
     assert_eq!(log.object.as_ref().unwrap().name, "Saída");
-    assert_eq!(log.node.as_ref().unwrap().operation, "action.scene");
-}
-
-/// "Relógio" runs logic every step and greets at the start; "Quebrado" fails at the start.
-fn clock() -> (Project, Id, Id) {
-    let mut project = Project::new("Relatório");
-    project.scenes[0].kind = SceneKind::TwoD;
-    let mut clock = Entity::new("Relógio", None);
-    clock.attributes.insert("tempo".into(), Value::Number(0.));
-    clock.attributes.insert("vida".into(), Value::Number(3.));
-    let step = node(&mut clock, "event.step", &[]);
-    let tick = node(
-        &mut clock,
-        "attribute.set",
-        &[("attribute", text("tempo")), ("value", Value::Number(1.))],
-    );
-    link(&mut clock, &step, &tick);
-    let start = node(&mut clock, "event.scene_start", &[]);
-    let hello = node(&mut clock, "debug.message", &[("message", text("Olá"))]);
-    link(&mut clock, &start, &hello);
-    let mut broken = Entity::new("Quebrado", None);
-    broken.attributes.insert("tempo".into(), Value::Number(0.));
-    let start = node(&mut broken, "event.scene_start", &[]);
-    let fail = node(
-        &mut broken,
-        "attribute.set",
-        &[
-            ("attribute", text("tempo")),
-            ("value", text("não é número")),
-        ],
-    );
-    link(&mut broken, &start, &fail);
-    let ids = (clock.id.clone(), broken.id.clone());
-    project.scenes[0].entities = vec![clock, broken];
-    (project, ids.0, ids.1)
-}
-fn summary(report: &SimulationReport) -> Vec<(String, usize)> {
-    match &report.actions {
-        Some(Actions::Summary(lines)) => lines.iter().map(|l| (l.text.clone(), l.count)).collect(),
-        other => panic!("expected a summary: {other:?}"),
-    }
-}
-
-#[test]
-fn the_report_summarizes_actions_and_names_logs() {
-    let (project, clock, broken) = clock();
-    let report = run(&project, json!({"seconds": 3.0, "watch": [clock]}));
-    let lines = summary(&report);
-    assert!(
-        lines.contains(&("Relógio · Ao iniciar cena".into(), 1)),
-        "{lines:?}"
-    );
-    assert!(lines.contains(&("Relógio · Mensagem de diagnóstico".into(), 1)));
-    assert!(
-        !lines
-            .iter()
-            .any(|(text, _)| text.contains("A cada passo") || text == "Relógio · Alterar atributo"),
-        "per-step logic is left out by default: {lines:?}"
-    );
-    assert!(report.truncated.is_empty(), "{:?}", report.truncated);
-    let hello = report.logs.iter().find(|l| l.text == "Olá").unwrap();
-    assert_eq!(hello.object.as_ref().unwrap().name, "Relógio");
-    assert_eq!(hello.node.as_ref().unwrap().operation, "debug.message");
-    assert_eq!(hello.time, 0.);
-    let failure = report
-        .logs
-        .iter()
-        .find(|l| l.text.contains("incompatível"))
-        .unwrap();
-    assert_eq!(failure.object.as_ref().unwrap().id, broken);
-    assert_eq!(failure.node.as_ref().unwrap().operation, "attribute.set");
-    assert!(!failure.text.contains(&broken), "{}", failure.text);
-
-    let everything = run(
-        &project,
-        json!({"seconds": 3.0, "actions_filter": {"exclude_operations": []}}),
-    );
-    let ticks = match &everything.actions {
-        Some(Actions::Summary(lines)) => lines
-            .iter()
-            .find(|l| l.text == "Relógio · Alterar atributo")
-            .cloned()
-            .unwrap(),
-        other => panic!("{other:?}"),
-    };
-    assert_eq!(ticks.count, 180);
-    assert!(
-        near(ticks.first, 1. / 60.) && near(ticks.last, 3.0),
-        "{ticks:?}"
-    );
-
-    let all = run(
-        &project,
-        json!({"seconds": 3.0, "actions": "all", "actions_filter": {"exclude_operations": []}}),
-    );
-    let Some(Actions::All(actions)) = &all.actions else {
-        panic!("{:?}", all.actions);
-    };
-    assert_eq!(actions.len(), headless::MAX_ENTRIES);
-    assert!(all.truncated["actions"] > 0, "{:?}", all.truncated);
-    assert!(near(actions.last().unwrap().time, 3.0));
-
-    let only_broken = run(
-        &project,
-        json!({"seconds": 0.5, "actions_filter": {"objects": [broken]}}),
-    );
-    assert!(
-        summary(&only_broken)
-            .iter()
-            .all(|(text, _)| text.starts_with("Quebrado · "))
-    );
-    let messages = run(
-        &project,
-        json!({"seconds": 0.5, "actions_filter": {"operations": ["debug.message"]}}),
-    );
-    assert_eq!(
-        summary(&messages),
-        [("Relógio · Mensagem de diagnóstico".to_owned(), 1)]
-    );
-    let none = run(&project, json!({"seconds": 0.5, "actions": "none"}));
-    assert!(none.actions.is_none());
-    let json = serde_json::to_value(&report).unwrap();
-    assert!(json["actions"][0]["count"].is_number(), "{json}");
-    assert!(json.get("truncated").is_none() && json.get("stopped_at").is_none());
 }
 
 fn looks_like_id(text: &str) -> bool {
@@ -502,7 +372,7 @@ fn looks_like_id(text: &str) -> bool {
 }
 
 #[test]
-fn spawned_copies_removed_in_the_same_step_keep_names_and_the_summary_room() {
+fn spawned_copies_removed_in_the_same_step_keep_names() {
     let mut project = Project::new("Arma");
     for (action, key) in [("gerar", "G"), ("fim", "F")] {
         project.input_bindings.insert(action.into(), key.into());
@@ -572,41 +442,20 @@ fn spawned_copies_removed_in_the_same_step_keep_names_and_the_summary_room() {
         {"type": "press", "at": 4.0, "action": "fim"},
     ]);
     let report = run(&project, json!({"seconds": 4.5, "inputs": inputs}));
-    let lines = summary(&report);
-    assert!(
-        !lines.iter().any(|(text, _)| looks_like_id(text)),
-        "{lines:?}"
-    );
-    let hits = lines
-        .iter()
-        .find(|(text, _)| text == "Bala (cópia) · Ao entrar na área")
-        .unwrap_or_else(|| panic!("{lines:?}"));
-    assert!(hits.1 > 200, "{hits:?}");
-    assert!(
-        lines.contains(&("Fim · Mensagem de diagnóstico".into(), 1)),
-        "{lines:?}"
-    );
-    assert!(
-        !lines
-            .iter()
-            .any(|(text, _)| text.starts_with("Rastro (cópia)")),
-        "per-step logic of copies is left out too: {lines:?}"
-    );
     assert!(report.truncated.is_empty(), "{:?}", report.truncated);
     let hit = report.logs.iter().find(|l| l.text == "acertou").unwrap();
     assert_eq!(hit.object.as_ref().unwrap().name, "Bala (cópia)");
-    assert_eq!(hit.node.as_ref().unwrap().operation, "debug.message");
-    // Each shot's copy and its logging node: named in the logs, so read as IDs, and the same
-    // on every run, while every shot gets its own.
-    let copies = |report: &SimulationReport| -> Vec<(Id, Id)> {
+    // Each shot's copy, named in the logs: the same ID on every run, while every shot gets its
+    // own.
+    let copies = |report: &SimulationReport| -> Vec<Id> {
         report
             .logs
             .iter()
             .filter(|l| l.text == "acertou")
             .map(|l| {
-                let (object, node) = (l.object.as_ref().unwrap(), l.node.as_ref().unwrap());
+                let object = l.object.as_ref().unwrap();
                 assert_eq!(object.name, "Bala (cópia)");
-                (object.id.clone(), node.id.clone())
+                object.id.clone()
             })
             .collect()
     };
@@ -616,12 +465,9 @@ fn spawned_copies_removed_in_the_same_step_keep_names_and_the_summary_room() {
         shots,
         copies(&run(&project, json!({"seconds": 4.5, "inputs": inputs})))
     );
-    let objects: HashSet<_> = shots.iter().map(|(object, _)| object).collect();
-    let nodes: HashSet<_> = shots.iter().map(|(_, node)| node).collect();
-    assert_eq!((objects.len(), nodes.len()), (shots.len(), shots.len()));
-    for (object, node) in &shots {
+    assert_eq!(shots.iter().collect::<HashSet<_>>().len(), shots.len());
+    for object in &shots {
         derived_uuid(object);
-        derived_uuid(node);
     }
     assert!(
         report.events.iter().all(|e| !looks_like_id(&e.object.name)
@@ -629,15 +475,6 @@ fn spawned_copies_removed_in_the_same_step_keep_names_and_the_summary_room() {
         "{:?}",
         report.events.first()
     );
-
-    let all = run(
-        &project,
-        json!({"seconds": 1.0, "actions": "all", "inputs": inputs}),
-    );
-    let Some(Actions::All(actions)) = &all.actions else {
-        panic!("{:?}", all.actions);
-    };
-    assert!(actions.iter().all(|a| !looks_like_id(&a.text)));
 }
 
 /// A Fábrica whose two Criar cópia nodes copy the Caixa (its Tampa, logic and animation
@@ -689,17 +526,12 @@ fn made(project: &Project, seed: u64) -> Vec<(Id, String, Vec<Id>, Vec<Id>)> {
         .into_iter()
         .map(|copy| {
             let clips = runtime.scene().entity(&copy.id).unwrap().clips.iter();
-            let nodes = copy
-                .graph
-                .nodes
-                .iter()
-                .map(|node| node.id.clone())
-                .collect();
+            let nodes = runtime.scene().entity(&copy.id).unwrap().graph.nodes.iter();
             (
                 copy.id,
                 copy.name,
                 clips.map(|clip| clip.id.clone()).collect(),
-                nodes,
+                nodes.map(|node| node.id.clone()).collect(),
             )
         })
         .collect()
@@ -771,62 +603,14 @@ fn spawned_copies_get_the_same_ids_on_every_run_and_others_per_node_and_count() 
 }
 
 #[test]
-fn a_scene_change_started_every_step_still_shows_in_the_summary() {
-    let mut project = Project::new("Menu");
-    project.scenes[0].kind = SceneKind::TwoD;
-    let level = Scene::new("Fase", SceneKind::TwoD);
-    let level_id = level.id.clone();
-    let mut menu = Entity::new("Menu", None);
-    let step = node(&mut menu, "event.step", &[]);
-    let wait = node(&mut menu, "control.wait", &[("seconds", Value::Number(1.))]);
-    let open = node(&mut menu, "action.scene", &[("scene", text(&level_id))]);
-    link(&mut menu, &step, &wait);
-    link(&mut menu, &wait, &open);
-    project.scenes[0].entities.push(menu);
-    project.scenes.push(level);
-    let report = run(&project, json!({"seconds": 2.0}));
-    assert_eq!(report.scene_changes.len(), 1);
-    let lines = summary(&report);
-    assert_eq!(lines, [("Menu · Mudar de cena".to_owned(), 1)]);
-    let all = run(&project, json!({"seconds": 2.0, "actions": "all"}));
-    let Some(Actions::All(actions)) = &all.actions else {
-        panic!("{:?}", all.actions);
-    };
-    assert_eq!(actions.len(), 1);
-    assert!(
-        actions[0].text == "Menu · Mudar de cena" && near(actions[0].time, 1. + 1. / 60.),
-        "{actions:?}"
-    );
-    // Listing the operation itself still leaves it out.
-    let hidden = run(
-        &project,
-        json!({"seconds": 2.0, "actions_filter": {"exclude_operations": ["action.scene"]}}),
-    );
-    assert!(
-        summary(&hidden)
-            .iter()
-            .all(|(text, _)| !text.contains("Mudar de cena"))
-    );
-}
-
-#[test]
 fn the_runtime_counts_every_trace_it_writes() {
     let mut project = oxy_core::editing::blank_project("Contagem", SceneKind::TwoD).unwrap();
     let scene = project.start_scene.clone();
-    command::apply(
-        &mut project,
-        &scene,
-        &command::parse(&json!([
-            {"op": "create_entity", "kind": {"type": "group"}, "name": "Falante"},
-            {"op": "add_node", "entity": "$0", "operation": "event.scene_start"},
-            {"op": "add_node", "entity": "$0", "operation": "debug.message",
-             "params": {"message": {"Text": "Olá"}}},
-            {"op": "connect", "entity": "$0", "from_node": "$1", "from_port": "exec",
-             "to_node": "$2", "to_port": "exec"},
-        ]))
-        .unwrap(),
-    )
-    .unwrap();
+    let mut speaker = Entity::new("Falante", None);
+    let start = node(&mut speaker, "event.scene_start", &[]);
+    let say = node(&mut speaker, "debug.message", &[("message", text("Olá"))]);
+    link(&mut speaker, &start, &say);
+    project.scenes[0].entities.push(speaker);
     let mut runtime = Runtime::new(&project, &scene).unwrap();
     assert_eq!(runtime.logs.len(), 1);
     assert!(

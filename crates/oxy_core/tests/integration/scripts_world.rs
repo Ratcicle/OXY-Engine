@@ -1289,7 +1289,6 @@ fn a_project_using_every_area_replays_and_survives_a_vm_made_anew() {
         "inputs": inputs,
         "check_replay": true,
         "check_vm_reset": true,
-        "actions": "none",
         "ui": false
     }))
     .unwrap();

@@ -802,7 +802,7 @@ fn an_entry_whose_file_went_and_that_nothing_uses_leaves_the_project() {
     assert_eq!(
         report.fixes,
         [
-            "Sobra (som): o arquivo Sons/Sobra.wav não existe mais, e nada no projeto usava o \
+            "Sobra (som): o arquivo Sons/Sobra.wav não existe mais, e nenhum objeto usava o \
           recurso; ele saiu da Biblioteca"
         ]
     );
@@ -927,7 +927,7 @@ fn a_missing_model_file_opens_with_a_warning_while_the_model_is_placed() {
     assert_eq!(
         report.fixes,
         [
-            "Torre (modelo): o arquivo Torre.modelo.json não existe mais, e nada no projeto usava \
+            "Torre (modelo): o arquivo Torre.modelo.json não existe mais, e nenhum objeto usava \
              o recurso; ele saiu da Biblioteca"
         ]
     );

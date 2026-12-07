@@ -6,16 +6,15 @@
 //! validated after each one, and only a fully valid copy replaces the original. A string
 //! such as `"$0"` in a later command stands for the first ID created by command 0, and
 //! `"$0@<id>"` for the copy command 0 made of `<id>` (see [`Placeholder`]); commands are
-//! counted from 0 in errors and answers too. Nodes added without a position are laid out when
-//! the batch ends ([`graph::arrange`]).
+//! counted from 0 in errors and answers too.
 use crate::{
     animation::{AnimationEvent, Clip, Interpolation, Keyframe, Track, play_only_on_start},
     authoring::{self, ComponentKind},
     character::MovementProfile,
     document::*,
     editing,
-    graph::{self, Edge, Node, OperationDef, PortType, Reference},
-    input_actions::{self, every_entity, every_holder},
+    graph::{self, Reference},
+    input_actions::{self, every_entity},
     movement_presets::{self, MovementPreset, PresetCamera, PresetOptions},
     painting::palette,
     physics3d::{CollisionGeometry, CollisionShape},
@@ -129,7 +128,7 @@ pub enum EntityKind {
     Ui {
         element: UiKind,
     },
-    /// Ready-made assembly with components, pieces and logic (3D scenes only).
+    /// Ready-made assembly with components and pieces (3D scenes only).
     Preset {
         preset: Preset,
         /// Platform: how far it goes from its position, in metres (default [4, 0, 0]).
@@ -233,7 +232,7 @@ pub struct TrackSpec {
     pub target: Option<Id>,
     pub keyframes: Vec<KeySpec>,
 }
-/// A marker of [`Command::SetClip`]: `event.animation` nodes start at it by name.
+/// A marker of [`Command::SetClip`]: the object's scripts hear it by name in `on_marker`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MarkerSpec {
@@ -241,23 +240,22 @@ pub struct MarkerSpec {
     pub name: String,
 }
 
-/// A logic node parameter or an attribute value as a command gives it: tagged with its type,
-/// such as `{"Number": 3}`, or plain. A plain value counts only for a node parameter whose
-/// type the catalog knows and only in the obvious reading (a number for Number, a text for
-/// Text, true or false for Bool); a parameter that takes any type (its input port is Any)
-/// reads a plain number, text or true/false by that form. Anything else is refused with the
-/// tagged form expected.
+/// The value of an attribute or a game variable as a command gives it: tagged with its type,
+/// such as `{"Number": 3}`, or plain. A plain value counts only for a game variable and only in
+/// the obvious reading (a number for Number, a text for Text, true or false for Bool); a new
+/// variable reads a plain number, text or true/false by that form. Anything else is refused
+/// with the tagged form expected.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum ParamValue {
     Tagged(Value),
-    /// Read when the command runs, against the parameter's type.
+    /// Read when the command runs, against the variable's type.
     Plain(Json),
 }
 impl ParamValue {
-    /// The value, a plain one read as `expected` (the type the catalog gives or, for a
-    /// parameter of any type, [`Self::form`]; None for attributes, which have none). `what`
-    /// names it in the error, such as "O parâmetro volume do nó action.sound".
+    /// The value, a plain one read as `expected` (the variable's type or, for a new variable,
+    /// [`Self::form`]; None for attributes, which have none). `what` names it in the error, such
+    /// as "O valor da variável Moedas".
     fn value(&self, expected: Option<&Value>, what: &str) -> Result<Value, String> {
         let plain = match self {
             Self::Tagged(value) => return Ok(value.clone()),
@@ -281,8 +279,8 @@ impl ParamValue {
             }
         ))
     }
-    /// The type a plain number, text or true/false has by its form, for a parameter that takes
-    /// any type; None for a tagged value and other forms, which stay refused.
+    /// The type a plain number, text or true/false has by its form, for a new variable;
+    /// None for a tagged value and other forms, which stay refused.
     fn form(&self) -> Option<Value> {
         match self {
             Self::Plain(Json::Number(_)) => Some(Value::Number(0.)),
@@ -318,7 +316,7 @@ fn tagged_example(expected: Option<&Value>, plain: &Json) -> (String, bool) {
         case = *tag != key.as_str();
         plain = inner;
     }
-    // The catalog's type first, then the tag given, then what the JSON looks like.
+    // The type expected first, then the tag given, then what the JSON looks like.
     let typed = expected.map(|value| match value {
         Value::Number(_) => "Number",
         Value::Text(_) => "Text",
@@ -554,7 +552,7 @@ pub enum Command {
         move_tracks: Option<bool>,
     },
     /// Creates an animation of `entity`, or replaces its animation `clip` (ID or name) keeping
-    /// the ID that logic nodes use.
+    /// its ID.
     SetClip {
         #[serde(default)]
         scene: Option<Id>,
@@ -683,14 +681,6 @@ pub enum Command {
         path: String,
         enabled: bool,
     },
-    /// Takes the object's whole logic graph off (its nodes and their links), as converting an
-    /// object from nodes to scripts needs: a command apart from the legacy node commands, whose
-    /// contract is frozen since 0.7. The object's scripts, attributes and components stay.
-    ClearLogic {
-        #[serde(default)]
-        scene: Option<Id>,
-        entity: Id,
-    },
     /// Writes a movement profile's values into a 3D character (see
     /// [`crate::character::PROFILE_FIELDS`]); they stay editable.
     ApplyMovementProfile {
@@ -708,84 +698,8 @@ pub enum Command {
         entity: Id,
         patch: Json,
     },
-    /// An input action parameter takes the action's ID or its name, and keeps the ID. Without a
-    /// `position`, the node is laid out with the others added so in the batch when it ends.
-    /// `links` wires its inputs as it is added: each `[from_node, from_port, to_port]` links an
-    /// output of a node the object has into the new node's input `to_port`.
-    AddNode {
-        #[serde(default)]
-        scene: Option<Id>,
-        entity: Id,
-        operation: String,
-        #[serde(default)]
-        position: Option<[f32; 2]>,
-        #[serde(default)]
-        params: BTreeMap<String, ParamValue>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        links: Vec<[String; 3]>,
-    },
-    /// Removes a node and its connections.
-    RemoveNode {
-        #[serde(default)]
-        scene: Option<Id>,
-        entity: Id,
-        node: Id,
-    },
-    SetNodeParams {
-        #[serde(default)]
-        scene: Option<Id>,
-        entity: Id,
-        node: Id,
-        params: BTreeMap<String, ParamValue>,
-    },
-    /// One link (`from_node`, `from_port`, `to_node`, `to_port`) or many in `links`, each
-    /// `[from_node, from_port, to_node, to_port]`, all or none.
-    Connect {
-        #[serde(default)]
-        scene: Option<Id>,
-        entity: Id,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        from_node: Option<Id>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        from_port: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        to_node: Option<Id>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        to_port: Option<String>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        links: Vec<[String; 4]>,
-    },
-    /// One link or many in `links`, as [`Command::Connect`] takes them, all or none.
-    Disconnect {
-        #[serde(default)]
-        scene: Option<Id>,
-        entity: Id,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        from_node: Option<Id>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        from_port: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        to_node: Option<Id>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        to_port: Option<String>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        links: Vec<[String; 4]>,
-    },
-    /// Lays out the object's logic ([`graph::arrange`]): the `nodes` given, or all of them; the
-    /// others stay where they are. With `split_shared_data`, those of them that only give data
-    /// and feed several lanes get a copy per lane first ([`graph::layout::split_shared_data`]),
-    /// which the command answers as created.
-    ArrangeLogic {
-        #[serde(default)]
-        scene: Option<Id>,
-        entity: Id,
-        #[serde(default)]
-        nodes: Option<Vec<Id>>,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        split_shared_data: bool,
-    },
     /// New input action (Ações de entrada) bound to `key`, one of
-    /// [`input_actions::keys`]. Its ID is what logic nodes and simulations use.
+    /// [`input_actions::keys`].
     CreateInputAction {
         name: String,
         key: String,
@@ -843,7 +757,7 @@ pub enum Command {
         surface: Id,
     },
     /// New game variable (Variáveis do jogo). Its value gives its type: a plain number, text or
-    /// true/false by its form, a vector tagged. Its ID is what logic nodes use.
+    /// true/false by its form, a vector tagged.
     CreateVariable {
         name: String,
         value: ParamValue,
@@ -1046,15 +960,8 @@ impl Command {
             Self::DetachScript { .. } => "Remover script",
             Self::SetScriptEnabled { enabled: true, .. } => "Ligar script",
             Self::SetScriptEnabled { .. } => "Desligar script",
-            Self::ClearLogic { .. } => "Tirar a lógica de nós",
             Self::ApplyMovementProfile { .. } => "Aplicar perfil de movimento",
             Self::UpdateEntity { .. } => "Editar objeto",
-            Self::AddNode { .. } => "Adicionar nó",
-            Self::RemoveNode { .. } => "Remover nó",
-            Self::SetNodeParams { .. } => "Mudar parâmetros do nó",
-            Self::Connect { .. } => "Ligar portas",
-            Self::Disconnect { .. } => "Desligar portas",
-            Self::ArrangeLogic { .. } => "Organizar lógica",
             Self::CreateInputAction { .. } => "Criar ação de entrada",
             Self::RenameInputAction { .. } => "Renomear ação de entrada",
             Self::SetInputKey { .. } => "Mudar tecla da ação",
@@ -1083,10 +990,9 @@ impl Command {
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Applied {
     pub op: String,
-    /// IDs the command created, in order (objects, scenes or nodes).
+    /// IDs the command created, in order (objects, scenes, actions…).
     pub created: Vec<Id>,
-    /// The name of each created ID right after the command (a node's is its operation), for
-    /// the answer to name what a later command of the batch removed.
+    /// The name of each created ID right after the command, for the answer to name what a later command of the batch removed.
     #[serde(skip)]
     pub names: Vec<Option<String>>,
     /// What the command left that the game takes otherwise than it may seem, as the batch
@@ -1095,7 +1001,7 @@ pub struct Applied {
     pub warnings: Vec<String>,
     /// For a command that copies objects (duplicate_entities, copy_entities, save_model,
     /// place_model and duplicate_scene), one entry per created ID: the IDs of the copy that ID
-    /// belongs to, each original object, node and animation (and scene) to its copy (in a
+    /// belongs to, each original object and animation (and scene) to its copy (in a
     /// model, for save_model). The copies of one round share it. `"$N.M@<id>"` reads it
     /// ([`Placeholder::Copied`]).
     #[serde(skip)]
@@ -1125,7 +1031,7 @@ pub struct LeftSelection {
 }
 
 /// Which command of a batch, as errors and warnings name it: its index, counted from 0 as
-/// `"$N"` and `created` count, its op and its place in words, "Comando 1 (set_node_params, o
+/// `"$N"` and `created` count, its op and its place in words, "Comando 1 (set_material, o
 /// 2º do lote)".
 fn which(index: usize, op: &str) -> String {
     if op.is_empty() {
@@ -1334,8 +1240,6 @@ fn plan(
     ctx.painted.set(0);
     let mut applied: Vec<Applied> = Vec::with_capacity(commands.len());
     let mut checks: Vec<(usize, Check)> = Vec::new();
-    // Nodes added without a position: (scene, object, node).
-    let mut unplaced: Vec<(Id, Id, Id)> = Vec::new();
     // The last command that renamed, moved or deleted each item scripts may name.
     let mut took: BTreeMap<(NameKind, Id), usize> = BTreeMap::new();
     for (index, command) in commands.iter().enumerate() {
@@ -1346,16 +1250,6 @@ fn plan(
         };
         let command = resolve_placeholders(command, &applied, &draft).map_err(fail)?;
         let command = resolve_names(&command, &draft, default_scene).map_err(fail)?;
-        // Copies take the logic as it is laid out.
-        if matches!(
-            command,
-            Command::DuplicateEntities { .. }
-                | Command::CopyEntities { .. }
-                | Command::SaveModel { .. }
-                | Command::DuplicateScene { .. }
-        ) {
-            lay_out(&mut draft, &unplaced);
-        }
         // A model saved in a folder: the folder as the disk has it, made when missing.
         let command = match (&command, view.as_deref_mut()) {
             (
@@ -1423,32 +1317,6 @@ fn plan(
             ),
         }
         .map_err(|message| fail(placed(&draft, &command, default_scene, message)))?;
-        match &command {
-            Command::AddNode {
-                scene,
-                entity,
-                position: None,
-                ..
-            } => {
-                let scene = scene_id(&draft, scene, default_scene).map_err(fail)?;
-                unplaced.push((scene, entity.clone(), created[0].clone()));
-            }
-            // Laid out already: the batch's end leaves them where they are.
-            Command::ArrangeLogic {
-                scene,
-                entity,
-                nodes,
-                ..
-            } => {
-                let scene = scene_id(&draft, scene, default_scene).map_err(fail)?;
-                unplaced.retain(|(s, e, node)| {
-                    *s != scene
-                        || e != entity
-                        || nodes.as_ref().is_some_and(|nodes| !nodes.contains(node))
-                });
-            }
-            _ => {}
-        }
         validate_project(&draft).map_err(|e| fail(e.to_string()))?;
         if let Some(named) = named {
             let now = script::names_by_id(&draft, kinds);
@@ -1459,13 +1327,6 @@ fn plan(
             }
         }
         for check in raised {
-            // The last layout of an object's logic is the one whose wires stay.
-            if let Check::LongWires { scene, entity, .. } = &check {
-                checks.retain(|(_, earlier)| {
-                    !matches!(earlier, Check::LongWires { scene: s, entity: e, .. }
-                        if s == scene && e == entity)
-                });
-            }
             // The last attach to an object read what all its scripts declare.
             if let Check::DeclaredAttributes { scene, entity, .. } = &check {
                 checks.retain(|(_, earlier)| {
@@ -1527,7 +1388,6 @@ fn plan(
             notes,
         });
     }
-    lay_out(&mut draft, &unplaced);
     // Checked on the final project: a later command may have settled them.
     for (index, check) in checks {
         if let Some(message) = check.message(&draft) {
@@ -1674,29 +1534,6 @@ fn lint_attached(
     }
 }
 
-/// Lays out the nodes `unplaced` ((scene, object, node)) with [`graph::arrange`], each object's
-/// together, around the nodes that stay. Objects and nodes a later command removed are left
-/// out.
-fn lay_out(project: &mut Project, unplaced: &[(Id, Id, Id)]) {
-    let mut objects: Vec<(&Id, &Id, HashSet<Id>)> = Vec::new();
-    for (scene, entity, node) in unplaced {
-        match objects
-            .iter_mut()
-            .find(|(s, e, _)| *s == scene && *e == entity)
-        {
-            Some((_, _, nodes)) => {
-                nodes.insert(node.clone());
-            }
-            None => objects.push((scene, entity, HashSet::from([node.clone()]))),
-        }
-    }
-    for (scene, entity, nodes) in objects {
-        if let Some(e) = project.scene_mut(scene).and_then(|s| s.entity_mut(entity)) {
-            graph::arrange(&mut e.graph, &nodes);
-        }
-    }
-}
-
 /// Something a command left that the batch checks once it ends, since a later command may
 /// settle it.
 enum Check {
@@ -1710,23 +1547,6 @@ enum Check {
     /// update_entity changed the shape of an object whose convex or mesh collider was made from
     /// it, and the collider kept the old geometry.
     StaleGeneratedCollider { scene: Id, entity: Id },
-    /// copy_entities copied into `scene` the nodes `nodes` ([object, node, parameter]) whose
-    /// scene parameter names `from`, the scene the copies came from, such as action.scene
-    /// without its Cena input or value.scene (see `opens_scene`).
-    SceneBack {
-        scene: Id,
-        from: Id,
-        nodes: Vec<(Id, Id, &'static str)>,
-    },
-    /// arrange_logic laid out `nodes` (None: all) of an object's logic, which may keep wires too
-    /// long to follow ([`graph::layout::long_wires`]); `split` says whether shared data was
-    /// copied already.
-    LongWires {
-        scene: Id,
-        entity: Id,
-        nodes: Option<Vec<Id>>,
-        split: bool,
-    },
     /// attach_script attached a script to an object: what each script it attaches declares in
     /// `Module.attributes`, by path, as they loaded, which may give one attribute two types or
     /// another type than the object's.
@@ -1817,156 +1637,6 @@ impl Check {
                      antiga; no jogo, a colisão não acompanha a forma. Para gerá-lo de novo, use \
                      fit_collider {{\"entity\": \"{entity}\", \"shape\": \"{shape}\"}}",
                     e.name
-                ))
-            }
-            Self::SceneBack { scene, from, nodes } => {
-                let to = project.scene(scene)?;
-                let mut params: Vec<&str> = Vec::new();
-                // The operations listed that take their scene through an input as well, those
-                // inputs, and whether every node listed does.
-                let (mut wirable, mut inputs): (Vec<&str>, Vec<&str>) = (Vec::new(), Vec::new());
-                let mut every = true;
-                let listed: Vec<String> = nodes
-                    .iter()
-                    .filter_map(|(entity, node, param)| {
-                        let e = to.entity(entity)?;
-                        let n = e
-                            .graph
-                            .nodes
-                            .iter()
-                            .find(|n| n.id == *node && opens_scene(e, n, param, from))?;
-                        if !params.contains(param) {
-                            params.push(param);
-                        }
-                        if graph::definition(&n.operation)
-                            .is_some_and(|def| def.inputs.iter().any(|port| port.id == *param))
-                        {
-                            if !wirable.contains(&n.operation.as_str()) {
-                                wirable.push(&n.operation);
-                            }
-                            if !inputs.contains(param) {
-                                inputs.push(param);
-                            }
-                        } else {
-                            every = false;
-                        }
-                        // The copy's ID, which set_node_params takes: the answer gives only
-                        // the copied roots.
-                        Some(format!(
-                            "{} ({}) → nó {} ({})",
-                            e.name, e.id, n.operation, n.id
-                        ))
-                    })
-                    .collect();
-                if listed.is_empty() {
-                    return None;
-                }
-                let source = project.scene(from).map_or(from.as_str(), |s| &s.name);
-                let wire = if wirable.is_empty() {
-                    String::new()
-                } else {
-                    // Named when only some of the nodes listed have the input.
-                    let which = if every {
-                        String::new()
-                    } else {
-                        format!(", nos nós {},", wirable.join("/"))
-                    };
-                    format!(
-                        ", ou{which} ligue a saída scene de um scene.current à entrada {}, para \
-                         que abram a cena em que estiverem",
-                        inputs.join("/")
-                    )
-                };
-                let params = params.join("/");
-                Some(format!(
-                    "estes nós copiados para {} ainda nomeiam {source}, a cena de onde vieram; \
-                     para que nomeiem a cena nova (reiniciar a fase, por exemplo), use \
-                     set_node_params com {params} {{\"Text\": \"{}\"}}{wire}: {}",
-                    to.name,
-                    to.id,
-                    listed.join("; ")
-                ))
-            }
-            Self::LongWires {
-                scene,
-                entity,
-                nodes,
-                split,
-            } => {
-                let level = project.scene(scene)?;
-                let e = level.entity(entity)?;
-                let wires = graph::layout::long_wires(&e.graph);
-                if wires.is_empty() {
-                    return None;
-                }
-                // The nodes as oxy_entity's summary names them.
-                let labels = crate::query::node_labels(project, level, &e.graph);
-                let label = |id: &str| {
-                    e.graph
-                        .nodes
-                        .iter()
-                        .position(|n| n.id == id)
-                        .map_or_else(|| id.to_owned(), |i| labels[i].clone())
-                };
-                let mut listed: Vec<String> = wires
-                    .iter()
-                    .map(|(i, height)| {
-                        let edge = &e.graph.edges[*i];
-                        format!(
-                            "{}.{} -> {}.{} ({})",
-                            label(&edge.from_node),
-                            edge.from_port,
-                            label(&edge.to_node),
-                            edge.to_port,
-                            height.round()
-                        )
-                    })
-                    .collect();
-                first_ten(&mut listed);
-                let limit = graph::layout::LONG_WIRE;
-                let counted = match wires.len() {
-                    1 => format!(
-                        "1 fio longo, que sobe ou desce mais de {limit} unidades entre as pontas \
-                         (mais de meia tela do editor em 100%) e cruza a lógica em volta"
-                    ),
-                    n => format!(
-                        "{n} fios longos, que sobem ou descem mais de {limit} unidades entre as \
-                         pontas (mais de meia tela do editor em 100%) e cruzam a lógica em volta, \
-                         o mais alto primeiro"
-                    ),
-                };
-                // Suggested only when it would copy where one of the wires starts: exec wires,
-                // and data tied to an event, stay as they are.
-                let mut sources: Vec<String> = Vec::new();
-                if !*split {
-                    let movable: HashSet<Id> = match nodes {
-                        Some(nodes) => nodes.iter().cloned().collect(),
-                        None => e.graph.nodes.iter().map(|n| n.id.clone()).collect(),
-                    };
-                    let shared = graph::layout::shared_data(&e.graph, &movable);
-                    for (i, _) in &wires {
-                        let from = &e.graph.edges[*i].from_node;
-                        let named = label(from);
-                        if shared.contains(from) && !sources.contains(&named) {
-                            sources.push(named);
-                        }
-                    }
-                    first_ten(&mut sources);
-                }
-                let hint = if sources.is_empty() {
-                    String::new()
-                } else {
-                    format!(
-                        ". Com split_shared_data: true, o arrange_logic dá a cada faixa a sua \
-                         cópia dos nós de dados puros que ela usa ({}), e eles deixam de puxar \
-                         fios de uma faixa para outra",
-                        sources.join(", ")
-                    )
-                };
-                Some(format!(
-                    "a lógica de {} ficou com {counted}: {}{hint}",
-                    e.name,
-                    listed.join("; ")
                 ))
             }
             Self::DeclaredAttributes {
@@ -2099,12 +1769,6 @@ impl Check {
             Self::Note(text) => Some(text.clone()),
         }
     }
-}
-
-/// Whether the parameter `param` of `n`, a node of `e`, opens `scene`: it names the scene, and
-/// no input of the same id gives one in its place.
-fn opens_scene(e: &Entity, n: &Node, param: &str, scene: &str) -> bool {
-    n.text(param) == scene && !e.graph.input_connected(&n.id, param)
 }
 
 /// The size of an object's box collider: its 3D box collider or, without one, its 2D box
@@ -2524,8 +2188,8 @@ pub fn needs_scripts(commands: &[Command]) -> bool {
     })
 }
 
-/// The names of the `wanted` IDs in `project`: scenes, objects of scenes and models, nodes
-/// (by their operation), animations, input actions, surfaces, game variables and assets.
+/// The names of the `wanted` IDs in `project`: scenes, objects of scenes and models,
+/// animations, input actions, surfaces, game variables and assets.
 fn names_of<'a>(project: &Project, wanted: &HashSet<&'a str>) -> HashMap<&'a str, String> {
     let mut names = HashMap::new();
     let mut found = |id: &str, name: &str| {
@@ -2538,9 +2202,6 @@ fn names_of<'a>(project: &Project, wanted: &HashSet<&'a str>) -> HashMap<&'a str
     }
     for (_, e) in every_entity(project) {
         found(&e.id, &e.name);
-        for node in &e.graph.nodes {
-            found(&node.id, &node.operation);
-        }
         for clip in &e.clips {
             found(&clip.id, &clip.name);
         }
@@ -2561,8 +2222,8 @@ fn names_of<'a>(project: &Project, wanted: &HashSet<&'a str>) -> HashMap<&'a str
 }
 
 /// A batch's result for agents: `created` maps the index of each command that created
-/// something to the IDs it created, in order (a preset's root first), with their names (a
-/// node's is its operation; what a later command removed keeps the name it was created
+/// something to the IDs it created, in order (a preset's root first), with their names
+/// (what a later command removed keeps the name it was created
 /// with); `warnings`, present when the batch added any, lists what the game will ignore or
 /// stop on (see [`warnings`]), the action names and keys it left shared (see
 /// [`batch_warnings`]) and what its commands left that the game takes otherwise than it may
@@ -2661,12 +2322,8 @@ pub struct Warning {
     pub message: String,
 }
 
-/// What the game will ignore or stop on, though validation lets it through: input actions
-/// bound to keys the game does not read (or keeps, Escape and F3), logic nodes that name an
-/// input action the project does not have (or name it instead of giving its ID, as nodes
-/// stored before commands kept the ID), fixed-choice parameters holding another value (set by
-/// update_entity or by hand), and switches of a component aimed at an object that lacks it and
-/// game variables set to a constant of another type, which stop with an error in the game.
+/// What the game will ignore, though validation lets it through: input actions bound to keys the
+/// game does not read (or keeps, Escape and F3).
 pub fn warnings(project: &Project) -> Vec<Warning> {
     let mut found = Vec::new();
     for (id, key) in &project.input_bindings {
@@ -2678,143 +2335,6 @@ pub fn warnings(project: &Project) -> Vec<Warning> {
                     input_actions::label(project, id)
                 ),
             });
-        }
-    }
-    for (scope, e) in every_entity(project) {
-        for node in &e.graph.nodes {
-            let place = || format!("{scope} → {} → nó {} ({})", e.name, node.operation, node.id);
-            let actions = graph::node_references(node)
-                .filter(|(_, reference, _)| *reference == Reference::InputAction)
-                .map(|(param, ..)| node.text(param.id));
-            for action in actions {
-                if project.input_bindings.contains_key(action) {
-                    continue;
-                }
-                // The game reads only IDs: a name the project knows is still never pressed.
-                let message = match input_actions::find_named(project, action) {
-                    Ok(Some(id)) => format!(
-                        "{}: \"{action}\" é o nome da ação de entrada {id}, e o jogo lê o ID; \
-                         set_node_params com o nome guarda o ID",
-                        place()
-                    ),
-                    Ok(None) => format!(
-                        "{}: a ação de entrada \"{action}\" não existe no projeto",
-                        place()
-                    ),
-                    // A name several actions share, which only their IDs tell apart.
-                    Err(_) => {
-                        let wanted = action.trim().to_lowercase();
-                        let named: Vec<&str> = project
-                            .input_bindings
-                            .keys()
-                            .filter(|id| input_actions::label(project, id).to_lowercase() == wanted)
-                            .map(String::as_str)
-                            .collect();
-                        format!(
-                            "{}: \"{action}\" é o nome de {} ações de entrada ({}), e o jogo lê \
-                             o ID; use set_node_params com o ID da ação certa",
-                            place(),
-                            named.len(),
-                            named.join(", ")
-                        )
-                    }
-                };
-                found.push(Warning {
-                    about: vec![format!("action {} {action}", node.id)],
-                    message,
-                });
-            }
-            // An empty mode is an event.input never configured, which the game reads as
-            // pressed; any other empty choice never matches, like any other wrong value.
-            let set = node.params.iter().filter(|(key, v)| {
-                !(node.operation == "event.input"
-                    && key.as_str() == "mode"
-                    && matches!(v, Value::Text(t) if t.is_empty()))
-            });
-            if let Err(error) = graph::check_choices(&node.operation, set) {
-                found.push(Warning {
-                    about: vec![format!("choice {} {error}", node.id)],
-                    message: format!("{}: {error}", place()),
-                });
-            }
-            // Ranges live in the registry: an older project keeps what it holds.
-            for (param, range, value) in graph::out_of_range(&e.graph, node) {
-                let label = graph::definition(&node.operation).map_or("", |def| def.label);
-                found.push(Warning {
-                    about: vec![format!("range {} {} {value}", node.id, param.id)],
-                    message: format!(
-                        "{scope} → {} → {label}: {}",
-                        e.name,
-                        graph::range_problem(&node.operation, param, range, value)
-                    ),
-                });
-            }
-            // Only a value in the parameter is known here; one from a port is known in the game.
-            if node.operation == "variable.set"
-                && !e.graph.input_connected(&node.id, "value")
-                && let Some(variable) = variables::get(project, node.text("variable"))
-                && let Some(value) = node.params.get("value")
-                && std::mem::discriminant(value) != std::mem::discriminant(&variable.value)
-            {
-                found.push(Warning {
-                    about: vec![format!(
-                        "variable value {} {} {}",
-                        node.id,
-                        variable.id,
-                        variables::type_name(&variable.value)
-                    )],
-                    message: format!(
-                        "{}: o value é {}, mas a variável do jogo {} guarda {}; no jogo, o nó \
-                         para com erro. Dê um value desse tipo com set_node_params",
-                        place(),
-                        variables::kind(value),
-                        variable.name,
-                        variables::kind(&variable.value)
-                    ),
-                });
-            }
-        }
-    }
-    // Only a target in the parameter is known here; one from a port is known in the game.
-    for (scope, entities) in every_holder(project) {
-        for e in entities {
-            for node in e
-                .graph
-                .nodes
-                .iter()
-                .filter(|n| n.operation == "action.component")
-            {
-                let Some(Value::Object(Some(target))) = node.params.get("target") else {
-                    continue;
-                };
-                let Some(object) = entities.iter().find(|o| o.id == *target) else {
-                    continue;
-                };
-                if e.graph
-                    .edges
-                    .iter()
-                    .any(|edge| edge.to_node == node.id && edge.to_port == "target")
-                {
-                    continue;
-                }
-                let component = node.text("component");
-                let lacks = match component {
-                    "collider" if object.collider.is_none() && object.physics3d.is_none() => {
-                        "colisor nem área"
-                    }
-                    "controller" if object.controller.is_none() => "controlador",
-                    "platform" if object.platform.is_none() => "plataforma móvel",
-                    _ => continue,
-                };
-                found.push(Warning {
-                    about: vec![format!("component {} {component} {target}", node.id)],
-                    message: format!(
-                        "{scope} → {} → nó {} ({}): {} não tem {lacks}, e no jogo o nó para \
-                         com erro",
-                        e.name, node.operation, node.id, object.name
-                    ),
-                });
-            }
         }
     }
     found
@@ -2889,6 +2409,21 @@ where
     Ok(folder.filter(|folder| !folder.trim().trim_matches(['/', '\\']).trim().is_empty()))
 }
 
+/// The commands of the node graph, gone with it in 0.7.3: [`parse`] answers them with
+/// [`NODES_GONE`].
+const NODE_COMMANDS: [&str; 7] = [
+    "add_node",
+    "remove_node",
+    "set_node_params",
+    "connect",
+    "disconnect",
+    "arrange_logic",
+    "clear_logic",
+];
+/// What an agent that still asks for logic nodes is told.
+pub(crate) const NODES_GONE: &str = "os nós saíram da OXY na 0.7.3; escreva a lógica num script \
+    (oxy_scripts) e ligue-o ao objeto com attach_script";
+
 /// Parses a JSON array (or a single object) of commands.
 pub fn parse(json: &Json) -> Result<Vec<Command>, String> {
     let list = match json {
@@ -2899,6 +2434,9 @@ pub fn parse(json: &Json) -> Result<Vec<Command>, String> {
         .enumerate()
         .map(|(i, item)| {
             let op = item["op"].as_str().unwrap_or_default().to_owned();
+            if NODE_COMMANDS.contains(&op.as_str()) {
+                return Err(format!("{}: {NODES_GONE}", which(i, &op)));
+            }
             Command::deserialize(&item).map_err(|e| {
                 let message = e.to_string();
                 // Where the value is, for a command of many steps.
@@ -3067,7 +2605,7 @@ fn wrong_shape(message: &str) -> Option<String> {
 pub enum Placeholder<'a> {
     /// `"$N"` (`nth` 0) or `"$N.M"`: the M-th ID created by command N, both counted from 0.
     Created { command: usize, nth: usize },
-    /// `"$N@<id>"` (`nth` 0) or `"$N.M@<id>"`: the copy of the object, node or animation
+    /// `"$N@<id>"` (`nth` 0) or `"$N.M@<id>"`: the copy of the object or animation
     /// `original` in the copy command N made with its M-th created ID ([`Applied::copies`]).
     /// The original may itself be `"$K"` or `"$K.L"`.
     Copied {
@@ -3178,7 +2716,7 @@ impl<'a> Placeholder<'a> {
         };
         format!(
             "\"{text}\": {} não está entre o que o {named} copiou; depois do @ vai o ID de um \
-             objeto, nó ou animação do original",
+             objeto ou animação do original",
             described(project, &original)
         )
     }
@@ -3207,15 +2745,12 @@ fn uppercase_first(text: &str) -> String {
     })
 }
 
-/// `id` as an error names it: the object, node or animation of the project that has it, with
-/// the ID; the ID alone when nothing has it.
+/// `id` as an error names it: the object or animation of the project that has it, with the
+/// ID; the ID alone when nothing has it.
 fn described(project: &Project, id: &str) -> String {
     for (_, e) in every_entity(project) {
         if e.id == id {
             return format!("o objeto {} ({id})", e.name);
-        }
-        if let Some(node) = e.graph.node(id) {
-            return format!("o nó {} de {} ({id})", node.operation, e.name);
         }
         if let Some(clip) = e.clips.iter().find(|clip| clip.id == id) {
             return format!("a animação {} de {} ({id})", clip.name, e.name);
@@ -3223,7 +2758,7 @@ fn described(project: &Project, id: &str) -> String {
     }
     match project.scene(id) {
         Some(scene) => format!("a cena {} ({id})", scene.name),
-        None => format!("{id} (nenhum objeto, nó ou animação do projeto tem esse ID)"),
+        None => format!("{id} (nenhum objeto ou animação do projeto tem esse ID)"),
     }
 }
 
@@ -3307,20 +2842,6 @@ fn resolve_placeholders(
     serde_json::from_value(value).map_err(|e| e.to_string())
 }
 
-/// Whether `command` takes objects by name: all but the legacy node commands, whose contract is
-/// frozen since 0.7 and takes IDs.
-fn takes_names(command: &Command) -> bool {
-    !matches!(
-        command,
-        Command::AddNode { .. }
-            | Command::RemoveNode { .. }
-            | Command::SetNodeParams { .. }
-            | Command::Connect { .. }
-            | Command::Disconnect { .. }
-            | Command::ArrangeLogic { .. }
-    )
-}
-
 /// Replaces the objects `command` names by name in its `entity`, `ids` and `parent` with their
 /// IDs, as agents give them in the other tools: a text that no object of the project has as its
 /// ID and that is the name (any case, without the spaces around it) of exactly one object of
@@ -3328,9 +2849,6 @@ fn takes_names(command: &Command) -> bool {
 /// there share is refused with their IDs and where each is; one no object there has stays, for
 /// the command's own refusal, which says where an object of that name is.
 fn resolve_names(command: &Command, project: &Project, default: &str) -> Result<Command, String> {
-    if !takes_names(command) {
-        return Ok(command.clone());
-    }
     let mut value = serde_json::to_value(command).map_err(|e| e.to_string())?;
     let own = value["scene"].as_str().unwrap_or(default).to_owned();
     let mut changed = false;
@@ -3438,29 +2956,18 @@ fn placed(project: &Project, command: &Command, default: &str, message: String) 
             e.name, scene.name, other.name
         ),
         // A name: of objects of other scenes (see `resolve_names`), of one of this scene looked
-        // for in another, or given to a legacy node command, which takes IDs.
+        // for in another.
         None => {
-            let legacy = !takes_names(command);
             let (own, others): (Vec<_>, Vec<_>) = project
                 .scenes
                 .iter()
                 .flat_map(|s| s.entities_named(id).into_iter().map(move |e| (s, e)))
                 .partition(|(s, _)| s.id == scene.id);
             match (own.as_slice(), others.as_slice()) {
-                ([(_, e)], _) if legacy => format!(
-                    "{} é o nome de um objeto da cena {}; os comandos de nós (legado) pedem o ID \
-                     dele: {}",
-                    e.name, scene.name, e.id
-                ),
                 ([(_, e)], _) => {
                     format!("{} não existe na cena em que o comando o procura", e.name)
                 }
                 ([_, _, ..], _) => scene.find_entity(id, "entity").err().unwrap_or(message),
-                ([], [(other, e)]) if legacy => format!(
-                    "{} é o nome de um objeto da cena {}, e não da {} (a do comando); os comandos \
-                     de nós (legado) pedem o ID dele ({}) e a cena dele em scene",
-                    e.name, other.name, scene.name, e.id
-                ),
                 ([], [(other, e)]) => format!(
                     "{} não existe na cena {} (a do comando); ele está na cena {}: passe scene",
                     e.name, scene.name, other.name
@@ -3471,18 +2978,13 @@ fn placed(project: &Project, command: &Command, default: &str, message: String) 
                 ),
                 ([], many) => format!(
                     "{id} não existe na cena {} (a do comando); outras cenas têm {} objetos com \
-                     esse nome: {}{}",
+                     esse nome: {}: passe scene",
                     scene.name,
                     many.len(),
                     many.iter()
                         .map(|(s, e)| format!("{} (cena {})", e.id, s.name))
                         .collect::<Vec<_>>()
-                        .join(", "),
-                    if legacy {
-                        "; os comandos de nós (legado) pedem o ID e a cena do objeto em scene"
-                    } else {
-                        ": passe scene"
-                    }
+                        .join(", ")
                 ),
             }
         }
@@ -3503,92 +3005,6 @@ fn finite(values: &[f32], what: &str) -> Result<(), String> {
     } else {
         Err(format!("{what} precisa de números finitos"))
     }
-}
-
-/// The links a connect or disconnect gives: the one of its four fields, or those of `links`.
-fn edges_given(single: [&Option<String>; 4], links: &[[String; 4]]) -> Result<Vec<Edge>, String> {
-    if links.is_empty() {
-        let [
-            Some(from_node),
-            Some(from_port),
-            Some(to_node),
-            Some(to_port),
-        ] = single
-        else {
-            return Err(
-                "Informe from_node, from_port, to_node e to_port, ou links: \
-                        [[from_node, from_port, to_node, to_port], …]"
-                    .into(),
-            );
-        };
-        return Ok(vec![Edge {
-            from_node: from_node.clone(),
-            from_port: from_port.clone(),
-            to_node: to_node.clone(),
-            to_port: to_port.clone(),
-        }]);
-    }
-    if single.iter().any(|field| field.is_some()) {
-        return Err("Use links ou from_node, from_port, to_node e to_port, não os dois".into());
-    }
-    Ok(links
-        .iter()
-        .map(|[from_node, from_port, to_node, to_port]| Edge {
-            from_node: from_node.clone(),
-            from_port: from_port.clone(),
-            to_node: to_node.clone(),
-            to_port: to_port.clone(),
-        })
-        .collect())
-}
-
-/// Removes `edges` from the logic of `entity` in `scene`, in order; the first one that is not
-/// there fails them all, by its place in `links` when `numbered`, with the nodes by name.
-fn unlink_all(
-    project: &mut Project,
-    scene: &str,
-    entity: &str,
-    edges: &[Edge],
-    numbered: bool,
-) -> Result<(), String> {
-    let place = |index: usize, problem: String| {
-        if numbered {
-            format!("Ligação {index} de links (a {}ª): {problem}", index + 1)
-        } else {
-            problem
-        }
-    };
-    let owner = project
-        .scene(scene)
-        .unwrap()
-        .entity(entity)
-        .ok_or_else(|| absent(entity))?;
-    let mut left = owner.graph.edges.clone();
-    for (index, edge) in edges.iter().enumerate() {
-        let mut named = Vec::new();
-        for id in [&edge.from_node, &edge.to_node] {
-            match owner.graph.node(id) {
-                Some(node) => named.push(node_named(node)),
-                None => return Err(place(index, missing_node(project, &owner.name, id))),
-            }
-        }
-        let Some(at) = left.iter().position(|e| e == edge) else {
-            let again = edges[..index].iter().position(|e| e == edge);
-            return Err(place(
-                index,
-                match again {
-                    Some(first) => format!("a ligação {first} de links já desliga essas portas"),
-                    None => format!(
-                        "A saída {} de {} não está ligada à entrada {} de {}",
-                        edge.from_port, named[0], edge.to_port, named[1]
-                    ),
-                },
-            ));
-        };
-        left.remove(at);
-    }
-    entity_mut(scene_mut(project, scene), entity)?.graph.edges = left;
-    Ok(())
 }
 
 /// How messages name an asset kind: alone, with "um" or "uma", with "o" or "a", and many.
@@ -3796,148 +3212,6 @@ fn refuse_used(project: &Project, id: &str) -> Result<(), String> {
         removed.name,
         uses.join("\n")
     ))
-}
-
-/// Links `edges` in the logic of `entity` in `scene`, in order; the first one refused fails
-/// them all, by its place in `links` when `numbered`.
-fn link_all(
-    project: &mut Project,
-    scene: &str,
-    entity: &str,
-    edges: &[Edge],
-    numbered: bool,
-) -> Result<(), String> {
-    let place = |index: usize, problem: String| {
-        if numbered {
-            format!("Ligação {index} de links (a {}ª): {problem}", index + 1)
-        } else {
-            problem
-        }
-    };
-    let current = project.scene(scene).unwrap();
-    let objects: HashSet<Id> = current.entities.iter().map(|e| e.id.clone()).collect();
-    let owner = current.entity(entity).ok_or_else(|| absent(entity))?;
-    for (index, edge) in edges.iter().enumerate() {
-        for id in [&edge.from_node, &edge.to_node] {
-            if owner.graph.node(id).is_none() {
-                return Err(place(index, missing_node(project, &owner.name, id)));
-            }
-        }
-    }
-    let graph = &mut entity_mut(scene_mut(project, scene), entity)?.graph;
-    for (index, edge) in edges.iter().enumerate() {
-        link_one(graph, edge, &objects).map_err(|problem| place(index, problem))?;
-    }
-    Ok(())
-}
-
-/// Why the logic of the object `owner` lacks the node `id`: it is in another object's logic, or
-/// in none.
-fn missing_node(project: &Project, owner: &str, id: &str) -> String {
-    for e in project.scenes.iter().flat_map(|s| &s.entities) {
-        if let Some(node) = e.graph.node(id) {
-            return format!(
-                "O nó {} é da lógica de {}, não da de {owner}",
-                node_named(node),
-                e.name
-            );
-        }
-    }
-    format!("{owner} não tem o nó {id} na lógica")
-}
-
-/// A node as messages name it: its label, then its operation.
-fn node_named(node: &Node) -> String {
-    let label = graph::definition(&node.operation).map_or("", |def| def.label);
-    format!("{label} ({})", node.operation)
-}
-
-/// Links `edge`, both of whose nodes `graph` has, saying by name what refuses it: a port the
-/// node lacks, a data input already linked, types that do not match; then the graph's own rules
-/// (cycles, limits).
-fn link_one(graph: &mut graph::Graph, edge: &Edge, objects: &HashSet<Id>) -> Result<(), String> {
-    let (Some(from), Some(to)) = (graph.node(&edge.from_node), graph.node(&edge.to_node)) else {
-        return Err("Nó ausente na ligação".into());
-    };
-    let ports = |list: &[graph::PortDef]| {
-        list.iter()
-            .map(|port| port.id)
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    if let (Some(from_def), Some(to_def)) = (
-        graph::definition(&from.operation),
-        graph::definition(&to.operation),
-    ) {
-        let Some(output) = from_def.outputs.iter().find(|p| p.id == edge.from_port) else {
-            return Err(format!(
-                "O nó {} não tem a saída {}; saídas: {}",
-                node_named(from),
-                edge.from_port,
-                ports(&from_def.outputs)
-            ));
-        };
-        let Some(input) = to_def.inputs.iter().find(|p| p.id == edge.to_port) else {
-            return Err(format!(
-                "O nó {} não tem a entrada {}; entradas: {}",
-                node_named(to),
-                edge.to_port,
-                ports(&to_def.inputs)
-            ));
-        };
-        if graph.edges.contains(edge) {
-            return Err("Essas portas já estão ligadas".into());
-        }
-        if !graph::compatible(output.kind, input.kind) {
-            return Err(format!(
-                "Conexão incompatível: {} → {} (a saída {} de {} na entrada {} de {})",
-                output.kind.label(),
-                input.kind.label(),
-                edge.from_port,
-                node_named(from),
-                edge.to_port,
-                node_named(to)
-            ));
-        }
-        if input.kind != PortType::Exec
-            && graph
-                .edges
-                .iter()
-                .any(|e| e.to_node == edge.to_node && e.to_port == edge.to_port)
-        {
-            return Err(format!(
-                "A entrada {} de {} já possui uma conexão de dados; desligue-a antes \
-                 (disconnect)",
-                edge.to_port,
-                node_named(to)
-            ));
-        }
-    }
-    // A link back to where it starts would close a loop.
-    let mut seen = HashSet::new();
-    let mut ahead = vec![edge.to_node.as_str()];
-    while let Some(id) = ahead.pop() {
-        if id == edge.from_node {
-            return Err(format!(
-                "A ligação de {} para {} fecharia um ciclo, pois {} já leva a {}; use eventos e \
-                 Esperar para retomadas finitas",
-                node_named(from),
-                node_named(to),
-                node_named(to),
-                node_named(from)
-            ));
-        }
-        if seen.insert(id) {
-            ahead.extend(
-                graph
-                    .edges
-                    .iter()
-                    .filter(|e| e.from_node == id)
-                    .map(|e| e.to_node.as_str()),
-            );
-        }
-    }
-    graph.connect(edge, objects)
 }
 
 /// create_missing_attributes (see [`Command::CreateMissingAttributes`]) on `project`, `target`
@@ -4249,30 +3523,6 @@ fn apply_one(
             let to = scene_named(project, to_scene, "to_scene")?;
             let (roots, map) = copy_entities(project, &from, ids, &to, parent.as_ref())?;
             copies.extend(std::iter::repeat_n(Arc::new(map), roots.len()));
-            // Logic that opens the scene it came from, such as a restart, still opens it.
-            let target = project.scene(&to).unwrap();
-            let back = from.as_str();
-            let nodes: Vec<(Id, Id, &str)> = roots
-                .iter()
-                .flat_map(|root| target.descendants(root))
-                .filter_map(|id| target.entity(&id))
-                .flat_map(|e| {
-                    e.graph.nodes.iter().flat_map(move |n| {
-                        graph::node_references(n)
-                            .filter(move |(param, reference, _)| {
-                                *reference == Reference::Scene && opens_scene(e, n, param.id, back)
-                            })
-                            .map(move |(param, ..)| (e.id.clone(), n.id.clone(), param.id))
-                    })
-                })
-                .collect();
-            if from != to && !nodes.is_empty() {
-                checks.push(Check::SceneBack {
-                    scene: to,
-                    from,
-                    nodes,
-                });
-            }
             Ok(roots)
         }
         C::SaveModel {
@@ -4706,18 +3956,6 @@ fn apply_one(
             )?;
             Ok(vec![])
         }
-        C::ClearLogic { scene, entity } => {
-            let id = scene_id(project, scene, default)?;
-            let e = entity_mut(scene_mut(project, &id), entity)?;
-            if e.graph.nodes.is_empty() {
-                checks.push(Check::Note(format!(
-                    "{} não tinha lógica de nós; nada mudou nele",
-                    e.name
-                )));
-            }
-            e.graph = graph::Graph::default();
-            Ok(vec![])
-        }
         C::DetachScript {
             scene,
             entity,
@@ -4791,6 +4029,9 @@ fn apply_one(
             entity,
             patch,
         } => {
+            if patch.get("graph").is_some() {
+                return Err(format!("patch.graph: {NODES_GONE}"));
+            }
             let id = scene_id(project, scene, default)?;
             let patch = texture_refs(project, &filter_bits(project, patch)?)?;
             let patch = entity_refs(project, project.scene(&id).unwrap(), &patch)?;
@@ -4871,171 +4112,6 @@ fn apply_one(
                 });
             }
             Ok(vec![])
-        }
-        C::AddNode {
-            scene,
-            entity,
-            operation,
-            position,
-            params,
-            links,
-        } => {
-            let id = scene_id(project, scene, default)?;
-            let def = graph::registry()
-                .iter()
-                .find(|op| op.id == operation)
-                .ok_or_else(|| format!("Nó {operation} não existe no catálogo"))?;
-            let params = node_params(project, def, params)?;
-            let e = entity_mut(scene_mut(project, &id), entity)?;
-            let position = position.unwrap_or_else(|| {
-                // To the right of the rightmost node, so new nodes do not overlap.
-                let x = e
-                    .graph
-                    .nodes
-                    .iter()
-                    .map(|n| n.position[0])
-                    .fold(f32::NEG_INFINITY, f32::max);
-                if x.is_finite() {
-                    [x + 260., 0.]
-                } else {
-                    [0., 0.]
-                }
-            });
-            finite(&position, "Posição do nó")?;
-            let mut node = Node::new(operation, position);
-            node.params.extend(params);
-            let node_id = node.id.clone();
-            e.graph.nodes.push(node);
-            if !links.is_empty() {
-                let edges: Vec<Edge> = links
-                    .iter()
-                    .map(|[from_node, from_port, to_port]| Edge {
-                        from_node: from_node.clone(),
-                        from_port: from_port.clone(),
-                        to_node: node_id.clone(),
-                        to_port: to_port.clone(),
-                    })
-                    .collect();
-                link_all(project, &id, entity, &edges, true)?;
-            }
-            Ok(vec![node_id])
-        }
-        C::RemoveNode {
-            scene,
-            entity,
-            node,
-        } => {
-            let id = scene_id(project, scene, default)?;
-            let graph = &mut entity_mut(scene_mut(project, &id), entity)?.graph;
-            let before = graph.nodes.len();
-            graph.nodes.retain(|n| n.id != *node);
-            if graph.nodes.len() == before {
-                return Err(format!("Nó {node} não existe neste objeto"));
-            }
-            graph
-                .edges
-                .retain(|edge| edge.from_node != *node && edge.to_node != *node);
-            Ok(vec![])
-        }
-        C::SetNodeParams {
-            scene,
-            entity,
-            node,
-            params,
-        } => {
-            let id = scene_id(project, scene, default)?;
-            let operation = project
-                .scene(&id)
-                .unwrap()
-                .entity(entity)
-                .ok_or_else(|| absent(entity))?
-                .graph
-                .nodes
-                .iter()
-                .find(|n| n.id == *node)
-                .ok_or_else(|| format!("Nó {node} não existe neste objeto"))?
-                .operation
-                .clone();
-            let def = graph::registry()
-                .iter()
-                .find(|op| op.id == operation)
-                .ok_or("Nó com operação desconhecida")?;
-            let params = node_params(project, def, params)?;
-            let e = entity_mut(scene_mut(project, &id), entity)?;
-            if let Some(target) = e.graph.nodes.iter_mut().find(|n| n.id == *node) {
-                target.params.extend(params);
-            }
-            Ok(vec![])
-        }
-        C::Connect {
-            scene,
-            entity,
-            from_node,
-            from_port,
-            to_node,
-            to_port,
-            links,
-        } => {
-            let id = scene_id(project, scene, default)?;
-            let edges = edges_given([from_node, from_port, to_node, to_port], links)?;
-            link_all(project, &id, entity, &edges, !links.is_empty())?;
-            Ok(vec![])
-        }
-        C::Disconnect {
-            scene,
-            entity,
-            from_node,
-            from_port,
-            to_node,
-            to_port,
-            links,
-        } => {
-            let id = scene_id(project, scene, default)?;
-            let edges = edges_given([from_node, from_port, to_node, to_port], links)?;
-            unlink_all(project, &id, entity, &edges, !links.is_empty())?;
-            Ok(vec![])
-        }
-        C::ArrangeLogic {
-            scene,
-            entity,
-            nodes,
-            split_shared_data,
-        } => {
-            let id = scene_id(project, scene, default)?;
-            let e = entity_mut(scene_mut(project, &id), entity)?;
-            if e.graph.nodes.is_empty() {
-                return Err(format!("{} não tem lógica para organizar", e.name));
-            }
-            let mut movable: HashSet<Id> = match nodes {
-                None => e.graph.nodes.iter().map(|n| n.id.clone()).collect(),
-                Some(nodes) if nodes.is_empty() => {
-                    return Err(
-                        "Informe ao menos um nó, ou deixe nodes de fora para organizar \
-                                todos"
-                            .into(),
-                    );
-                }
-                Some(nodes) => {
-                    if let Some(missing) = nodes.iter().find(|n| e.graph.node(n).is_none()) {
-                        return Err(format!("Nó {missing} não existe neste objeto"));
-                    }
-                    nodes.iter().cloned().collect()
-                }
-            };
-            let copies = if *split_shared_data {
-                graph::layout::split_shared_data(&mut e.graph, &movable, entity)
-            } else {
-                Vec::new()
-            };
-            movable.extend(copies.iter().cloned());
-            graph::arrange(&mut e.graph, &movable);
-            checks.push(Check::LongWires {
-                scene: id,
-                entity: entity.clone(),
-                nodes: nodes.clone(),
-                split: *split_shared_data,
-            });
-            Ok(copies)
         }
         C::CreateInputAction { name, key } => {
             let key = input_actions::check_key(key)?;
@@ -5162,70 +4238,6 @@ fn apply_one(
     }
 }
 
-/// The parameters `given` to a node of `def`, as the node keeps them: plain values read by the
-/// catalog's types (by their form where the input port takes any type), fixed choices checked,
-/// and an input action, a game variable or a scene given by name kept by its ID, which is what
-/// the game reads. An action the project lacks stays as given, and the batch warns about it; a
-/// name two actions share is refused, as by input action commands. A variable or a scene the
-/// project lacks is refused.
-fn node_params(
-    project: &Project,
-    def: &OperationDef,
-    given: &BTreeMap<String, ParamValue>,
-) -> Result<BTreeMap<String, Value>, String> {
-    let mut params = BTreeMap::new();
-    for (key, value) in given {
-        let param = def
-            .params
-            .iter()
-            .find(|p| p.id == key)
-            .ok_or_else(|| format!("O nó {} não tem o parâmetro {key}", def.id))?;
-        // An Any input takes every attribute type (attribute.set's value, condition.compare's
-        // a and b), so its default is only where it starts, not its type.
-        let any = def
-            .inputs
-            .iter()
-            .any(|port| port.id == key && port.kind == PortType::Any);
-        let expected = if any {
-            value.form()
-        } else {
-            Some(param.default.clone())
-        };
-        let mut value = value.value(
-            expected.as_ref(),
-            &format!("O parâmetro {key} do nó {}", def.id),
-        )?;
-        if graph::reference(def.id, param) == Some(Reference::InputAction)
-            && let Value::Text(action) = &mut value
-            && let Some(id) = input_actions::find_named(project, action)?
-        {
-            *action = id;
-        }
-        // A variable the project lacks would be a broken reference: refused with the list.
-        if graph::reference(def.id, param) == Some(Reference::Variable)
-            && let Value::Text(variable) = &mut value
-            && !variable.is_empty()
-        {
-            *variable = variables::find(project, variable)?;
-        }
-        // So would a scene: refused with what the parameter received and the scenes.
-        if graph::reference(def.id, param) == Some(Reference::Scene)
-            && let Value::Text(scene) = &mut value
-            && !scene.is_empty()
-        {
-            *scene = scene_named(
-                project,
-                scene,
-                &format!("O parâmetro {key} do nó {}", def.id),
-            )?;
-        }
-        params.insert(key.clone(), value);
-    }
-    graph::check_choices(def.id, &params)?;
-    graph::check_ranges(def.id, &params)?;
-    Ok(params)
-}
-
 /// Two actions with one name could not be told apart by name, as simulations allow, and a
 /// name that is another action's ID would reach that action, which [`input_actions::find`]
 /// takes first.
@@ -5337,8 +4349,8 @@ fn value_refs(
 /// `camera_rig.target` and `camera_rig.hidden`), physics surfaces (`physics3d.surface`,
 /// `character3d.body.surface` and `{"Surface": …}` values) and input actions (the actions of
 /// `controller` and `character3d`, `character3d.sprint_action` and `crouch_action`,
-/// `camera_rig.shoulder_action` and `mode_action`; one the project lacks stays as given, as in
-/// node parameters). null clears and stays.
+/// `camera_rig.shoulder_action` and `mode_action`; one the project lacks stays as given).
+/// null clears and stays.
 fn entity_refs(project: &Project, scene: &Scene, patch: &Json) -> Result<Json, String> {
     fn at<'a>(patch: &'a mut Json, path: &[&str]) -> Option<&'a mut Json> {
         path.iter().try_fold(patch, |part, key| part.get_mut(*key))
@@ -5787,7 +4799,7 @@ fn refuse_outside(scene: &Scene, pieces: &HashSet<Id>, what: &str) -> Result<(),
 /// roots go under `parent` (or to the root of `to`) keeping their world transform, and the
 /// keyframes that animate them change parent space with them, so they play the same path in
 /// the world ([`editing::rebase_tracks`]). Answers the new roots, in order, and the IDs the
-/// copy took (each object, node and animation to its copy).
+/// copy took (each object and animation to its copy).
 fn copy_entities(
     project: &mut Project,
     from: &str,
@@ -5958,7 +4970,7 @@ fn unavailable_model(name: &str) -> String {
 }
 
 /// Places a copy of `model` (ID or name) in `scene`, its root under `parent` at `position`.
-/// Answers every piece, the root first, and the IDs the copy took (each piece, node and
+/// Answers every piece, the root first, and the IDs the copy took (each piece and
 /// animation of the model to its copy).
 /// Where place_model puts a model's root: what is given replaces the root's own.
 #[derive(Clone, Copy)]

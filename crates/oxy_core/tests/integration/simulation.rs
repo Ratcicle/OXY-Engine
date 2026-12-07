@@ -3628,10 +3628,7 @@ fn escape_opens_the_pause_menu_whose_buttons_resume_and_quit() {
     let stopped = quitting.stopped_at.as_ref().unwrap();
     assert_eq!(stopped.reason, "quit");
     // The detail and the object name the button, not only the node every quit has.
-    assert_eq!(
-        stopped.detail,
-        "Sair pediu para sair do jogo (nó Sair do jogo)"
-    );
+    assert_eq!(stopped.detail, "Sair pediu para sair do jogo");
     assert_eq!(
         stopped.object,
         Some(headless::Named {
@@ -3890,7 +3887,7 @@ fn then_seconds_goes_on_after_the_condition_and_says_when_it_held() {
     );
     assert_eq!(
         stopped.detail,
-        "Relógio · um; depois, Relógio pediu para sair do jogo (nó Sair do jogo)"
+        "Relógio · um; depois, Relógio pediu para sair do jogo"
     );
     // A condition that never holds: the run lasts `seconds`, as without then_seconds.
     let report = run(

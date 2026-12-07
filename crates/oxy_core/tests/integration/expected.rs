@@ -11,14 +11,13 @@ use std::{
 };
 
 /// Parts of a report that are not what the game did: the state hash, which the form of the
-/// document changes, wall times, the checks, the trace of the nodes and what the request said.
-const LEFT_OUT: [&str; 9] = [
+/// document changes, wall times, the checks and what the request said.
+const LEFT_OUT: [&str; 8] = [
     "state_hash",
     "script_time",
     "step_ms",
     "replay",
     "vm_reset",
-    "actions",
     "setup",
     "seed",
     "view_size",

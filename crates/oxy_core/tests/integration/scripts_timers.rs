@@ -211,7 +211,6 @@ fn a_replay_with_scripts_stays_identical_and_runs_repeat() {
     let request: SimulationRequest = serde_json::from_value(json!({
         "seconds": 4,
         "check_replay": true,
-        "actions": "none",
         "ui": false,
         "inputs": [
             { "type": "press", "at": 0.8, "action": "parar" },
@@ -435,7 +434,7 @@ fn a_sequence_keeps_the_steps_of_the_waits_of_an_equivalent_graph() {
     assert_eq!(seen[4], seen[2], "the parkour's countdown in chained waits");
     assert_eq!(rt.script_errors().count(), 0);
     let request: SimulationRequest = serde_json::from_value(json!({
-        "seconds": 5, "check_replay": true, "actions": "none", "ui": false
+        "seconds": 5, "check_replay": true, "ui": false
     }))
     .unwrap();
     let scripts = Arc::new(ScriptSources::from_texts(files));

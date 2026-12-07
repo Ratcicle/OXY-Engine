@@ -43,7 +43,6 @@ fn play(project: &Project) -> SimulationReport {
         "scene": "Pista",
         "seconds": 6,
         "seed": 0,
-        "actions": "none",
         "ui": false,
         "bot": { "entity": "Jogador", "path": [point(-5.4), point(-15.4), point(-23.4),
             { "at": [0., 0., -29.5] }] }

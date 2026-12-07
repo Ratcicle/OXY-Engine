@@ -460,13 +460,11 @@ fn only_an_attached_script_declares_attributes() {
     );
 }
 
-/// Objects go by name in the commands, as in the other tools: attach_script and detach_script,
-/// the batches of oxy_simulate's setup and every command but the legacy node ones, which take
-/// IDs. A name two objects of the command's scene share is refused with their IDs, and one only
-/// other scenes have names those scenes; a name given to a node command says where its object
-/// is and that they take its ID.
+/// Objects go by name in the commands, as in the other tools, and in the batches of
+/// oxy_simulate's setup. A name two objects of the command's scene share is refused with their
+/// IDs, and one only other scenes have names those scenes.
 #[test]
-fn commands_take_objects_by_name_but_the_legacy_node_ones() {
+fn commands_take_objects_by_name() {
     let (mut project, id, sources) = door();
     let mut lever = Entity::new("Alavanca", None);
     lever.parent = Some(id.clone());
@@ -554,54 +552,8 @@ fn commands_take_objects_by_name_but_the_legacy_node_ones() {
              {other_sign_id} (cena Fase): passe scene. Nada foi alterado."
         )
     );
-    // The legacy node commands keep taking IDs, and say so, the object of the command's scene
-    // first (another scene has a door too), and never only "pass scene".
-    let node = |entity: &str, scene: Option<&str>| {
-        let mut node = serde_json::json!(
-            {"op": "add_node", "entity": entity, "operation": "event.scene_start"}
-        );
-        if let Some(scene) = scene {
-            node["scene"] = scene.into();
-        }
-        refused(node)
-    };
-    assert_eq!(
-        node("Porta", None),
-        format!(
-            "Comando 0 (add_node, o 1º do lote): Porta é o nome de um objeto da cena Cena 2D; os \
-             comandos de nós (legado) pedem o ID dele: {id}. Nada foi alterado."
-        )
-    );
-    assert_eq!(
-        node("Botão", None),
-        format!(
-            "Comando 0 (add_node, o 1º do lote): Botão é o nome de um objeto da cena Menu, e não \
-             da Cena 2D (a do comando); os comandos de nós (legado) pedem o ID dele ({button_id}) \
-             e a cena dele em scene. Nada foi alterado."
-        )
-    );
-    assert_eq!(
-        node("Botão", Some("Menu")),
-        format!(
-            "Comando 0 (add_node, o 1º do lote): Botão é o nome de um objeto da cena Menu; os \
-             comandos de nós (legado) pedem o ID dele: {button_id}. Nada foi alterado."
-        )
-    );
-    assert!(
-        node("alavanca", None)
-            .contains("entity: há 2 objetos chamados \"alavanca\" na cena Cena 2D; use o ID: ")
-    );
-    assert_eq!(
-        node("Placa", None),
-        format!(
-            "Comando 0 (add_node, o 1º do lote): Placa não existe na cena Cena 2D (a do comando); \
-             outras cenas têm 2 objetos com esse nome: {sign_id} (cena Menu), {other_sign_id} \
-             (cena Fase); os comandos de nós (legado) pedem o ID e a cena do objeto em scene. \
-             Nada foi alterado."
-        )
-    );
     // In the scene the command names (copy_entities' parent, in the scene it copies to), and by
-    // the IDs as ever, which the node commands take with their scene.
+    // the IDs as ever.
     let mut moved = project.clone();
     apply(
         &mut moved,
@@ -610,19 +562,51 @@ fn commands_take_objects_by_name_but_the_legacy_node_ones() {
             {"op": "set_visible", "scene": "Menu", "entity": "botão", "visible": false},
             {"op": "copy_entities", "ids": [&twin_id], "to_scene": "Menu", "parent": "Botão"},
             {"op": "set_parent", "ids": [&twin_id], "parent": "Porta"},
-            {
-                "op": "add_node", "scene": "Menu", "entity": &button_id,
-                "operation": "event.scene_start"
-            },
+            {"op": "rename_entity", "scene": "Menu", "entity": &button_id, "name": "Jogar"},
         ])),
     )
     .unwrap();
     let menu = &moved.scenes[1].entities;
     assert!(!menu[0].visible);
-    assert_eq!(menu[0].graph.nodes.len(), 1);
+    assert_eq!(menu[0].name, "Jogar");
     assert_eq!(menu[2].parent.as_deref(), Some(menu[0].id.as_str()));
     assert_eq!(
         entity(&moved, &twin_id).parent.as_deref(),
         Some(id.as_str())
     );
+}
+
+/// The commands of the node graph, gone in 0.7.3, are answered with what to do instead, and
+/// so is a graph patched into an object; nothing of the batch is applied.
+#[test]
+fn the_old_node_commands_are_told_to_write_a_script() {
+    const GONE: &str = "os nós saíram da OXY na 0.7.3; escreva a lógica num script \
+                        (oxy_scripts) e ligue-o ao objeto com attach_script";
+    for op in [
+        "add_node",
+        "remove_node",
+        "set_node_params",
+        "connect",
+        "disconnect",
+        "arrange_logic",
+        "clear_logic",
+    ] {
+        let error = command::parse(&serde_json::json!([
+            {"op": "create_entity", "kind": {"type": "group"}, "name": "Porta"},
+            {"op": op, "entity": "$0", "operation": "event.scene_start"},
+        ]))
+        .unwrap_err();
+        assert_eq!(error, format!("Comando 1 ({op}, o 2º do lote): {GONE}"));
+    }
+    let (mut project, id, sources) = door();
+    let before = project.clone();
+    let patch = serde_json::json!([
+        {"op": "update_entity", "entity": id, "patch": {"graph": {"nodes": [], "edges": []}}}
+    ]);
+    let error = apply(&mut project, &sources, &command::parse(&patch).unwrap()).unwrap_err();
+    assert!(
+        error.to_string().contains(&format!("patch.graph: {GONE}")),
+        "{error}"
+    );
+    assert_eq!(project, before);
 }

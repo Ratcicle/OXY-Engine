@@ -1107,7 +1107,7 @@ impl Opening<'_, '_> {
     fn went(&mut self, project: &Project, asset: &Asset) {
         if asset_uses(project, &asset.id).is_empty() {
             self.report.fixes.push(format!(
-                "{}: o arquivo {} não existe mais, e nada no projeto usava o recurso; ele saiu \
+                "{}: o arquivo {} não existe mais, e nenhum objeto usava o recurso; ele saiu \
                  da Biblioteca",
                 label(asset),
                 asset.path

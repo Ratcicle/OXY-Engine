@@ -482,7 +482,6 @@ impl Runtime {
                     .map(|entity| SpawnedObject {
                         id: entity.id.clone(),
                         name: entity.name.clone(),
-                        graph: entity.graph.clone(),
                     }),
             );
             self.recording = Some(recording);

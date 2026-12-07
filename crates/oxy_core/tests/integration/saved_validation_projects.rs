@@ -45,7 +45,6 @@ fn request(scene: &str, seconds: f64, inputs: Vec<Json>, watch: Json) -> Simulat
     serde_json::from_value(json!({
         "scene": scene,
         "seconds": seconds,
-        "actions": "none",
         "check_replay": true,
         "check_vm_reset": true,
         "inputs": inputs,

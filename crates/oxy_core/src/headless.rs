@@ -1,5 +1,5 @@
 //! Runs a game without a window for a simulated time and reports what happened: scene
-//! changes, logs, logic actions, sounds and changes of what plays, movement and area events,
+//! changes, logs, sounds and changes of what plays, movement and area events,
 //! the game pause, the game camera, the game interface, the state of watched objects, the game
 //! variables, the progress saved, what plays and a hash of the whole state at the end. Used by
 //! the MCP server so an agent can test a change, and by tests. On request a second copy runs
@@ -18,13 +18,12 @@ use crate::{
     command::{self, Applied, Command},
     document::*,
     game_ui::{self, UiState},
-    graph::{self, Edge, Graph, PortType},
-    input_actions,
+    graph, input_actions,
     input_timeline::{InputChange, InputTimeline, TimedInput},
     random,
     runtime::{
-        FIXED_DT, InputFrame, LogLevel, LogLine, NodeTrace, PHASE_NAMES, Recording, Runtime,
-        RuntimeOptions, ScriptErrorCount, ScriptLocation, ScriptState,
+        FIXED_DT, InputFrame, LogLevel, LogLine, PHASE_NAMES, Recording, Runtime, RuntimeOptions,
+        ScriptErrorCount, ScriptLocation, ScriptState,
     },
     save::{self, SaveRequest, SaveSlot},
     script::{ScriptHost, ScriptSources, StackFrame},
@@ -120,36 +119,6 @@ impl InputEvent {
             | Self::Wheel { at, .. } => *at,
         }
     }
-}
-
-/// How the report lists the logic actions that ran.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum ActionsMode {
-    None,
-    /// One entry per object name and action, with count and first and last time: objects
-    /// that share a name, such as spawned copies, share a line. The `MAX_ENTRIES` lines most
-    /// recently active stay.
-    #[default]
-    Summary,
-    /// Every action with its time, the most recent `MAX_ENTRIES`.
-    All,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct ActionFilter {
-    /// Only actions of these objects.
-    #[serde(default)]
-    pub objects: Vec<Id>,
-    /// Only these operations (e.g. `action.scene`).
-    #[serde(default)]
-    pub operations: Vec<String>,
-    /// Operations left out. An event operation also leaves out the actions that only it
-    /// starts, except scene changes (`action.scene`). Absent: `event.step` (per-step logic and
-    /// timers), unless `operations` is given.
-    #[serde(default)]
-    pub exclude_operations: Option<Vec<String>>,
 }
 
 /// What a sample of a watched object reports.
@@ -388,7 +357,7 @@ pub struct EventCondition {
     pub object: Option<Id>,
 }
 
-/// Movement and area events, named as in the logic node "Evento de personagem".
+/// Movement and area events.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum EventKind {
@@ -443,10 +412,6 @@ pub struct SimulationRequest {
     pub spawn: Option<Spawn>,
     #[serde(default)]
     pub until: Option<Until>,
-    #[serde(default)]
-    pub actions: ActionsMode,
-    #[serde(default)]
-    pub actions_filter: ActionFilter,
     /// Width and height in pixels of the game view that lays out `ui` ([`MIN_VIEW`] to
     /// [`MAX_VIEW`] a side); a side absent is the window's of the exported game (see
     /// [`game_view`]) of the copy the run starts from, setup included.
@@ -455,7 +420,7 @@ pub struct SimulationRequest {
     /// Reports the game interface at the end; on unless `false`.
     #[serde(default = "on")]
     pub ui: bool,
-    /// What Sortear número draws from, 0 to [`random::MAX_SEED`]: the same seed and inputs
+    /// What `random` draws from, 0 to [`random::MAX_SEED`]: the same seed and inputs
     /// repeat the draws.
     #[serde(default)]
     pub seed: u64,
@@ -558,11 +523,6 @@ pub struct Watched {
     pub name: String,
     pub samples: Vec<Sample>,
 }
-#[derive(Clone, Debug, Serialize, PartialEq)]
-pub struct Event {
-    pub time: f64,
-    pub text: String,
-}
 /// A sound played once (no `kind`), or a change logic made to what plays.
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct SoundEvent {
@@ -619,35 +579,14 @@ pub struct Log {
     pub time: f64,
     pub text: String,
     /// warn (a script's warn(), the summary of the lines a script file wrote past its cap in a
-    /// step) or error (a script error); none on plain lines, node lines included.
+    /// step) or error (a script error); none on plain lines.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub level: Option<LogLevel>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub object: Option<Named>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub node: Option<NodeRef>,
     /// The script line that wrote it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub script: Option<ScriptLocation>,
-}
-#[derive(Clone, Debug, Serialize, PartialEq)]
-pub struct NodeRef {
-    pub id: Id,
-    pub operation: String,
-}
-#[derive(Clone, Debug, Serialize, PartialEq)]
-pub struct ActionSummary {
-    /// "Object · Action".
-    pub text: String,
-    pub count: usize,
-    pub first: f64,
-    pub last: f64,
-}
-#[derive(Clone, Debug, Serialize, PartialEq)]
-#[serde(untagged)]
-pub enum Actions {
-    Summary(Vec<ActionSummary>),
-    All(Vec<Event>),
 }
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct GameEvent {
@@ -844,8 +783,6 @@ pub struct SimulationReport {
     pub setup: Vec<Applied>,
     pub scene_changes: Vec<SceneChange>,
     pub logs: Vec<Log>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub actions: Option<Actions>,
     /// Sounds played once and changes of what plays, oldest first (the most recent
     /// `MAX_ENTRIES`). The one-shots and effect loops of a scene that started and ended within
     /// a step are left out, as the game never plays them, and so are the loops a step that
@@ -1219,41 +1156,24 @@ pub fn person_line(runtime: Option<&Runtime>, line: &LogLine) -> String {
     named(text)
 }
 
-/// A runtime log line as an entry with names: object and node IDs become fields, and IDs of
-/// objects and scenes left in the text become their names. `traces` are the step's own: they
-/// name the node of a spawned copy that is already gone. A script's line keeps its file and
+/// A runtime log line as an entry with names: the object's ID becomes a field, and IDs of
+/// objects and scenes left in the text become their names. A script's line keeps its file and
 /// line.
-fn log_entry(lookup: Lookup, traces: &[NodeTrace], time: f64, log: &LogLine) -> Log {
+fn log_entry(lookup: Lookup, time: f64, log: &LogLine) -> Log {
     let line = log.text.as_str();
     let mut entry = Log {
         time: rounded(time),
         text: line.into(),
         level: (log.level != LogLevel::Log).then_some(log.level),
         object: None,
-        node: None,
         script: log.script.clone(),
     };
-    if let Some((object, node, message)) = node_line(line)
+    if let Some((object, _, message)) = node_line(line)
         && let Some(name) = lookup.name(object)
     {
         entry.object = Some(Named {
             id: object.into(),
             name: name.into(),
-        });
-        entry.node = Some(NodeRef {
-            id: node.into(),
-            operation: lookup
-                .entity(object)
-                .and_then(|e| e.graph.nodes.iter().find(|n| n.id == node))
-                .map(|n| n.operation.clone())
-                .or_else(|| {
-                    traces
-                        .iter()
-                        .rev()
-                        .find(|t| t.node == node)
-                        .map(|t| t.operation.clone())
-                })
-                .unwrap_or_default(),
         });
         entry.text = message.into();
     }
@@ -1272,59 +1192,6 @@ fn log_entry(lookup: Lookup, traces: &[NodeTrace], time: f64, log: &LogLine) -> 
         }
     });
     entry
-}
-
-/// Whether running a node of `operation` opens another scene: an action that names the scene
-/// to open, as Mudar de cena does.
-fn changes_scene(operation: &str) -> bool {
-    graph::definition(operation).is_some_and(|def| {
-        def.inputs.iter().any(|port| port.kind == PortType::Exec)
-            && def
-                .params
-                .iter()
-                .any(|param| graph::reference(def.id, param) == Some(graph::Reference::Scene))
-    })
-}
-
-/// Nodes of `graph` that run only because of the given event operations: those events and
-/// every node their execution flow reaches that no other event reaches.
-fn reached_only_from(graph: &Graph, events: &[String]) -> HashSet<Id> {
-    let registry = graph::registry();
-    let flow: Vec<&Edge> = graph
-        .edges
-        .iter()
-        .filter(|edge| {
-            graph
-                .nodes
-                .iter()
-                .find(|n| n.id == edge.from_node)
-                .and_then(|n| registry.iter().find(|op| op.id == n.operation))
-                .and_then(|op| op.outputs.iter().find(|port| port.id == edge.from_port))
-                .is_some_and(|port| port.kind == PortType::Exec)
-        })
-        .collect();
-    let reach = |listed: bool| {
-        let mut seen: HashSet<Id> = graph
-            .nodes
-            .iter()
-            .filter(|n| {
-                n.operation.starts_with("event.") && events.contains(&n.operation) == listed
-            })
-            .map(|n| n.id.clone())
-            .collect();
-        let mut queue: Vec<Id> = seen.iter().cloned().collect();
-        while let Some(id) = queue.pop() {
-            for edge in flow.iter().filter(|e| e.from_node == id) {
-                if seen.insert(edge.to_node.clone()) {
-                    queue.push(edge.to_node.clone());
-                }
-            }
-        }
-        seen
-    };
-    let only = reach(true);
-    let others = reach(false);
-    only.difference(&others).cloned().collect()
 }
 
 /// Keeps the most recent `MAX_ENTRIES` items and counts the ones dropped.
@@ -1372,93 +1239,11 @@ struct Happened {
     quit: Option<Named>,
 }
 
-/// "Object · Action", with the action's label.
-fn action_text(lookup: Lookup, object: &str, operation: &str) -> String {
-    let action = graph::registry()
-        .iter()
-        .find(|op| op.id == operation)
-        .map_or(operation, |op| op.label);
-    format!("{} · {action}", lookup.named(object).name)
-}
-
-/// The action summary, one line per visible text, so objects that share a name (spawned copies
-/// among them) read as one line. It keeps at most `MAX_ENTRIES` lines: a new line takes the
-/// place of the one idle the longest, which counts as dropped.
-#[derive(Default)]
-struct Summary {
-    /// Each line with the order it first appeared in.
-    lines: Vec<(u64, ActionSummary)>,
-    by_text: HashMap<String, usize>,
-    /// The line text of each (object, operation) already seen.
-    texts: HashMap<(Id, String), String>,
-    started: u64,
-    dropped: usize,
-}
-impl Summary {
-    fn count(
-        &mut self,
-        object: Id,
-        operation: String,
-        time: f64,
-        text: impl FnOnce(&str, &str) -> String,
-    ) {
-        let text = self
-            .texts
-            .entry((object, operation))
-            .or_insert_with_key(|(object, operation)| text(object, operation));
-        if let Some(&i) = self.by_text.get(text.as_str()) {
-            let line = &mut self.lines[i].1;
-            line.count += 1;
-            line.last = time;
-            return;
-        }
-        self.started += 1;
-        let line = (
-            self.started,
-            ActionSummary {
-                text: text.clone(),
-                count: 1,
-                first: time,
-                last: time,
-            },
-        );
-        let i = if self.lines.len() < MAX_ENTRIES {
-            self.lines.push(line);
-            self.lines.len() - 1
-        } else {
-            let i = (0..self.lines.len())
-                .min_by(|&a, &b| self.lines[a].1.last.total_cmp(&self.lines[b].1.last))
-                .unwrap_or_default();
-            self.by_text.remove(&self.lines[i].1.text);
-            self.lines[i] = line;
-            self.dropped += 1;
-            i
-        };
-        self.by_text.insert(text.clone(), i);
-    }
-    /// The lines in the order they first appeared, and how many were dropped.
-    fn finish(mut self) -> (Vec<ActionSummary>, usize) {
-        self.lines.sort_by_key(|(order, _)| *order);
-        (
-            self.lines.into_iter().map(|(_, line)| line).collect(),
-            self.dropped,
-        )
-    }
-}
-
 /// Collects what the runtime did, step by step, into the report lists.
 struct Recorder<'a> {
     source: &'a Project,
-    mode: ActionsMode,
-    objects: HashSet<Id>,
-    operations: HashSet<String>,
-    exclude: Vec<String>,
-    exclude_events: Vec<String>,
-    excluded_nodes: HashMap<Id, HashSet<Id>>,
     /// Names of the copies spawned during the run, which may be gone when they are reported.
     spawned: HashMap<Id, String>,
-    summary: Summary,
-    actions: Recent<Event>,
     scene: Id,
     scene_changes: Recent<SceneChange>,
     logs: Recent<Log>,
@@ -1486,7 +1271,6 @@ impl Recorder<'_> {
             .unwrap_or_default();
         let scenes = std::mem::take(&mut runtime.scene_starts);
         let logs = std::mem::take(&mut runtime.logs);
-        let traces = std::mem::take(&mut runtime.traces);
         let sounds = std::mem::take(&mut runtime.sounds);
         let saves = std::mem::take(&mut runtime.save_requests);
         let runtime = &*runtime;
@@ -1506,16 +1290,6 @@ impl Recorder<'_> {
         }
         happened.pauses = pauses;
         for object in spawned {
-            // A copy's nodes have IDs of their own, so its exclusions come from its own graph.
-            if self.mode != ActionsMode::None
-                && !self.exclude_events.is_empty()
-                && !object.graph.nodes.is_empty()
-            {
-                self.excluded_nodes.insert(
-                    object.id.clone(),
-                    reached_only_from(&object.graph, &self.exclude_events),
-                );
-            }
             self.spawned.insert(object.id, object.name);
         }
         for scene in scenes {
@@ -1532,13 +1306,10 @@ impl Recorder<'_> {
             happened.scenes.push(scene);
         }
         for line in logs {
-            let entry = log_entry(self.lookup(runtime), &traces, time, &line);
+            let entry = log_entry(self.lookup(runtime), time, &line);
             happened.logs.push(entry.text.clone());
             happened.logs.push(line.text);
             self.logs.push(entry);
-        }
-        for trace in traces {
-            self.action(runtime, trace);
         }
         let name = |asset: &str| {
             runtime
@@ -1650,48 +1421,6 @@ impl Recorder<'_> {
         happened
     }
 
-    fn action(&mut self, runtime: &Runtime, trace: NodeTrace) {
-        if self.mode == ActionsMode::None
-            || (!self.objects.is_empty() && !self.objects.contains(&trace.object))
-            || (!self.operations.is_empty() && !self.operations.contains(&trace.operation))
-            || self.exclude.contains(&trace.operation)
-        {
-            return;
-        }
-        // A scene change always shows, even from a chain an excluded event starts (a reset
-        // on falling, checked every step), so each scene start has an action that explains it.
-        if !self.exclude_events.is_empty() && !changes_scene(&trace.operation) {
-            if !self.excluded_nodes.contains_key(&trace.object) {
-                let nodes = self
-                    .lookup(runtime)
-                    .entity(&trace.object)
-                    .map(|e| reached_only_from(&e.graph, &self.exclude_events))
-                    .unwrap_or_default();
-                self.excluded_nodes.insert(trace.object.clone(), nodes);
-            }
-            if self.excluded_nodes[&trace.object].contains(&trace.node) {
-                return;
-            }
-        }
-        let time = rounded(trace.time);
-        let lookup = Lookup {
-            runtime,
-            source: self.source,
-            spawned: &self.spawned,
-        };
-        if self.mode == ActionsMode::All {
-            self.actions.push(Event {
-                time,
-                text: action_text(lookup, &trace.object, &trace.operation),
-            });
-            return;
-        }
-        self.summary
-            .count(trace.object, trace.operation, time, |object, operation| {
-                action_text(lookup, object, operation)
-            });
-    }
-
     fn finish(self, report: &mut SimulationReport) {
         let truncated = &mut report.truncated;
         report.scene_changes = self.scene_changes.finish("scene_changes", truncated);
@@ -1700,17 +1429,6 @@ impl Recorder<'_> {
         report.events = self.events.finish("events", truncated);
         report.saves = self.saves.finish("saves", truncated);
         report.pauses = self.pauses.finish("pauses", truncated);
-        report.actions = match self.mode {
-            ActionsMode::None => None,
-            ActionsMode::All => Some(Actions::All(self.actions.finish("actions", truncated))),
-            ActionsMode::Summary => {
-                let (lines, dropped) = self.summary.finish();
-                if dropped > 0 {
-                    truncated.insert("actions", dropped);
-                }
-                Some(Actions::Summary(lines))
-            }
-        };
     }
 }
 
@@ -1728,9 +1446,7 @@ fn sound_change(
             .find(|(id, _)| *id == change.channel)
             .map_or(change.channel, |(_, label)| label)
             .to_owned(),
-        _ => graph::empty_choice("action.sound_stop", "asset")
-            .unwrap_or_default()
-            .to_owned(),
+        _ => "Todos os sons do canal".to_owned(),
     };
     let effective_volume = match change.kind {
         ChangeKind::Stop => 0.,
@@ -2957,7 +2673,6 @@ impl Twin {
         }
         twin.scene_starts.clear();
         twin.logs.clear();
-        twin.traces.clear();
         twin.sounds.clear();
         twin.save_requests.clear();
         self.check.steps = steps;
@@ -3261,34 +2976,9 @@ pub fn run_with_images(
         .as_ref()
         .map(|until| Stop::new(until, source, &start, &applied, bot.as_ref()))
         .transpose()?;
-    let filter = &request.actions_filter;
-    let objects = filter
-        .objects
-        .iter()
-        .map(|id| resolve(id, &applied))
-        .collect::<Result<_, String>>()?;
-    let exclude = filter.exclude_operations.clone().unwrap_or_else(|| {
-        if filter.operations.is_empty() {
-            vec!["event.step".into()]
-        } else {
-            Vec::new()
-        }
-    });
     let mut recorder = Recorder {
         source,
-        mode: request.actions,
-        objects,
-        operations: filter.operations.iter().cloned().collect(),
-        exclude_events: exclude
-            .iter()
-            .filter(|op| op.starts_with("event."))
-            .cloned()
-            .collect(),
-        exclude,
-        excluded_nodes: HashMap::new(),
         spawned: HashMap::new(),
-        summary: Summary::default(),
-        actions: Recent::default(),
         scene: start.clone(),
         scene_changes: Recent::default(),
         logs: Recent::default(),
@@ -3354,7 +3044,6 @@ pub fn run_with_images(
         setup: applied,
         scene_changes: Vec::new(),
         logs: Vec::new(),
-        actions: None,
         sounds: Vec::new(),
         events: Vec::new(),
         bot: None,
@@ -3396,7 +3085,6 @@ pub fn run_with_images(
     // Sair do jogo ends the run whatever `until` asks.
     let quit = |runtime: &Runtime, happened: &Happened| {
         runtime.quit_requested.then(|| {
-            let node = graph::definition("game.quit").map_or("Sair do jogo", |def| def.label);
             let asked = happened
                 .quit
                 .as_ref()
@@ -3406,7 +3094,7 @@ pub fn run_with_images(
                 reason: "quit",
                 kind: None,
                 object: happened.quit.clone(),
-                detail: format!("{asked} pediu para sair do jogo (nó {node})"),
+                detail: format!("{asked} pediu para sair do jogo"),
                 ended_at: None,
             }
         })
@@ -3597,22 +3285,17 @@ mod tests {
             source: &project,
             spawned: &spawned,
         };
-        let character = log_entry(
-            lookup,
-            &[],
-            0.5,
-            &line(format!("Personagem {id}: sem chão")),
-        );
+        let character = log_entry(lookup, 0.5, &line(format!("Personagem {id}: sem chão")));
         assert_eq!(character.text, "Personagem Porta: sem chão");
         assert_eq!(character.object.unwrap().id, id);
         let scene = &project.start_scene;
-        let camera = log_entry(lookup, &[], 0., &line(format!("Câmera {scene}: aviso")));
+        let camera = log_entry(lookup, 0., &line(format!("Câmera {scene}: aviso")));
         assert_eq!(
             camera.text,
             format!("Câmera {}: aviso", project.scenes[0].name)
         );
         assert!(camera.object.is_none());
-        let plain = log_entry(lookup, &[], 0., &line("Limite de tarefas"));
+        let plain = log_entry(lookup, 0., &line("Limite de tarefas"));
         // Lines without a script read as before; a script's line keeps its file and line.
         assert_eq!(
             serde_json::to_value(&plain).unwrap(),
@@ -3624,7 +3307,6 @@ mod tests {
         );
         let scripted = log_entry(
             lookup,
-            &[],
             0.5,
             &LogLine {
                 script: Some(ScriptLocation {
@@ -3726,23 +3408,16 @@ mod tests {
             source: &project,
             spawned: &spawned,
         };
-        let entry = log_entry(
-            lookup,
-            &[],
-            0.5,
-            &line(format!("Personagem {copy}: sem chão")),
-        );
+        let entry = log_entry(lookup, 0.5, &line(format!("Personagem {copy}: sem chão")));
         assert_eq!(entry.text, "Personagem Bala (cópia): sem chão");
         assert_eq!(entry.object.unwrap().name, "Bala (cópia)");
     }
 
     /// The lines of the nodes, which go with them.
     #[test]
-    fn node_lines_name_their_object_and_node() {
-        let (mut project, id) = project();
-        let node = crate::graph::Node::new("debug.message", [0.; 2]);
-        let node_id = node.id.clone();
-        project.scenes[0].entities[0].graph.nodes.push(node);
+    fn node_lines_name_their_object() {
+        let (project, id) = project();
+        let node_id = new_id();
         let runtime = Runtime::new(&project, &project.start_scene).unwrap();
         let copy = new_id();
         let spawned = HashMap::from([(copy.clone(), "Bala (cópia)".to_owned())]);
@@ -3751,13 +3426,11 @@ mod tests {
             source: &project,
             spawned: &spawned,
         };
-        let debug = log_entry(lookup, &[], 0.5, &line(format!("[{id} / {node_id}] Abriu")));
+        let debug = log_entry(lookup, 0.5, &line(format!("[{id} / {node_id}] Abriu")));
         assert_eq!(debug.text, "Abriu");
         assert_eq!(debug.object.as_ref().unwrap().name, "Porta");
-        assert_eq!(debug.node.as_ref().unwrap().operation, "debug.message");
         let failure = log_entry(
             lookup,
-            &[],
             0.5,
             &line(format!(
                 "Objeto {id} / nó {node_id}: Divisão por zero. Comportamento interrompido."
@@ -3767,55 +3440,10 @@ mod tests {
             failure.text,
             "Divisão por zero. Comportamento interrompido."
         );
-        assert_eq!(failure.node.unwrap().id, node_id);
-        // A copy already removed: its node comes from the step's traces.
-        let node = new_id();
-        let traces = [NodeTrace {
-            object: copy.clone(),
-            name: "Bala (cópia)".into(),
-            node: node.clone(),
-            operation: "debug.message".into(),
-            time: 0.5,
-        }];
-        let entry = log_entry(
-            lookup,
-            &traces,
-            0.5,
-            &line(format!("[{copy} / {node}] acertou")),
-        );
+        // A copy already removed.
+        let entry = log_entry(lookup, 0.5, &line(format!("[{copy} / {node_id}] acertou")));
         assert_eq!(entry.text, "acertou");
         assert_eq!(entry.object.unwrap().name, "Bala (cópia)");
-        assert_eq!(entry.node.unwrap().operation, "debug.message");
-        assert_eq!(
-            action_text(lookup, &copy, "action.remove"),
-            "Bala (cópia) · Remover objeto"
-        );
-    }
-
-    #[test]
-    fn the_summary_keeps_the_lines_most_recently_active() {
-        let mut summary = Summary::default();
-        // The text names the object by what comes before '#'.
-        let text = |object: &str, operation: &str| {
-            format!("{} · {operation}", object.split('#').next().unwrap())
-        };
-        // Two objects with the same name share a line.
-        summary.count("Moeda#1".into(), "x".into(), 0., text);
-        summary.count("Moeda#2".into(), "x".into(), 0.5, text);
-        for i in 1..MAX_ENTRIES {
-            summary.count(format!("Objeto {i}"), "x".into(), 1. + i as f64, text);
-        }
-        // The first line stays active; "Objeto 1" is now the one idle the longest.
-        summary.count("Moeda#1".into(), "x".into(), 1000., text);
-        summary.count("Novo".into(), "x".into(), 1001., text);
-        let (lines, dropped) = summary.finish();
-        assert_eq!((lines.len(), dropped), (MAX_ENTRIES, 1));
-        assert_eq!(
-            (lines[0].text.as_str(), lines[0].count, lines[0].first),
-            ("Moeda · x", 3, 0.)
-        );
-        assert!(!lines.iter().any(|l| l.text == "Objeto 1 · x"));
-        assert_eq!(lines.last().unwrap().text, "Novo · x");
     }
 
     #[test]
@@ -4117,30 +3745,5 @@ mod tests {
         for literal in ["$", "$x", "$+1", "$0.", "id-comum"] {
             assert_eq!(resolve(literal, &applied).unwrap(), literal);
         }
-    }
-
-    #[test]
-    fn step_only_nodes_exclude_chains_shared_with_other_events() {
-        use crate::graph::Node;
-        let mut graph = Graph::default();
-        let step = Node::new("event.step", [0.; 2]);
-        let click = Node::new("event.click", [0.; 2]);
-        let timer = Node::new("attribute.set", [0.; 2]);
-        let shared = Node::new("debug.message", [0.; 2]);
-        let edge = |from: &Node, to: &Node| Edge {
-            from_node: from.id.clone(),
-            from_port: "exec".into(),
-            to_node: to.id.clone(),
-            to_port: "exec".into(),
-        };
-        graph.edges = vec![
-            edge(&step, &timer),
-            edge(&timer, &shared),
-            edge(&click, &shared),
-        ];
-        graph.nodes = vec![step.clone(), click, timer.clone(), shared.clone()];
-        let only = reached_only_from(&graph, &["event.step".into()]);
-        assert!(only.contains(&step.id) && only.contains(&timer.id));
-        assert!(!only.contains(&shared.id), "reached by a click too");
     }
 }

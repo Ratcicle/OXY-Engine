@@ -1,9 +1,9 @@
 //! Live agent channel in the real editor: a client finds the editor through its discovery
-//! file, edits the open project (objects, logic and an input action, with the warning the
+//! file, edits the open project (objects, a script and an input action, with the warning the
 //! batch added, which an empty batch then does not repeat), reads it back (with read options
 //! answering as they do on files), captures the viewport (with the collider view too, also
 //! while the game runs), imports a PNG (applied to a sprite, its pixels in the texture cache)
-//! and a WAV, reads the console (its own edits, then the game's logs and logic of the person's
+//! and a WAV, reads the console (its own edits, then the logs of the person's
 //! test, still there after the test stops) and the play state, and is refused edits and
 //! imports while the game is running. It also plays a test of its own with the window in the
 //! background (the game goes on, the mouse stays free, its inputs and Esc reach the game),
@@ -95,7 +95,7 @@ pub(super) fn client(dir: PathBuf, requests: Vec<(&'static str, Json)>) {
     *results().lock().unwrap() = Some(answers);
 }
 
-/// Reads with options (paging, world boxes, parts of objects, brief catalog). Answered live,
+/// Reads with options (paging, world boxes, parts of objects, rows of the API). Answered live,
 /// they must equal the same reads on the editor's document, as the MCP server makes on files.
 fn live_reads(editor: &Editor) -> Vec<(&'static str, Json)> {
     let scene = editor.scene();
@@ -124,9 +124,9 @@ fn live_reads(editor: &Editor) -> Vec<(&'static str, Json)> {
         (
             "entity",
             json!({"ids": [first, last],
-                   "fields": ["world", "graph", "collider_bounds", "visual_bounds"]}),
+                   "fields": ["world", "attributes", "collider_bounds", "visual_bounds"]}),
         ),
-        ("catalog", json!({"operations": ["event."]})),
+        ("catalog", json!({"api": ["audio."]})),
     ];
     if let Some(id) = shaped {
         reads.push(("studio", json!({"what": "mesh", "entity": id})));
@@ -186,8 +186,19 @@ fn wav(samples: usize, rate: u32) -> Vec<u8> {
     bytes
 }
 
-/// The message the agent's batch logs when the game starts.
-const GREETING: &str = "Olá do agente";
+/// The script the agent's batch attaches to its group, in the folder since before the editor
+/// opened it: it greets when the game starts and tells when the batch's input action is pressed.
+/// The group has no area, so its on_area_enter never runs: the batch's warning.
+const AGENT_SCRIPT: &str = "scripts/agente.luau";
+const AGENT_SCRIPT_TEXT: &str = "local Agente = {}\nfunction Agente.on_start(self)\n    \
+                                 print(\"Olá do agente\")\nend\nfunction \
+                                 Agente.on_input(self, action, phase)\n    if action == \
+                                 \"Abrir porta\" and phase == \"pressed\" then\n        \
+                                 print(\"Porta aberta\")\n    end\nend\nfunction \
+                                 Agente.on_area_enter(self, other) end\nreturn Agente\n";
+/// What the Console shows of both.
+const GREETING: &str = "Grupo do agente · Olá do agente";
+const DOOR_OPENED: &str = "Grupo do agente · Porta aberta";
 
 /// The piece the agent models and paints live, and the colour it paints it.
 const STUDIO_PIECE: &str = "Caneca do agente";
@@ -201,7 +212,7 @@ const STUDIO_MODEL: &str = "Bloco do agente";
 const STUDIO_MODEL_TEXTURE: &str = "Placa.png";
 const STUDIO_MODEL_SCRIPT: &str = "Pista/porta.luau";
 
-/// The input action the agent's batch creates, and its logic listens to.
+/// The input action the agent's batch creates, and its script listens to.
 const DOOR_ACTION: &str = "Abrir porta";
 
 /// Fails with `message` and what the editor's test looks like when `condition` does not hold.
@@ -381,10 +392,7 @@ impl NativeQa {
                     &state,
                 )?;
                 let requests = vec![
-                    (
-                        "console",
-                        json!({"origin": ["jogo", "logica"], "limit": 300}),
-                    ),
+                    ("console", json!({"origin": "jogo", "limit": 300})),
                     ("play", json!({"action": "pause"})),
                     (
                         "play",
@@ -400,11 +408,9 @@ impl NativeQa {
                 let answers = take_results()?;
                 let get = |method: &str, index: usize| answer(&answers, method, index);
                 let console = get("console", 0)??;
-                if !lines(&console).iter().any(|l| {
-                    l["operation"] == "event.input" && l["object"]["name"] == "Grupo do agente"
-                }) {
+                if !lines(&console).iter().any(|l| l["text"] == DOOR_OPENED) {
                     return Err(format!(
-                        "A entrada do agente não chegou à lógica: {console}"
+                        "A entrada do agente não chegou ao script: {console}"
                     ));
                 }
                 if !lines(&console).iter().any(|l| {
@@ -1068,16 +1074,7 @@ impl NativeQa {
                              "value": {"Number": 3.0}},
                             // Project-level data in the same undo step, and a warning.
                             {"op": "create_input_action", "name": "Abrir porta", "key": "o"},
-                            {"op": "add_node", "entity": "$0", "operation": "event.input",
-                             "params": {"action": {"Text": "$2"}}},
-                            {"op": "add_node", "entity": "$0", "operation": "input.read",
-                             "params": {"action": {"Text": "inexistente"}}},
-                            // A log line for the console while the game runs.
-                            {"op": "add_node", "entity": "$0", "operation": "event.scene_start"},
-                            {"op": "add_node", "entity": "$0", "operation": "debug.message",
-                             "params": {"message": {"Text": GREETING}}},
-                            {"op": "connect", "entity": "$0", "from_node": "$5",
-                             "from_port": "exec", "to_node": "$6", "to_port": "exec"},
+                            {"op": "attach_script", "entity": "$0", "path": AGENT_SCRIPT},
                         ]}),
                     ),
                     // Nothing to apply: no undo step, and the warning above is not repeated.
@@ -1140,7 +1137,11 @@ impl NativeQa {
                     return Err(format!("Ação de entrada do agente ausente: {applied}"));
                 }
                 if applied["warnings"].as_array().is_none_or(|w| {
-                    w.len() != 1 || !w[0].as_str().unwrap_or_default().contains("inexistente")
+                    w.len() != 1
+                        || !w[0]
+                            .as_str()
+                            .unwrap_or_default()
+                            .contains("Grupo do agente não tem área")
                 }) {
                     return Err(format!("Lote sem o aviso esperado: {applied}"));
                 }
@@ -1150,7 +1151,7 @@ impl NativeQa {
                         "Lote vazio respondeu diferente dos arquivos: {empty}"
                     ));
                 }
-                if self.editor.qa_undo_label() != Some("Agente: 8 comandos") {
+                if self.editor.qa_undo_label() != Some("Agente: 4 comandos") {
                     return Err(format!(
                         "Passo de desfazer inesperado: {:?}",
                         self.editor.qa_undo_label()
@@ -1329,7 +1330,7 @@ impl NativeQa {
                             ("screenshot", json!({"colliders": true})),
                             ("import", json!({"path": image.display().to_string()})),
                             ("status", json!({})),
-                            ("console", json!({"origin": ["jogo", "logica"]})),
+                            ("console", json!({"origin": "jogo"})),
                             // The person's test is theirs to stop.
                             ("play", json!({"action": "stop"})),
                         ],
@@ -1385,15 +1386,10 @@ impl NativeQa {
                     .iter()
                     .find(|l| l["origin"] == "jogo" && l["text"] == GREETING)
                     .ok_or_else(|| format!("Log do jogo ausente no console: {console}"))?;
-                if greeting["object"]["name"] != "Grupo do agente" || !greeting["node"].is_string()
+                if greeting["object"]["name"] != "Grupo do agente"
+                    || greeting["script"]["path"] != AGENT_SCRIPT
                 {
-                    return Err(format!("Log do jogo sem objeto e nó: {greeting}"));
-                }
-                if !lines
-                    .iter()
-                    .any(|l| l["origin"] == "logica" && l["operation"] == "debug.message")
-                {
-                    return Err(format!("Ações da lógica ausentes no console: {console}"));
+                    return Err(format!("Log do jogo sem objeto e script: {greeting}"));
                 }
             }
             "agent_undo" => {
@@ -1422,7 +1418,7 @@ impl NativeQa {
                     != [
                         json!("Agente: Importar recurso"),
                         json!("Agente: Importar recurso"),
-                        json!("Agente: 8 comandos"),
+                        json!("Agente: 4 comandos"),
                     ]
                 {
                     return Err(format!("Desfez outros passos: {labels:?}"));
@@ -1464,7 +1460,7 @@ impl NativeQa {
                     .collect::<Result<_, _>>()?;
                 if labels
                     != [
-                        json!("Agente: 8 comandos"),
+                        json!("Agente: 4 comandos"),
                         json!("Agente: Importar recurso"),
                         json!("Agente: Importar recurso"),
                     ]
@@ -1600,6 +1596,8 @@ fn native_agents_live_channel() {
     let project = output.join("projeto");
     let _ = std::fs::remove_dir_all(&project);
     copy_folder(&old_project(), &project).unwrap();
+    std::fs::create_dir_all(project.join("scripts")).unwrap();
+    std::fs::write(project.join(AGENT_SCRIPT), AGENT_SCRIPT_TEXT).unwrap();
     let report = Arc::new(Mutex::new(Report::default()));
     let shared = report.clone();
     let artifacts = output.clone();

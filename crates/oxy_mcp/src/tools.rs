@@ -492,10 +492,10 @@ others are refused; {type: movement, at, value: [right, \
 forward]}, each -1 to 1, held until the next movement; {type: look, at, value: [x, y]}, a mouse \
 displacement applied once: each unit turns the camera by its sensitivity (camera control, 0.12 \
 degrees by default), +x turns right and +y looks down unless the camera inverts an axis (in \
-the game pause and while game.cursor shows the cursor it turns nothing); {type: \
+the game pause and while game.show_cursor keeps the cursor shown it turns nothing); {type: \
 click, at, entity}: an object or its interface button, of any scene, by ID, by name (any case, \
 when no other object of the project has it) or \"$N\" from setup; an ID or name no object has \
-is refused before the run (the IDs of copies action.spawn makes are taken); a hidden element \
+is refused before the run (the IDs of copies scripts make are taken); a hidden element \
 (itself or a group above it) takes no click, nor does an object that is not in the scene \
 running then, which log lines note (Clique ignorado: X não está na cena atual), and in the game \
 pause only interface elements take clicks; {type: click, at, point: [x, y]}: a click at that \
@@ -505,14 +505,14 @@ topmost visible button there takes, as in the game (images and texts take no cli
 button under a panel still does; ui covered_by tells what a person sees over a button), and a \
 point on no button is logged (Clique ignorado: nenhum botão visível da interface em (x, y)); \
 world objects only by entity; {type: escape, at}: what Esc does in the game, \
-pausing or resuming it when the scene has a pause menu (on_pause or event.pause), else a log line \
+pausing or resuming it when the scene has a pause menu (on_pause), else a log line \
 says it has none; {type: wheel, at, value}: notches, + up (taps a WheelUp/WheelDown \
 action, else zooms). They survive scene changes and reloads; a key held across one stays held.";
 const COLLIDERS: &str = "Draws colliders (green) and sensor areas (yellow) over the image, \
 invisible objects' too, as the editor's collider view does.";
-const SEED: &str = "Seed of the random.number draws, an integer from 0 to 9007199254740991 \
+const SEED: &str = "Seed of the scripts' random draws, an integer from 0 to 9007199254740991 \
 (default 0): the same seed and inputs draw the same numbers, so pass other seeds to see other \
-draws. Copies made by action.spawn get the same IDs whatever the seed. Objects and nodes that \
+draws. Copies scripts make get the same IDs whatever the seed. Objects that \
 setup creates get new IDs on each call, so their draws and the copies they make change.";
 const CHECK_REPLAY: &str = "Runs a second copy of the game alongside, on the same inputs and \
 seed, and compares the two states after every step (a few times the work of a plain run): the \
@@ -520,7 +520,7 @@ answer adds replay {identical, steps (compared), first_difference? {time, object
 part}}, part being what differed first (transform, visible, attributes.<name>, document, \
 character, animation, tasks, random, variables.<name> (a game variable), save…; exists: only one \
 copy has the object; order: both have it, in another scene order). identical: false \
-means the engine did not repeat itself: tell the person, it is not a fault of the logic.";
+means the engine did not repeat itself: tell the person, it is not a fault of the scripts.";
 const CHECK_VM_RESET: &str = "With scripts: runs another copy alongside, on the same inputs and \
 seed, whose scripts' Luau VM is thrown away and made anew every 30 steps (and at steps drawn \
 from the step's number) while the game's state stays, and compares the two after every step: \
@@ -531,7 +531,7 @@ it in attributes or Module.state.";
 const BOT: &str = "Plays one 3D character along a path of points, as a person at the \
 controls: each step it gives the movement toward its point (in place of movement inputs and the \
 character's direction actions) and presses the character's own jump, sprint and crouch actions, \
-so logic hears them as in play. The game has one input in this version: the movement reaches \
+so scripts hear them as in play. The game has one input in this version: the movement reaches \
 every character with automatic input, and characters reading the same jump, sprint or crouch \
 actions get those presses too. Objects go by ID, by name (any case; a name two objects share is \
 refused with their IDs) or \"$N\". entity: a character of any scene: the bot waits until that \
@@ -565,17 +565,17 @@ no 0.1 m nearer for stuck_after seconds (default 1.5) it gives up and reports wh
 instead of solving the level. The report adds bot {entity, started_at? (when it took over; \
 absent when the latest run never took over: its character's scene never ran, or start came \
 after the end, a reload's start included, earlier then holding the runs it played), reached \
-[{index, time, position}], done_at? (the last point left, its wait and jump done; or the step logic began \
+[{index, time, position}], done_at? (the last point left, its wait and jump done; or the step a script began \
 holding the character on the way to the last point, see reason held), stuck? {index, time, \
 position, distance, reason, last_support? {id, name}}, held_by? (the reasons, as [\"parada\"], \
-that logic holds the character's movement by (character.block or obj.character:block) when the bot let go: with reason \
+that scripts hold the character's movement by (obj.character:block) when the bot let go: with reason \
 held, or with done_at), earlier? [{started_at?, reached, done_at?, stuck?, held_by?}] (the runs \
 before the latest, oldest first, when the scene started again; one cut short has neither \
 done_at nor stuck)}: those fields are the latest run's. reason fell (in the air 1 s or more, or \
-over 1 m below where it last stood), held (no progress while logic holds the character's \
-movement with character.block or obj.character:block on the movement channel; on the way to the last point, a hold \
+over 1 m below where it last stood), held (no progress while a script holds the character's \
+movement with obj.character:block on the movement channel; on the way to the last point, a hold \
 that began after the bot reached the point before (on a path of one point, after it took over) \
-ends the path at once instead, with done_at and held_by from that step, as logic that holds the \
+ends the path at once instead, with done_at and held_by from that step, as a script that holds the \
 character once it gets where the path leads), blocked (no \
 progress otherwise, as against a wall), waiting (a wait_for's object did not come within reach \
 before its timeout) or absent (the character, a point's object or a wait_for's object left the \
@@ -598,9 +598,8 @@ set_transform takes it); scale (local); dimensions (of its shape); visual_bounds
 {min, max, center} of the collider the game uses (the 3D character body, the 3D collider or the \
 box collider), with sensor: true for areas and enabled: false when off; bounds, both boxes.";
 const ENTITY_DESCRIPTION: &str = "Objects in full or in part: the document form (transform in \
-radians plus rotation_degrees, material, attributes, components, logic graph, scripts [{path, \
-enabled?, missing?}] (the Luau files it runs, in order, after its graph; enabled: false \
-when switched off on the object, which the game then runs without it (set_script_enabled); \
+radians plus rotation_degrees, material, attributes, components, scripts [{path, \
+enabled?, missing?}] (the Luau files it runs, in order; enabled: false when switched off on the object, which the game then runs without it (set_script_enabled); \
 missing: true when the project folder lacks the file, else, as the script loads, callbacks (the \
 on_* it defines), attributes (the names Module.attributes declares), state ({field: type} of \
 Module.state, typed as oxy_project's variables, plus Table), error (why it does not load) and \
@@ -618,25 +617,12 @@ a root object; under parents it is, of the angle triples that give the same rota
 nearest to the object's own, in (-180, 180] (a piece turned 120° with its group reads [0, 120, \
 0], not [180, 60, 180]). referenced_by lists what names the object [{scene {id, name}, entity, \
 name (the object holding the reference), role, ...}]: role is attribute <name>, ui (an \
-interface element shows its attribute), camera_control (param target or hidden), animation \
-(another object's clip moves it) or a node's operation, with node (its label in the summary) \
-and param, unless an input connected to that param replaces it; up to 50, referenced_by_total \
-counting them when there are more; left out when nothing does. The logic graph is summarized by \
-default: nodes maps each node's label to {id, params}. A label is the operation, then in \
-parentheses its main parameter, by name when it names a scene, audio, clip, input action, game \
-variable or surface, and \"→\" with the name of the object its object parameter names, such as \
-action.component(visible → Resultado); a parameter whose input of the same id is connected is \
-left out, the game using the input. Nodes that would share a label add the first parameter they \
-use whose value differs among them, such as attribute.set(Aviso, value = \"3\"); a label still \
-repeated ends in #N, N being the node's index in the stored graph. params holds only the values \
-that differ from the operation's defaults (see oxy_catalog), a value that names something with \
-its name too ({\"Object\": \"<id>\", \"name\": \"Resultado\"}), and edges are text such as \
-\"event.input(Reiniciar).exec -> character.teleport.exec\" (label.port -> label.port). Meshes \
-and convex/triangle collision geometry come as counts. graph=full and geometry=full give them as \
-stored, IDs only, the form update_entity patches (floats rounded, as every value here: \
+interface element shows its attribute), camera_control (param target or hidden) or animation \
+(another object's clip moves it); up to 50, referenced_by_total \
+counting them when there are more; left out when nothing does. Meshes and convex/triangle collision geometry \
+come as counts. geometry=full gives them as stored, the form update_entity patches (floats rounded, as every value here: \
 oxy_studio reads meshes, their components, UVs, textures and animation keys exactly, page by \
-page). Options the tool does not know are ignored and \
-named in unknown_options, with the nearest known one.";
+page). Options the tool does not know are ignored and named in unknown_options, with the nearest known one.";
 const STUDIO_DESCRIPTION: &str = "Exact reads of the Estúdio's work, live (unsaved paint \
 included) or on files: floats come unrounded, each as the shortest decimal that reads back as \
 the f32 stored, so a position, UV or time read can be written back unchanged (oxy_entity rounds \
@@ -673,28 +659,13 @@ commands take: mesh_edit types, bevel segments, loop cuts, falloffs, curve views
 edits and unwrap angles, texture sizes and anchors, paint steps (boxes, gradient, copy and clone options), brush radius, stroke and step limits, key edits \
 and speeds, the selection forms, the oxy_studio limits and the document screenshots' views, \
 displays and limits; studio: true gives only it), surface presets, the keys input actions \
-can use (input_keys), the value format and legacy_nodes. Read the API you will use before \
+can use (input_keys) and the value format (value_format). Read the API you will use before \
 writing a script: api (names as scripts write them, as audio.play, obj.position, obj:after, \
 obj.character:jump or on_area_enter, or prefixes ending in '.' or ':', as audio. or obj:) or \
 area (an area of the list) gives only those rows, in full: {api: [{name, signature, kind \
 (function|method|property|callback|declaration|constant|reserved), area, help, writable? (a \
 property scripts assign), names? (what its texts name in the project, which the lint of names \
-checks: sound, variable, scene…), nodes? (the legacy nodes that do the same)}], total, \
-next_offset?, types_file}. The logic node graph is legacy (frozen since 0.7, no new nodes) and \
-still runs: nodes: true lists the nodes brief (operation, label, category, description) with \
-their categories; operations or category gives only the nodes asked for, with \
-their ports with types and parameters with defaults. A parameter \
-with fixed values lists them in choices [{value, label}]: add_node and set_node_params refuse \
-any other. A number parameter the game limits gives min and max (no max: no upper limit): \
-add_node and set_node_params refuse a number outside them, naming the node and the range. ref \
-says what a parameter names: scene, audio, clip, object, attribute, \
-input_action, surface, marker or variable (a game variable; oxy_project lists them) (an ID, or \
-for attribute and marker a name; a scene, an input_action or a variable also by its name, which \
-add_node and set_node_params store as the ID). Each node's description is its own: what it \
-does, what its outputs mean and their units (metres, m/s, degrees, seconds). value_format says \
-how values are written and when they are read: data nodes are evaluated when the node \
-consuming them runs, so reading a value after setting it needs a fresh read node, while \
-actions store their outputs once per execution. Read it before building logic.";
+checks: sound, variable, scene…)}], total, next_offset?, types_file}.";
 
 /// Tool definitions for tools/list.
 pub fn definitions() -> Json {
@@ -752,14 +723,14 @@ pub fn definitions() -> Json {
              a test you started with oxy_play, until the person clicks Assumir, or Retomar on a \
              paused test), \
              mouse_captured? (the game holds the person's mouse), cursor_free? (the game leaves \
-             the cursor free, whoever plays: a game.cursor node showed it, the game is in its \
+             the cursor free, whoever plays: a script showed it, the game is in its \
              own pause, or the active camera does not turn with the mouse), advancing? (the game \
              view is \
              shown and the test is not paused: game time goes on only then), queued_until? (game \
              time of the last input you sent that still waits), scene? {id, name}, \
-             time? (simulated seconds), seed? (of the test's random.number draws, new on each \
+             time? (simulated seconds), seed? (of the test's random draws, new on each \
              test and still there after it stops: oxy_simulate with this seed gives each \
-             random.number node the same numbers in the same order), variables? (the game \
+             script the same numbers in the same order), variables? (the game \
              variables now, {name: tagged value}, \"name · key\" for the value of a key, up to \
              300 as in oxy_simulate), variables_truncated? (how many were left out), \
              script_errors? (the test's, now, as oxy_simulate's; a reload of the script drops \
@@ -808,7 +779,7 @@ pub fn definitions() -> Json {
              (set_game_settings changes it), and palette [\"#RRGGBB\"|\"#RRGGBBAA\"], the colors \
              kept for painting textures (set_palette sets it; [] while none). used_by lists up to 10 objects {entity, name, \
              role, model?}, role being a component (controller2d, character, camera_control, \
-             collider3d), a node operation, attribute <name>, or for assets material, ui (an \
+             collider3d), attribute <name>, or for assets material, ui (an \
              interface element's image) or model (a model's placements, one per placed root); \
              model names the model asset holding an object that exists only inside it, which \
              oxy_entity and oxy_find do not reach; after the objects come the script lines that \
@@ -846,7 +817,7 @@ pub fn definitions() -> Json {
             "oxy_scene",
             "Object tree of a scene, with the scene's kind and background (\"sky\" or {color: \
              [r, g, b, a]}): each object's ID, name, kind, local position, shape, components, \
-             logic node count, scripts (the Luau files it runs, by path) and children. fields \
+             scripts (the Luau files it runs, by path) and children. fields \
              adds world positions, sizes and boxes; root, \
              depth, offset and limit read a big scene part by part.",
             json!({"project": project, "scene": scene,
@@ -879,15 +850,12 @@ pub fn definitions() -> Json {
                         {objects: [...]}."},
                    "fields": {"type": "array", "items": {"type": "string"}, "description":
                        "Only these parts, besides id and name: top-level keys of the answer or \
-                        dotted paths such as character3d.actions, transform.position or \
-                        graph.edges (numbers index lists). Component names read the part that \
+                        dotted paths such as character3d.actions or transform.position \
+                        (numbers index lists). Component names read the part that \
                         holds them: collider3d and sensor3d physics3d, character character3d, \
                         camera_control camera_rig, collider2d and sensor2d collider, \
                         controller2d controller; shape, as oxy_scene calls it, reads primitive. A missing part is null; referenced_by comes as \
                         [] when nothing names the object."},
-                   "graph": {"type": "string", "enum": ["summary", "full"], "description":
-                       "The logic graph: summary (default) or full, as stored (node positions, \
-                        every parameter, edges by node ID)."},
                    "geometry": {"type": "string", "enum": ["summary", "full"], "description":
                        "Meshes and convex/triangle collision geometry: summary (default, counts \
                         of vertices, edges, faces and triangles) or full (rounded; oxy_studio \
@@ -979,24 +947,13 @@ pub fn definitions() -> Json {
                    "area": {"type": "string", "description":
                        "Only the rows of this area of the scripts' API (events, object, scene, \
                         transform, audio…), in full."},
-                   "nodes": {"type": "boolean", "description":
-                       "The legacy logic nodes instead of the API: brief, with their categories."},
-                   "category": {"type": "string", "description":
-                       "Only nodes of this category (see categories), in full. With operations, \
-                        the operations asked for must be of it."},
-                   "operations": {"type": "array", "items": {"type": "string"}, "description":
-                       "Only these operations, in full; an entry ending in \".\" takes every \
-                        operation starting with it, e.g. \"character.\"."},
-                   "brief": {"type": "boolean", "description":
-                       "Nodes as operation, label, category and description only. Default: true \
-                        unless category or operations is given."},
                    "studio": {"type": "boolean", "description":
                        "Only the studio section: the names and ranges of the Estúdio commands \
                         (mesh_edit, create_curve, uv_edit, texture, paint, edit_keys…), of the \
                         selection specs, of oxy_studio and of the document screenshots."},
                    "offset": offset,
                    "limit": {"type": "integer", "minimum": 0, "description":
-                       "Nodes, or rows of the API asked for, at most (default: all)."}}),
+                       "Rows of the API asked for, at most (default: all)."}}),
             json!([])
         ),
         tool(
@@ -1090,16 +1047,8 @@ pub fn definitions() -> Json {
         tool(
             "oxy_validate",
             "Validates the whole project with the same rules used when saving: {valid, error?, \
-             warnings?}. warnings lists what saves but the game would ignore or stop on: logic \
-             nodes naming an input action the project lacks, keys the game does not read, \
-             parameters outside their choices (empty included), number parameters outside \
-             their range (min and max in oxy_catalog, which a project saved before the ranges \
-             may hold; each warning says whether the node refuses the value in the game or \
-             takes the nearest limit; none when the input port of the same id is wired, which \
-             the game reads instead), action.component nodes whose target parameter names an \
-             object lacking the part they switch and variable.set nodes whose value parameter \
-             is not of the variable's type (both stop with an error in the game), scripts \
-             objects attach that the project folder lacks (the project opens and saves, but the \
+             warnings?}. warnings lists what saves but the game would ignore or stop on: keys \
+             the game does not read, scripts objects attach that the project folder lacks (the project opens and saves, but the \
              editor's test and the export refuse it until the file is back or detach_script; \
              only pieces of a model no scene object came from: runs go on, a script placing it \
              fails, the export refuses), what oxy_scripts check warns of the project's scripts \
@@ -1158,26 +1107,11 @@ pub fn definitions() -> Json {
                         (up to 119 times, 120 samples with it); times after a run that stopped \
                         early are not taken. Precedence: samples_at, then sample_every, then \
                         samples; only the first one given is used."},
-                   "actions": {"type": "string", "enum": ["none", "summary", "all"], "description":
-                       "Logic actions that ran. summary (default): one line per object name and \
-                        action with count, first and last time (objects sharing a name, such as \
-                        spawned copies, share a line; the 300 lines most recently active stay). \
-                        all: every action with its time, the most recent 300. actions_filter \
-                        applies to both."},
-                   "actions_filter": {"type": "object", "properties": {
-                       "objects": {"type": "array", "items": {"type": "string"}},
-                       "operations": {"type": "array", "items": {"type": "string"}},
-                       "exclude_operations": {"type": "array", "items": {"type": "string"}}},
-                       "description": "Keep only actions of these objects / operations. \
-                        exclude_operations defaults to [\"event.step\"] unless operations is \
-                        given: an excluded event also hides the actions only it starts (per-step \
-                        logic and timers), except action.scene, so every scene change has its \
-                        action. Pass [] to see everything."},
                    "setup": {"type": "array", "items": {"type": "object"}, "description":
                        "oxy_apply commands applied to the in-memory copy before the run, never to \
                         the project; commands without a scene use the start scene. The IDs they \
                         create are \"$N\" (\"$N.M\" for the M-th) in watch, inputs, spawn, \
-                        bot, until and actions_filter, and the report lists them under setup. \
+                        bot and until, and the report lists them under setup. \
                         update_variable here starts a game variable at another value."},
                    "spawn": {"type": "object", "properties": {
                        "entity": {"type": "string"},
@@ -1240,9 +1174,9 @@ pub fn definitions() -> Json {
                        "description": "Stops at the first moment any condition holds (or \
                         then_seconds later); the report says which in stopped_at {time, reason, \
                         kind (the event's, for event), detail (what happened, in words), \
-                        ended_at? (with then_seconds)}. A game.quit node ends the run whatever \
+                        ended_at? (with then_seconds)}. game.quit() ends the run whatever \
                         until asks, with reason quit and object {id, name}, the object whose \
-                        logic asked."},
+                        script asked."},
                    "ui": {"type": "boolean", "description":
                        "Reports the game interface at the end (default true): ui, in drawing order \
                         (the topmost last), [{id, name, kind: Text|Image|Button|Bar, visible, rect: \
@@ -1254,7 +1188,7 @@ pub fn definitions() -> Json {
                         or the same layer later in the scene, whose rect holds its center: what \
                         a person sees there; a click there still reaches the topmost button \
                         under the point, images and texts taking no clicks)}], and cursor_free: whether a \
-                        person's cursor would be free at the end to click them (a game.cursor node \
+                        person's cursor would be free at the end to click them (a script \
                         showed it, the game is in its own pause, or the active camera does not turn \
                         with the mouse)."},
                    "width": {"type": "integer", "description": VIEW_WIDTH},
@@ -1457,8 +1391,7 @@ pub fn definitions() -> Json {
                        {"type": "string", "enum": CONSOLE_ORIGINS},
                        {"type": "array", "items": {"type": "string", "enum": CONSOLE_ORIGINS}}],
                        "description": "Only lines of this origin or these origins: editor, \
-                        agente (your edits), jogo (game logs, debug.message), logica (logic \
-                        actions that ran)."},
+                        agente (your edits) or jogo (game logs)."},
                    "level": {"type": "string", "enum": CONSOLE_LEVELS, "description":
                        "Only lines at this level or above: warn gives warnings and errors."},
                    "script": {"type": "string", "description":
@@ -1487,35 +1420,28 @@ is saved in the current format and its original is kept once: in the full copy i
 organizes it in folders, answered as converted, else as project.oxy.json.schema-N.….backup.json; \
 a batch that needs folders organizes an old project first). The answer is {created, \
 warnings?}: created maps the index of each command that created something to [{id, name}] \
-(keys in command order, \"2\" before \"10\"; every piece of a preset, its root first; a node's \
-name is its operation; what a later command removed keeps the name it was created with), and \
-warnings lists what the batch left that the \
-game will ignore, stop on or take otherwise than it may seem: a node naming an input action the \
-project lacks, two actions on one key (the game fires both), an action.component whose target \
-parameter names an object lacking the part it switches (the node stops with an error), a \
-variable.set whose value parameter is not of the variable's type (the same), a box \
-collider left at an object's old dimensions, a convex or mesh collider left at an object's old \
-shape, logic copied to another scene that still opens the scene it came from, a texture \
-set_material gave without a colour to a material that is not white (the colour multiplies \
-every pixel: the warning gives the set_material that makes it white), and wires \
-arrange_logic left running across the logic, which make it hard to follow.
+(keys in command order, \"2\" before \"10\"; every piece of a preset, its root first; what a later command removed keeps the name it was created with), and \
+warnings lists what the batch left that the game will ignore, stop on or take otherwise than it \
+may seem: two actions on one key (the game fires both), a box collider left at an object's old \
+dimensions, a convex or mesh collider left at an object's old shape, and a texture set_material \
+gave without a colour to a material that is not white (the colour multiplies \
+every pixel: the warning gives the set_material that makes it white).
 Placeholders: in later commands, a whole string \"$N\" is the first ID created by command N \
-(0-based) and \"$N.M\" its M-th (from 0), anywhere, patch and params included. \"$N@<id>\" \
-(\"$N.M@<id>\") is the copy of the object, node or animation <id> in what command N copied \
-(the copy of its M-th created ID): duplicate_entities (with count 3, \"$N.1@<node>\" is that \
-node in the second copy), copy_entities, save_model (the copy in the model), place_model (<id> \
+(0-based) and \"$N.M\" its M-th (from 0), anywhere, patch included. \"$N@<id>\" \
+(\"$N.M@<id>\") is the copy of the object or animation <id> in what command N copied \
+(the copy of its M-th created ID): duplicate_entities (with count 3, \"$N.1@<piece>\" is that \
+piece in the second copy), copy_entities, save_model (the copy in the model), place_model (<id> \
 as the model holds it: a part ID from oxy_project {model}, or \"$P@$S@<id>\" when save_model S \
 saved it in the batch) and duplicate_scene; <id> may be \"$K\" or \"$K.M\". \"$$N\" \
 (\"$$N@<id>\") is the text \"$N\" (\"$N@<id>\") itself. Other text with '$', such as \"$10 \
 de bônus\", stays as it is. A command that takes a scene and has none, whose entity (else the \
 first of its ids, else its parent) is a placeholder of an object, uses that object's scene: \
-logic added with entity \"$4\" goes where command 4 created the object, whatever the batch's \
+a script attached with entity \"$4\" goes where command 4 created the object, whatever the batch's \
 default scene. An object the command's scene lacks is refused naming that scene and, when \
 another scene has the object, that one: \"Controle não existe na cena Menu (a do comando); ele \
 está na cena Pista: passe scene\".
 Objects go by ID or by name (any case) in entity, ids and parent, in the scene the command looks \
-in (copy_entities' parent: to_scene), in every command but the legacy node ones (add_node, \
-remove_node, set_node_params, connect, disconnect, arrange_logic), which take IDs; a name two \
+in (copy_entities' parent: to_scene); a name two \
 objects there share is refused with their IDs and where each is. So do {\"Object\": …} attribute \
 values, update_entity's ui.binding_object and camera_rig target and hidden, and set_clip's track \
 target (a piece under entity). Surfaces go by ID or name (any case) in update_surface, \
@@ -1559,9 +1485,7 @@ set_parent {ids, parent?} (keeps world transform)
 - copy_entities {ids, to_scene, parent?}: copies objects of `scene`, with everything under them, \
 to another scene, keeping their place in the world and the world path of the animations that \
 move them, under a scaled or turned parent too; answers the copies' roots. Refused while they \
-point to objects or animations left behind (copy those too). action.scene and value.scene nodes \
-keep their scene: those naming the scene copied from come back in warnings, each with its copy's \
-ID (set_node_params them), unless their scene input is connected
+point to objects or animations left behind (copy those too)
 - save_model {entity, name?, replace?, folder?}: the object and everything under it become a \
 model asset (answers its ID); a name another model has is refused (any case). In a project in \
 folders its file is <folder>/<name>.modelo.json (folder: a path, made when missing; default the \
@@ -1576,16 +1500,14 @@ name?}: places a copy in `scene`, the root's transform relative to parent as set
 sets it (what is left out stays as saved), answering \
 every piece with its name, its root first; the root keeps the name it was saved with \
 (oxy_project root) unless name gives it another, so name placements to tell them apart. \
-Reuse a player rig, HUD or puzzle across levels this way. A model's action.scene and value.scene \
-nodes keep the scene they named when it was saved, with no warning (a restart saved in level 1 \
-reopens level 1): set_node_params them after placing
+Reuse a player rig, HUD or puzzle across levels this way
 - rename_asset {asset, name, kind?}; delete_asset {asset, kind?, detach?}: any asset oxy_project \
 lists, by ID, name (any case) or file path; kind (Texture|Audio|Model|Script) picks among items \
 of different kinds that share a name (two of one kind: by path or ID, the refusal naming their \
 files). \
-rename_asset keeps the ID, which nodes and objects use; a name another asset of its kind has is \
+rename_asset keeps the ID, which objects use; a name another asset of its kind has is \
 refused. delete_asset is refused while anything uses the asset (oxy_project used_by: objects \
-showing an image, nodes playing a sound, a model's placements by their roots), naming the uses. \
+showing an image, a model's placements by their roots), naming the uses. \
 In a project in folders (\"layout\": \"Tree\" in project.oxy.json) an asset's name is its file's: \
 rename_asset renames the file in its folder and delete_asset sends it to .oxy/lixeira, both at \
 once; a script goes by its path with kind Script (objects attaching it follow a rename; \
@@ -1613,13 +1535,7 @@ require(\"@project/Folder/name\"), in the same undo step; the answer adds rewrit
 those scripts before editing them). A require with a built path or used as a value \
 (pcall(require, ...)), or in a script declaring its own require, is not rewritten: warnings name \
 its file and line
-- Scene changes: a script calls scene.restart() or scene.change(name). In legacy logic, \
-action.scene's scene input (text) replaces its scene parameter: scene.current.scene -> \
-action.scene.scene reopens whatever scene the logic is in, copied or placed anywhere; \
-value.scene.value (the ID of the scene its param names) or a Text attribute holding it \
-(attribute.get.value -> action.scene.scene) goes to another; value.scene.name is that scene's \
-name. An empty text or one that is not a scene ID stops the node with an error. While the input \
-is connected the parameter is ignored: delete_scene does not refuse over it and empties it
+- Scene changes: a script calls scene.restart() or scene.change(name)
 - set_transform {entity, position?, rotation? (degrees), scale?, move_tracks?}: keyframes that \
 animate the object follow it (a moved platform keeps its path around its new place) when \
 move_tracks is true; by default when its own animations move it. set_visible {entity, visible}; \
@@ -1632,7 +1548,7 @@ update_entity's material.texture warns the same unless the patch gives material.
 - set_clip {entity, clip?, name, duration (s), looping?, play_on_start?, tracks: [{target?: \"self\" (default) or \
 a piece under entity, keyframes: [{time, position?, rotation? (degrees), scale?, \
 interpolation?: linear|hold|smooth}]}], events?: [{time, name}]}: creates an animation of entity \
-(answers its ID) or replaces its animation `clip` (ID or name), keeping the ID logic uses. \
+(answers its ID) or replaces its animation `clip` (ID or name), keeping its ID. \
 Keyframes are local transforms; channels left out are the target's current ones. Interpolation \
 is how a keyframe goes on to the next: linear (default; rotation takes the short way), hold \
 (keeps it until the next) or smooth (a curve through the keyframes with no corner at them; \
@@ -1641,9 +1557,8 @@ not open in OXY 0.7.0). play_on_start: true \
 plays it from the scene's start (and from a copy's) with no script, before on_start, and turns \
 the object's other clips off; left out, a replaced clip keeps its own. A script plays it with \
 obj.animation:play(name); events reach on_marker. A clip poses its tracks while it plays and on \
-the step it ends; ended or paused, it leaves them where logic puts them (obj.position and \
-transform.write refuse what a playing clip poses). delete_clip {entity, clip}, refused while a \
-node plays it
+the step it ends; ended or paused, it leaves them where scripts put them (writing obj.position \
+of what a playing clip poses is refused). delete_clip {entity, clip}
 - apply_movement_profile {entity, profile: direct|parkour|chained}: writes the profile's values \
 (oxy_catalog movement_profiles) into a 3D character; they stay editable
 - set_attribute {entity, name, value?} (no value removes); attribute values are always tagged, \
@@ -1651,7 +1566,7 @@ e.g. {\"Number\": 3}, {\"Text\": \"...\"}, {\"Bool\": true}, {\"Object\": \"<id 
 - attach_script {entity, path, index?}: runs the Luau file path of the project (its path from \
 the project folder, Pista/porta.luau) on the object, at index of its list (default the end; its \
 scripts run in \
-that order, after its logic graph), and gives the object, with their defaults, the attributes the \
+that order), and gives the object, with their defaults, the attributes the \
 script declares in Module.attributes that it lacks (one it has keeps its value; the answer's \
 attributes_created maps the command's index to the names created, as {\"3\": [\"Ordem\"]}). A \
 type that differs from the object's or between its scripts, a script that does not load or \
@@ -1672,11 +1587,7 @@ lack, with defaults; notes lists per object what it created. Another type is war
 changed; model pieces are only warned (they change through their model). detach_script \
 {entity, path}: takes it off, keeping the \
 attributes. set_script_enabled {entity, path, enabled}: off, the object keeps the script (oxy_entity \
-scripts shows enabled: false) but the game runs it without it, the editor's Ligado switch. \
-clear_logic {entity}: takes the object's whole logic graph off (every node and \
-link), keeping its scripts, attributes and components; not one of the legacy node commands. To \
-turn an object's nodes into a script: write it (oxy_scripts write), attach_script and \
-clear_logic in one batch, then oxy_simulate to compare
+scripts shows enabled: false) but the game runs it without it, the editor's Ligado switch
 - add_component {entity, component: character|collider3d|sensor3d|platform|\
 camera_control|collider2d|sensor2d|controller2d}; remove_component {entity, component}. A box collider takes the shape's dimensions \
 when added (solid on a Plane/Disc: 1 mm high) and follows the object's scale, not later \
@@ -1694,7 +1605,7 @@ box for Cube, Plane and with children, sphere for a round Sphere, convex for a S
 dimensions or scale stretch and for Cylinder, Cone, Pyramid, Icosphere and BeveledCube, mesh for \
 Tube, Torus, Disc and editable meshes. 3D characters (their body is the collider) are refused
 - update_entity {entity, patch}: JSON merge patch over the object's document form (oxy_entity \
-with graph and geometry full) for fields without a dedicated command, such as an interface \
+with geometry full) for fields without a dedicated command, such as an interface \
 element's ui (oxy_catalog ui_elements lists its fields: {\"ui\": {\"text_align\": \"Center\", \
 \"text_size\": 48}}; text_size null goes back to automatic); the rotation_degrees reads add to \
 keyframes is refused (keyframes keep radians; set_clip takes degrees). The collision filters \
@@ -1705,36 +1616,6 @@ lists, any case, or \"all\": {\"physics3d\": {\"filter\": {\"category\": [\"Áre
 groups. oxy_entity shows category_groups and mask_groups beside the bits. material.texture \
 and ui.texture take a texture as set_material does: by name (any case), by the path of its \
 file or by ID, stored as its ID
-- add_node {entity, operation, position?: [x,y], params?, links?: [[from_node, from_port, \
-to_port], …]}: links wires the new node's inputs as it is added, each from an output of a node \
-the object already has (\"$N\" too), as in links: [[\"$3\", \"exec\", \"exec\"], [\"$5\", \
-\"context\", \"target\"]]; remove_node {entity, node}; set_node_params {entity, node, params}; \
-connect {entity, from_node, from_port, to_node, to_port} or {entity, links: [[from_node, \
-from_port, to_node, to_port], …]}, many links in one command; disconnect takes the same two \
-forms (disconnect {entity, from_node, from_port, to_node, to_port} or {entity, links}), a link that is not there refused with its nodes by name. Links go in order and all or \
-none: a refused one fails the batch, named \"Ligação N de links (a Kª)\" (N from 0) with the \
-nodes by label and operation and the ports the node has. Building a graph in creation order, \
-add each node with links to the nodes before it, and connect links for the rest. Nodes added \
-without position (best left out) are laid out when the batch ends, around the nodes that stay: \
-events in the first column, execution left to right, data left of what it feeds, a band per \
-event, right of the nodes that feed them or below the graph. \
-arrange_logic {entity, nodes?, split_shared_data?} lays out those nodes (default all); the \
-others stay. With split_shared_data: true, each lane (the nodes one event runs) first gets its \
-own copy of the nodes among them that only give data, read nothing but other such data \
-(attribute.get, variable.get, scene.current, value.*, math on them…) and feed several lanes, so \
-no wire runs from one lane to another; the game reads copies alike, so the logic does what it \
-did, and created lists the copies (the same graph gives the same IDs). Wires that still climb \
-or drop more than 600 units between their ends (over half a screen of the editor), across the \
-logic, come back in warnings, the tallest first; when some start at shared data, the warning \
-names it and suggests split_shared_data (execution wires, and data tied to an event, it leaves \
-as they are). Parameter values are tagged like attributes, or plain when oxy_catalog gives the \
-parameter's type: a number for a Number parameter, a text for Text, true/false for Bool \
-(\"mode\": \"held\"). A parameter with an input port of the same \
-id of type any (attribute.set value, condition.compare a and b) takes any type: its default is \
-only where it starts, and a plain number, text or true/false keeps that type. Other plain values \
-are refused with the tagged form expected. A parameter with choices in oxy_catalog takes only \
-those values, and one with min and max only numbers within them. An input action parameter (ref \
-input_action) takes the action's ID or name and stores the ID, which the game reads.
 - create_input_action {name, key}; rename_input_action {action, name}; set_input_key {action, \
 key}; delete_input_action {action}, refused while used (oxy_project lists used_by). action is \
 the ID or the name (an exact ID wins); key is one of oxy_catalog input_keys (Escape and F3 are \
@@ -1742,7 +1623,7 @@ reserved). create and rename refuse a name another action has or uses as its ID;
 components that add default actions (Pular, Correr…) do not check, so a name two actions share \
 comes back in warnings: use the ID then. A key another action already has is accepted with a \
 warning naming it: in the game the key fires both, and oxy_simulate, which presses actions, \
-never shows it. Logic nodes and oxy_simulate use the ID.
+never shows it.
 - create_surface {preset?: common|ice|mud|conveyor (default common), name?, friction?, traction?, \
 speed_multiplier?, conveyor?: [x,y,z] m/s, conveyor_space?: World|Local}; update_surface \
 {surface, and the same fields but preset}; delete_surface {surface}, refused while used. Assign \
@@ -1753,17 +1634,16 @@ between runs: save.write saves it and the next run starts from it)}: value is it
 and gives its type (Number, Text, Bool, Vector2 or Vector3; objects and surfaces are refused): a \
 plain number, text or true/false by its form, a vector tagged ({\"Vector3\": [0, 0, 0]}); \
 answers its ID. update_variable {variable, name?, value?, persistent?}: a plain value is read as \
-the variable's type, another type takes a tagged value; delete_variable {variable}, refused \
-while a node uses it. variable is the ID or the name; no two variables share a name (any case), \
+the variable's type, another type takes a tagged value; delete_variable {variable}. \
+variable is the ID or the name; no two variables share a name (any case), \
 and names have no · (reports write a key's value as \"name · key\"). Up to 256 variables, texts \
 up to 4096 bytes. Scripts: vars.get(name, key?) and vars.set(name, value, key?), a value of the \
-variable's type. Legacy logic: variable.get and variable.set; their variable parameter takes the \
-ID or the name and stores the ID. A key keeps one value per key, such as the scene's name for \
+variable's type. A key keeps one value per key, such as the scene's name for \
 one value per scene: none, the variable's own value; a key never \
 written reads the initial value; up to 1024 keys per variable, each up to 4096 bytes. \
 Progress: save.write() saves every persistent variable with its keys, save.clear() \
 puts them back at their initial values and erases the progress, save.exists() says \
-whether there is any (nodes save.write, save.clear, save.state); nothing is saved without \
+whether there is any; nothing is saved without \
 save.write. The exported game keeps it in \
 %APPDATA%\\OXY Engine\\Jogos\\<project id>\\progresso.json, the editor test in memory until \
 another project opens; oxy_simulate takes and reports it (save, saves).
@@ -1964,9 +1844,8 @@ and mirror_pose always write on it, as the Estúdio does. Notes tell which sides
 pieces without a partner.
 Project, scene, asset, input action, surface and variable commands take no `scene`; the others \
 accept it, and the tool's `scene` fills it when absent (for copy_entities, the scene copied from). \
-Wherever a command or a node takes a scene (scene, to_scene, the scene parameter of \
-action.scene and value.scene, ref scene in oxy_catalog), it takes the scene's ID or its name, in \
-any case, when no other scene has it, and nodes store the ID; an unknown or shared name is \
+Wherever a command takes a scene (scene, to_scene), it takes the scene's ID or its name, in \
+any case, when no other scene has it; an unknown or shared name is \
 refused saying what the field received, with the scenes [{id, name}].";
 
 const IMPORT_DESCRIPTION: &str = "Imports PNG images and WAV sounds as project assets, as the \
@@ -1991,8 +1870,7 @@ once, as oxy_apply says: .oxy/backup or project.oxy.json.schema-N.….backup.jso
 like an ID: give it one the person knows with rename_asset)}; with paths, {imported: [one such entry per \
 file, in the order of \
 paths]}. Use the asset's name or ID in set_material texture and in an interface element's \
-ui.texture (update_entity). A script plays a sound by its name (audio.play, audio.loop); the \
-legacy action.sound and action.sound_loop nodes take its ID in asset. A .modelo.json from \
+ui.texture (update_entity). A script plays a sound by its name (audio.play, audio.loop). A .modelo.json from \
 another project (alone in path; name and folder apply; a taken name is numbered) imports the \
 model and what its pieces use \
 from that project (nearest folder up with project.oxy.json): textures relinked by name if the PNG \
@@ -2002,8 +1880,7 @@ warnings}; live step 'Agente: Importar modelo'.";
 
 const SCRIPTS_DESCRIPTION: &str = "Luau scripts: the .luau files in any folder of the project \
 folder, by their path from it (Pista/porta.luau; folders starting with '.' are outside), which \
-objects run once attached (oxy_apply attach_script; they run after the object's logic graph, \
-which is legacy and still runs). A script requires another with require(\"@project/Folder/name\") \
+objects run once attached (oxy_apply attach_script). A script requires another with require(\"@project/Folder/name\") \
 (its path without .luau) or ./name and ../name from its own folder. The disk is the truth, live \
 too: a write is saved \
 at once, a test running in the editor reloads it between steps, and Ctrl+Z in the editor does \
@@ -2107,10 +1984,10 @@ a project (project.oxy.json) or any other file, a file, and a path ending in pro
 
 const CONSOLE_DESCRIPTION: &str = "Live only: the editor's console, read-only, for when the \
 person says something did not work: {lines: [{seq, origin, text, level?, time?, count?, \
-stopped?, traceback?, original?, object? {id, name}, node?, operation?, script? {path, line}}], \
+stopped?, traceback?, original?, object? {id, name}, script? {path, line}}], \
 last_seq, session, \
 omitted?, reset?}. level is warn (warn(), editor or agent messages also shown as notices) or \
-error (script errors); plain and node lines have none, so a level filter drops them; time is \
+error (script errors); plain lines have none, so a level filter drops them; time is \
 game time, as in oxy_simulate. A script error has \
 count, the times it happened in its test, and stopped if it stopped the script: count is read \
 now and grows on the same line (same seq); after a reload or the test's end it keeps the last \
@@ -2118,13 +1995,8 @@ count; traceback and original are as in oxy_simulate's script_errors. script is 
 script line a game line came from (print, warn, a script error) or that an editor or agent line \
 names (Script não recarregado: Pista/porta.luau:12: …): open it with oxy_scripts read. origin \
 is editor, agente (your edits \
-and their errors), jogo (logs of the person's play test: debug.message texts, with the value \
-wired to its value input, and node errors, with the object and node they come from, and, once \
-per node in a run, \"<object> · <node label> falhou: <reason>\" for an action whose failure \
-no node reads, as a teleport with no output wired) or logica (logic actions \
-the test ran, as the Console \
-lists them, with the object, node and operation). Lines stay after the test stops (the last 1000; logic keeps its last 300 apart, so \
-per-step logic does not push the rest out). seq grows while the editor stays open: pass the \
+and their errors) or jogo (logs of the person's play test, with the object they come from). \
+Lines stay after the test stops (the last 1000). seq grows while the editor stays open: pass the \
 answer's last_seq as since to read only what is new. Reopening the editor starts seq over under \
 a new session: when session is not the one of your previous read, read again without since; a \
 since past last_seq is read from the oldest line kept and the answer says reset: true. omitted \
@@ -2133,15 +2005,12 @@ counts older lines left out by limit. oxy_status says whether a test is running.
 const SIMULATE_DESCRIPTION: &str = "Runs the game without a window on an in-memory copy of \
 the project (nothing is saved or changed), its objects' scripts read from the project's scripts \
 folder as the editor's test reads them, and reports what happened: scene changes (reload: true \
-when a scene restarts), logs with object and node names and level? (warn: a script's warn(), or \
+when a scene restarts), logs with the object's name and level? (warn: a script's warn(), or \
 \"… mais N linhas de <file> neste passo\" when a script file printed or warned past 50 lines in \
-one step, the rest dropped; error: a script error; none on plain and node lines) (debug.message \
-writes the value wired to its value input after the text; an action whose failure no node reads, as character.teleport \
-with success and error unwired, logs \"<object> · <node label> falhou: <reason>\" once per node \
-in the run), a summary of the logic actions that ran, \
+one step, the rest dropped; error: a script error; none on plain lines), \
 sounds [{time, text: the audio's name, kind?, started?, channel, volume?, effective_volume, \
-fade?}] (no kind: played once by audio.play or action.sound, always on the effects channel; loop, stop and \
-volume: what logic changed in what plays, only when it changed; a loop has started: true when \
+fade?}] (no kind: played once by audio.play, always on the effects channel; loop, stop and \
+volume: what scripts changed in what plays, only when it changed; a loop has started: true when \
 it starts or starts over, and none when it was already playing and only took another volume; \
 channel music|effects, all for a stop, master for a volume; effective_volume: how loud it is \
 heard, its volume × its channel's volume × the master volume as they are when its step ends, \
@@ -2150,10 +2019,10 @@ end {music?: {asset, name, volume}, loops: [same], volumes: \
 {master, music, effects}} (left out when nothing loops and every volume is 1; the music goes on \
 through scene changes and restarts, effect loops end with their scene, the game pause freezes \
 effects only), movement and area events {time, kind: jump|land|leave|side|surface|posture|\
-area_enter|area_exit, object, other?} as the game fires them (also when its logic then removes \
+area_enter|area_exit, object, other?} as the game fires them (also when a script then removes \
 the objects involved or changes scene), the game's own pause (pauses: [{time, paused}], each change, left \
 out when none; paused: the state at the end; in the pause the world, waits included, stands \
-still while logic, input actions and interface clicks go on; a game.quit node ends the run, \
+still while input actions and interface clicks go on; game.quit() ends the run, \
 stopped_at reason quit with the object that asked), the game camera at the end {active, mode, \
 position, forward, fov}, the game interface at the end (ui: texts with their values, bars, buttons; \
 cursor_free: whether a person's cursor would be free to click them; view_size: the game view \
@@ -2172,9 +2041,9 @@ start a variable elsewhere), spawn (place the player), bot (a character that wal
 points, jumping where told and waiting for moving platforms, and reports the points reached or \
 where and why it got stuck) and until (stop when something happens, a variable reaching a value \
 or the bot ending included; then_seconds goes on that long after, to see what follows). Draws \
-repeat: random.number takes them from seed \
-(default 0, echoed in the report; vary it to see other draws), and copies made by action.spawn \
-get the same IDs on every run (not those of the logic setup creates: see seed). state_hash, 16 \
+repeat: they come from seed \
+(default 0, echoed in the report; vary it to see other draws), and copies scripts make \
+get the same IDs on every run (not those of objects setup creates: see seed). state_hash, 16 \
 hex digits, fingerprints the game state at the end: equal hashes, same state (the seed counts \
 even with no draws, and so do IDs: objects setup creates change it on each call); check_replay \
 checks that a run repeats itself. With scripts, script_time [{path, calls (callbacks and \
@@ -2314,7 +2183,7 @@ when check_replay is set and bot with a bot; ortho and orbit add backdrop, and w
 to bottom from column 0, row 0 at the top left), grid, image_size}.";
 
 /// Values of oxy_console's origin.
-const CONSOLE_ORIGINS: [&str; 4] = ["editor", "agente", "jogo", "logica"];
+const CONSOLE_ORIGINS: [&str; 3] = ["editor", "agente", "jogo"];
 /// Values of oxy_console's level.
 const CONSOLE_LEVELS: [&str; 3] = ["log", "warn", "error"];
 
@@ -4023,16 +3892,6 @@ impl Tools {
                 .map(serde_json::from_value)
                 .transpose()
                 .map_err(invalid("Condições de parada (until) inválidas"))?,
-            actions: arg("actions")
-                .map(serde_json::from_value)
-                .transpose()
-                .map_err(invalid("Modo de ações inválido"))?
-                .unwrap_or_default(),
-            actions_filter: arg("actions_filter")
-                .map(serde_json::from_value)
-                .transpose()
-                .map_err(invalid("Filtro de ações inválido"))?
-                .unwrap_or_default(),
             view_size: view_size(args),
             ui: args["ui"].as_bool().unwrap_or(true),
             seed: arg("seed")
@@ -4675,9 +4534,6 @@ fn highlight_text(highlighted: &Highlighted, scene: &Scene) -> Json {
 }
 
 #[cfg(test)]
-mod node_tests;
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use oxy_core::{editing, persistence};
@@ -4836,7 +4692,7 @@ mod tests {
         assert_eq!(shot["inputs"], simulate["inputs"]);
         assert!(SIMULATE_DESCRIPTION.contains("game interface"));
         // Esc, the game pause and quitting; clicks as a person makes them.
-        assert!(inputs.contains("{type: escape, at}") && inputs.contains("event.pause"));
+        assert!(inputs.contains("{type: escape, at}") && inputs.contains("on_pause"));
         assert!(inputs.contains("a hidden element") && inputs.contains("takes no click"));
         assert!(SIMULATE_DESCRIPTION.contains("pauses: [{time, paused}]"));
         assert!(SIMULATE_DESCRIPTION.contains("paused: the state at the end"));
@@ -4908,7 +4764,7 @@ mod tests {
             assert!(bot.contains(text), "{text}");
         }
         assert!(!bot.contains("of the start scene"), "{bot}");
-        // A point waits for a moving platform; logic holding the character is not a wall.
+        // A point waits for a moving platform; a script holding the character is not a wall.
         for text in [
             "wait_for? {object, within? (metres, default 1), height? (metres, default the \
              character's step height), timeout? (seconds, default 30)}",
@@ -4918,10 +4774,10 @@ mod tests {
             "once P's top is within 1 m of the landing's, whatever P's size",
             "no fixed waits that depend on when the bot gets there",
             "held_by? (the reasons, as [\"parada\"]",
-            "held (no progress while logic holds the character's movement with character.block or \
+            "held (no progress while a script holds the character's movement with \
              obj.character:block",
-            "ends the path at once instead, with done_at and held_by from that step, as logic \
-             that holds the character once it gets where the path leads",
+            "ends the path at once instead, with done_at and held_by from that step, as a \
+             script that holds the character once it gets where the path leads",
             "waiting (a wait_for's object did not come within reach before its timeout)",
             "absent (the character, a point's object or a wait_for's object left the running \
              scene, for stuck_after seconds)",
@@ -4993,14 +4849,14 @@ mod tests {
             .unwrap()
             .to_owned();
         assert!(status.contains("game_paused?") && status.contains("paused? (the test"));
-        // Whether a person could click the interface: a cursor logic shows, the pause, a camera.
+        // Whether a person could click the interface: a cursor a script shows, the pause, a camera.
         assert!(status.contains("cursor_free? (the game leaves the cursor free"));
         let simulate = schema("oxy_simulate");
         let listed = simulate["ui"]["description"].as_str().unwrap();
         assert!(listed.contains("and cursor_free"), "{listed}");
         assert!(SIMULATE_DESCRIPTION.contains("cursor_free: whether a person's cursor"));
         assert!(SCREENSHOT_DESCRIPTION.contains("with cursor_free"));
-        assert!(INPUTS.contains("while game.cursor shows the cursor it turns nothing"));
+        assert!(INPUTS.contains("while game.show_cursor keeps the cursor shown it turns nothing"));
     }
 
     #[test]
@@ -5140,10 +4996,10 @@ mod tests {
             assert!(scene[option]["description"].is_string(), "{option}");
         }
         let entity = schema("oxy_entity");
-        for option in ["id", "ids", "fields", "graph", "geometry"] {
+        for option in ["id", "ids", "fields", "geometry"] {
             assert!(entity[option]["description"].is_string(), "{option}");
         }
-        assert_eq!(entity["graph"]["enum"], json!(["summary", "full"]));
+        assert!(entity.get("graph").is_none());
         let required = |tool: &str| {
             definitions()
                 .as_array()
@@ -5158,27 +5014,16 @@ mod tests {
             assert!(schema("oxy_find")[option]["description"].is_string());
         }
         let catalog = schema("oxy_catalog");
-        for option in [
-            "api",
-            "area",
-            "nodes",
-            "category",
-            "operations",
-            "brief",
-            "offset",
-            "limit",
-        ] {
-            assert!(catalog[option]["description"].is_string(), "{option}");
-        }
-        assert!(ENTITY_DESCRIPTION.contains("event.input(Reiniciar).exec"));
+        let mut offered: Vec<&str> = catalog
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        offered.sort_unstable();
+        assert_eq!(offered, ["api", "area", "limit", "offset", "studio"]);
         assert!(TREE_FIELDS.contains("world_position") && TREE_FIELDS.contains("pivot"));
-        assert!(CATALOG_DESCRIPTION.contains("brief"));
-        assert!(
-            CATALOG_DESCRIPTION.contains("fresh read node")
-                && CATALOG_DESCRIPTION.contains("once per execution")
-                && CATALOG_DESCRIPTION.contains("degrees")
-        );
-        assert!(APPLY_DESCRIPTION.contains("graph and geometry full"));
+        assert!(APPLY_DESCRIPTION.contains("with geometry full"));
         // The fields of an interface element: in the catalog, patched with update_entity.
         assert!(CATALOG_DESCRIPTION.contains("ui_elements: the kinds and the fields"));
         assert!(APPLY_DESCRIPTION.contains("oxy_catalog ui_elements lists its fields"));
@@ -5547,20 +5392,12 @@ mod tests {
         ] {
             assert!(APPLY_DESCRIPTION.contains(text), "{text}");
         }
-        assert!(
-            CATALOG_DESCRIPTION.contains("choices") && CATALOG_DESCRIPTION.contains("input_keys")
-        );
-        assert!(CATALOG_DESCRIPTION.contains("gives min and max"));
-        assert!(APPLY_DESCRIPTION.contains("one with min and max only numbers within them"));
-        for description in [SIMULATE_DESCRIPTION, CONSOLE_DESCRIPTION] {
-            assert!(description.contains("falhou: <reason>"), "{description}");
-            assert!(description.contains("value input"), "{description}");
-        }
+        assert!(CATALOG_DESCRIPTION.contains("input_keys"));
         // Names are kept apart only by create and rename, so the description says so.
         assert!(APPLY_DESCRIPTION.contains("name two actions share comes back in warnings"));
         assert!(!APPLY_DESCRIPTION.contains("names are unique"));
         assert!(INPUTS.contains("by ID or name"));
-        // Warnings cover a node that stops with an error, not only what the game ignores.
+        // Warnings cover what stops with an error, not only what the game ignores.
         let validate = definitions()
             .as_array()
             .unwrap()
@@ -5571,12 +5408,8 @@ mod tests {
             .unwrap()
             .to_owned();
         for description in [validate.as_str(), APPLY_DESCRIPTION] {
-            assert!(
-                description.contains("stop on") && description.contains("action.component"),
-                "{description}"
-            );
+            assert!(description.contains("stop on"), "{description}");
         }
-        assert!(validate.contains("outside their range"), "{validate}");
     }
 
     #[test]
@@ -6039,8 +5872,8 @@ mod tests {
 
     /// What the tools tell of scripts on files (stage 5h): the names a script gives as uses
     /// and as warnings when a batch deletes them, the attributes attach_script created and the
-    /// callbacks that never run, the scripts in the scene tree and in objects, clear_logic, the
-    /// errors a run tells, the VM made anew and unknown options.
+    /// callbacks that never run, the scripts in the scene tree and in objects, the errors a run
+    /// tells, the VM made anew and unknown options.
     #[test]
     fn files_tell_what_scripts_use_create_and_fail_on() {
         let dir = std::env::temp_dir().join(format!("oxy-mcp-scripts-5h-{}", new_id()));
@@ -6128,8 +5961,7 @@ mod tests {
         // Deleting what the script reads is done, with the line it breaks.
         let deleted = call(
             "oxy_apply",
-            json!({"commands": [{"op": "delete_variable", "variable": "Contagem"},
-                                {"op": "clear_logic", "entity": "Controle"}]}),
+            json!({"commands": [{"op": "delete_variable", "variable": "Contagem"}]}),
         )
         .unwrap();
         let warnings = deleted["warnings"].to_string();
@@ -6137,19 +5969,30 @@ mod tests {
             warnings.contains("Pista/area.luau:5: vars.get: a variável do jogo \\\"Contagem\\\" não existe mais no projeto"),
             "{warnings}"
         );
+        // What an agent still knows of the nodes: their commands are answered with what to do
+        // instead, and their options as unknown ones.
+        let gone = call(
+            "oxy_apply",
+            json!({"commands": [{"op": "clear_logic", "entity": "Controle"}]}),
+        )
+        .unwrap_err();
         assert!(
-            warnings.contains("Controle não tinha lógica de nós"),
-            "{warnings}"
+            gone.contains("os nós saíram da OXY na 0.7.3; escreva a lógica num script"),
+            "{gone}"
+        );
+        let entity = call("oxy_entity", json!({"id": "Controle", "graph": "full"})).unwrap();
+        assert!(entity.get("graph").is_none(), "{entity}");
+        assert_eq!(
+            entity["unknown_options"],
+            json!(["graph: opção desconhecida, ignorada"])
         );
         // The descriptions say all of it.
         for (description, text) in [
-            (APPLY_DESCRIPTION, "clear_logic {entity}"),
             (APPLY_DESCRIPTION, "attributes_created"),
             (
                 APPLY_DESCRIPTION,
                 "comes back in warnings with the script's line",
             ),
-            (CATALOG_DESCRIPTION, "nodes: true"),
             (CATALOG_DESCRIPTION, "api (names as scripts write them"),
             (SIMULATE_DESCRIPTION, "script_errors [{object?"),
             (SIMULATE_DESCRIPTION, "traceback? [{path, line, function?}]"),
@@ -8458,7 +8301,7 @@ mod tests {
             (
                 &json!("quit"),
                 &json!({"id": door, "name": "Porta"}),
-                &json!("Porta pediu para sair do jogo (nó Sair do jogo)")
+                &json!("Porta pediu para sair do jogo")
             ),
             "{report}"
         );
@@ -10450,8 +10293,8 @@ mod tests {
             "schema-N.….backup.json",
             "<name>.<ext> in folder",
             "in_place: true",
-            "action.sound",
-            "action.sound_loop",
+            "audio.play",
+            "audio.loop",
             "A .modelo.json from another project",
             "Agente: Importar modelo",
         ] {
@@ -10482,8 +10325,8 @@ mod tests {
             "stopped?",
             "same seq",
             "keeps the last",
-            // Node errors stay plain lines: a level filter would hide them unannounced.
-            "node lines have none",
+            // A level filter hides the plain lines: said, or they would go unannounced.
+            "plain lines have none",
             "or error (script errors)",
         ] {
             assert!(CONSOLE_DESCRIPTION.contains(text), "{text}");
@@ -10491,7 +10334,7 @@ mod tests {
         assert!(!CONSOLE_DESCRIPTION.contains("warning"));
         assert_eq!(
             console["origin"]["anyOf"][0]["enum"],
-            json!(["editor", "agente", "jogo", "logica"])
+            json!(["editor", "agente", "jogo"])
         );
         assert!(
             CONSOLE_DESCRIPTION.contains("last_seq") && CONSOLE_DESCRIPTION.contains("Live only")
@@ -11432,7 +11275,7 @@ mod tests {
         );
         let whole = catalog(json!({})).unwrap();
         assert_eq!(whole["studio"], *studio);
-        let error = catalog(json!({"studio": true, "nodes": true})).unwrap_err();
+        let error = catalog(json!({"studio": true, "area": "audio"})).unwrap_err();
         assert!(
             error.contains("studio traz só a seção do Estúdio"),
             "{error}"
@@ -11453,13 +11296,13 @@ mod tests {
     #[test]
     fn every_command_is_described_for_agents_and_in_the_guide() {
         let ops = oxy_core::studio::catalog::variants::<oxy_core::command::Command>();
-        assert!(ops.len() > 60, "{ops:?}");
+        assert!(ops.len() > 50, "{ops:?}");
         for op in ["mesh_edit", "create_curve", "uv_edit", "paint", "edit_keys"] {
             assert!(ops.iter().any(|o| o == op), "{op}: {ops:?}");
         }
         let guide = include_str!("../../../docs/agentes-mcp.md");
         // In the description, as a command: its name and then its fields, the name a whole one
-        // (connect is not described by disconnect {…}, texture not by set_texture {…}).
+        // (texture is not described by set_texture {…}).
         let described = |text: &str, op: &str| {
             let form = format!("{op} {{");
             text.match_indices(&form).any(|(at, _)| {
@@ -11469,8 +11312,8 @@ mod tests {
                     .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
             })
         };
-        assert!(described("- connect {entity}", "connect"));
-        assert!(!described("connect, disconnect {entity}", "connect"));
+        assert!(described("- texture {entity}", "texture"));
+        assert!(!described("texture, set_texture {entity}", "texture"));
         let mut missing = Vec::new();
         for op in &ops {
             if !described(APPLY_DESCRIPTION, op) {
@@ -11482,6 +11325,35 @@ mod tests {
             }
         }
         assert!(missing.is_empty(), "{missing:#?}");
+    }
+
+    /// The node graph left the tools: no description, schema or instruction speaks of it.
+    #[test]
+    fn no_tool_speaks_of_the_node_graph() {
+        let told = format!("{} {}", definitions(), crate::INSTRUCTIONS);
+        for gone in [
+            "logic graph",
+            "legacy logic",
+            "Legacy logic",
+            "legacy node",
+            "logic node",
+            "add_node",
+            "set_node_params",
+            "arrange_logic",
+            "clear_logic",
+            "debug.message",
+            "event.",
+            "action.",
+            "actions_filter",
+            "logica",
+        ] {
+            let at = told.find(gone);
+            assert!(
+                at.is_none(),
+                "{gone}: {:?}",
+                at.and_then(|at| told.get(at..at + 80))
+            );
+        }
     }
 
     /// docs/agentes-mcp.md lists every tool in its table, so a new tool comes with its row and
@@ -11562,18 +11434,13 @@ mod tests {
         assert!(INPUTS.contains("refused before the run"));
         assert!(PLAY_INPUTS.contains("clicked objects by ID or name"));
         for text in [
-            "action.component(visible → Resultado)",
             "referenced_by",
             "each keyframe with rotation_degrees",
             "which update_entity refuses in keyframes",
-            "unless an input connected to that param replaces it",
-            "attribute.set(Aviso, value = \"3\"); a label still repeated ends in #N",
-            "{\"Object\": \"<id>\", \"name\": \"Resultado\"}",
         ] {
             assert!(ENTITY_DESCRIPTION.contains(text), "{text}");
         }
         assert!(APPLY_DESCRIPTION.contains("it takes the scene's ID or its name"));
-        assert!(CATALOG_DESCRIPTION.contains("a scene, an input_action or a variable"));
         let entity = schema("oxy_entity");
         let fields = entity["fields"]["description"].as_str().unwrap();
         assert!(fields.contains("camera_control camera_rig"), "{fields}");

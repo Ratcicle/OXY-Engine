@@ -1186,7 +1186,7 @@ return M
         ("scripts/bala.luau", bullet),
     ]));
     let request: SimulationRequest = serde_json::from_value(json!({
-        "seconds": 3, "check_replay": true, "actions": "none", "ui": false
+        "seconds": 3, "check_replay": true, "ui": false
     }))
     .unwrap();
     let simulate = || headless::run_with_scripts(&project, scripts.clone(), &request).unwrap();

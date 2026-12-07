@@ -1691,7 +1691,7 @@ fn copies_are_reached_in_the_same_batch_by_their_original() {
         (
             json!([{"op": "duplicate_entities", "ids": [original]},
                    {"op": "rename_entity", "entity": "$0@fantasma", "name": "X"}]),
-            "fantasma (nenhum objeto, nó ou animação do projeto tem esse ID)".to_owned(),
+            "fantasma (nenhum objeto ou animação do projeto tem esse ID)".to_owned(),
         ),
         (
             json!([{"op": "duplicate_entities", "ids": [original]},

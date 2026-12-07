@@ -994,7 +994,6 @@ fn a_replay_and_a_vm_made_anew_with_memory_and_messages_stay_identical() {
         "seconds": 3,
         "check_replay": true,
         "check_vm_reset": true,
-        "actions": "none",
         "ui": false
     }))
     .unwrap();
@@ -1058,7 +1057,7 @@ return M
         object("Leve", &["scripts/leve.luau"]),
     ]);
     let request: SimulationRequest =
-        serde_json::from_value(json!({ "seconds": 0.5, "actions": "none", "ui": false })).unwrap();
+        serde_json::from_value(json!({ "seconds": 0.5, "ui": false })).unwrap();
     let (report, _) = headless::run_with_scripts(
         &project,
         sources(&[(PATH, source), ("scripts/leve.luau", light)]),
@@ -1087,7 +1086,6 @@ fn projects_without_scripts_stay_as_they_were_under_the_check_of_a_vm_made_anew(
         serde_json::from_value(json!({
             "seconds": 8,
             "check_vm_reset": vm,
-            "actions": "none",
             "ui": false
         }))
         .unwrap()

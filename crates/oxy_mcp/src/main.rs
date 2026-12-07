@@ -15,18 +15,16 @@ const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const INSTRUCTIONS: &str = "OXY Engine is a desktop game editor (Rust). A project has scenes (2D \
 or 3D); a scene is a flat list of objects with parent links; objects have a transform, an optional \
 shape, material, attributes, components (colliders, character, platform, camera control, 2D \
-movement), a logic graph of nodes and animation clips. Start with oxy_status, then oxy_project and \
+movement), scripts and animation clips. Start with oxy_status, then oxy_project and \
 oxy_scene; when the person wants a new game, oxy_new_project creates its project (on files) in the \
 folder they name. Game logic is Luau scripts: .luau files in any folder of the project folder \
 (folders starting with '.' are outside), named by their path from it (Pista/porta.luau); read \
 the API you need in oxy_catalog (api) first, write and check them with oxy_scripts (or your file \
 tools), require modules with require(\"@project/Folder/name\"), attach them with oxy_apply \
 attach_script and test with oxy_simulate (script_errors, check_vm_reset); their errors come as \
-<path>.luau:LINE, and oxy_scripts vscode sets VS Code up for the person. The logic node graph is \
-legacy (frozen since 0.7) and still runs: oxy_catalog nodes lists its nodes; clear_logic takes an \
-object's graph off once a script does its work. Reads are compact JSON with floats rounded \
+<path>.luau:LINE, and oxy_scripts vscode sets VS Code up for the person. Reads are compact JSON with floats rounded \
 to 4 decimals (4 significant digits below 1; under 0.00001 they read 0): long lists come in pages \
-(limit, offset, next_offset), oxy_entity summarizes logic and geometry unless asked in full, and \
+(limit, offset, next_offset), oxy_entity summarizes geometry unless asked in full, and \
 world positions and boxes (oxy_scene fields, oxy_entity) measure distances across parent groups; \
 oxy_studio reads meshes, their components, UVs, texture pixels and animation keys exactly. Edit the project only through oxy_apply (atomic batches, validated with the editor's own rules) \
 and oxy_import (PNG and WAV files, or another project's .modelo.json, the person points you to). In a project in folders (oxy_project \
@@ -262,12 +260,12 @@ mod tests {
         );
         let entity = echo(
             "oxy_entity",
-            json!({"ids": ["a", "b"], "fields": ["world"], "graph": "full"}),
+            json!({"ids": ["a", "b"], "fields": ["world"], "geometry": "full"}),
         );
         assert_eq!(entity["method"], "entity");
         assert_eq!(
             entity["params"],
-            json!({"ids": ["a", "b"], "fields": ["world"], "graph": "full"})
+            json!({"ids": ["a", "b"], "fields": ["world"], "geometry": "full"})
         );
         let found = echo("oxy_find", json!({"text": "porta", "offset": 2}));
         assert_eq!(found["params"], json!({"text": "porta", "offset": 2}));
@@ -294,12 +292,12 @@ mod tests {
         // argument does not.
         let console = echo(
             "oxy_console",
-            json!({"since": 7, "origin": ["jogo", "logica"]}),
+            json!({"since": 7, "origin": ["jogo", "agente"]}),
         );
         assert_eq!(console["method"], "console");
         assert_eq!(
             console["params"],
-            json!({"since": 7, "origin": ["jogo", "logica"], "limit": null, "level": null,
+            json!({"since": 7, "origin": ["jogo", "agente"], "limit": null, "level": null,
                    "script": null})
         );
         let image = std::env::temp_dir().join("placa.png").display().to_string();
@@ -593,14 +591,7 @@ mod tests {
             .find(|t| t["name"] == "oxy_simulate")
             .cloned()
             .unwrap();
-        for option in [
-            "setup",
-            "spawn",
-            "until",
-            "actions",
-            "actions_filter",
-            "watch",
-        ] {
+        for option in ["setup", "spawn", "until", "watch"] {
             assert!(
                 simulate["inputSchema"]["properties"].get(option).is_some(),
                 "{option}"
@@ -684,7 +675,6 @@ mod tests {
                 "Objetos observados inválidos",
             ),
             (json!({"until": {"cena": true}}), "until"),
-            (json!({"actions": "tudo"}), "Modo de ações inválido"),
             (json!({"spawn": {"entity": "x"}}), "spawn inválido"),
         ] {
             let mut args = args;

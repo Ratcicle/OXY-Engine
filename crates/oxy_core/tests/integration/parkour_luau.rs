@@ -157,7 +157,6 @@ fn course(seconds: u32, checks: bool) -> Json {
     json!({
         "seconds": seconds,
         "seed": 0,
-        "actions": "none",
         "check_replay": checks,
         "check_vm_reset": checks,
         "inputs": [{ "type": "click", "at": 0.5, "entity": "Jogar" }],
@@ -266,7 +265,6 @@ fn the_falling_tiles_in_luau_keep_no_state_in_their_vm() {
         "scene": "Pista",
         "seconds": 12,
         "seed": 0,
-        "actions": "none",
         "check_replay": true,
         "check_vm_reset": true,
         "spawn": { "entity": "Jogador", "position": [0., 1.02, -192.] },
@@ -322,7 +320,6 @@ fn the_parkour_in_luau_answers_the_menus_pauses_falls_and_restarts() {
     let scripted = run(json!({
         "seconds": 30,
         "seed": 0,
-        "actions": "none",
         "check_replay": true,
         "check_vm_reset": true,
         "inputs": inputs,
@@ -363,7 +360,6 @@ fn the_parkour_in_luau_ties_keeps_and_beats_the_record() {
             "scene": "Pista",
             "seconds": 20,
             "seed": 0,
-            "actions": "none",
             "save": save,
             "inputs": inputs,
             "spawn": { "entity": "Jogador", "position": [0., 4.02, -300.] },
