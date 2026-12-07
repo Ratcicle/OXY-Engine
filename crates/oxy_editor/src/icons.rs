@@ -382,6 +382,77 @@ pub fn split_button(ui: &mut Ui, split: Split) -> (Response, Response) {
     );
     (main.on_hover_text(tooltip), more.on_hover_text(arrow))
 }
+/// How wide a [`text_split_button`] is: the text button `label` would be, and the arrow.
+pub fn text_split_width(ui: &Ui, label: &str) -> f32 {
+    text_button_width(ui, label) + SPLIT_ARROW
+}
+/// How wide a button with only the text `label` is on a row of them.
+pub fn text_button_width(ui: &Ui, label: &str) -> f32 {
+    let font = egui::FontId::proportional(theme::LABEL_SIZE);
+    let text = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font, Color32::WHITE);
+    (text.size().x + 2. * ui.spacing().button_padding.x).ceil()
+}
+/// A button with only its name and an arrow joined to it, with no gap, on the background of the
+/// text buttons beside it: the name acts and the arrow opens a menu. Answers the response of
+/// each half, for the caller to tell what it does; `arrow` is the accessible name of the arrow.
+pub fn text_split_button(ui: &mut Ui, label: &str, arrow: &str) -> (Response, Response) {
+    let main_width = text_button_width(ui, label);
+    let (whole, _) = ui.allocate_exact_size(
+        Vec2::new(main_width + SPLIT_ARROW, theme::CONTROL_HEIGHT),
+        Sense::hover(),
+    );
+    let (left, right) = whole.split_left_right_at_x(whole.left() + main_width);
+    let main = ui.interact(left, ui.id().with(("split", label)), Sense::click());
+    let more = ui.interact(right, ui.id().with(("split_arrow", label)), Sense::click());
+    for (response, name) in [(&main, label), (&more, arrow)] {
+        register_qa(ui, name, response.rect);
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), name)
+        });
+    }
+    let half = |response: &Response, left: bool, open: bool| {
+        let visuals = ui.style().interact(response);
+        let (west, east) = if left { (3, 0) } else { (0, 3) };
+        let corners = egui::CornerRadius {
+            nw: west,
+            sw: west,
+            ne: east,
+            se: east,
+        };
+        let fill = if open {
+            SPLIT_OPEN
+        } else {
+            visuals.weak_bg_fill
+        };
+        ui.painter().rect(
+            response.rect,
+            corners,
+            fill,
+            visuals.bg_stroke,
+            egui::StrokeKind::Inside,
+        );
+        if open {
+            Color32::WHITE
+        } else {
+            visuals.text_color()
+        }
+    };
+    let ink = half(&main, true, false);
+    ui.painter().text(
+        left.center(),
+        egui::Align2::CENTER_CENTER,
+        label,
+        egui::FontId::proportional(theme::LABEL_SIZE),
+        ink,
+    );
+    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&more));
+    let ink = half(&more, false, open);
+    let chevron = Rect::from_center_size(right.center(), Vec2::splat(10.));
+    draw(ui, chevron, Icon::ChevronDown, ink);
+    (main, more)
+}
 /// Records an unlabeled control under its accessible name, so native QA can click it
 /// by the same text a labelled button would show.
 pub(crate) fn register_qa(ui: &Ui, label: &str, rect: Rect) {

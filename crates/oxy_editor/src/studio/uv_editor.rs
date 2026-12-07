@@ -1,8 +1,8 @@
 //! The UV tab of the Studio: the islands of the selected piece on its texture, moved, turned,
 //! scaled and laid out again. The selection and what an edit moves, the edits of the buttons
-//! and of the keys and the step of the undo they make are here; the box and its handles, the
-//! texture panel, the rows, the card, the warning of overlaps, the status line and the keys are
-//! each in a module of their own.
+//! and of the keys and the step of the undo they make are here; Desdobrar, the box and its
+//! handles, the texture panel, the rows, the card, the warning of overlaps, the status line and
+//! the keys are each in a module of their own.
 mod card;
 mod gesture;
 mod overlap;
@@ -11,6 +11,7 @@ mod select;
 mod shortcuts;
 mod status;
 mod toolbar;
+mod unfold;
 
 use crate::app::{Editor, Snapshot};
 use egui::Color32;
@@ -28,6 +29,7 @@ use select::{Combine, Picked, Selected};
 pub(crate) use shortcuts::{HELP as SHORTCUTS_HELP, list as shortcuts_list};
 use std::{borrow::Cow, sync::Arc};
 use toolbar::Tool;
+pub(crate) use toolbar::{UNFOLD_ANGLE, UNFOLD_ANGLES};
 
 /// The steps of the undo the UV tab makes.
 const MOVE: &str = "Mover UV";
@@ -64,6 +66,8 @@ pub(crate) struct UvState {
     seen: Option<(u64, UvMode, Picked, Arc<Selected>)>,
     /// The number being typed in the card.
     draft: card::Draft,
+    /// The angle being typed in Dobra até.
+    angle_draft: Option<u8>,
     status: Option<Status>,
 }
 impl UvState {
@@ -72,6 +76,7 @@ impl UvState {
         self.points = UvSelection::default();
         self.points_on = None;
         self.draft = None;
+        self.angle_draft = None;
         self.status = None;
     }
 }
@@ -623,13 +628,17 @@ impl Editor {
             place.and_then(|place| refusals[place])
         };
         let mut checks = self.studio.uv.checks;
-        let clicked = toolbar::row(&mut left, &mut checks, &refused);
+        let mut angle = toolbar::Angle::new(self.unfold_angle(), self.studio.uv.angle_draft);
+        let clicked = toolbar::row(&mut left, &mut checks, &mut angle, &refused);
         self.studio.uv.checks = checks;
+        self.studio.uv.angle_draft = angle.draft;
+        self.set_unfold_angle(angle.kept);
         match clicked {
             Some(Tool::Rotate) => self.uv_rotate_quarter(),
             Some(Tool::MirrorAcross) => self.uv_mirror(Flip::Horizontal),
             Some(Tool::MirrorDown) => self.uv_mirror(Flip::Vertical),
             Some(Tool::Auto) => self.uv_auto(),
+            Some(Tool::Unfold) => self.uv_unfold(),
             Some(Tool::Project) => self.uv_project(),
             Some(Tool::Snap | Tool::Carry) | None => {}
         }

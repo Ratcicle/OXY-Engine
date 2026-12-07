@@ -5,6 +5,7 @@ use super::shortcuts;
 use crate::studio::paint;
 use crate::{icons, theme, widgets};
 use egui::{Color32, RichText, Ui, Vec2};
+use oxy_core::geometry::uv;
 
 /// Space between two controls of the second row.
 const SPACING: f32 = 6.;
@@ -18,17 +19,19 @@ pub(crate) enum Tool {
     MirrorAcross,
     MirrorDown,
     Auto,
+    Unfold,
     Project,
     Snap,
     Carry,
 }
 
 /// The controls in the order of the row.
-pub(crate) const TOOLS: [Tool; 7] = [
+pub(crate) const TOOLS: [Tool; 8] = [
     Tool::Rotate,
     Tool::MirrorAcross,
     Tool::MirrorDown,
     Tool::Auto,
+    Tool::Unfold,
     Tool::Project,
     Tool::Snap,
     Tool::Carry,
@@ -42,14 +45,23 @@ impl Tool {
             Self::MirrorAcross => "Espelhar ↔",
             Self::MirrorDown => "Espelhar ↕",
             Self::Auto => "Auto UV",
+            Self::Unfold => "Desdobrar",
             Self::Project => "Projetar da vista",
             Self::Snap => "Encaixar em pixels",
             Self::Carry => "Mover a pintura junto",
         }
     }
-    /// The hover text: the name, its key where it has one, and what it does.
-    pub(crate) fn tip(self) -> String {
+    /// The hover text: the name, its key where it has one, and what it does, Desdobrar with the
+    /// angle it would use.
+    pub(crate) fn tip(self, angle: u8) -> String {
         let (key, does) = match self {
+            Self::Unfold => {
+                return format!(
+                    "{}. Abre as faces selecionadas como uma caixa de papel: vizinhas que dobram \
+                     até {angle}° ficam juntas numa ilha; as dobras maiores viram corte.",
+                    self.label()
+                );
+            }
             Self::Rotate => (
                 Some(shortcuts::ROTATE_KEY),
                 "Gira a seleção um quarto de volta, no sentido horário.",
@@ -100,7 +112,7 @@ impl Tool {
 
 /// Why the button `tool` has nothing to act on, in the mode `mode` with `faces` faces lit on
 /// the image and `points` points selected; nothing when it has. The buttons that turn and
-/// mirror need a selection with a size, and the two that lay faces out need faces: by point
+/// mirror need a selection with a size, and the three that lay faces out need faces: by point
 /// they say to choose the faces in another mode. The two boxes are never refused.
 pub(crate) fn refusal(
     tool: Tool,
@@ -111,7 +123,7 @@ pub(crate) fn refusal(
     if !tool.edits() {
         return None;
     }
-    let lays_out = matches!(tool, Tool::Auto | Tool::Project);
+    let lays_out = matches!(tool, Tool::Auto | Tool::Unfold | Tool::Project);
     match mode {
         UvMode::Point if lays_out => Some("Use o modo Ilha ou Face para escolher as faces."),
         UvMode::Point if points < 2 => Some("Selecione dois pontos ou mais."),
@@ -138,24 +150,193 @@ impl Default for Checks {
     }
 }
 
-fn label_font() -> egui::FontId {
-    egui::FontId::proportional(theme::LABEL_SIZE)
+/// The angles Dobra até takes, in whole degrees, and the one it starts with.
+pub(crate) const UNFOLD_ANGLES: std::ops::RangeInclusive<u8> = 0..=uv::MAX_UNFOLD_ANGLE as u8;
+pub(crate) const UNFOLD_ANGLE: u8 = uv::UNFOLD_ANGLE as u8;
+
+/// The name of the field of the angle, which is also its QA name, and of the arrow that opens
+/// the menu it is in.
+pub(crate) const ANGLE: &str = "Dobra até";
+pub(crate) const ANGLE_MENU: &str = "Opções do desdobrar";
+const ANGLE_TIP: &str = "Faces vizinhas que dobram até este ângulo ficam na mesma ilha; uma \
+    dobra maior vira corte. De 0° a 180°.";
+/// The hover text of the field in the Opções menu, where the suggestions do not show.
+const ANGLE_TIP_NARROW: &str = "Faces vizinhas que dobram até este ângulo ficam na mesma ilha; \
+    uma dobra maior vira corte. 20° serve a bolas e vasos, 36° a quase tudo, 45° a peças de 8 \
+    lados.";
+/// The angles the menu of the arrow suggests, and what each one is for.
+const SUGGESTIONS: [(u8, &str); 3] = [
+    (20, "· bolas e vasos"),
+    (36, "· padrão, para quase tudo"),
+    (45, "· peças de 8 lados"),
+];
+/// What the menu of the arrow adds with Mover a pintura junto ticked.
+const CARRY_NOTE: &str = "Com Mover a pintura junto, as ilhas ficam no tamanho de hoje.";
+/// Width of the field, and of what is in the menu of the arrow: 220 points with its margins.
+const ANGLE_FIELD: f32 = 48.;
+const ANGLE_MENU_WIDTH: f32 = 210.;
+/// Text of the suggestion that is the angle now, on the selection blue.
+const CHOSEN_TEXT: Color32 = Color32::from_rgb(185, 211, 243);
+
+/// The angle of Desdobrar on a frame of the row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Angle {
+    /// The angle the editor keeps.
+    pub(crate) kept: u8,
+    /// The one being typed or dragged in the field, until the edit ends.
+    pub(crate) draft: Option<u8>,
+    /// Whether the field is still being edited.
+    editing: bool,
+}
+impl Angle {
+    pub(crate) fn new(kept: u8, draft: Option<u8>) -> Self {
+        Self {
+            kept,
+            draft,
+            editing: false,
+        }
+    }
+    /// The angle Desdobrar would use now.
+    pub(crate) fn now(self) -> u8 {
+        self.draft.unwrap_or(self.kept)
+    }
+    /// Ends the edit of the field: what was typed is the angle. `now` ends it in the middle, as
+    /// a click on Desdobrar does.
+    fn settle(&mut self, now: bool) {
+        if (now || !self.editing)
+            && let Some(typed) = self.draft.take()
+        {
+            self.kept = typed;
+        }
+    }
 }
 
-/// How wide the button of `tool` is.
-fn button_width(ui: &Ui, tool: Tool) -> f32 {
-    let text = ui
-        .painter()
-        .layout_no_wrap(tool.label().to_owned(), label_font(), Color32::WHITE);
-    (text.size().x + 2. * ui.spacing().button_padding.x).ceil()
+/// What a text typed in the field asks for: a number, with or without the sign of degrees. It is
+/// rounded to a whole angle, and the field brings it into its range.
+fn typed_angle(text: &str) -> Option<f64> {
+    let text = text.trim().trim_end_matches('°').trim_end();
+    let typed: f64 = text.replace(',', ".").parse().ok()?;
+    typed.is_finite().then(|| typed.round())
+}
+
+/// Dobra até and its field, with the hover text `tip`, off while `refused` tells why Desdobrar
+/// is. A number typed counts once the edit ends; Esc leaves the field without it.
+fn angle_field(ui: &mut Ui, angle: &mut Angle, tip: &str, refused: Option<&str>) {
+    ui.spacing_mut().item_spacing.x = 4.;
+    ui.label(
+        RichText::new(ANGLE)
+            .font(label_font())
+            .color(theme::TEXT_MUTED),
+    );
+    // The look of a menu leaves a field without its box.
+    let usual = ui.ctx().style();
+    ui.visuals_mut().widgets = usual.visuals.widgets.clone();
+    ui.spacing_mut().button_padding = usual.spacing.button_padding;
+    let size = Vec2::new(ANGLE_FIELD, theme::CONTROL_HEIGHT);
+    ui.spacing_mut().interact_size = size;
+    let mut shown = angle.now();
+    let unread = std::cell::Cell::new(false);
+    let response = ui.add_sized(
+        size,
+        egui::DragValue::new(&mut shown)
+            .range(UNFOLD_ANGLES)
+            .speed(1.)
+            .max_decimals(0)
+            .suffix("°")
+            .custom_parser(|text| {
+                let typed = typed_angle(text);
+                unread.set(typed.is_none());
+                typed
+            }),
+    );
+    icons::register_qa(ui, ANGLE, response.rect);
+    if response.changed() {
+        angle.draft = Some(shown);
+    }
+    // An emptied field, or a text that is no number, asks for nothing: not for the last number
+    // it had on the way there.
+    if unread.get() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        angle.draft = None;
+    }
+    angle.editing = response.has_focus() || response.dragged();
+    response
+        .on_hover_text(tip)
+        .on_disabled_hover_text(refused.unwrap_or_default());
+}
+
+/// Desdobrar on the row: its name, and the arrow that opens the menu of the angle under the
+/// whole button. Answers whether the name was clicked.
+fn unfold_button(ui: &mut Ui, angle: &mut Angle, carry: bool, refused: Option<&str>) -> bool {
+    let label = Tool::Unfold.label();
+    let (name, arrow) = ui
+        .add_enabled_ui(refused.is_none(), |ui| {
+            icons::text_split_button(ui, label, ANGLE_MENU)
+        })
+        .inner;
+    let why = refused.unwrap_or_default();
+    let arrow = arrow.on_hover_text(ANGLE_MENU).on_disabled_hover_text(why);
+    if refused.is_none() {
+        egui::Popup::menu(&arrow)
+            .anchor(name.rect.union(arrow.rect))
+            .gap(2.)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| angle_menu(ui, angle, carry));
+    }
+    name.on_hover_text(Tool::Unfold.tip(angle.now()))
+        .on_disabled_hover_text(why)
+        .clicked()
+}
+
+/// The menu of the arrow: the field, the suggestions, each of which sets the angle and closes
+/// the menu, and what Mover a pintura junto changes.
+fn angle_menu(ui: &mut Ui, angle: &mut Angle, carry: bool) {
+    ui.set_width(ANGLE_MENU_WIDTH);
+    widgets::menu_label(ui, Tool::Unfold.label());
+    ui.horizontal(|ui| angle_field(ui, angle, ANGLE_TIP, None));
+    ui.separator();
+    for (degrees, good_for) in SUGGESTIONS {
+        let chosen = angle.now() == degrees;
+        let [number, rest] = if chosen {
+            [CHOSEN_TEXT; 2]
+        } else {
+            [theme::TEXT, theme::TEXT_MUTED]
+        };
+        let name = format!("{degrees}°");
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        let mut text = egui::text::LayoutJob::default();
+        for (part, gap, color) in [(name.as_str(), 0., number), (good_for, 4., rest)] {
+            text.append(part, gap, egui::TextFormat::simple(font.clone(), color));
+        }
+        let response = ui.add(egui::Button::selectable(chosen, text));
+        icons::register_qa(ui, &name, response.rect);
+        if response.clicked() {
+            angle.draft = Some(degrees);
+            angle.editing = false;
+            ui.close();
+        }
+    }
+    if carry {
+        ui.separator();
+        // Left-aligned: the justified layout of a menu would stretch the spaces of a line.
+        ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+            let note = RichText::new(CARRY_NOTE).size(12.).color(theme::TEXT_MUTED);
+            ui.add(egui::Label::new(note).wrap());
+        });
+    }
+}
+
+fn label_font() -> egui::FontId {
+    egui::FontId::proportional(theme::LABEL_SIZE)
 }
 
 /// How wide `tool` is on the row, with the line before it when it starts a group.
 fn width(ui: &Ui, tool: Tool, first: bool) -> f32 {
     let control = if tool.ticks() {
         paint::check_width(ui, tool.label())
+    } else if tool == Tool::Unfold {
+        icons::text_split_width(ui, tool.label())
     } else {
-        button_width(ui, tool)
+        icons::text_button_width(ui, tool.label())
     };
     if tool.starts_group() && !first {
         DIVIDER + SPACING + control
@@ -164,33 +345,53 @@ fn width(ui: &Ui, tool: Tool, first: bool) -> f32 {
     }
 }
 
-/// One control, on the row or in a line of the Opções menu. `refused` is why its edit cannot
-/// be made now. Answers whether a button was clicked; a box ticks itself.
-fn control(ui: &mut Ui, tool: Tool, checks: &mut Checks, refused: Option<&str>) -> bool {
+/// One control, on the row or, with `menu`, in a line of the Opções menu, where Desdobrar has
+/// its field beside it in place of the arrow. `refused` is why its edit cannot be made now.
+/// Answers whether a button was clicked; a box ticks itself.
+fn control(
+    ui: &mut Ui,
+    tool: Tool,
+    checks: &mut Checks,
+    angle: &mut Angle,
+    refused: Option<&str>,
+    menu: bool,
+) -> bool {
     if tool.ticks() {
         let on = match tool {
             Tool::Snap => &mut checks.snap,
             _ => &mut checks.carry,
         };
-        paint::check(ui, on, tool.label()).on_hover_text(tool.tip());
+        paint::check(ui, on, tool.label()).on_hover_text(tool.tip(angle.now()));
         return false;
     }
-    let size = Vec2::new(button_width(ui, tool), theme::CONTROL_HEIGHT);
+    if tool == Tool::Unfold && !menu {
+        return unfold_button(ui, angle, checks.carry, refused);
+    }
+    let width = icons::text_button_width(ui, tool.label());
+    let size = Vec2::new(width, theme::CONTROL_HEIGHT);
     let button = egui::Button::new(RichText::new(tool.label()).font(label_font())).min_size(size);
     let response = ui.add_enabled(refused.is_none(), button);
     icons::register_qa(ui, tool.label(), response.rect);
-    response
-        .on_hover_text(tool.tip())
+    let clicked = response
+        .on_hover_text(tool.tip(angle.now()))
         .on_disabled_hover_text(refused.unwrap_or_default())
-        .clicked()
+        .clicked();
+    if tool == Tool::Unfold {
+        ui.add_enabled_ui(refused.is_none(), |ui| {
+            angle_field(ui, angle, ANGLE_TIP_NARROW, refused);
+        });
+    }
+    clicked
 }
 
 /// The controls of the second row on what is left of it in `ui`, a left-to-right layout: as
-/// many as fit, and the others in the Opções menu. `refused` tells why the edit of a button
-/// cannot be made now. Answers the button clicked.
+/// many as fit, and the others in the Opções menu, which stays open under the boxes and the
+/// field of the angle and closes with a button. `refused` tells why the edit of a button
+/// cannot be made now. Answers the button clicked; `angle` then has the one it goes with.
 pub(crate) fn row(
     ui: &mut Ui,
     checks: &mut Checks,
+    angle: &mut Angle,
     refused: &dyn Fn(Tool) -> Option<&'static str>,
 ) -> Option<Tool> {
     ui.spacing_mut().item_spacing.x = SPACING;
@@ -209,12 +410,12 @@ pub(crate) fn row(
         if tool.starts_group() && index > 0 {
             widgets::divider(ui);
         }
-        if control(ui, *tool, checks, refused(*tool)) {
+        if control(ui, *tool, checks, angle, refused(*tool), false) {
             clicked = Some(*tool);
         }
     }
     if let Some(names) = fold.menu {
-        icons::menu_button(
+        icons::lit_menu_button(
             ui,
             icons::Icon::More,
             "Opções",
@@ -224,7 +425,7 @@ pub(crate) fn row(
                 ui.set_min_width(220.);
                 for tool in &TOOLS[fold.inline..] {
                     ui.horizontal(|ui| {
-                        if control(ui, *tool, checks, refused(*tool)) {
+                        if control(ui, *tool, checks, angle, refused(*tool), true) {
                             clicked = Some(*tool);
                             ui.close();
                         }
@@ -233,6 +434,8 @@ pub(crate) fn row(
             },
         );
     }
+    // A number typed and not yet confirmed counts when Desdobrar is clicked.
+    angle.settle(clicked == Some(Tool::Unfold));
     clicked
 }
 
@@ -336,13 +539,14 @@ mod tests {
 
     fn tools(width: f32, refused: Option<&'static str>) -> (f32, Vec<String>) {
         let mut checks = Checks::default();
+        let mut angle = Angle::new(UNFOLD_ANGLE, None);
         drawn(width, |ui| {
-            assert_eq!(row(ui, &mut checks, &|_| refused), None);
+            assert_eq!(row(ui, &mut checks, &mut angle, &|_| refused), None);
         })
     }
 
     #[test]
-    fn the_row_has_the_seven_controls_of_the_prototype_in_its_order() {
+    fn the_row_has_the_eight_controls_of_the_prototype_in_its_order() {
         assert_eq!(
             TOOLS.map(Tool::label),
             [
@@ -350,6 +554,7 @@ mod tests {
                 "Espelhar ↔",
                 "Espelhar ↕",
                 "Auto UV",
+                "Desdobrar",
                 "Projetar da vista",
                 "Encaixar em pixels",
                 "Mover a pintura junto"
@@ -364,7 +569,7 @@ mod tests {
             }
         );
         let edits: Vec<_> = TOOLS.into_iter().filter(|tool| tool.edits()).collect();
-        assert_eq!(edits, TOOLS[..5]);
+        assert_eq!(edits, TOOLS[..6]);
         let groups: Vec<_> = TOOLS
             .into_iter()
             .filter(|tool| tool.starts_group())
@@ -379,6 +584,7 @@ mod tests {
             Tool::MirrorAcross,
             Tool::MirrorDown,
             Tool::Auto,
+            Tool::Unfold,
             Tool::Project,
         ];
         // With nothing selected every button says what to select, in the words of its mode.
@@ -407,7 +613,7 @@ mod tests {
         }
         // Laying faces out takes faces: by point, however many points are selected, it asks
         // for another mode.
-        for tool in [Tool::Auto, Tool::Project] {
+        for tool in [Tool::Auto, Tool::Unfold, Tool::Project] {
             for points in [0, 2, 40] {
                 assert_eq!(
                     refusal(tool, UvMode::Point, 0, points),
@@ -425,15 +631,22 @@ mod tests {
 
     #[test]
     fn the_hover_text_of_a_button_starts_with_its_name_and_its_key() {
-        assert!(Tool::Rotate.tip().starts_with("Girar 90° (R). Gira"));
-        assert!(
-            Tool::MirrorAcross
-                .tip()
-                .starts_with("Espelhar ↔ (H). Troca")
+        for (tool, start) in [
+            (Tool::Rotate, "Girar 90° (R). Gira"),
+            (Tool::MirrorAcross, "Espelhar ↔ (H). Troca"),
+            (Tool::MirrorDown, "Espelhar ↕ (V). Troca"),
+            (Tool::Auto, "Auto UV. Dá"),
+        ] {
+            assert!(tool.tip(36).starts_with(start), "{}", tool.tip(36));
+        }
+        assert!(Tool::Snap.tip(36).contains("Ctrl ao arrastar"));
+        // Desdobrar tells the angle it would use.
+        assert_eq!(
+            Tool::Unfold.tip(36),
+            "Desdobrar. Abre as faces selecionadas como uma caixa de papel: vizinhas que dobram \
+             até 36° ficam juntas numa ilha; as dobras maiores viram corte."
         );
-        assert!(Tool::MirrorDown.tip().starts_with("Espelhar ↕ (V). Troca"));
-        assert!(Tool::Auto.tip().starts_with("Auto UV. Dá"));
-        assert!(Tool::Snap.tip().contains("Ctrl ao arrastar"));
+        assert!(Tool::Unfold.tip(20).contains("dobram até 20° ficam"));
         let tips = mode_tips();
         for (tip, start) in tips.iter().zip(["Ilha (1): ", "Face (2): ", "Ponto (3): "]) {
             assert!(tip.starts_with(start), "{tip}");
@@ -451,9 +664,10 @@ mod tests {
             );
         }
         assert!(!wide.iter().any(|found| found == "Opções"));
-        // The whole row fits what the UV tab has for it in a window of 1440 points with its
-        // panels as they open, as the prototype shows it: 836 points, less the Textura menu.
-        assert!(right <= 836. - 90., "{right}");
+        // The whole row as the prototype measures it, from x 228 to 1027. That it fits what a
+        // window of 1440 points has for it, with its panels as they open, is checked in the
+        // whole editor (`unfold/tests.rs`).
+        assert!((right - 799.).abs() <= 4., "{right}");
         let (_, narrow) = tools(330., None);
         assert!(narrow.iter().any(|found| found == "Girar 90°"));
         assert!(narrow.iter().any(|found| found == "Opções"));
@@ -461,6 +675,48 @@ mod tests {
         // With nothing selected the buttons are still there, off.
         let (_, off) = tools(900., Some("Selecione uma ilha, uma face ou pontos."));
         assert!(off.iter().any(|found| found == "Girar 90°"));
+    }
+
+    #[test]
+    fn a_typed_angle_is_a_number_with_or_without_its_sign() {
+        for (text, read) in [
+            ("45", Some(45.)),
+            (" 45° ", Some(45.)),
+            ("45 °", Some(45.)),
+            ("22,5", Some(23.)),
+            ("22.4", Some(22.)),
+            ("-3", Some(-3.)),
+            ("", None),
+            ("°", None),
+            ("quarenta", None),
+            ("inf", None),
+            ("NaN", None),
+        ] {
+            assert_eq!(typed_angle(text), read, "{text}");
+        }
+        assert_eq!((UNFOLD_ANGLES, UNFOLD_ANGLE), (0..=180, 36));
+    }
+
+    #[test]
+    fn the_name_and_the_arrow_are_one_button_like_its_neighbours() {
+        for on in [true, false] {
+            let mut halves = None;
+            let mut width = 0.;
+            drawn(400., |ui| {
+                width = icons::text_split_width(ui, "Desdobrar");
+                ui.add_enabled_ui(on, |ui| {
+                    halves = Some(icons::text_split_button(ui, "Desdobrar", ANGLE_MENU));
+                });
+            });
+            let (name, arrow) = halves.unwrap();
+            assert_eq!(name.rect.right(), arrow.rect.left(), "no gap");
+            assert_eq!(name.rect.height(), theme::CONTROL_HEIGHT);
+            assert_eq!(arrow.rect.width(), 20.);
+            // 71 + 20 points in the prototype.
+            assert!((width - 91.).abs() <= 1., "{width}");
+            assert!((name.rect.width() + 20. - width).abs() < 1e-3);
+            assert_eq!((name.enabled(), arrow.enabled()), (on, on));
+        }
     }
 
     #[test]

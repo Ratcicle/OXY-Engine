@@ -36,6 +36,8 @@ pub(super) struct Preferences {
     /// The options of the paint tools the Pintura tab remembers: what Formas draws, and how
     /// and where Gradiente paints.
     pub paint: crate::studio::KeptOptions,
+    /// Dobra até, in the UV tab: the angle Desdobrar joins faces up to, in whole degrees.
+    pub unfold_angle: u8,
     /// Edição proporcional, in Modelagem: the radius the person chose, in world metres. It
     /// counts only with `proportional_radius_set`; until then the radius is automatic, from the
     /// size of the piece being edited. Whether the switch is on is never kept: a switch
@@ -62,6 +64,7 @@ impl Default for Preferences {
             library_view: super::library::View::List,
             library_icon_size: super::library::grid::DEFAULT,
             paint: Default::default(),
+            unfold_angle: crate::studio::UNFOLD_ANGLE,
             proportional_radius: DEFAULT_RADIUS,
             proportional_radius_set: false,
             proportional_falloff: Falloff::Smooth,
@@ -180,6 +183,14 @@ impl Preferences {
                 .filter(|v| v.is_finite())
                 .map_or(super::library::grid::DEFAULT, super::library::grid::snap),
             paint: paint_options(&json),
+            // Optional too: whatever is not a whole number of degrees in the range is the
+            // angle the editor starts with.
+            unfold_angle: json
+                .get("uv_unfold_angle")
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|angle| u8::try_from(angle).ok())
+                .filter(|angle| crate::studio::UNFOLD_ANGLES.contains(angle))
+                .unwrap_or(crate::studio::UNFOLD_ANGLE),
             proportional_radius: proportional_radius.unwrap_or(DEFAULT_RADIUS),
             // A flag whose radius is missing or broken leaves the radius automatic.
             proportional_radius_set: proportional_radius.is_some()
@@ -245,6 +256,7 @@ impl Preferences {
             "paint_gradient_bands":self.paint.bands,
             "paint_gradient_whole_piece":self.paint.whole_piece,
             "paint_stamp_fixed":self.paint.stamp_fixed,
+            "uv_unfold_angle":self.unfold_angle,
             "proportional_radius_set":self.proportional_radius_set,
             "proportional_connected":self.proportional_connected});
         if let Some(folder) = &self.export_folder {
@@ -388,6 +400,21 @@ impl Editor {
         if keep {
             self.keep_preferences();
         }
+    }
+    /// Dobra até: the angle Desdobrar joins faces up to, in degrees.
+    pub(crate) fn unfold_angle(&self) -> u8 {
+        self.preferences.unfold_angle
+    }
+    /// Sets Dobra até and keeps it for the next session, as [`Self::set_record_on_move`] does.
+    pub(crate) fn set_unfold_angle(&mut self, angle: u8) {
+        if self.preferences.unfold_angle == angle {
+            return;
+        }
+        self.preferences.unfold_angle = angle;
+        if let Some(pending) = &mut self.pending_preferences {
+            pending.unfold_angle = angle;
+        }
+        self.keep_preferences();
     }
     /// Keeps for the next session what the person changed in the options of the paint tools,
     /// once the button is up: not at every step of a drag on a field.
@@ -617,6 +644,15 @@ impl Editor {
 }
 #[cfg(test)]
 impl Editor {
+    /// Takes the preferences of `other` from the file it would leave for the next session, as
+    /// an editor opened after it reads them.
+    pub(crate) fn qa_open_after(&mut self, other: &Self) {
+        let folder = std::env::temp_dir().join(format!("oxy-preferences-{}", new_id()));
+        let path = folder.join("interface.json");
+        other.preferences.save_to(&path).unwrap();
+        self.preferences = Preferences::decode(&std::fs::read(&path).unwrap()).unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
     /// Teste › Continuar o teste quando a OXY perde o foco, as applied.
     pub(crate) fn qa_play_unfocused(&self) -> bool {
         self.preferences.play_unfocused
@@ -858,6 +894,33 @@ mod tests {
             preferences.save_to(&path).unwrap();
             let read = Preferences::decode(&std::fs::read(&path).unwrap()).unwrap();
             assert_eq!(read.paint, paint);
+        }
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_dir(&folder).unwrap();
+    }
+    #[test]
+    fn the_angle_of_desdobrar_starts_at_36_and_is_remembered() {
+        let old = Preferences::decode(br#"{"scale_percent":125,"mirror_live":true}"#).unwrap();
+        assert_eq!((old.unfold_angle, old.mirror_live), (36, true));
+        assert_eq!(Preferences::default().unfold_angle, 36);
+        // What is not an angle the field takes gives the one it starts with, and the rest stays.
+        for odd in [
+            "181", "-1", "300", "20.5", "1e30", "null", "\"45\"", "[45]", "true",
+        ] {
+            let json = format!(r#"{{"scale_percent":150,"uv_unfold_angle":{odd}}}"#);
+            let read = Preferences::decode(json.as_bytes()).unwrap();
+            assert_eq!((read.unfold_angle, read.scale_percent), (36, 150), "{odd}");
+        }
+        let folder = std::env::temp_dir().join(format!("oxy-preferences-{}", new_id()));
+        let path = folder.join("interface.json");
+        for unfold_angle in [0, 20, 45, 180] {
+            let preferences = Preferences {
+                unfold_angle,
+                ..Preferences::default()
+            };
+            preferences.save_to(&path).unwrap();
+            let read = Preferences::decode(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(read.unfold_angle, unfold_angle);
         }
         std::fs::remove_file(&path).unwrap();
         std::fs::remove_dir(&folder).unwrap();

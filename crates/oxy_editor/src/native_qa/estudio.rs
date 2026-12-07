@@ -2284,6 +2284,43 @@ impl NativeQa {
             .map(|corner| glam::Vec2::from(corner.uv) * scale)
             .collect())
     }
+    /// The faces of the selected piece make `islands` islands, at the size they had at
+    /// `est_uv_mark`, and each wall shows there the two colours it had, each in its place.
+    fn uv_pipe(&self, islands: usize) -> Result<(), String> {
+        use oxy_core::geometry::uv;
+        let mesh = self.studio_mesh()?;
+        let found = uv::islands(mesh).len();
+        ensure(
+            found == islands,
+            &format!("A peça tem {found} ilhas, esperadas {islands}"),
+        )?;
+        let (before, now) = self.paint_images()?;
+        let faces: Vec<u32> = mesh.data().faces.iter().map(|face| face.id).collect();
+        let density = uv::texel_density(mesh, &faces, [now.width, now.height]);
+        ensure(
+            density.is_some_and(|density| (density - 60.).abs() < 0.01),
+            &format!("As faces deveriam estar a 60 pixels por unidade: {density:?}"),
+        )?;
+        // Between the middle of the wall and each corner of it.
+        let shown = |image: &PaintImage, corners: &[glam::Vec2]| -> Vec<[u8; 4]> {
+            let middle = corners.iter().copied().sum::<glam::Vec2>() / corners.len() as f32;
+            let points = corners.iter().map(|corner| (*corner + middle) / 2.);
+            points
+                .map(|at| image.pixel(at.x as u32, at.y as u32))
+                .collect()
+        };
+        for face in faces {
+            let (was, is) = (self.uv_corners_before(face)?, self.uv_corners(face)?);
+            if was.len() == 4 {
+                let (was, is) = (shown(before, &was), shown(now, &is));
+                ensure(
+                    was == is && was.iter().any(|color| *color != was[0]),
+                    &format!("A pintura da parede {face} mudou: {was:?} → {is:?}"),
+                )?;
+            }
+        }
+        Ok(())
+    }
     /// The same corners as the piece had them at `est_uv_mark`.
     fn uv_corners_before(&self, face: u32) -> Result<Vec<glam::Vec2>, String> {
         let (before, _) = self.paint_images()?;
@@ -2388,6 +2425,7 @@ impl NativeQa {
                     "Espelhar ↔",
                     "Espelhar ↕",
                     "Auto UV",
+                    "Desdobrar",
                     "Projetar da vista",
                     "Encaixar em pixels",
                     "Mover a pintura junto",
@@ -2423,6 +2461,8 @@ impl NativeQa {
                     "Espelhar ↔",
                     "Espelhar ↕",
                     "Auto UV",
+                    "Desdobrar",
+                    "Opções do desdobrar",
                     "Projetar da vista",
                     "Encaixar em pixels",
                     "Mover a pintura junto",
@@ -2754,6 +2794,101 @@ impl NativeQa {
                         .iter()
                         .any(|line| line == SMALLER),
                     "O Console deveria dizer que as faces ficaram menores",
+                )
+            }
+            "est_uv_pipe" => {
+                mode(UvMode::Face)?;
+                ensure(
+                    uv.carry && uv.faces.len() == 10 && uv.overlapping == 0,
+                    &format!("As 10 faces do Cano deveriam estar selecionadas: {uv:?}"),
+                )?;
+                self.uv_pipe(10)
+            }
+            "est_uv_unfold_menu" => {
+                steps(0)?;
+                for text in [
+                    "DESDOBRAR",
+                    "Dobra até",
+                    "36°",
+                    "Com Mover a pintura junto, as ilhas ficam no tamanho de hoje.",
+                ] {
+                    ensure(
+                        self.studio_shown(text),
+                        &format!("O menu do Desdobrar deveria mostrar: {text}"),
+                    )?;
+                }
+                let rect = |name: &str| {
+                    (self.editor.qa_icon_rect(name)).ok_or(format!("Controle ausente: {name}"))
+                };
+                let (name, arrow) = (rect("Desdobrar")?, rect("Opções do desdobrar")?);
+                let (field, first) = (rect("Dobra até")?, rect("20°")?);
+                ensure(
+                    name.right() == arrow.left()
+                        && field.top() >= name.bottom()
+                        && (first.left() - name.left() - 5.).abs() <= 1.,
+                    &format!(
+                        "O menu deveria abrir embaixo do botão inteiro: {name:?} {arrow:?} \
+                         {field:?} {first:?}"
+                    ),
+                )?;
+                ensure(
+                    rect("Mover a pintura junto")?.right() < rect("Textura")?.left(),
+                    "A linha do UV deveria caber inteira em 1440",
+                )
+            }
+            "est_uv_angle" => {
+                steps(0)?;
+                ensure(
+                    self.editor.unfold_angle() == 45
+                        && self.editor.qa_icon_rect("Dobra até").is_none(),
+                    "A sugestão deveria mudar o ângulo e fechar o menu, sem desdobrar",
+                )?;
+                self.uv_pipe(10)
+            }
+            "est_uv_unfolded" => {
+                steps(1)?;
+                ensure(
+                    self.studio_shown("Desdobrar: 10 ilhas viraram 3, no mesmo tamanho."),
+                    "A nota do canto deveria dizer as ilhas e o tamanho",
+                )?;
+                ensure(
+                    self.editor.console.messages.iter().any(|line| {
+                        line == "Desdobrar em Cano: 10 ilhas viraram 3, a 60 pixels por unidade \
+                                 da peça (antes, 60)."
+                    }),
+                    "O Console deveria ter os números do Desdobrar",
+                )?;
+                ensure(
+                    uv.overlapping == 0 && self.studio_pixels()? != self.paint_images()?.0,
+                    "A pintura deveria ir junto, sem faces umas sobre as outras",
+                )?;
+                self.uv_pipe(3)
+            }
+            "est_uv_folded_again" => {
+                steps(0)?;
+                let (before, now) = self.paint_images()?;
+                ensure(before == now, "Ctrl+Z deveria devolver os pixels")?;
+                let faces = self.studio_mesh()?.data().faces.iter();
+                for face in faces.map(|face| face.id) {
+                    ensure(
+                        self.uv_corners(face)? == self.uv_corners_before(face)?,
+                        "Ctrl+Z deveria devolver os UVs no mesmo passo",
+                    )?;
+                }
+                self.uv_pipe(10)
+            }
+            "est_uv_unfold_narrow" => {
+                steps(0)?;
+                for control in ["Auto UV", "Desdobrar", "Dobra até", "Projetar da vista"] {
+                    ensure(
+                        self.editor.qa_icon_rect(control).is_some(),
+                        &format!("O menu Opções deveria ter: {control}"),
+                    )?;
+                }
+                ensure(
+                    self.studio_shown("45°")
+                        && self.editor.qa_icon_rect("Opções do desdobrar").is_none(),
+                    "Em Opções o Desdobrar tem o campo do ângulo, sem a seta",
                 )
             }
             _ => Err(format!("Check desconhecido: {label}")),
@@ -4105,6 +4240,7 @@ fn native_estudio_uv_workflow() {
     for (name, file) in [
         ("Atlas", "assets/atlas.png"),
         ("Atlas cheio", "assets/cheio.png"),
+        ("Atlas do cano", "assets/cano.png"),
     ] {
         let id = new_id();
         project.assets.push(Asset {
@@ -4120,6 +4256,36 @@ fn native_estudio_uv_workflow() {
             .unwrap();
         textures.push(id);
     }
+    // A pipe of eight walls as Auto UV lays it out, with room to spare: ten islands, each
+    // painted in two colours of its own, one above the other.
+    let pipe = geometry::primitives::generate(Primitive::Cylinder, 8, Default::default()).unwrap();
+    let faces: Vec<u32> = pipe.data().faces.iter().map(|face| face.id).collect();
+    let pipe = geometry::uv::auto_layout(&pipe, &faces, [256, 256], Some(60.))
+        .unwrap()
+        .mesh;
+    let mut painted = PaintImage::new(256, 256, TEXTURE_BASE).unwrap();
+    for (at, face) in pipe.data().faces.iter().enumerate() {
+        let corners = || {
+            face.corners
+                .iter()
+                .map(|corner| glam::Vec2::from(corner.uv) * 256.)
+        };
+        let low = corners().fold(glam::Vec2::INFINITY, glam::Vec2::min);
+        let high = corners().fold(glam::Vec2::NEG_INFINITY, glam::Vec2::max);
+        let shade = 60 + 18 * at as u8;
+        for y in low.y.floor() as u32..high.y.ceil() as u32 {
+            let top = (y as f32) < (low.y + high.y) / 2.;
+            let color = if top {
+                [shade, 90, 200, 255]
+            } else {
+                [230, shade, 70, 255]
+            };
+            for x in low.x.floor() as u32..high.x.ceil() as u32 {
+                painted.set_pixel(x, y, color);
+            }
+        }
+    }
+    painted.save(&root.join("assets/cano.png")).unwrap();
     // The atlas of the cube in the top-left of the image, each face in a cell of 64 pixels:
     // there is room at the right and below for the islands to move, grow and turn.
     let cube = geometry::primitives::generate(Primitive::Cube, 8, Default::default()).unwrap();
@@ -4166,7 +4332,12 @@ fn native_estudio_uv_workflow() {
     full.parent = Some(piece.id.clone());
     full.transform.position = [0., 0., -3.];
     full.material.texture = Some(textures[1].clone());
-    project.scenes[0].entities.extend([piece, full]);
+    // The pipe, a piece of its own farther behind.
+    let mut tube = Entity::new("Cano", None);
+    tube.mesh = Some(pipe);
+    tube.transform.position = [0., 0., -6.];
+    tube.material.texture = Some(textures[2].clone());
+    project.scenes[0].entities.extend([piece, full, tube]);
     oxy_core::persistence::save_project(&path, &project).unwrap();
     let report = Arc::new(Mutex::new(Report::default()));
     let shared = report.clone();
@@ -4339,6 +4510,42 @@ fn native_estudio_uv_workflow() {
                 Action::Wait(5),
                 Action::Check("est_uv_auto"),
                 Action::Screenshot("uv-auto.png"),
+                // Desdobrar on a painted pipe: the arrow opens the menu, a suggestion only sets
+                // the angle, and the click joins the walls at the size they had, with their
+                // painting, in one step of the undo.
+                Action::SelectEntity("Cano"),
+                Action::Wait(4),
+                Action::Click("Visualização"),
+                Action::Click("Enquadrar seleção"),
+                Action::Wait(3),
+                Action::Key(Key::A, true),
+                Action::Wait(3),
+                Action::Check("est_uv_mark"),
+                Action::Check("est_uv_pipe"),
+                Action::ClickControl("Opções do desdobrar"),
+                Action::Wait(3),
+                Action::Check("est_uv_unfold_menu"),
+                Action::Screenshot("uv-desdobrar-menu.png"),
+                Action::ClickControl("45°"),
+                Action::Wait(3),
+                Action::Check("est_uv_angle"),
+                Action::ClickControl("Desdobrar"),
+                Action::Wait(5),
+                Action::Check("est_uv_unfolded"),
+                Action::Screenshot("uv-desdobrar.png"),
+                Action::Key(Key::Z, true),
+                Action::Wait(4),
+                Action::Check("est_uv_folded_again"),
+                // Last, in a narrow window, the button and the field in the menu Opções.
+                Action::Resize(Vec2::new(920., 600.)),
+                Action::ClickControl("Opções"),
+                Action::Wait(3),
+                Action::Check("est_uv_unfold_narrow"),
+                Action::Screenshot("uv-desdobrar-920-opcoes.png"),
+                Action::ClickControl("Desdobrar"),
+                Action::Wait(5),
+                Action::Check("est_uv_unfolded"),
+                Action::Screenshot("uv-desdobrar-920.png"),
             ]);
             Ok(Box::new(qa))
         }),

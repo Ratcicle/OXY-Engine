@@ -42,6 +42,17 @@ impl Notices {
             info.text = text;
         }
     }
+    /// Takes off the screen what starts with `prefix`, notices and toast: the notices stay in
+    /// Avisos, read.
+    fn retire(&mut self, prefix: &str) {
+        for entry in &mut self.entries {
+            entry.unread &= !entry.text.starts_with(prefix);
+        }
+        self.info = self
+            .info
+            .take()
+            .filter(|info| !info.text.starts_with(prefix));
+    }
     /// The informative toast shown at `now`, when no notice is.
     fn info_shown(&self, now: f64) -> Option<&Info> {
         self.info
@@ -106,6 +117,11 @@ impl Editor {
     pub(crate) fn inform(&mut self, text: impl Into<String>) {
         let now = raised_at(self.context.input(|i| i.time), self.frame.started);
         self.notices.inform(text.into(), now);
+    }
+    /// Takes off the screen the notices and the toast that start with `prefix`: what they told
+    /// of an action is old once the action is made again, and would hide what it tells now.
+    pub(crate) fn retire_notices(&mut self, prefix: &str) {
+        self.notices.retire(prefix);
     }
     /// Rewrites the informative toast still showing, if it starts with `prefix`, as `text`:
     /// for a value it said that has changed since.
