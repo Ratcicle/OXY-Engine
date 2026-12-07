@@ -1070,10 +1070,11 @@ impl Editor {
                 egui::pos2(row.left(), row.bottom() + 4.),
                 egui::pos2(row.right(), ui.max_rect().bottom().max(row.bottom() + 4.)),
             );
+            // From the top: centred, they would go to the middle of the room the list has.
             let mut below = ui.new_child(
                 UiBuilder::new()
                     .max_rect(below)
-                    .layout(egui::Layout::left_to_right(Align::Center).with_main_wrap(true)),
+                    .layout(egui::Layout::left_to_right(Align::Min).with_main_wrap(true)),
             );
             below.spacing_mut().item_spacing = Vec2::splat(4.);
             self.chips(&mut below, &chips);
@@ -1408,9 +1409,7 @@ impl Editor {
         };
         self.item_clicks(&response, lib, item, order, selected);
         if item.state == State::Missing {
-            let open = response
-                .double_clicked()
-                .then_some(egui::SetOpenCommand::Bool(true));
+            let open = opening_click(&response).then_some(egui::SetOpenCommand::Bool(true));
             egui::Popup::from_response(&response)
                 .id(response.id.with("locate"))
                 .open_memory(open)
@@ -1468,7 +1467,7 @@ impl Editor {
             self.library.selection = selection;
             self.library.anchor = Some(anchor);
         }
-        if response.double_clicked() {
+        if opening_click(response) {
             match (&item.key, item.kind) {
                 (Key::Script(path), _) if item.state != State::Missing => {
                     self.open_code(path, item.error_line.filter(|l| *l > 0).unwrap_or(1));
@@ -2597,6 +2596,13 @@ fn chip_width(ui: &egui::Ui, label: &str) -> f32 {
         + 18.
 }
 
+/// The double click that opens an item. With Ctrl or Shift a click only selects: egui counts
+/// two quick clicks as a double one even when each was on another item.
+fn opening_click(response: &egui::Response) -> bool {
+    let modifiers = response.ctx.input(|i| i.modifiers);
+    response.double_clicked() && !(modifiers.ctrl || modifiers.command || modifiers.shift)
+}
+
 /// A chip of the Library's kinds: "Tudo 5", "Sons 2".
 fn chip(ui: &mut egui::Ui, label: &str, on: bool) -> egui::Response {
     let galley = ui.painter().layout_no_wrap(
@@ -2644,6 +2650,7 @@ mod tests {
     };
     use crate::theme;
     use egui::{Pos2, Rect, Vec2};
+    use std::path::PathBuf;
 
     /// The heights of the open dock with the Library listing rows below `chrome`.
     fn rows_below(content: f32, chrome: Option<f32>) -> std::ops::RangeInclusive<f32> {
@@ -2806,6 +2813,115 @@ mod tests {
         );
         let memory = item("Pedra", model::Kind::Image, "", "não usada");
         assert!(cell_tooltip(&memory).ends_with("\nGuardado no arquivo do projeto"));
+    }
+
+    /// The whole editor with the folder Pista open in the Library, where the sound Largada has
+    /// no file. The folder of the project comes with it.
+    fn missing_sound(view: View, window: Vec2) -> (crate::app::headless::Headless, PathBuf) {
+        use oxy_core::document::{Asset, AssetKind, Layout, SceneKind, new_id};
+        let root = std::env::temp_dir().join(format!("oxy-library-{}", new_id()));
+        std::fs::create_dir_all(root.join("Pista")).unwrap();
+        let path = root.join("project.oxy.json");
+        let mut project = oxy_core::editing::blank_project("Pastas", SceneKind::ThreeD).unwrap();
+        project.layout = Layout::Tree;
+        project.assets.push(Asset {
+            id: "largada".into(),
+            name: "Largada".into(),
+            path: "Pista/Largada.wav".into(),
+            kind: AssetKind::Audio,
+            model: None,
+        });
+        let mut app = crate::app::headless::Headless::new(project, Default::default(), Some(path));
+        app.window = window;
+        app.editor.rebase_scan();
+        app.editor.preferences.library_view = view;
+        app.editor.open_place(super::Place::Folder("Pista".into()));
+        for _ in 0..4 {
+            app.frame(Vec::new());
+        }
+        (app, root)
+    }
+
+    /// The filters that do not fit beside the breadcrumb go to the line right under it, and the
+    /// list comes right under them.
+    #[test]
+    fn the_filters_of_a_narrow_library_leave_the_list_in_sight() {
+        for view in [View::List, View::Icons] {
+            let (app, root) = missing_sound(view, Vec2::new(920., 600.));
+            let mut texts = app
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) => Some(text),
+                    _ => None,
+                });
+            let chips = texts
+                .find(|text| text.galley.text() == "Tudo 1")
+                .expect("the filters")
+                .visual_bounding_rect();
+            let selector = app.control("Lista").expect("Lista");
+            let below = chips.top() - selector.bottom();
+            assert!((0. ..12.).contains(&below), "{selector:?} {chips:?}");
+            let item = app.control("Recurso: Largada").expect("the item");
+            let below = item.top() - chips.bottom();
+            assert!((0. ..16.).contains(&below), "{chips:?} {item:?}");
+            let panel = app.control("Painel da Biblioteca").expect("the panel");
+            assert!(panel.contains_rect(item), "{panel:?} {item:?}");
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    /// Items picked one after the other with Ctrl, as fast as a double click, are selected and
+    /// nothing opens.
+    #[test]
+    fn quick_clicks_with_ctrl_only_select() {
+        for view in [View::List, View::Icons] {
+            let (mut app, root) = missing_sound(view, crate::app::headless::WINDOW);
+            for name in ["um", "dois"] {
+                std::fs::write(root.join(format!("Pista/{name}.luau")), "return {}\n").unwrap();
+            }
+            app.editor.rebase_scan();
+            app.editor.script_status.look_again();
+            app.editor.refresh_scripts();
+            app.frame(Vec::new());
+            for (name, modifiers) in [
+                ("Recurso: um", egui::Modifiers::NONE),
+                ("Recurso: dois", egui::Modifiers::CTRL),
+            ] {
+                let at = app.control(name).expect(name).center();
+                app.modifiers = modifiers;
+                app.frame(vec![egui::Event::PointerMoved(at)]);
+                app.frame(vec![app.button(at, true)]);
+                app.frame(vec![app.button(at, false)]);
+            }
+            app.modifiers = egui::Modifiers::NONE;
+            app.frame(Vec::new());
+            let script = |name: &str| model::Key::Script(format!("Pista/{name}.luau"));
+            assert_eq!(app.editor.library.selection, [script("um"), script("dois")]);
+            assert!(!app.shows("Somente leitura"), "{:?}", app.texts);
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    /// In icons, a double click on an item whose file is missing opens Localizar arquivo… on
+    /// its cell, and it stays open.
+    #[test]
+    fn a_double_click_on_a_missing_cell_opens_localizar_arquivo() {
+        let (mut app, root) = missing_sound(View::Icons, crate::app::headless::WINDOW);
+        let cell = app.control("Recurso: Largada").expect("the cell").center();
+        for _ in 0..2 {
+            app.frame(vec![egui::Event::PointerMoved(cell)]);
+            app.frame(vec![app.button(cell, true)]);
+            app.frame(vec![app.button(cell, false)]);
+            app.frame(Vec::new());
+        }
+        for _ in 0..4 {
+            app.frame(Vec::new());
+        }
+        let texts = app.texts.join(" | ");
+        assert!(app.shows("Localizar arquivo de “Largada”"), "{texts}");
+        assert!(app.shows("Escolher outro arquivo…"), "{texts}");
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
