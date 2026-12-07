@@ -579,7 +579,9 @@ fn the_guide_goes_from_a_ring_to_the_last_pixel() {
                 }
                 egui::Shape::Circle(ring) if [RING, RING_SHADOW].contains(&ring.stroke) => {
                     rings += usize::from(
-                        (ring.center - ends[0]).length() < 0.6 && ring.radius == START_RING,
+                        (ring.center - ends[0]).length() < 0.6
+                            // Centred on it: egui draws the line outside the radius.
+                            && ring.radius + ring.stroke.width / 2. == START_RING,
                     );
                 }
                 _ => {}
@@ -647,6 +649,93 @@ fn the_options_are_chosen_on_the_row_and_in_the_menu_of_a_narrow_window() {
     );
     assert_image!(bench.image(), &bench.start);
     assert_eq!(bench.h.steps(), (0, false));
+}
+
+/// In the menus of a narrow window the numbers have the box they have on the row, on the line of
+/// their name.
+#[test]
+fn the_fields_of_the_menus_have_their_box() {
+    let field = |bench: &Bench, name: &str, number: &str| {
+        let text = |text: &str| {
+            let mut found = bench.h.shapes.iter().rev();
+            found.find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(shape) if shape.galley.text() == text => {
+                    Some(shape.galley.rect.translate(shape.pos.to_vec2()))
+                }
+                _ => None,
+            })
+        };
+        let name = text(name).unwrap_or_else(|| panic!("no {name}"));
+        let number = text(number).unwrap_or_else(|| panic!("no {number}"));
+        let boxed = bench.h.shapes.iter().any(|clipped| {
+            matches!(&clipped.shape, egui::Shape::Rect(shape)
+                if shape.fill == egui::Color32::from_rgb(48, 48, 52)
+                    && (shape.rect.height() - 24.).abs() < 0.1
+                    && shape.rect.contains_rect(number))
+        });
+        assert!(boxed, "{name:?} {number:?}");
+        let apart = (name.center().y - number.center().y).abs();
+        assert!(apart < 1., "{name:?} {number:?}");
+    };
+    let mut bench = Bench::sized(vec2(820., 600.), |_| {}).with_gradient();
+    bench.kept_mut().banded = true;
+    bench.rest(1);
+    bench.click("Opções");
+    field(&bench, "Faixas", "4");
+    field(&bench, "Opacidade", "100%");
+    let mut bench = Bench::new();
+    bench.h.editor.studio.tool = PaintTool::Fill;
+    bench.rest(2);
+    bench.click("Preencher: vizinhos");
+    field(&bench, "Tolerância", "0");
+}
+
+/// A window of 1440 narrowed to 920 keeps the width of the Hierarquia and leaves the view small:
+/// the status line still has a title, whatever the tool and its options.
+#[test]
+fn a_narrowed_window_always_has_a_title() {
+    let mut bench = Bench::gradient();
+    let faces = bench.faces();
+    bench.h.editor.select_mesh_faces(faces[..1].to_vec());
+    bench.h.window = vec2(920., 600.);
+    bench.rest(4);
+    let mut short = 0;
+    for (tool, name) in [
+        (PaintTool::Brush, "Pincel"),
+        (PaintTool::Eraser, "Borracha"),
+        (PaintTool::Stamp, "Carimbo · sem origem"),
+        (PaintTool::Fill, "Preencher"),
+        (PaintTool::Gradient, "Gradiente"),
+        (PaintTool::Shapes, "Formas"),
+    ] {
+        for (locked, opacity, long) in [
+            (false, 1., false),
+            (false, 1., true),
+            (false, 0.6, true),
+            (true, 0.6, true),
+        ] {
+            let studio = &mut bench.h.editor.studio;
+            studio.tool = tool;
+            studio.options.face_lock = locked;
+            studio.options.opacity = opacity;
+            studio.options.radius = 40.;
+            let kept = &mut studio.options.kept;
+            (kept.banded, kept.outline) = (long, long);
+            bench.rest(1);
+            let title = |text: &&String| **text == name || text.starts_with(&format!("{name} · "));
+            let shown = bench.h.texts.iter().find(title);
+            let what = format!("{tool:?} {locked} {opacity} {long}");
+            let shown = shown.unwrap_or_else(|| panic!("{what}: {:?}", bench.h.texts));
+            short += usize::from(shown == name && tool != PaintTool::Stamp);
+            if tool == PaintTool::Gradient && !locked {
+                assert!(
+                    shown.starts_with("Gradiente · até a segunda cor"),
+                    "{shown}"
+                );
+            }
+        }
+    }
+    assert!(short > 0);
 }
 
 #[test]

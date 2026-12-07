@@ -22,7 +22,7 @@
 //! ends that drag leaves the piece floating where it is, unless it was the piece that ended. A
 //! press outside lands it first.
 use super::shortcuts::{enter_pressed, take_enter};
-use super::{Canvas, LockedPixels, RING, RING_SHADOW, fill, zoom};
+use super::{Canvas, LockedPixels, RING, RING_SHADOW, fill, ring, zoom};
 use crate::app::Editor;
 use crate::studio::PaintTool;
 use crate::widgets;
@@ -229,7 +229,7 @@ impl PaintDrag {
                 });
                 for stroke in [RING_SHADOW, RING] {
                     painter.line_segment([from, to], stroke);
-                    painter.circle_stroke(from, START_RING, stroke);
+                    ring(painter, from, START_RING, stroke);
                 }
             }
             // The ants go around an area.

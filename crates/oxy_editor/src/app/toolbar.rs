@@ -483,9 +483,9 @@ impl Editor {
                 let scene = self.scene();
                 left.add(
                     egui::Label::new(muted(format!(
-                        "{} · {} objetos",
+                        "{} · {}",
                         scene.name,
-                        scene.entities.len()
+                        library::model::count(scene.entities.len(), "objeto", "objetos")
                     )))
                     .truncate(),
                 );

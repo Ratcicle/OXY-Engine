@@ -519,11 +519,15 @@ impl Editor {
         } else {
             (ui.available_width() * 0.65).max(100.)
         };
-        egui::SidePanel::left("paint_pixels")
-            .resizable(true)
-            .default_width(width)
-            .width_range(100.0..=max_width)
-            .show_inside(ui, |ui| panel(self, ui));
+        let ctx = ui.ctx().clone();
+        let range = 100.0..=max_width;
+        crate::widgets::held_panel(&ctx, "paint_pixels", width, range, true, |range| {
+            egui::SidePanel::left("paint_pixels")
+                .resizable(true)
+                .default_width(width)
+                .width_range(range)
+                .show_inside(ui, |ui| panel(self, ui))
+        });
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show_inside(ui, |ui| {
@@ -573,8 +577,8 @@ impl Editor {
                 return;
             }
         }
-        painter.circle_stroke(pointer, 8., RING_SHADOW);
-        painter.circle_stroke(pointer, 8., RING);
+        ring(&painter, pointer, 8., RING_SHADOW);
+        ring(&painter, pointer, 8., RING);
     }
     /// Tool, colour and next step for the viewport status line. `fits` tells whether the line
     /// has room for a title and the hint after it, if any: a title too wide would take the whole
@@ -601,16 +605,23 @@ impl Editor {
                 || options::area_status(area),
                 |(size, lifted, _)| options::piece_status(size, lifted),
             ),
-            Some(size) => options::dragging_status(tool, &self.studio.options, size),
+            Some(size) => {
+                let fits = |title: &str| fits(title, "");
+                options::dragging_status(tool, &self.studio.options, size, fits)
+            }
             None if tool.drags() && self.studio.hover_uv.is_some() => {
                 let kept = &self.studio.options.kept;
-                options::status_on_piece(tool, kept, in_area, |title| fits(title, ON_PIECE))
+                options::status_on_piece(tool, kept, in_area, ON_PIECE, &fits)
             }
-            None if in_area => {
+            None => {
                 let fits = |title: &str| fits(title, "");
-                options::status_in_area(tool, &self.studio.options, origin, locked, fits)
+                let options = &self.studio.options;
+                if in_area {
+                    options::status_in_area(tool, options, origin, locked, fits)
+                } else {
+                    options::status_in(tool, options, origin, locked, fits)
+                }
             }
-            None => options::status(tool, &self.studio.options, origin, locked),
         };
         let Some(id) = self.texture_id() else {
             return (
@@ -718,6 +729,12 @@ const RING_SHADOW: egui::Stroke = egui::Stroke {
     width: 3.,
     color: Color32::from_black_alpha(130),
 };
+
+/// A circle whose line is centred on `radius`, as egui's other lines are: its own circles have
+/// the line outside, which would leave the dark edge at one side of the light line only.
+fn ring(painter: &egui::Painter, center: Pos2, radius: f32, stroke: egui::Stroke) {
+    painter.circle_stroke(center, (radius - stroke.width / 2.).max(0.), stroke);
+}
 
 /// The outline of a brush of radius 1 around its centre, across and down the image: a circle
 /// in enough points to look round, or the four corners of a square.

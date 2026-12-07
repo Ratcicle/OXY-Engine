@@ -518,12 +518,17 @@ impl Editor {
             widgets::hint(
                 ui,
                 &format!(
-                    "{} ({}) da lixeira do projeto (.oxy/lixeira) saem do disco para sempre.",
+                    "{} ({}) da lixeira do projeto (.oxy/lixeira) {} do disco para sempre.",
                     match dialog.held.files {
                         1 => "O arquivo".to_owned(),
                         n => format!("Os {n} arquivos"),
                     },
-                    model::size_line(dialog.held.bytes)
+                    model::size_line(dialog.held.bytes),
+                    if dialog.held.files == 1 {
+                        "sai"
+                    } else {
+                        "saem"
+                    }
                 ),
             );
             if dialog.steps > 0 {

@@ -1225,8 +1225,7 @@ impl GraphView {
             );
             return;
         }
-        let area =
-            Rect::from_center_size(canvas.center() - Vec2::new(0., 20.), Vec2::new(width, 220.));
+        let area = starter_area(canvas, width);
         let mut card = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(area)
@@ -1770,6 +1769,14 @@ fn category_header(ui: &mut egui::Ui, category: &str, count: usize, open: bool) 
         theme::TEXT_MUTED,
     );
     response
+}
+
+/// Where the card of an object without logic goes: a little above the middle of the canvas, and
+/// never past its top.
+fn starter_area(canvas: Rect, width: f32) -> Rect {
+    let size = Vec2::new(width, 220.);
+    let area = Rect::from_center_size(canvas.center() - Vec2::new(0., 20.), size);
+    area.translate(Vec2::new(0., (canvas.top() + 8. - area.top()).max(0.)))
 }
 
 fn starter_button(ui: &mut egui::Ui, op: &OperationDef, width: f32) -> egui::Response {
@@ -2765,5 +2772,18 @@ mod tests {
                 "Ctrl+D is consumed using event modifiers, while text editing remains protected"
             );
         }
+    }
+
+    #[test]
+    fn the_starter_card_never_goes_past_the_top_of_the_canvas() {
+        for height in [230., 251., 300., 400.] {
+            let canvas = Rect::from_min_size(Pos2::new(10., 90.), Vec2::new(500., height));
+            let area = starter_area(canvas, 400.);
+            assert!(area.top() >= canvas.top() + 8., "{height}: {area:?}");
+            assert!(area.bottom() <= canvas.bottom(), "{height}: {area:?}");
+            assert_eq!(area.center().x, canvas.center().x);
+        }
+        let canvas = Rect::from_min_size(Pos2::ZERO, Vec2::new(500., 400.));
+        assert_eq!(starter_area(canvas, 400.).center().y, 180.);
     }
 }

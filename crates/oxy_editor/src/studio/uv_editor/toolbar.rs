@@ -176,7 +176,7 @@ const CARRY_NOTE: &str = "Com Mover a pintura junto, as ilhas ficam no tamanho d
 const ANGLE_FIELD: f32 = 48.;
 const ANGLE_MENU_WIDTH: f32 = 210.;
 /// Text of the suggestion that is the angle now, on the selection blue.
-const CHOSEN_TEXT: Color32 = Color32::from_rgb(185, 211, 243);
+const CHOSEN_TEXT: Color32 = theme::ACCENT_TEXT;
 
 /// The angle of Desdobrar on a frame of the row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -251,12 +251,8 @@ fn angle_field(ui: &mut Ui, angle: &mut Angle, tip: &str, refused: Option<&str>,
             .font(label_font())
             .color(theme::TEXT_MUTED),
     );
-    // The look of a menu leaves a field without its box.
-    let usual = ui.ctx().style();
-    ui.visuals_mut().widgets = usual.visuals.widgets.clone();
-    ui.spacing_mut().button_padding = usual.spacing.button_padding;
     let size = Vec2::new(ANGLE_FIELD, theme::CONTROL_HEIGHT);
-    ui.spacing_mut().interact_size = size;
+    widgets::field_look(ui, size);
     let mut shown = angle.now();
     let unread = std::cell::Cell::new(false);
     let response = ui.add_sized(
@@ -328,7 +324,7 @@ fn unfold_button(ui: &mut Ui, angle: &mut Angle, carry: bool, refused: Option<&s
 fn angle_menu(ui: &mut Ui, angle: &mut Angle, carry: bool) {
     ui.set_width(ANGLE_MENU_WIDTH);
     widgets::menu_label(ui, Tool::Unfold.label());
-    ui.horizontal(|ui| angle_field(ui, angle, ANGLE_TIP, None, true));
+    widgets::menu_line(ui, |ui| angle_field(ui, angle, ANGLE_TIP, None, true));
     ui.separator();
     for (degrees, good_for) in SUGGESTIONS {
         let chosen = angle.now() == degrees;

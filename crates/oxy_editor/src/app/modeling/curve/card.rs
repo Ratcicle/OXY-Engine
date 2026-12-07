@@ -451,7 +451,7 @@ impl Editor {
                     ui.add_space(2.);
                     hint(ui, help);
                 }
-                let footer = crate::widgets::preview_footer(ui, valid, disabled, |ui| {
+                let footer = crate::widgets::preview_footer(ui, valid, disabled, 26., |ui| {
                     asked.frame =
                         crate::icons::small(ui, crate::icons::Icon::Frame, "Enquadrar curva", 26.)
                             .clicked();

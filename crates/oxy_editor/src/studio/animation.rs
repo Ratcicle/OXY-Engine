@@ -1079,14 +1079,23 @@ impl Editor {
             if self.studio.animation.bottom.is_none()
                 && let (Some(duration), Some(lanes)) = (duration, self.studio.animation.lanes)
             {
+                // Beside the tabs, never over them: without room for the three buttons only
+                // Ajustar stays (Ctrl+wheel zooms too), and then none.
+                let room = ui.available_width();
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 2.;
                     let view = &mut self.studio.animation.view;
+                    if room < 26. {
+                        return;
+                    }
                     if icons::small(ui, Icon::FitWidth, "Ajustar", 26.)
                         .on_hover_text("Ajustar: a animação inteira na linha do tempo.")
                         .clicked()
                     {
                         *view = view::TimelineView::default();
+                    }
+                    if room < 3. * 26. + 2. * 2. {
+                        return;
                     }
                     if icons::small(ui, Icon::ZoomIn, "Aproximar", 26.)
                         .on_hover_text("Aproximar (Ctrl+roda sobre a linha do tempo).")

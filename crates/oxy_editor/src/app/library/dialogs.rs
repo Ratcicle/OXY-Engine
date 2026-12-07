@@ -307,7 +307,12 @@ impl Editor {
                                     folder.path == *m || folder.path.starts_with(&format!("{m}/"))
                                 });
                                 let chosen = dialog.target.as_deref() == Some(folder.path.as_str());
-                                let here = current.as_deref() == Some(folder.path.as_str());
+                                let here = (current.as_deref() == Some(folder.path.as_str()))
+                                    .then_some(if dialog.items.len() == 1 {
+                                        " (onde está)"
+                                    } else {
+                                        " (onde estão)"
+                                    });
                                 let open = folder.path.is_empty()
                                     || dialog.expanded.contains(&folder.path);
                                 let (row, toggled) =
@@ -719,14 +724,14 @@ impl Editor {
 }
 
 /// A folder of the tree in "Mover para…": its chevron (when it has subfolders), its name and,
-/// for the folder the items are in, "(onde estão)"; the row's response and whether the chevron
+/// for the folder the items are in, `here`, "(onde estão)"; the row's response and whether the chevron
 /// was clicked.
 fn move_row(
     ui: &mut egui::Ui,
     folder: &model::Folder,
     open: bool,
     chosen: bool,
-    here: bool,
+    here: Option<&str>,
     enabled: bool,
 ) -> (egui::Response, bool) {
     let sense = if enabled {
@@ -775,8 +780,8 @@ fn move_row(
         0.,
         egui::TextFormat::simple(font.clone(), color),
     );
-    if here {
-        job.append(" (onde estão)", 0., egui::TextFormat::simple(font, WHERE));
+    if let Some(here) = here {
+        job.append(here, 0., egui::TextFormat::simple(font, WHERE));
     }
     let galley = ui.painter().layout_job(job);
     ui.painter().galley(

@@ -30,7 +30,7 @@ const PARAGRAPH: Color32 = Color32::from_rgb(196, 196, 202);
 /// Colour of the text that follows what stands out, such as a row's details after its summary.
 const DETAIL: Color32 = Color32::from_rgb(180, 180, 182);
 /// Selected colour of the counts and marks of the list.
-const SELECTED_NOTE: Color32 = Color32::from_rgb(185, 211, 243);
+const SELECTED_NOTE: Color32 = theme::ACCENT_TEXT;
 
 /// What a page asks to open as a copy: a recipe in nodes by its index, a recipe in script by
 /// its key.
@@ -868,14 +868,24 @@ fn nav_item(
     } else {
         theme::TEXT
     };
-    ui.painter().with_clip_rect(rect.with_max_x(right)).text(
-        egui::pos2(left, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        label,
+    let mut job = egui::text::LayoutJob::simple_singleline(
+        label.to_owned(),
         FontId::proportional(12.5),
         color,
     );
-    response
+    job.wrap = egui::text::TextWrapping::truncate_at_width((right - left).max(0.));
+    let galley = ui.painter().layout_job(job);
+    let cut = galley.elided;
+    ui.painter().galley(
+        egui::pos2(left, rect.center().y - galley.size().y / 2.),
+        galley,
+        color,
+    );
+    if cut {
+        response.on_hover_text(label)
+    } else {
+        response
+    }
 }
 
 fn kicker(ui: &mut egui::Ui, text: &str) {
@@ -1188,5 +1198,41 @@ mod tests {
         });
         assert!(drawn.iter().any(|t| t == "Seu primeiro script"));
         assert!(!drawn.iter().any(|t| t == "Seu primeiro comportamento"));
+    }
+
+    /// A name too long for its row ends in "…" before the note at the right.
+    #[test]
+    fn a_long_name_of_the_list_is_cut_before_its_note() {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        for (label, cut) in [
+            ("obj.character:set_horizontal_velocity_limit", true),
+            ("Andar", false),
+        ] {
+            let mut output = None;
+            for _ in 0..2 {
+                output = Some(ctx.run(Default::default(), |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        ui.allocate_ui(Vec2::new(210., 26.), |ui| {
+                            nav_item(ui, None, label, Some("Personagem"), false)
+                        });
+                    });
+                }));
+            }
+            let find = |wanted: &str| {
+                let mut shapes = output.as_ref().unwrap().shapes.iter();
+                let found = shapes.find_map(|clipped| match &clipped.shape {
+                    Shape::Text(text) if text.galley.text() == wanted => Some(text.clone()),
+                    _ => None,
+                });
+                found.unwrap_or_else(|| panic!("no {wanted}"))
+            };
+            let (name, note) = (find(label), find("Personagem"));
+            assert_eq!(name.galley.elided, cut, "{label}");
+            assert!(
+                name.pos.x + name.galley.size().x <= note.pos.x - 7.,
+                "{label}"
+            );
+        }
     }
 }

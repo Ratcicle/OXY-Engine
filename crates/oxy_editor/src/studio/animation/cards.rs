@@ -150,8 +150,10 @@ impl Editor {
             .map(|(_, key)| key.time)
             .collect();
         let free = self.studio.animation.drafts.is_empty();
+        let mirrors = self.key_card_mirrors(time);
         let key = &mut clip.tracks[track].keyframes[index];
         let mut queued = None;
+        let mut posed = None;
         widgets::panel_card(
             ui,
             Icon::Keyframe,
@@ -188,7 +190,12 @@ impl Editor {
                     self.studio.animation.selection = KeySelection::key(&target, key.time);
                     self.studio.animation.time = key.time;
                 }
+                let before = key.transform.clone();
                 edit_pose(ui, &mut key.transform);
+                if mirrors && key.transform != before {
+                    // The gesture writes it, with the partner's: not this copy of the clip.
+                    posed = Some(std::mem::replace(&mut key.transform, before));
+                }
                 interpolation_row(
                     ui,
                     "Linear interpola até o quadro seguinte; Manter segura esta pose até ele; \
@@ -240,6 +247,10 @@ impl Editor {
                 }
             },
         );
+        if let Some(posed) = posed {
+            let key = clip.tracks[track].keyframes[index].transform.clone();
+            self.pose_animation_key(&target, &key, posed);
+        }
         if let Some(op) = queued {
             self.studio.animation.queued.push(op);
         }
@@ -252,9 +263,7 @@ impl Editor {
         selection: &KeySelection,
         count: usize,
     ) {
-        let span = selection
-            .span(clip)
-            .map_or_else(String::new, |(a, b)| format!("{a:.2} – {b:.2} s"));
+        let span = selection.span(clip).map_or_else(String::new, span_text);
         let menu = self.menu_state(clip);
         let free = !menu.drafts;
         let mut queued = None;
@@ -541,6 +550,16 @@ impl Editor {
     }
 }
 
+/// "0.50 – 1.00 s", or "0.50 s" when both ends read the same.
+fn span_text((from, to): (f32, f32)) -> String {
+    let [from, to] = [from, to].map(|time| format!("{time:.2}"));
+    if from == to {
+        format!("{to} s")
+    } else {
+        format!("{from} – {to} s")
+    }
+}
+
 /// The Properties panel while animating, with `add` for its cards. The panel keeps the width
 /// the person gave it: a card asking for more is cut at the edge instead of widening it.
 fn properties_panel(ctx: &egui::Context, add: impl FnOnce(&mut egui::Ui)) -> egui::Response {
@@ -748,5 +767,12 @@ mod tests {
         // Another event starts over.
         EventName::follow(&mut buffer, "clip", 1, "Passo");
         assert_eq!(buffer.as_ref().unwrap().text, "Passo");
+    }
+
+    #[test]
+    fn a_span_of_one_instant_reads_as_one() {
+        assert_eq!(super::span_text((0.5, 1.)), "0.50 – 1.00 s");
+        assert_eq!(super::span_text((0.3, 0.3)), "0.30 s");
+        assert_eq!(super::span_text((0.3, 0.301)), "0.30 s");
     }
 }

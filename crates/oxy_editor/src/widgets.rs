@@ -1376,11 +1376,100 @@ pub fn properties_panel<R>(
     add: impl FnOnce(&mut Ui) -> R,
 ) -> egui::InnerResponse<R> {
     let width = ctx.content_rect().width();
-    egui::SidePanel::right("properties")
-        .default_width((width * 0.23).clamp(140., 290.))
-        .width_range(130.0..=(width * 0.32).clamp(140., 460.))
-        .resizable(true)
-        .show(ctx, |ui| keep_width(ui, add))
+    let default = (width * 0.23).clamp(140., 290.);
+    let range = 130.0..=(width * 0.32).clamp(140., 460.);
+    held_panel(ctx, "properties", default, range, false, |range| {
+        egui::SidePanel::right("properties")
+            .default_width(default)
+            .width_range(range)
+            .resizable(true)
+            .show(ctx, |ui| keep_width(ui, add))
+    })
+}
+
+/// What [`held_panel`] keeps of a side panel: the width it goes back to.
+#[derive(Clone, Copy)]
+struct HeldWidth(f32);
+
+/// Shows the side panel `id` through `show`, which gives it the same `default` and `range`, at
+/// the width the person gave it. egui keeps the width a small window forces on a panel, so the
+/// panels would stay narrow once the window is large again: here that width goes with what
+/// forced it. A panel never dragged keeps the width it opened with or, with `follows`, always
+/// has its `default` of now.
+pub fn held_panel<R>(
+    ctx: &egui::Context,
+    id: &str,
+    default: f32,
+    range: std::ops::RangeInclusive<f32>,
+    follows: bool,
+    show: impl FnOnce(std::ops::RangeInclusive<f32>) -> egui::InnerResponse<R>,
+) -> egui::InnerResponse<R> {
+    let id = egui::Id::new(id);
+    let key = id.with("held_width");
+    // As egui reads it: the panel follows the pointer from the frame the drag starts.
+    let dragged = ctx
+        .read_response(id.with("__resize"))
+        .is_some_and(|response| response.dragged());
+    if !dragged {
+        let held = ctx.data(|data| data.get_temp::<HeldWidth>(key));
+        let HeldWidth(wanted) = held.unwrap_or(HeldWidth(default));
+        if held.is_none() && !follows {
+            ctx.data_mut(|data| data.insert_temp(key, HeldWidth(wanted)));
+        }
+        let width = wanted.min(*range.end()).max(*range.start());
+        let rect = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(width, 0.));
+        let state = egui::containers::panel::PanelState { rect };
+        ctx.data_mut(|data| data.insert_persisted(id, state));
+    }
+    let shown = show(range);
+    if dragged {
+        let width = shown.response.rect.width();
+        ctx.data_mut(|data| data.insert_temp(key, HeldWidth(width)));
+    }
+    shown
+}
+
+/// Gives the number field added next to `ui`, inside a menu, the box it has everywhere else,
+/// `size` points large: the look of a menu leaves a field without one.
+pub fn field_look(ui: &mut Ui, size: Vec2) {
+    let usual = ui.ctx().style();
+    ui.visuals_mut().widgets = usual.visuals.widgets.clone();
+    ui.spacing_mut().button_padding = usual.spacing.button_padding;
+    ui.spacing_mut().interact_size = size;
+}
+
+/// A line of a menu as high as a control from the start, so that a label before a field is
+/// centred with it.
+pub fn menu_line<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let height = std::mem::replace(&mut ui.spacing_mut().interact_size.y, theme::CONTROL_HEIGHT);
+    let inner = ui.horizontal(add).inner;
+    ui.spacing_mut().interact_size.y = height;
+    inner
+}
+
+/// How wide a button with `text` is.
+pub fn button_width(ui: &Ui, text: &str) -> f32 {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let text = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), font, Color32::WHITE);
+    text.size().x + 2. * ui.spacing().button_padding.x
+}
+
+/// Two buttons `height` points high across the room `ui` has: side by side, or one over the
+/// other where one of them does not fit in half of it.
+pub fn button_pair(ui: &mut Ui, labels: [&str; 2], height: f32) -> [Response; 2] {
+    let room = ui.available_width();
+    let half = (room - ui.spacing().item_spacing.x) / 2.;
+    let beside = labels.iter().all(|label| button_width(ui, label) <= half);
+    let pair = |ui: &mut Ui, width: f32| {
+        labels.map(|label| ui.add_sized([width, height], egui::Button::new(label)))
+    };
+    if beside {
+        ui.horizontal(|ui| pair(ui, half)).inner
+    } else {
+        pair(ui, room)
+    }
 }
 
 /// Two-column row: a fixed label column and the field filling the rest.
@@ -1839,40 +1928,102 @@ pub fn callout(ui: &mut Ui, warning: bool, text: &str) {
         });
 }
 
+/// Aplicar and Cancelar of a card in preview, with their keys, at the right of a row that has
+/// `extra`, `extra_width` points wide, at its left. Where they do not fit the keys go into the
+/// hover texts, then `extra` takes a line over the buttons, and last each button takes a line of
+/// its own. Answers the two buttons.
+pub fn apply_cancel(
+    ui: &mut Ui,
+    can_apply: bool,
+    extra_width: f32,
+    extra: impl FnOnce(&mut Ui),
+) -> [Response; 2] {
+    let labels = [("Aplicar", "Enter"), ("Cancelar", "Esc")];
+    let gap = ui.spacing().item_spacing.x;
+    let keys: f32 = labels
+        .iter()
+        // The space egui leaves between the name and the key, at each side of what grows there.
+        .map(|(label, key)| {
+            button_width(ui, &format!("{label}{key}")) + 2. * ui.spacing().icon_spacing
+        })
+        .sum();
+    let names: f32 = labels
+        .iter()
+        .map(|(label, _)| button_width(ui, label))
+        .sum();
+    let room = ui.available_width();
+    let beside = if extra_width > 0. {
+        extra_width + gap
+    } else {
+        0.
+    };
+    let shown = keys + gap + beside <= room;
+    let mut extra = Some(extra);
+    if names + gap + beside > room
+        && let Some(extra) = extra.take()
+    {
+        ui.horizontal(extra);
+    }
+    let button = |index: usize| {
+        let (label, key) = labels[index];
+        let mut button = if index == 0 {
+            egui::Button::new(RichText::new(label).color(Color32::WHITE)).fill(theme::ACCENT)
+        } else {
+            egui::Button::new(label)
+        };
+        if shown {
+            let key = RichText::new(key);
+            button = button.shortcut_text(if index == 0 {
+                key.color(Color32::from_rgb(214, 228, 245))
+            } else {
+                key
+            });
+        }
+        button
+    };
+    let row = Vec2::new(room, theme::CONTROL_HEIGHT + 4.);
+    let pair = if names + gap <= room {
+        ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
+            let pair = [
+                ui.add_enabled(can_apply, button(0)),
+                ui.add_enabled(true, button(1)),
+            ];
+            if let Some(extra) = extra {
+                ui.with_layout(Layout::left_to_right(Align::Center), extra);
+            }
+            pair
+        })
+        .inner
+    } else {
+        [(0, can_apply), (1, true)].map(|(index, enabled)| {
+            let size = Vec2::new(room, theme::CONTROL_HEIGHT);
+            ui.add_enabled(enabled, button(index).min_size(size))
+        })
+    };
+    if shown {
+        return pair;
+    }
+    let [apply, cancel] = pair;
+    [apply.on_hover_text("Enter"), cancel.on_hover_text("Esc")]
+}
+
 /// Cancelar/Aplicar row that closes a block with an operation in preview.
 /// Returns Some(true) to apply and Some(false) to cancel.
 pub fn preview_footer(
     ui: &mut Ui,
     can_apply: bool,
     disabled_hint: &str,
+    extra_width: f32,
     extra: impl FnOnce(&mut Ui),
 ) -> Option<bool> {
-    let mut action = None;
     ui.add_space(4.);
     ui.separator();
-    let row = Vec2::new(ui.available_width(), theme::CONTROL_HEIGHT + 4.);
-    ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
-        if ui
-            .add_enabled(
-                can_apply,
-                egui::Button::new(RichText::new("Aplicar").color(Color32::WHITE))
-                    .fill(theme::ACCENT)
-                    .shortcut_text(RichText::new("Enter").color(Color32::from_rgb(214, 228, 245))),
-            )
-            .on_disabled_hover_text(disabled_hint)
-            .clicked()
-        {
-            action = Some(true);
-        }
-        if ui
-            .add(egui::Button::new("Cancelar").shortcut_text("Esc"))
-            .clicked()
-        {
-            action = Some(false);
-        }
-        ui.with_layout(Layout::left_to_right(Align::Center), extra);
-    });
-    action
+    let [apply, cancel] = apply_cancel(ui, can_apply, extra_width, extra);
+    if apply.on_disabled_hover_text(disabled_hint).clicked() {
+        Some(true)
+    } else {
+        cancel.clicked().then_some(false)
+    }
 }
 
 /// One place that still uses something being deleted: an icon, the object's name and,
@@ -2100,5 +2251,53 @@ mod tests {
         assert!(!frame(egui::Key::Space, false), "the release");
         assert!(frame(egui::Key::Space, true), "pressed again");
         assert!(!frame(egui::Key::Enter, true), "another key");
+    }
+
+    /// In a narrow panel the buttons of a card in preview, and two buttons side by side, keep
+    /// whole inside the card: their keys go, and then they take a line each.
+    #[test]
+    fn the_buttons_of_a_card_fit_every_panel_width() {
+        let [mut keys, mut lines] = [0, 0];
+        for screen in SCREENS.into_iter().chain([Vec2::new(400., 400.)]) {
+            for extra in [0., 26.] {
+                let mut inside = Rect::NOTHING;
+                let (_, texts) = in_properties_panel(screen, |ui| {
+                    panel_card(ui, Icon::Curve, "Desenhar curva", "", true, |ui| {
+                        inside = ui.max_rect();
+                        let frame = |ui: &mut Ui| {
+                            if extra > 0. {
+                                icons::small(ui, Icon::Frame, "Enquadrar curva", extra);
+                            }
+                        };
+                        preview_footer(ui, true, "", extra, frame);
+                        button_pair(ui, ["Exportar PNG", "Substituir…"], 26.);
+                        let used = ui.min_rect().width();
+                        assert!(
+                            used <= inside.width() + 1.,
+                            "{screen:?} {extra}: {used} {inside:?}"
+                        );
+                    });
+                });
+                let find = |wanted: &str| {
+                    let mut texts = texts.iter();
+                    let found = texts.find(|(text, _)| text.starts_with(wanted));
+                    let (_, rect) = found.unwrap_or_else(|| panic!("{wanted} at {screen:?}"));
+                    let across = inside.x_range();
+                    let whole = across.contains(rect.left()) && across.contains(rect.right());
+                    assert!(whole, "{wanted} at {screen:?}: {rect:?} {inside:?}");
+                    *rect
+                };
+                let [apply, cancel] = ["Aplicar", "Cancelar"].map(find);
+                let [export, replace] = ["Exportar PNG", "Substituir…"].map(find);
+                assert!(!apply.intersects(cancel) && !export.intersects(replace));
+                keys += usize::from(texts.iter().any(|(text, _)| text == "Enter"));
+                lines += usize::from(apply.bottom() <= cancel.top());
+                if screen.x == 1600. {
+                    assert!(texts.iter().any(|(text, _)| text == "Esc"), "{texts:?}");
+                    assert_eq!(export.top(), replace.top());
+                }
+            }
+        }
+        assert!(keys > 0 && lines > 0, "{keys} {lines}");
     }
 }

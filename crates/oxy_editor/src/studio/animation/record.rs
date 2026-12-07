@@ -12,7 +12,7 @@ use oxy_core::{
     },
     document::{Id, Scene, Transform},
 };
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, f32::consts::TAU};
 
 /// The name of the step of the undo of one gesture.
 pub(crate) const STEP: &str = "Gravar ao mover";
@@ -217,6 +217,39 @@ impl Editor {
             self.studio.animation_warning = None;
         }
     }
+    /// Whether a pose typed in the card of the key at `time` goes through
+    /// [`Self::pose_animation_key`]: while recording with Espelhar ao vivo on, so the partner
+    /// follows there too.
+    pub(crate) fn key_card_mirrors(&self, time: f32) -> bool {
+        self.recording()
+            && self.mirror_live()
+            && (time - self.studio.animation.time).abs() < SAME_INSTANT
+    }
+    /// Poses `id` at `edited`, which is the pose `key` of its key at the cursor with a number
+    /// changed. The angles of a key are wound to its track: the gesture gets its own angles, the
+    /// ones on screen when it began, with what the number changed.
+    pub(crate) fn pose_animation_key(&mut self, id: &str, key: &Transform, mut edited: Transform) {
+        let clip = self.chosen_animation().map(|clip| clip.id.clone());
+        let gesture = self.studio.animation.record.as_ref();
+        let posing = gesture
+            .filter(|gesture| clip.as_ref() == Some(&gesture.start.id))
+            .and_then(|gesture| gesture.after.get(id).cloned());
+        let began = posing.is_some();
+        if let Some(posed) = posing.or_else(|| self.animation_draft_transform(id)) {
+            for (axis, angle) in edited.rotation.iter_mut().enumerate() {
+                let mut turns = posed.rotation[axis] - key.rotation[axis];
+                if !began {
+                    // The piece may be on screen away from its key, with the preview off: only
+                    // the whole turns between them count.
+                    turns = (turns / TAU).round() * TAU;
+                }
+                if turns.abs() > 1e-4 {
+                    *angle += turns;
+                }
+            }
+        }
+        self.pose_animation_piece(id, edited);
+    }
     /// The piece that takes `id`'s mirror in this gesture, with Espelhar ao vivo on; the
     /// gesture begins here, with the model's pairing worked out once.
     fn live_partner(&mut self, id: &str) -> Option<Id> {
@@ -308,6 +341,7 @@ impl Editor {
             self.animation_draft_transform(piece).unwrap_or_default()
         });
         let frame = gesture.frame(self.scene(), &owner);
+        let posed: Vec<Id> = gesture.after.keys().cloned().collect();
         self.studio.animation.record = Some(gesture);
         match frame {
             // A handle only pressed, or a drag back to where it began: nothing to record, and
@@ -316,12 +350,16 @@ impl Editor {
             Frame::Written(clip, written) => {
                 self.store_animation(clip);
                 let state = &mut self.studio.animation;
+                // Only the keys of the pieces posed, not their partners': Propriedades goes on
+                // showing the pose of the piece being moved.
+                let mut keys = written.keys().to_vec();
+                keys.retain(|key| posed.contains(&key.target));
                 // The key went to the cursor's frame: the cursor goes there too, so the piece
                 // follows the gizmo even from between two frames.
-                if let Some(key) = written.keys().first() {
+                if let Some(key) = keys.first().or_else(|| written.keys().first()) {
                     state.time = key.time;
                 }
-                state.selection = written;
+                state.selection = KeySelection::new(keys, Vec::new());
                 state.preview = true;
                 self.studio.playing = false;
             }

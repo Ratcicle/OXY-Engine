@@ -380,10 +380,60 @@ const NO_ORIGIN: &str = "Carimbo · sem origem";
 const IN_FACES: &str = " · nas faces selecionadas";
 const IN_AREA: &str = " · na área";
 
-/// [`status`] with an area marked on the texture. In a line too short for it the title gives way
-/// in turn: the opacity, then the radius or the mode (both are on the options row), and last the
-/// note of the area, so a line with room for [`status`] always shows a title. That the Carimbo
-/// has no origin is always told.
+/// The first of `titles` with room in the status line, or else the last, the shortest.
+fn first_fitting<const N: usize>(titles: [String; N], fits: impl Fn(&str) -> bool) -> String {
+    let last = titles.last().cloned().unwrap_or_default();
+    titles.into_iter().find(|title| fits(title)).unwrap_or(last)
+}
+
+/// The parts of [`status`] a short line keeps: the title without the opacity, and the name of
+/// the tool alone. That the Carimbo has no origin is always told.
+fn short_status(
+    tool: PaintTool,
+    options: &PaintOptions,
+    origin: bool,
+    locked: bool,
+) -> [String; 2] {
+    let opaque = PaintOptions {
+        opacity: 1.,
+        ..*options
+    };
+    let plain = status(tool, &opaque, origin, locked);
+    let name = if tool == PaintTool::Stamp && !origin {
+        NO_ORIGIN
+    } else {
+        plain.split(" · ").next().unwrap_or_default()
+    };
+    let name = name.to_owned();
+    [plain, name]
+}
+
+/// [`status`] in a line that may be too short for it. The title then gives way in turn: the
+/// opacity, the bands of a gradient, the radius or the mode (all of them are on the options row),
+/// and last the note of the faces.
+pub(crate) fn status_in(
+    tool: PaintTool,
+    options: &PaintOptions,
+    origin: bool,
+    locked: bool,
+    fits: impl Fn(&str) -> bool,
+) -> String {
+    let whole = status(tool, options, origin, locked);
+    if !tool.paints() {
+        return whole;
+    }
+    let [plain, name] = short_status(tool, options, origin, locked);
+    let mut unbanded = *options;
+    unbanded.kept.banded = false;
+    let [unbanded, _] = short_status(tool, &unbanded, origin, locked);
+    let faces = if locked { IN_FACES } else { "" };
+    let in_faces = format!("{name}{faces}");
+    first_fitting([whole, plain, unbanded, in_faces, name], fits)
+}
+
+/// [`status_in`] with an area marked on the texture. In a short line the title gives way in
+/// turn: the opacity, then the radius or the mode, and last the note of the area, so a line with
+/// room for [`status_in`] always shows a title.
 pub(crate) fn status_in_area(
     tool: PaintTool,
     options: &PaintOptions,
@@ -395,16 +445,7 @@ pub(crate) fn status_in_area(
     if !tool.paints() {
         return whole;
     }
-    let opaque = PaintOptions {
-        opacity: 1.,
-        ..*options
-    };
-    let plain = status(tool, &opaque, origin, locked);
-    let name = if tool == PaintTool::Stamp && !origin {
-        NO_ORIGIN
-    } else {
-        plain.split(" · ").next().unwrap_or_default()
-    };
+    let [plain, name] = short_status(tool, options, origin, locked);
     let faces = if locked { IN_FACES } else { "" };
     [
         format!("{whole}{IN_AREA}"),
@@ -413,36 +454,67 @@ pub(crate) fn status_in_area(
     ]
     .into_iter()
     .find(|title| fits(title))
-    .unwrap_or(whole)
+    .unwrap_or_else(|| status_in(tool, options, origin, locked, &fits))
 }
 
 /// The title of Formas and Gradiente with the pointer on the piece, where they draw nothing.
-/// Short, so that where to draw fits after it: the area is told only when both fit, which is what
-/// `fits` answers.
+/// Short, so that where to draw, the `hint`, fits after it: the area is told only when both fit.
+/// `fits` answers for a title and what comes after it.
 pub(crate) fn status_on_piece(
     tool: PaintTool,
     kept: &KeptOptions,
     in_area: bool,
-    fits: impl Fn(&str) -> bool,
+    hint: &str,
+    fits: impl Fn(&str, &str) -> bool,
 ) -> String {
     let name = drag_name(tool, kept);
     let with_area = format!("{name}{IN_AREA}");
-    if in_area && fits(&with_area) {
-        with_area
-    } else {
-        name
+    if in_area && fits(&with_area, hint) {
+        return with_area;
     }
+    let plain = KeptOptions {
+        banded: false,
+        outline: false,
+        ..*kept
+    };
+    let titles = [name, drag_name(tool, &plain), tool_name(tool).to_owned()];
+    first_fitting(titles, |title| fits(title, ""))
 }
 
 /// The title of the status line while a gradient, or a shape `size` pixels across and down, is
-/// dragged. Short, so that what to do next fits after it.
-pub(crate) fn dragging_status(tool: PaintTool, options: &PaintOptions, size: [u32; 2]) -> String {
+/// dragged. Short, so that what to do next fits after it; shorter in a line without room for it.
+pub(crate) fn dragging_status(
+    tool: PaintTool,
+    options: &PaintOptions,
+    size: [u32; 2],
+    fits: impl Fn(&str) -> bool,
+) -> String {
+    let name = tool_name(tool).to_owned();
     if tool == PaintTool::Gradient {
-        return gradient_name(&options.kept);
+        let plain = KeptOptions {
+            banded: false,
+            ..options.kept
+        };
+        let titles = [gradient_name(&options.kept), gradient_name(&plain), name];
+        return first_fitting(titles, fits);
     }
     let [width, height] = size;
-    let name = shape_name(options.kept.shape);
-    format!("Formas · {name} · {width} × {height} px")
+    let shape = shape_name(options.kept.shape);
+    let titles = [
+        format!("{name} · {shape} · {width} × {height} px"),
+        format!("{name} · {width} × {height} px"),
+        name,
+    ];
+    first_fitting(titles, fits)
+}
+
+/// What the status line calls the two tools that drag on the texture.
+fn tool_name(tool: PaintTool) -> &'static str {
+    if tool == PaintTool::Gradient {
+        "Gradiente"
+    } else {
+        "Formas"
+    }
 }
 
 /// What the status line calls what Formas or Gradiente draws.
@@ -594,7 +666,7 @@ fn width(ui: &mut Ui, item: Item, options: &PaintOptions) -> f32 {
         Item::Radius => field(ui, "Raio", FIELD),
         Item::Opacity => field(ui, "Opacidade", PERCENT_FIELD),
         Item::Softness => field(ui, "Suavidade", PERCENT_FIELD),
-        Item::Shape => widgets::segmented_width(ui, &["Redondo", "Quadrado"]),
+        Item::Shape => widgets::segmented_width(ui, &BRUSH_SHAPES.map(|(_, name)| name)),
         Item::FillMode => icons::width(ui, &fill_label(options.fill), true),
         Item::ShapeKind => widgets::segmented_width(ui, &SHAPE_KINDS.map(|(_, name)| name)),
         Item::ShapeOutline => widgets::segmented_width(ui, &OUTLINES.map(|(_, name)| name)),
@@ -667,18 +739,29 @@ pub(crate) fn check(ui: &mut Ui, on: &mut bool, label: &str) -> egui::Response {
     response
 }
 
+/// A number field `width` points wide, with the same box on the row and, with `menu`, in a menu.
+fn field(ui: &mut Ui, menu: bool, width: f32, value: egui::DragValue) -> egui::Response {
+    let size = Vec2::new(width, theme::CONTROL_HEIGHT);
+    if !menu {
+        return ui.add_sized(size, value);
+    }
+    // Only the field: what else the line has keeps the look of the menu.
+    ui.scope(|ui| {
+        widgets::field_look(ui, size);
+        ui.add_sized(size, value)
+    })
+    .inner
+}
+
 /// A number field showing a part of one as a percentage.
-fn percent(ui: &mut Ui, value: &mut f32, least: u32, tip: &str) {
+fn percent(ui: &mut Ui, menu: bool, value: &mut f32, least: u32, tip: &str) {
     let mut shown = (*value * 100.).round().clamp(least as f32, 100.);
-    let changed = ui
-        .add_sized(
-            [PERCENT_FIELD, theme::CONTROL_HEIGHT],
-            egui::DragValue::new(&mut shown)
-                .range(least as f32..=100.)
-                .speed(1.)
-                .max_decimals(0)
-                .suffix("%"),
-        )
+    let number = egui::DragValue::new(&mut shown)
+        .range(least as f32..=100.)
+        .speed(1.)
+        .max_decimals(0)
+        .suffix("%");
+    let changed = field(ui, menu, PERCENT_FIELD, number)
         .on_hover_text(tip)
         .changed();
     if changed {
@@ -698,23 +781,26 @@ fn fill_menu(ui: &mut Ui, options: &mut PaintOptions) {
         }
     }
     ui.separator();
-    ui.horizontal(|ui| {
+    widgets::menu_line(ui, |ui| {
         caption(ui, "Tolerância");
         ui.add_enabled_ui(options.fill.compares_colors(), |ui| {
-            ui.add_sized(
-                [FIELD, theme::CONTROL_HEIGHT],
-                egui::DragValue::new(&mut options.tolerance)
-                    .range(0..=255)
-                    .speed(1.),
-            )
-            .on_hover_text(
-                "Quanto a cor de um pixel pode diferir da cor clicada, por canal, de 0 a 255.",
-            )
-            .on_disabled_hover_text("Vale para os modos que comparam cores.");
+            let number = egui::DragValue::new(&mut options.tolerance)
+                .range(0..=255)
+                .speed(1.);
+            field(ui, true, FIELD, number)
+                .on_hover_text(
+                    "Quanto a cor de um pixel pode diferir da cor clicada, por canal, de 0 a 255.",
+                )
+                .on_disabled_hover_text("Vale para os modos que comparam cores.");
         });
     });
 }
 
+/// The choice of the brush.
+const BRUSH_SHAPES: [(BrushShape, &str); 2] = [
+    (BrushShape::Round, "Redondo"),
+    (BrushShape::Square, "Quadrado"),
+];
 /// The choices of Formas.
 const SHAPE_KINDS: [(ShapeKind, &str); 2] = [
     (ShapeKind::Rect, "Retângulo"),
@@ -753,8 +839,20 @@ fn choice<T: PartialEq + Copy>(
         let height = theme::CONTROL_HEIGHT - 4.;
         widgets::segmented_columns_sized(ui, current, items, tips, MENU_WIDTH, height);
     } else {
-        widgets::segmented_named(ui, current, items, tips, false);
+        in_row(ui, |ui| {
+            widgets::segmented_named(ui, current, items, tips, false);
+        });
     }
+}
+
+/// Draws `add`, a segmented control, on the row without making the row taller: the control is 30
+/// points high and hangs two below the row, which would put whatever comes after it lower.
+fn in_row(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    let room = ui.available_rect_before_wrap();
+    let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(room).layout(*ui.layout()));
+    add(&mut inner);
+    let size = Vec2::new(inner.min_rect().width(), theme::CONTROL_HEIGHT);
+    ui.allocate_exact_size(size, Sense::hover());
 }
 
 /// One option, on the row or in a line of the Opções menu. `area` is what the buttons of
@@ -769,33 +867,31 @@ fn item(
     match item {
         Item::Radius => {
             caption(ui, "Raio");
-            ui.add_sized(
-                [FIELD, theme::CONTROL_HEIGHT],
-                egui::DragValue::new(&mut options.radius)
-                    .range(RADIUS)
-                    .speed(0.25)
-                    .max_decimals(1)
-                    .suffix(" px"),
-            )
-            .on_hover_text(RADIUS_TIP);
+            let number = egui::DragValue::new(&mut options.radius)
+                .range(RADIUS)
+                .speed(0.25)
+                .max_decimals(1)
+                .suffix(" px");
+            field(ui, menu, FIELD, number).on_hover_text(RADIUS_TIP);
         }
         Item::Opacity => {
             caption(ui, "Opacidade");
-            percent(ui, &mut options.opacity, 1, OPACITY_TIP);
+            percent(ui, menu, &mut options.opacity, 1, OPACITY_TIP);
         }
         Item::Softness => {
             caption(ui, "Suavidade");
-            percent(ui, &mut options.softness, 0, SOFTNESS_TIP);
+            percent(ui, menu, &mut options.softness, 0, SOFTNESS_TIP);
         }
         Item::Shape => {
-            widgets::segmented(
-                ui,
-                &mut options.shape,
-                &[
-                    (BrushShape::Round, "Redondo"),
-                    (BrushShape::Square, "Quadrado"),
-                ],
-            );
+            let shape = &mut options.shape;
+            let mut segmented = |ui: &mut Ui| {
+                widgets::segmented(ui, shape, &BRUSH_SHAPES);
+            };
+            if menu {
+                segmented(ui);
+            } else {
+                in_row(ui, segmented);
+            }
         }
         Item::FillMode => {
             icons::menu_button(
@@ -812,15 +908,13 @@ fn item(
         Item::Thickness => {
             ui.add_enabled_ui(options.kept.outline, |ui| {
                 caption(ui, "Espessura");
-                ui.add_sized(
-                    [FIELD, theme::CONTROL_HEIGHT],
-                    egui::DragValue::new(&mut options.kept.thickness)
-                        .range(THICKNESS)
-                        .speed(0.1)
-                        .suffix(" px"),
-                )
-                .on_hover_text(THICKNESS_TIP)
-                .on_disabled_hover_text(FILLED_TIP);
+                let number = egui::DragValue::new(&mut options.kept.thickness)
+                    .range(THICKNESS)
+                    .speed(0.1)
+                    .suffix(" px");
+                field(ui, menu, FIELD, number)
+                    .on_hover_text(THICKNESS_TIP)
+                    .on_disabled_hover_text(FILLED_TIP);
             });
         }
         Item::GradientEnd => {
@@ -830,14 +924,12 @@ fn item(
         Item::Bands => {
             tick(ui, menu, &mut options.kept.banded, "Faixas").on_hover_text(BANDS_TIP);
             ui.add_enabled_ui(options.kept.banded, |ui| {
-                ui.add_sized(
-                    [PERCENT_FIELD, theme::CONTROL_HEIGHT],
-                    egui::DragValue::new(&mut options.kept.bands)
-                        .range(BANDS)
-                        .speed(0.1),
-                )
-                .on_hover_text(BANDS_TIP)
-                .on_disabled_hover_text(NO_BANDS_TIP);
+                let number = egui::DragValue::new(&mut options.kept.bands)
+                    .range(BANDS)
+                    .speed(0.1);
+                field(ui, menu, PERCENT_FIELD, number)
+                    .on_hover_text(BANDS_TIP)
+                    .on_disabled_hover_text(NO_BANDS_TIP);
             });
         }
         Item::Where => {
@@ -961,8 +1053,8 @@ pub(crate) fn row(
                         ui.separator();
                         continue;
                     }
-                    let line = ui.horizontal(|ui| item(ui, *option, options, area, true));
-                    asked = line.inner.or(asked);
+                    let line = widgets::menu_line(ui, |ui| item(ui, *option, options, area, true));
+                    asked = line.or(asked);
                 }
             },
         );
@@ -1148,7 +1240,7 @@ mod tests {
             "Formas · elipse · contorno 2 px · 60% · nas faces selecionadas"
         );
         assert_eq!(
-            dragging_status(PaintTool::Shapes, &options, [64, 40]),
+            dragging_status(PaintTool::Shapes, &options, [64, 40], |_| true),
             "Formas · elipse · 64 × 40 px"
         );
         // Gradiente tells where it goes and its bands.
@@ -1163,7 +1255,7 @@ mod tests {
             "Gradiente · até transparente · 4 faixas · 60% · nas faces selecionadas"
         );
         assert_eq!(
-            dragging_status(PaintTool::Gradient, &options, [64, 40]),
+            dragging_status(PaintTool::Gradient, &options, [64, 40], |_| true),
             "Gradiente · até transparente · 4 faixas"
         );
         // The dropper and the selection change no pixel, so the lock says nothing of them.
@@ -1278,7 +1370,7 @@ mod tests {
 
     /// The right edge of everything `row` draws in a row `width` points wide, and the texts.
     fn drawn(tool: PaintTool, options: &mut PaintOptions, width: f32) -> (f32, Vec<String>) {
-        use egui::{Pos2, Shape, vec2};
+        use egui::Shape;
         fn texts(shape: &Shape, found: &mut Vec<String>) {
             match shape {
                 Shape::Text(text) => found.push(text.galley.text().to_owned()),
@@ -1286,6 +1378,21 @@ mod tests {
                 _ => {}
             }
         }
+        let (right, shapes) = drawn_shapes(tool, options, width);
+        let mut found = Vec::new();
+        for shape in &shapes {
+            texts(&shape.shape, &mut found);
+        }
+        (right, found)
+    }
+
+    /// [`drawn`] with everything that was drawn.
+    fn drawn_shapes(
+        tool: PaintTool,
+        options: &mut PaintOptions,
+        width: f32,
+    ) -> (f32, Vec<egui::epaint::ClippedShape>) {
+        use egui::{Pos2, vec2};
         let ctx = egui::Context::default();
         theme::apply(&ctx);
         let mut right = 0.;
@@ -1310,11 +1417,7 @@ mod tests {
                     });
             }));
         }
-        let mut found = Vec::new();
-        for shape in &output.unwrap().shapes {
-            texts(&shape.shape, &mut found);
-        }
-        (right, found)
+        (right, output.unwrap().shapes)
     }
 
     /// The width `needed` asks for the options of `tool`, without the spacing after the last.
@@ -1502,5 +1605,55 @@ mod tests {
         assert_eq!(narrow, [COPY, CUT, PASTE, ERASE, "Opções"]);
         let (right, none) = drawn(PaintTool::Sample, &mut options, 900.);
         assert!(none.is_empty() && right <= 0.5, "{none:?}");
+    }
+
+    /// Every segmented control of the row is at one height, and so is all the rest, whatever
+    /// comes before it.
+    #[test]
+    fn the_controls_of_the_row_line_up() {
+        for tool in [
+            PaintTool::Brush,
+            PaintTool::Stamp,
+            PaintTool::Gradient,
+            PaintTool::Shapes,
+        ] {
+            for on in [false, true] {
+                let mut options = PaintOptions::default();
+                (options.kept.banded, options.kept.outline) = (on, on);
+                let shapes = drawn_shapes(tool, &mut options, 900.).1;
+                let (mut tracks, mut fields, mut names) = (Vec::new(), Vec::new(), Vec::new());
+                for shape in &shapes {
+                    match &shape.shape {
+                        egui::Shape::Rect(shape) if shape.fill == theme::BG_BASE => {
+                            tracks.push(shape.rect.y_range());
+                        }
+                        egui::Shape::Rect(shape) if shape.fill == Color32::from_rgb(48, 48, 52) => {
+                            fields.push(shape.rect.y_range());
+                        }
+                        egui::Shape::Text(text)
+                            if ["Raio", "Opacidade", "Suavidade", "Espessura", FACE_LOCK]
+                                .contains(&text.galley.text()) =>
+                        {
+                            names.push(text.pos.y + text.galley.rect.center().y);
+                        }
+                        _ => {}
+                    }
+                }
+                let what = format!("{tool:?} {on}: {tracks:?} {fields:?} {names:?}");
+                let choices = match tool {
+                    PaintTool::Stamp | PaintTool::Shapes => 2,
+                    _ => 1,
+                };
+                assert_eq!(tracks.len(), choices, "{what}");
+                assert!(tracks.iter().all(|track| *track == tracks[0]), "{what}");
+                // A row 30 points high at 10. The boards have the choices at 12, two points
+                // below the rest.
+                assert!((tracks[0].min - 12.).abs() <= 0.5, "{what}");
+                assert!(!fields.is_empty() && names.len() > 1, "{what}");
+                let level = |middle: f32| (middle - 25.).abs() <= 1.;
+                assert!(fields.iter().all(|field| level(field.center())), "{what}");
+                assert!(names.iter().all(|name| level(*name)), "{what}");
+            }
+        }
     }
 }

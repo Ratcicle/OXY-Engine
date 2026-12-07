@@ -209,7 +209,7 @@ impl Editor {
         crate::widgets::open_card(ui, "paint_texture", "Textura", |ui| {
             let Some(id) = id else {
                 crate::widgets::hint(ui, "Sem textura. A peça usa só a cor do material.");
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if ui.button("Criar 256×256").clicked() {
                         self.create_texture(256);
                     }
@@ -256,31 +256,26 @@ impl Editor {
                     ui.label(egui::RichText::new(text).size(12.).color(color));
                 });
             });
-            ui.horizontal(|ui| {
-                let width = ((ui.available_width() - ui.spacing().item_spacing.x) / 2.).max(40.);
-                if ui
-                    .add_sized([width, 26.], egui::Button::new("Exportar PNG"))
-                    .clicked()
+            let labels = ["Exportar PNG", "Substituir…"];
+            let [export, replace] = crate::widgets::button_pair(ui, labels, 26.);
+            if export.clicked() {
+                self.export_texture(&id);
+            }
+            if replace
+                .on_hover_text("Importe uma cópia de outro PNG e aplique somente a esta peça.")
+                .clicked()
+                && let Some(entity) = self.selected.clone()
+                && let Some(updated) = self.import_selected(AssetKind::Texture)
+                && let Some(e) = self.scene_mut().entity_mut(&entity)
+            {
+                if !e.has_geometry()
+                    && let Some(element) = &mut e.ui
                 {
-                    self.export_texture(&id);
+                    element.texture = Some(updated);
+                } else {
+                    e.material.texture = Some(updated);
                 }
-                if ui
-                    .add_sized([width, 26.], egui::Button::new("Substituir…"))
-                    .on_hover_text("Importe uma cópia de outro PNG e aplique somente a esta peça.")
-                    .clicked()
-                    && let Some(entity) = self.selected.clone()
-                    && let Some(updated) = self.import_selected(AssetKind::Texture)
-                    && let Some(e) = self.scene_mut().entity_mut(&entity)
-                {
-                    if !e.has_geometry()
-                        && let Some(element) = &mut e.ui
-                    {
-                        element.texture = Some(updated);
-                    } else {
-                        e.material.texture = Some(updated);
-                    }
-                }
-            });
+            }
             if ui
                 .add_sized([ui.available_width(), 26.], egui::Button::new(resize::OPEN))
                 .on_hover_text("Estica a pintura para outro tamanho, ou muda a área em volta dela.")

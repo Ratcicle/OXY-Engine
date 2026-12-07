@@ -111,7 +111,7 @@ impl Bench {
     fn markers(&self) -> Vec<Pos2> {
         fn find(shape: &egui::Shape, found: &mut Vec<Pos2>) {
             match shape {
-                egui::Shape::Circle(ring) if ring.stroke == RING && ring.radius == 10. => {
+                egui::Shape::Circle(ring) if ring.stroke == RING && middle_radius(ring) == 10. => {
                     found.push(ring.center);
                 }
                 egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| find(shape, found)),
@@ -984,6 +984,11 @@ fn s_lands_a_floating_piece() {
     assert_eq!(bench.h.steps(), (1, false));
 }
 
+/// The radius at the middle of the line of a circle: egui draws the line outside its radius.
+fn middle_radius(ring: &egui::epaint::CircleShape) -> f32 {
+    ring.radius + ring.stroke.width / 2.
+}
+
 #[test]
 fn the_marker_is_on_its_pixel_at_every_zoom_and_only_with_the_carimbo() {
     let mut bench = Bench::stamping(false);
@@ -1002,7 +1007,7 @@ fn the_marker_is_on_its_pixel_at_every_zoom_and_only_with_the_carimbo() {
     let clipped = |bench: &Bench| {
         let mut shapes = bench.h.shapes.iter();
         let ring = shapes.find(|clipped| {
-            matches!(&clipped.shape, egui::Shape::Circle(ring) if ring.radius == 10. && ring.stroke == RING)
+            matches!(&clipped.shape, egui::Shape::Circle(ring) if middle_radius(ring) == 10. && ring.stroke == RING)
         });
         ring.expect("the marker").clip_rect
     };
@@ -1057,6 +1062,16 @@ fn the_dashes_go_around_where_the_stroke_reads_only_during_it() {
                             };
                             assert!((away - radius).abs() < 0.2, "{what}: {away} {radius}");
                         }
+                    }
+                    // The dark line under the dashes is centred with them.
+                    if shape == BrushShape::Round {
+                        let under = bench.h.shapes.iter().any(|clipped| {
+                            matches!(&clipped.shape, egui::Shape::Circle(ring)
+                                if ring.stroke == RING_SHADOW
+                                    && ring.center.distance(center) < 0.2
+                                    && (middle_radius(ring) - radius).abs() < 0.2)
+                        });
+                        assert!(under, "{what}");
                     }
                     // The mark does not move.
                     let marker = bench.markers()[0];

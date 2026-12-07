@@ -140,7 +140,6 @@ pub(crate) fn header(
         -gap
     };
     let fit = zoom::header_fit(ui.available_width(), NAME_ROOM, switch, gap);
-    let has_switch = show_uv.is_some();
     let size_width = ui
         .painter()
         .layout_no_wrap(
@@ -159,9 +158,8 @@ pub(crate) fn header(
             ui,
             |ui| {
                 ui.label(RichText::new(name).font(theme::medium(12.5)));
-                // With no switch at the right to hold the row to the panel, the size shows
-                // only where it fits whole after the name: cut short, it would run past it.
-                if has_switch || ui.available_width() >= size_width {
+                // Only where it fits whole after the name: cut short, it would say nothing.
+                if ui.available_width() >= size_width {
                     ui.label(RichText::new(size).size(12.).color(theme::TEXT_MUTED));
                 }
             },
@@ -231,7 +229,7 @@ pub(super) fn outline(
 ) {
     match shape {
         BrushShape::Round => {
-            painter.circle_stroke(center, radius, stroke);
+            super::ring(painter, center, radius, stroke);
         }
         BrushShape::Square => {
             painter.rect_stroke(
@@ -673,5 +671,17 @@ mod tests {
         assert!(squares.iter().all(|square| shown.contains_rect(*square)));
         let covered: f32 = squares.iter().map(|square| square.area()).sum();
         assert!((covered - shown.area()).abs() < 1., "{covered}");
+    }
+
+    /// The size of the texture shows whole or not at all.
+    #[test]
+    fn a_narrow_header_leaves_the_size_out() {
+        let view = TextureView::default();
+        let size = "256 × 256 · RGBA";
+        let (_, _, texts) = drawn(115., &view);
+        assert!(!texts.iter().any(|text| text == size), "{texts:?}");
+        assert!(texts.iter().any(|text| text == "Atlas da peça"));
+        let (_, _, texts) = drawn(577., &view);
+        assert!(texts.iter().any(|text| text == size), "{texts:?}");
     }
 }

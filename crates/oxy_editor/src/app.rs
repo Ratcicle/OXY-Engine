@@ -17,6 +17,8 @@ mod logic;
 pub(crate) mod model_update;
 mod modeling;
 #[cfg(test)]
+mod narrow_tests;
+#[cfg(test)]
 pub(crate) use modeling::QaCurve;
 mod navigation;
 pub(crate) mod notices;
@@ -787,7 +789,7 @@ impl Editor {
                 // by itself and stays in the Console and in Avisos.
                 for (line, stays) in agent_note_notices(&root) {
                     self.log(line);
-                    self.notice_last(stays);
+                    self.notice_last_about(stays, notices::About::Done);
                 }
                 if add_recent && report.layout == Layout::Legacy {
                     let path = self.path.clone().expect("Projeto aberto");
@@ -799,9 +801,15 @@ impl Editor {
                 }
                 // A file renamed or deleted outside OXY: the project opens, the test and the
                 // export wait for it.
+                let shared = persistence::shared_names(&self.state.project);
                 for warning in report.warnings {
+                    let about = if shared.contains(&warning) {
+                        notices::About::SharedName
+                    } else {
+                        notices::About::Failure
+                    };
                     self.log(warning);
-                    self.notice_last(true);
+                    self.notice_last_about(true, about);
                 }
                 true
             }
@@ -1010,7 +1018,7 @@ impl Editor {
         // whether its assets' names and paths changed.
         let mut organized = None;
         // How many of the first lines the save tells are an agent's note of organizing it.
-        let mut agent_lines = 0;
+        let mut done_lines = 0;
         let result = if copy {
             conversion::save_copy(
                 &path,
@@ -1033,7 +1041,7 @@ impl Editor {
             self.save_organizing(
                 &path,
                 &mut organized,
-                &mut agent_lines,
+                &mut done_lines,
                 origin.is_empty(),
                 &including,
             )
@@ -1080,12 +1088,19 @@ impl Editor {
                     self.log(AGENT_WAS_WRITING);
                     self.notice_last(true);
                 }
+                let agent_lines = if origin.is_empty() { 0 } else { done_lines };
                 for (index, line) in told.into_iter().enumerate() {
                     let notice =
                         told_notice(index, agent_lines, &line, &sizes, &mut self.sizes_told);
                     self.log(line);
                     if let Some(stays) = notice {
-                        self.notice_last(stays);
+                        // What the organizing did went well; what else the save tells warns.
+                        let about = if index < done_lines {
+                            notices::About::Done
+                        } else {
+                            notices::About::Failure
+                        };
+                        self.notice_last_about(stays, about);
                     }
                 }
                 for warning in persistence::script_warnings(&self.state.project, &root) {
@@ -1107,15 +1122,15 @@ impl Editor {
     /// Saves the project of the old layout at `path` organizing it in folders (see
     /// `conversion::convert`), leaving in `organized` the project as saved; one that cannot be
     /// organized now is saved in the old layout, telling why (also in `kept_layout`). An agent's
-    /// save (`by_person` false) is told as the agent's, and `agent_lines` counts the lines that
-    /// are its note: the summary and the notes on the names, which come first. `including` are
+    /// save (`by_person` false) is told as the agent's, and `note_lines` counts the lines that
+    /// tell what was done: the summary and the notes on the names, which come first. `including` are
     /// the other images, sounds and models of the folder the person chose to take in. Answers
     /// the lines to tell.
     fn save_organizing(
         &mut self,
         path: &Path,
         organized: &mut Option<(Project, bool)>,
-        agent_lines: &mut usize,
+        note_lines: &mut usize,
         by_person: bool,
         including: &[String],
     ) -> Result<Vec<String>, String> {
@@ -1135,9 +1150,7 @@ impl Editor {
         let why = match converted {
             Ok(done) => {
                 let told = done.lines().cloned().collect();
-                if !by_person {
-                    *agent_lines = done.note_lines();
-                }
+                *note_lines = done.note_lines();
                 self.converted = Some(done.json());
                 *organized = Some((done.project, done.changed_assets));
                 return Ok(told);

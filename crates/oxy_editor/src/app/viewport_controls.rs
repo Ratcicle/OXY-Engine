@@ -644,7 +644,7 @@ impl Editor {
         )
     }
     /// Where the orientation disc sits in the viewport `rect`, when it shows.
-    fn orientation_area(&self, rect: Rect) -> Option<Rect> {
+    pub(super) fn orientation_area(&self, rect: Rect) -> Option<Rect> {
         (self.tab == Tab::Studio
             && self.scene().kind == SceneKind::ThreeD
             && rect.width() >= ORIENTATION_MIN_VIEWPORT.x

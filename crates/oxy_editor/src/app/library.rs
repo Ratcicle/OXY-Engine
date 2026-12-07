@@ -29,6 +29,33 @@ use oxy_core::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+/// The button that imports, where the folder it imports to is not told.
+const IMPORT: &str = "Importar…";
+/// The "novo" of a selected row, lighter than the row.
+const SELECTED_BADGE: Color32 = Color32::from_rgb(61, 95, 140);
+
+/// What the import button reads for the folder `name`: "Importar para Pista…", with a name too
+/// long for the room, which `fits` tells, cut short, then [`IMPORT`]; None when not even that
+/// fits.
+fn import_label(name: Option<&str>, fits: impl Fn(&str) -> bool) -> Option<String> {
+    /// Less of a name than this tells no folder.
+    const LEAST: usize = 3;
+    let letters: Vec<char> = name.unwrap_or_default().chars().collect();
+    let cuts = (LEAST..=letters.len()).rev().map(|kept| {
+        let name: String = letters[..kept].iter().collect();
+        format!("Importar para {}…", name.trim_end())
+    });
+    // A short name whole, or else not at all.
+    let short = name
+        .filter(|_| letters.len() < LEAST)
+        .map(|name| format!("Importar para {name}…"));
+    short
+        .into_iter()
+        .chain(cuts)
+        .chain([IMPORT.to_owned()])
+        .find(|label| fits(label))
+}
+
 /// Height of a row of the list.
 const ROW_HEIGHT: f32 = 24.;
 /// The open dock's least height, and the height it opens at first.
@@ -44,8 +71,16 @@ const NARROW: f32 = 560.;
 const WARN_FILL: Color32 = Color32::from_rgb(58, 51, 34);
 const WARN_NAME: Color32 = Color32::from_rgb(240, 224, 184);
 const WARN_TYPE: Color32 = Color32::from_rgb(201, 185, 143);
+/// The secondary texts of a row: folder, type and use.
+fn note_ink(selected: bool) -> Color32 {
+    if selected {
+        theme::ACCENT_TEXT
+    } else {
+        theme::TEXT_MUTED
+    }
+}
 /// The count of the open folder, and the text of the "novo" badge on a cell.
-const OPEN_COUNT: Color32 = Color32::from_rgb(185, 211, 243);
+const OPEN_COUNT: Color32 = theme::ACCENT_TEXT;
 /// The icons of the kinds, a subfolder's name and a folder's icon on a cell.
 const ICON_INK: Color32 = Color32::from_rgb(180, 180, 182);
 /// The rail and the knob of the icons' slider.
@@ -452,7 +487,7 @@ impl Editor {
     }
 
     /// Opens `place` in the list, the column's way to it opened; a name being typed goes.
-    fn open_place(&mut self, place: Place) {
+    pub(super) fn open_place(&mut self, place: Place) {
         if let Place::Folder(folder) = &place {
             self.expand_to(folder);
         }
@@ -484,13 +519,30 @@ impl Editor {
     /// search over the whole project.
     pub(super) fn library_header(&mut self, ui: &mut egui::Ui) {
         let folder = self.open_folder();
-        let label = if self.state.project.layout == Layout::Tree && self.path.is_some() {
-            format!("Importar para {}…", self.folder_label(&folder))
-        } else {
-            "Importar…".to_owned()
-        };
+        let name = (self.state.project.layout == Layout::Tree && self.path.is_some())
+            .then(|| self.folder_label(&folder));
+        let whole = name.as_ref().map_or_else(
+            || IMPORT.to_owned(),
+            |name| format!("Importar para {name}…"),
+        );
+        // Beside the tabs, never over them.
+        let room = ui.available_width() - 8.;
+        let label = import_label(name.as_deref(), |label| {
+            crate::widgets::button_width(ui, label) <= room
+        });
+        let cut = label.as_ref() != Some(&whole);
         let import = ui
-            .add_enabled(!self.playing(), egui::Button::new(label))
+            .add_enabled_ui(!self.playing(), |ui| match label {
+                Some(label) => ui.button(label),
+                None => icons::small(ui, Icon::Import, IMPORT, 26.),
+            })
+            .inner;
+        let import = if cut && name.is_some() {
+            import.on_hover_text(&whole)
+        } else {
+            import
+        };
+        let import = import
             .on_hover_text("Importa imagens PNG e sons WAV para a pasta aberta.")
             .on_disabled_hover_text(PLAYING);
         if import.clicked() {
@@ -1630,7 +1682,7 @@ impl Editor {
             row.label(
                 RichText::new(folder_tooltip(folder))
                     .size(12.)
-                    .color(theme::TEXT_MUTED),
+                    .color(note_ink(selected)),
             );
         }
         if renaming {
@@ -1720,7 +1772,7 @@ impl Editor {
                     egui::Label::new(
                         RichText::new(model::trail(&self.state.project.name, &item.folder))
                             .size(12.)
-                            .color(theme::TEXT_MUTED),
+                            .color(note_ink(selected)),
                     )
                     .truncate()
                     .selectable(false),
@@ -1731,7 +1783,7 @@ impl Editor {
             ui.label(RichText::new(item.kind.label()).size(12.).color(if warns {
                 WARN_TYPE
             } else {
-                theme::TEXT_MUTED
+                note_ink(selected)
             }));
         });
         row.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
@@ -1741,7 +1793,7 @@ impl Editor {
             ui.allocate_ui_with_layout(
                 Vec2::new(width, ROW_HEIGHT),
                 egui::Layout::left_to_right(Align::Center),
-                |ui| self.item_usage(ui, item),
+                |ui| self.item_usage(ui, item, selected),
             );
         });
         if renaming {
@@ -1752,22 +1804,25 @@ impl Editor {
 
     /// What the row of `item` says of it: how it is used, or its state when it is not fine;
     /// "novo" for a file found new.
-    fn item_usage(&mut self, ui: &mut egui::Ui, item: &Item) {
+    fn item_usage(&mut self, ui: &mut egui::Ui, item: &Item, selected: bool) {
         ui.spacing_mut().item_spacing.x = 0.;
         if item.new {
-            let text = ui.painter().layout_no_wrap(
-                "novo".into(),
-                egui::FontId::proportional(10.5),
-                theme::ACCENT_BRIGHT,
-            );
+            let (fill, ink) = if selected {
+                (SELECTED_BADGE, theme::ACCENT_TEXT)
+            } else {
+                (theme::ACCENT_SOFT, theme::ACCENT_BRIGHT)
+            };
+            let text =
+                ui.painter()
+                    .layout_no_wrap("novo".into(), egui::FontId::proportional(10.5), ink);
             let (pill, _) =
                 ui.allocate_exact_size(text.size() + Vec2::new(10., 4.), Sense::hover());
-            ui.painter().rect_filled(pill, 7., theme::ACCENT_SOFT);
+            ui.painter().rect_filled(pill, 7., fill);
             ui.painter()
                 .galley(pill.center() - text.size() / 2., text, Color32::PLACEHOLDER);
             ui.add_space(8.);
         }
-        let muted = |text: &str| RichText::new(text).size(12.).color(theme::TEXT_MUTED);
+        let muted = |text: &str| RichText::new(text).size(12.).color(note_ink(selected));
         match (&item.state, model::state_line(item)) {
             (State::Error(why), _) if item.kind == Kind::Script => {
                 let base = item.usage.strip_suffix(" · 1 erro").unwrap_or(&item.usage);
@@ -2938,5 +2993,63 @@ mod tests {
             "Pista/Bip.wav está aberto em outro programa"
         );
         assert_eq!(plain("Já existe Sons em Pista"), "Já existe Sons em Pista");
+    }
+
+    #[test]
+    fn the_import_button_gives_way_in_turn() {
+        let fits = |room: usize| move |label: &str| label.chars().count() <= room;
+        let label = |name: Option<&str>, room: usize| super::import_label(name, fits(room));
+        let name = Some("Articulações editáveis");
+        assert_eq!(
+            label(name, 40).as_deref(),
+            Some("Importar para Articulações editáveis…")
+        );
+        assert_eq!(
+            label(name, 27).as_deref(),
+            Some("Importar para Articulações…")
+        );
+        assert_eq!(label(name, 20).as_deref(), Some("Importar para Artic…"));
+        assert_eq!(label(name, 17).as_deref(), Some("Importar…"));
+        assert_eq!(label(name, 5), None);
+        assert_eq!(label(Some("3D"), 17).as_deref(), Some("Importar para 3D…"));
+        assert_eq!(label(None, 40).as_deref(), Some("Importar…"));
+    }
+
+    /// The secondary texts of a selected row are light on its blue, as the board 19 has them.
+    #[test]
+    fn the_notes_of_a_selected_row_are_light() {
+        let (mut app, root) = missing_sound(View::List, crate::app::headless::WINDOW);
+        for (selected, ink) in [(false, theme::TEXT_MUTED), (true, theme::ACCENT_TEXT)] {
+            let key = model::Key::Script("Pista/um.luau".into());
+            if !selected {
+                std::fs::write(root.join("Pista/um.luau"), "return {}\n").unwrap();
+                app.editor.rebase_scan();
+                app.editor.script_status.look_again();
+                app.editor.refresh_scripts();
+            } else {
+                app.editor.library.selection = vec![key];
+            }
+            for _ in 0..3 {
+                app.frame(Vec::new());
+            }
+            let row = app.control("Recurso: um").expect("the row");
+            let mut notes = app
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text)
+                        if row.contains(text.visual_bounding_rect().center()) =>
+                    {
+                        Some((text.galley.text(), text.galley.job.sections[0].format.color))
+                    }
+                    _ => None,
+                });
+            let kind = notes.find(|(text, _)| *text == "Script").expect("the type");
+            assert_eq!(kind.1, ink, "{selected}");
+            let mut notes = notes.filter(|(text, _)| !["Anexar", "Ver código"].contains(text));
+            let usage = notes.next().expect("the use");
+            assert_eq!(usage.1, ink, "{selected} {}", usage.0);
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

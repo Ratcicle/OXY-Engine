@@ -34,8 +34,8 @@ impl Editor {
             ui.spacing_mut().item_spacing.x = 2.;
             let buttons = 2. * 26. + 2. * ui.spacing().item_spacing.x;
             let combo_padding = 2. * ui.spacing().button_padding.x + ui.spacing().icon_width + 4.;
-            let width = (ui.available_width() - buttons - combo_padding).max(60.);
-            self.scene_picker(ui, width);
+            let room = (ui.available_width() - buttons).max(0.);
+            self.scene_picker(ui, room, (room - combo_padding).max(60.).min(room));
             if crate::icons::small(ui, crate::icons::Icon::Plus, "Criar cena", 26.).clicked() {
                 self.scene_dialog = Some(SceneDialog::Create {
                     name: "Nova cena".into(),
@@ -46,35 +46,45 @@ impl Editor {
             egui::Popup::menu(&more).show(|ui| self.scene_actions(ui));
         });
     }
-    fn scene_picker(&mut self, ui: &mut egui::Ui, width: f32) {
+    /// The scene being edited and the list of the others, `least` points wide or more, up to
+    /// `room`: a longer name is cut short, and shows whole when pointed at.
+    fn scene_picker(&mut self, ui: &mut egui::Ui, room: f32, least: f32) {
         let mut scene_id = self.scene_id.clone();
-        egui::ComboBox::from_id_salt("scene")
-            .width(width)
-            .selected_text(format!(
-                "{} · {}",
-                self.scene().name,
-                kind_label(self.scene().kind)
-            ))
-            .show_ui(ui, |ui| {
-                for scene in &self.state.project.scenes {
-                    let start = scene.id == self.state.project.start_scene;
-                    ui.selectable_value(
-                        &mut scene_id,
-                        scene.id.clone(),
-                        format!(
-                            "{}{} · {}",
-                            if start { "• " } else { "" },
-                            scene.name,
-                            kind_label(scene.kind)
-                        ),
-                    )
-                    .on_hover_text(if start {
-                        "Cena inicial aberta pelo jogo independente."
-                    } else {
-                        "Abrir esta cena para editar."
-                    });
-                }
-            });
+        let name = format!("{} · {}", self.scene().name, kind_label(self.scene().kind));
+        // A name cut short takes all of the Ui it is in, not the width of the list.
+        let size = Vec2::new(room, ui.spacing().interact_size.y);
+        let picker = ui
+            .allocate_ui(size, |ui| {
+                egui::ComboBox::from_id_salt("scene")
+                    .width(least)
+                    .selected_text(&name)
+                    .truncate()
+                    .show_ui(ui, |ui| {
+                        for scene in &self.state.project.scenes {
+                            let start = scene.id == self.state.project.start_scene;
+                            ui.selectable_value(
+                                &mut scene_id,
+                                scene.id.clone(),
+                                format!(
+                                    "{}{} · {}",
+                                    if start { "• " } else { "" },
+                                    scene.name,
+                                    kind_label(scene.kind)
+                                ),
+                            )
+                            .on_hover_text(if start {
+                                "Cena inicial aberta pelo jogo independente."
+                            } else {
+                                "Abrir esta cena para editar."
+                            });
+                        }
+                    })
+                    .response
+            })
+            .inner;
+        if picker.rect.width() > room - 1. {
+            picker.on_hover_text(name);
+        }
         if scene_id != self.scene_id {
             self.set_scene(scene_id);
         }
@@ -209,9 +219,9 @@ impl Editor {
                         );
                         if let Some(scene) = self.state.project.scene(id) {
                             let mut context = format!(
-                                "{} · {} objetos",
+                                "{} · {}",
                                 kind_label(scene.kind),
-                                scene.entities.len()
+                                library::model::count(scene.entities.len(), "objeto", "objetos")
                             );
                             if *id == self.state.project.start_scene {
                                 context.push_str(" · cena inicial do jogo");

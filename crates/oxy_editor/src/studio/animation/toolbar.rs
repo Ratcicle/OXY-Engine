@@ -18,7 +18,7 @@ pub(crate) const INLINE_POSE: f32 = 880.;
 pub(crate) const POSE_MENU: &str = "Pose ▾";
 pub(crate) const MORE: &str = "Mais ações da linha do tempo";
 /// The word of Pose ▾ while Espelhar ao vivo is on.
-const LIT_TEXT: Color32 = Color32::from_rgb(185, 211, 243);
+const LIT_TEXT: Color32 = theme::ACCENT_TEXT;
 
 /// What the row shows, by its width.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,7 +127,7 @@ fn record_toggle(ui: &mut Ui, on: bool) -> egui::Response {
     let font = egui::TextStyle::Button.resolve(ui.style());
     let galley = ui
         .painter()
-        .layout_no_wrap(record::LABEL.into(), font, Color32::WHITE);
+        .layout_no_wrap(record::LABEL.into(), font, Color32::PLACEHOLDER);
     let (rect, response) = ui.allocate_exact_size(
         Vec2::new(galley.size().x + 32., theme::CONTROL_HEIGHT),
         Sense::click(),
@@ -175,7 +175,7 @@ fn chevron_button(ui: &mut Ui, text: &str, qa: &str, lit: bool) -> egui::Respons
     let font = egui::TextStyle::Button.resolve(ui.style());
     let galley = ui
         .painter()
-        .layout_no_wrap(text.into(), font, Color32::WHITE);
+        .layout_no_wrap(text.into(), font, Color32::PLACEHOLDER);
     let (rect, response) = ui.allocate_exact_size(
         Vec2::new(galley.size().x + 30., theme::CONTROL_HEIGHT),
         Sense::click(),
@@ -441,7 +441,12 @@ mod tests {
             Shape::Text(text) => found.push((
                 text.galley.text().to_owned(),
                 Rect::from_min_size(text.pos, text.galley.size()),
-                text.fallback_color,
+                // The colour really painted: the one given to the painter is only for a text
+                // laid out without its own.
+                match text.galley.job.sections[0].format.color {
+                    Color32::PLACEHOLDER => text.fallback_color,
+                    color => color,
+                },
             )),
             Shape::Vec(shapes) => shapes.iter().for_each(|shape| texts(shape, found)),
             _ => {}
@@ -576,7 +581,7 @@ mod tests {
         let (_, rect_off, ink_off) = pose(&off);
         let (_, rect_on, ink_on) = pose(&on);
         assert_eq!(ink_on, LIT_TEXT);
-        assert_ne!(ink_off, LIT_TEXT);
+        assert_eq!(ink_off, theme::TEXT);
         assert_eq!(rect_on, rect_off, "the row does not move");
         assert!(
             !drawn_with(1000., 1., &on)

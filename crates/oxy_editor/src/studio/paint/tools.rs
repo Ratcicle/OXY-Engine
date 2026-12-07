@@ -80,7 +80,7 @@ const LINE_PADDING: f32 = 2.;
 /// The width of the lines of the menu, 210 points with its margin and border.
 const MENU_WIDTH: f32 = 200.;
 /// The name and the key of the chosen line of the menu.
-const CHOSEN_TEXT: Color32 = Color32::from_rgb(185, 211, 243);
+const CHOSEN_TEXT: Color32 = theme::ACCENT_TEXT;
 
 /// One tool of the choice.
 struct Entry<T> {

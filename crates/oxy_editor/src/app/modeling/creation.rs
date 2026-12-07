@@ -135,6 +135,7 @@ impl Editor {
                                     ui,
                                     ready,
                                     "Corrija os valores da forma primeiro.",
+                                    26.,
                                     |ui| {
                                         frame = crate::icons::small(
                                             ui,

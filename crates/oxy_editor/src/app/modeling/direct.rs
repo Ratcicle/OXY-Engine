@@ -1459,47 +1459,25 @@ fn step_rows(ui: &mut egui::Ui, p: &Preview, edit: &mut Edit) {
 }
 /// Aplicar and Cancelar of a card in preview: Some(true) to apply, Some(false) to cancel.
 fn footer(ui: &mut egui::Ui, p: &Preview) -> Option<bool> {
-    let mut action = None;
     ui.add_space(4.);
     ui.separator();
-    let row = egui::vec2(ui.available_width(), crate::theme::CONTROL_HEIGHT + 4.);
-    ui.allocate_ui_with_layout(
-        row,
-        egui::Layout::right_to_left(egui::Align::Center),
-        |ui| {
-            let blocked = p.blocked().is_some();
-            if ui
-                .add_enabled(
-                    p.started && !blocked,
-                    egui::Button::new(egui::RichText::new("Aplicar").color(egui::Color32::WHITE))
-                        .fill(crate::theme::ACCENT)
-                        .shortcut_text(
-                            egui::RichText::new("Enter")
-                                .color(egui::Color32::from_rgb(214, 228, 245)),
-                        ),
-                )
-                .on_hover_text("Aplica a operação com os valores atuais.")
-                .on_disabled_hover_text(if !blocked {
-                    "Arraste a alça ou informe um valor primeiro."
-                } else if p.operation == Operation::Bevel {
-                    "Ajuste a largura até a prévia ser aceita, ou cancele."
-                } else {
-                    "Ajuste os valores até a prévia ser aceita, ou cancele."
-                })
-                .clicked()
-            {
-                action = Some(true);
-            }
-            if ui
-                .add(egui::Button::new("Cancelar").shortcut_text("Esc"))
-                .on_hover_text("Descarta a prévia; a peça volta ao estado anterior.")
-                .clicked()
-            {
-                action = Some(false);
-            }
-        },
-    );
-    action
+    let blocked = p.blocked().is_some();
+    let [apply, cancel] = crate::widgets::apply_cancel(ui, p.started && !blocked, 0., |_| {});
+    let apply = apply
+        .on_hover_text("Aplica a operação com os valores atuais.")
+        .on_disabled_hover_text(if !blocked {
+            "Arraste a alça ou informe um valor primeiro."
+        } else if p.operation == Operation::Bevel {
+            "Ajuste a largura até a prévia ser aceita, ou cancele."
+        } else {
+            "Ajuste os valores até a prévia ser aceita, ou cancele."
+        });
+    let cancel = cancel.on_hover_text("Descarta a prévia; a peça volta ao estado anterior.");
+    if apply.clicked() {
+        Some(true)
+    } else {
+        cancel.clicked().then_some(false)
+    }
 }
 /// Which vertices a weld by distance looks at, as the card says it.
 fn merge_reach(selection: &Components) -> &'static str {

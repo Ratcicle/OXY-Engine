@@ -12,7 +12,7 @@
 //! What moves the pixels, or puts another image there, forgets it ([`Stamp::forget`] and
 //! [`Stamp::follow_batch`]): another size, a UV edit that carries the painting, another file for
 //! the texture. Another project starts the Studio over, without it.
-use super::{RING, RING_SHADOW, panel::outline, zoom};
+use super::{RING, RING_SHADOW, panel::outline, ring, zoom};
 use crate::app::Editor;
 use crate::studio::{PaintTool, Studio};
 use egui::{Modifiers, Painter, Pos2, Rect, Ui, Vec2, vec2};
@@ -226,7 +226,7 @@ impl Editor {
         };
         let center = on_screen(origin.map(|at| at as f32 + 0.5));
         for stroke in [RING_SHADOW, RING] {
-            painter.circle_stroke(center, MARK_RING, stroke);
+            ring(painter, center, MARK_RING, stroke);
             for arm in [vec2(MARK_ARM, 0.), vec2(0., MARK_ARM)] {
                 painter.line_segment([center - arm, center + arm], stroke);
             }

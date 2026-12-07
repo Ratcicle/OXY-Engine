@@ -134,7 +134,7 @@ impl NativeQa {
             "lib8_move_dialog" => all_visible(
                 &[
                     "Mover “contagem” para…",
-                    "Pista (onde estão)",
+                    "Pista (onde está)",
                     "+ Nova pasta em Pista",
                     "Mover",
                     "Cancelar",

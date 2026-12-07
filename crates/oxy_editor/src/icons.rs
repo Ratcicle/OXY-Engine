@@ -176,7 +176,7 @@ fn menu_button_in(
         let popup = egui::Popup::default_response_id(response);
         lit && egui::Popup::is_id_open(&response.ctx, popup)
     };
-    let response = button_in(ui, icon, label, tooltip, names, open);
+    let response = button_in(ui, icon, label, tooltip, names, lit, open);
     // A fixed side keeps the menu from jumping between alignments near the window edge:
     // buttons on the right half open towards the left.
     let align = if response.rect.center().x > ui.ctx().content_rect().center().x {
@@ -218,15 +218,17 @@ pub fn button(
     selected: bool,
     names: bool,
 ) -> Response {
-    button_in(ui, icon, label, tooltip, names, |_| selected)
+    button_in(ui, icon, label, tooltip, names, false, |_| selected)
 }
-/// [`button`] that tells whether it is `selected` from its own response.
+/// [`button`] that tells whether it is `selected` from its own response. The name of a `menu`
+/// button is lighter than its icon while it is.
 fn button_in(
     ui: &mut Ui,
     icon: Icon,
     label: &str,
     tooltip: &str,
     names: bool,
+    menu: bool,
     selected: impl FnOnce(&Response) -> bool,
 ) -> Response {
     let width = width(ui, label, names);
@@ -261,7 +263,11 @@ fn button_in(
             egui::Align2::LEFT_CENTER,
             label,
             egui::FontId::proportional(theme::LABEL_SIZE),
-            visuals.fg_stroke.color,
+            if menu && selected {
+                theme::ACCENT_TEXT
+            } else {
+                visuals.fg_stroke.color
+            },
         );
     }
     response.on_hover_text(tooltip)

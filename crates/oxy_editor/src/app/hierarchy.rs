@@ -33,7 +33,7 @@ fn script_badge(count: usize, failing: bool, selected: bool) -> (String, Color32
     if failing {
         (format!("{{ }} {count} !"), theme::ERROR)
     } else if selected {
-        (format!("{{ }} {count}"), Color32::from_rgb(185, 211, 243))
+        (format!("{{ }} {count}"), theme::ACCENT_TEXT)
     } else {
         (format!("{{ }} {count}"), theme::ACCENT_BRIGHT)
     }
@@ -163,63 +163,73 @@ impl Editor {
         );
     }
     pub(super) fn hierarchy(&mut self, ctx: &egui::Context) {
-        let panel = egui::SidePanel::left("hierarchy")
-            .default_width((ctx.content_rect().width() * 0.17).clamp(120., 220.))
-            .width_range(115.0..=(ctx.content_rect().width() * 0.3).clamp(120., 370.))
-            .resizable(true)
-            .show(ctx, |ui| {
-                if self.mesh_operation_active() || self.playing() {
-                    ui.disable();
-                }
-                crate::widgets::panel_header(ui, "Hierarquia", |ui| self.creation_menu(ui));
-                ui.add_space(8.);
-                let studio = self.tab == Tab::Studio;
-                if studio {
-                    self.studio_hierarchy_header(ui);
-                } else {
-                    self.scene_bar(ui);
-                    ui.add_space(4.);
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.hierarchy_ui.search)
-                            .hint_text("Buscar objeto")
-                            .desired_width(ui.available_width()),
-                    );
-                }
-                ui.add_space(6.);
-                let snapshot = self.scene().clone();
-                let scene = oxy_core::scene_view::SceneView::new(&snapshot);
-                let search = self.hierarchy_ui.search.trim().to_lowercase();
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 1.;
-                    if studio {
-                        // The Studio lists only the isolated object.
-                        if let Some(focus) = self.studio.focus.clone() {
-                            self.hierarchy_item(ui, &scene, &focus, 0);
-                        } else {
-                            crate::widgets::hint(
-                                ui,
-                                "Nenhum objeto em edição. Escolha um na Cena ou crie uma peça em +.",
-                            );
-                        }
-                    } else if search.is_empty() {
-                        for entity in scene.scene.entities.iter().filter(|e| e.parent.is_none()) {
-                            self.hierarchy_item(ui, &scene, &entity.id, 0);
-                        }
-                    } else {
-                        // Matches are listed flat, so every result is visible without expanding.
-                        for entity in scene
-                            .scene
-                            .entities
-                            .iter()
-                            .filter(|e| e.name.to_lowercase().contains(&search))
-                        {
-                            self.hierarchy_row(ui, &scene, &entity.id, 0, false);
-                        }
-                    }
-                    self.root_drop_zone(ui, !studio);
-                });
-            });
+        let window = ctx.content_rect().width();
+        let default = (window * 0.17).clamp(120., 220.);
+        let range = 115.0..=(window * 0.3).clamp(120., 370.);
+        let panel = crate::widgets::held_panel(ctx, "hierarchy", default, range, false, |range| {
+            egui::SidePanel::left("hierarchy")
+                .default_width(default)
+                .width_range(range)
+                .resizable(true)
+                .show(ctx, |ui| {
+                    crate::widgets::keep_width(ui, |ui| self.hierarchy_body(ui));
+                })
+        });
         self.hierarchy_ui.rect = Some(panel.response.rect);
+    }
+    fn hierarchy_body(&mut self, ui: &mut egui::Ui) {
+        if self.mesh_operation_active() || self.playing() {
+            ui.disable();
+        }
+        crate::widgets::panel_header(ui, "Hierarquia", |ui| self.creation_menu(ui));
+        ui.add_space(8.);
+        let studio = self.tab == Tab::Studio;
+        if studio {
+            self.studio_hierarchy_header(ui);
+        } else {
+            self.scene_bar(ui);
+            ui.add_space(4.);
+            ui.add(
+                egui::TextEdit::singleline(&mut self.hierarchy_ui.search)
+                    .hint_text("Buscar objeto")
+                    .desired_width(ui.available_width()),
+            );
+        }
+        ui.add_space(6.);
+        let snapshot = self.scene().clone();
+        let scene = oxy_core::scene_view::SceneView::new(&snapshot);
+        let search = self.hierarchy_ui.search.trim().to_lowercase();
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            crate::widgets::keep_width(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 1.;
+                if studio {
+                    // The Studio lists only the isolated object.
+                    if let Some(focus) = self.studio.focus.clone() {
+                        self.hierarchy_item(ui, &scene, &focus, 0);
+                    } else {
+                        crate::widgets::hint(
+                            ui,
+                            "Nenhum objeto em edição. Escolha um na Cena ou crie uma peça em +.",
+                        );
+                    }
+                } else if search.is_empty() {
+                    for entity in scene.scene.entities.iter().filter(|e| e.parent.is_none()) {
+                        self.hierarchy_item(ui, &scene, &entity.id, 0);
+                    }
+                } else {
+                    // Matches are listed flat, so every result is visible without expanding.
+                    for entity in scene
+                        .scene
+                        .entities
+                        .iter()
+                        .filter(|e| e.name.to_lowercase().contains(&search))
+                    {
+                        self.hierarchy_row(ui, &scene, &entity.id, 0, false);
+                    }
+                }
+                self.root_drop_zone(ui, !studio);
+            })
+        });
     }
     /// Path to the isolated object and the way back to the full scene.
     fn studio_hierarchy_header(&mut self, ui: &mut egui::Ui) {
@@ -231,11 +241,15 @@ impl Editor {
             .and_then(|id| self.scene().entity(id))
             .map(|e| e.name.clone());
         ui.horizontal(|ui| {
-            ui.label(
-                egui::RichText::new(format!("{scene_name} ›"))
+            // A long scene name leaves half of the line to the name of the object.
+            let half = ui.available_width() / 2.;
+            let row = ui.spacing().interact_size.y;
+            ui.allocate_ui(Vec2::new(half, row), |ui| {
+                let path = egui::RichText::new(format!("{scene_name} ›"))
                     .size(12.)
-                    .color(theme::TEXT_MUTED),
-            );
+                    .color(theme::TEXT_MUTED);
+                ui.add(egui::Label::new(path).truncate());
+            });
             if let Some(name) = focus {
                 ui.add(egui::Label::new(egui::RichText::new(name).strong()).truncate());
             }

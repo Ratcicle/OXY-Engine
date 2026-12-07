@@ -554,6 +554,26 @@ fn folded_screen() -> EditableMesh {
     laid(&screen(&[30., 60.]), [128, 96], 24.)
 }
 
+/// Dobra até and its number are on one line, in the menu of the arrow.
+#[test]
+fn the_angle_of_the_menu_is_level_with_its_name() {
+    let mut bench = Bench::new(folded_screen(), pattern([128, 96]));
+    bench.click(ANGLE_MENU);
+    let middle = |wanted: &str| {
+        let mut shapes = bench.h.shapes.iter();
+        let found = shapes.find_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(text) if text.galley.text() == wanted => {
+                Some(text.pos.y + text.galley.rect.center().y)
+            }
+            _ => None,
+        });
+        found.unwrap_or_else(|| panic!("no {wanted}: {:?}", bench.h.texts))
+    };
+    let field = bench.control("Dobra até").center().y;
+    assert!((middle("Dobra até") - field).abs() < 1.);
+    assert!((middle("36°") - field).abs() < 1.);
+}
+
 #[test]
 fn a_click_opens_the_faces_with_their_painting_pixel_by_pixel_in_one_step() {
     let mesh = folded_screen();

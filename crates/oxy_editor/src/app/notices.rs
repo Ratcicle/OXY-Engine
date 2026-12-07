@@ -1,14 +1,38 @@
 //! Bounded UI-only notices. Logging runtime diagnostics never opens a panel.
 use super::*;
 
+/// What a notice is about besides a failure, which is what most of them tell.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum About {
+    #[default]
+    Failure,
+    /// Something that went well, such as a project organized in folders.
+    Done,
+    /// A name two files share (see `persistence::shared_names`).
+    SharedName,
+}
 #[derive(Clone)]
 struct Notice {
     text: String,
     count: u32,
+    about: About,
     persistent: bool,
     unread: bool,
     expires: f64,
     last_seen: f64,
+}
+impl Notice {
+    /// The colour of its mark, on the screen and in Avisos.
+    fn color(&self) -> Color32 {
+        use crate::theme;
+        if self.about == About::Done {
+            theme::ACCENT_BRIGHT
+        } else if self.persistent {
+            theme::ERROR
+        } else {
+            theme::WARNING
+        }
+    }
 }
 /// A toast that only tells: no failure, so it is not logged, not kept in Avisos and not
 /// counted as unread. It goes by itself.
@@ -53,6 +77,38 @@ impl Notices {
             .take()
             .filter(|info| !info.text.starts_with(prefix));
     }
+    /// Tells what the notice with this text is about.
+    fn mark(&mut self, text: &str, about: About) {
+        if let Some(entry) = self.entries.iter_mut().find(|entry| entry.text == text) {
+            entry.about = about;
+        }
+    }
+    /// Brings the notices of shared names not read yet up to date with `shared`, the lines that
+    /// are true now: one still true of other files, or of fewer, tells them instead, and one of
+    /// a name no longer shared leaves the screen and stays in Avisos, read.
+    fn follow_shared_names(&mut self, shared: impl FnOnce() -> Vec<String>) {
+        let waits = |entry: &Notice| entry.unread && entry.about == About::SharedName;
+        if !self.entries.iter().any(waits) {
+            return;
+        }
+        let shared = shared();
+        for index in 0..self.entries.len() {
+            let entry = &self.entries[index];
+            if !waits(entry) || shared.contains(&entry.text) {
+                continue;
+            }
+            // The text up to how many files: the name.
+            let name = entry.text.split(" é de ").next().unwrap_or_default();
+            let start = format!("{name} é de ");
+            let now = shared.iter().find(|line| {
+                line.starts_with(&start) && !self.entries.iter().any(|e| e.text == **line)
+            });
+            match now {
+                Some(line) => self.entries[index].text = line.clone(),
+                None => self.entries[index].unread = false,
+            }
+        }
+    }
     /// The informative toast shown at `now`, when no notice is.
     fn info_shown(&self, now: f64) -> Option<&Info> {
         self.info
@@ -79,6 +135,7 @@ impl Notices {
             }
             entry.last_seen = now;
             entry.count = entry.count.saturating_add(1);
+            entry.about = About::Failure;
             entry.persistent |= persistent;
             entry.unread = true;
             // A held invalid gesture must not renew a toast indefinitely.
@@ -86,6 +143,7 @@ impl Notices {
             self.entries.push(Notice {
                 text,
                 count: 1,
+                about: About::Failure,
                 persistent,
                 unread: true,
                 expires: now + 7.,
@@ -102,6 +160,13 @@ impl Editor {
         if let Some(text) = self.console.messages.last() {
             let now = raised_at(self.context.input(|i| i.time), self.frame.started);
             self.notices.push(text.clone(), persistent, now);
+        }
+    }
+    /// [`Self::notice_last`] for a notice `about` something in particular.
+    pub(super) fn notice_last_about(&mut self, persistent: bool, about: About) {
+        self.notice_last(persistent);
+        if let Some(text) = self.console.messages.last() {
+            self.notices.mark(text, about);
         }
     }
     /// Notices not yet seen in the Avisos tab.
@@ -166,14 +231,7 @@ impl Editor {
             for entry in self.notices.entries.iter_mut().rev() {
                 entry.unread = false;
                 ui.horizontal_wrapped(|ui| {
-                    ui.colored_label(
-                        if entry.persistent {
-                            crate::theme::ERROR
-                        } else {
-                            crate::theme::WARNING
-                        },
-                        "●",
-                    );
+                    ui.colored_label(entry.color(), "●");
                     ui.label(&entry.text);
                     if entry.count > 1 {
                         ui.weak(format!("{} ocorrências", entry.count));
@@ -184,6 +242,10 @@ impl Editor {
     }
     pub(super) fn notices_ui(&mut self, ctx: &egui::Context) {
         let (now, frame) = ctx.input(|i| (i.time, i.predicted_dt));
+        // A relink, a rename, an undo: the files may no longer share the name.
+        let project = &self.state.project;
+        self.notices
+            .follow_shared_names(|| persistence::shared_names(project));
         if let Some(info) = self.notices.info_shown(now).cloned() {
             use crate::theme;
             ctx.request_repaint_after(until_expiry(info.expires - now, frame));
@@ -258,12 +320,13 @@ impl Editor {
                                 ui.horizontal_top(|ui| {
                                     let (icon, _) =
                                         ui.allocate_exact_size(Vec2::splat(16.), Sense::hover());
-                                    let color = if entry.persistent {
-                                        theme::ERROR
+                                    if entry.about == About::Done {
+                                        // The dot of the informative toast.
+                                        let dot = icon.center();
+                                        ui.painter().circle_filled(dot, 4., entry.color());
                                     } else {
-                                        theme::WARNING
-                                    };
-                                    crate::widgets::warning_icon(ui, icon, color);
+                                        crate::widgets::warning_icon(ui, icon, entry.color());
+                                    }
                                     ui.add(
                                         egui::Label::new(
                                             egui::RichText::new(&entry.text)
@@ -527,5 +590,55 @@ mod tests {
         assert_eq!(notices.shown(19.02), Some(0));
         assert_eq!(notices.shown(now + 6.9), Some(0));
         assert_eq!(notices.shown(now + 7.1), None);
+    }
+
+    /// What went well waits as any notice of a person's save, with the mark of what only tells.
+    #[test]
+    fn a_notice_of_something_done_is_no_error() {
+        let mut notices = Notices::default();
+        notices.push("Projeto organizado".into(), true, 10.);
+        notices.mark("Projeto organizado", About::Done);
+        notices.push("Falha ao salvar".into(), true, 10.);
+        let colors: Vec<Color32> = notices.entries.iter().map(Notice::color).collect();
+        assert_eq!(colors, [crate::theme::ACCENT_BRIGHT, crate::theme::ERROR]);
+        assert_eq!(notices.unread(), 2);
+        notices.entries[1].unread = false;
+        assert_eq!(notices.shown(1000.), Some(0));
+    }
+
+    /// The notice of a name two files share goes once they do not, and tells the files of now
+    /// while they do.
+    #[test]
+    fn a_notice_of_a_shared_name_goes_with_it() {
+        let mut project = editing::blank_project("Nomes", SceneKind::TwoD).unwrap();
+        for path in ["Largada.wav", "Pista/Largada.wav", "Sons/Largada.wav"] {
+            project.assets.push(Asset {
+                id: new_id(),
+                name: "Largada".into(),
+                path: path.into(),
+                kind: AssetKind::Audio,
+                model: None,
+            });
+        }
+        let mut notices = Notices::default();
+        let [line] = &persistence::shared_names(&project)[..] else {
+            panic!("one name");
+        };
+        notices.push(line.clone(), true, 10.);
+        notices.mark(line, About::SharedName);
+        notices.push("Falha ao salvar".into(), true, 10.);
+        notices.follow_shared_names(|| persistence::shared_names(&project));
+        assert_eq!(notices.unread(), 2, "still true");
+        assert!(notices.entries[0].text.contains("3 sons"));
+        project.assets.remove(0);
+        notices.follow_shared_names(|| persistence::shared_names(&project));
+        assert_eq!(notices.unread(), 2, "true of two");
+        assert!(notices.entries[0].text.contains("2 sons"));
+        project.assets.last_mut().unwrap().name = "Chegada".into();
+        notices.follow_shared_names(|| persistence::shared_names(&project));
+        assert_eq!(notices.unread(), 1);
+        assert_eq!(notices.texts().count(), 2, "it stays in Avisos");
+        assert_eq!(notices.shown(1000.), Some(1));
+        notices.follow_shared_names(|| panic!("nothing to look up"));
     }
 }

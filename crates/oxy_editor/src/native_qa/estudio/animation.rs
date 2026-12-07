@@ -424,8 +424,12 @@ impl NativeQa {
                     source.rotation.iter().any(|r| r.abs() > 1e-3),
                     "O gizmo deveria ter girado Braço Esq",
                 )?;
-                self.anim_selected(2, LEFT, &[0.3])?;
-                self.anim_selected(2, RIGHT, &[0.3])?;
+                // Only the key of the arm moved is selected, and its pose stays in sight.
+                self.anim_selected(1, LEFT, &[0.3])?;
+                ensure(
+                    self.studio_shown("Quadro-chave") && self.studio_shown("Rotação"),
+                    "Propriedades deveria continuar mostrando a pose de Braço Esq",
+                )?;
                 ensure(
                     self.studio_shown("Gravando ao mover · Braço Esq e Braço Dir"),
                     "A linha de status deveria dizer Gravando ao mover · Braço Esq e Braço Dir",

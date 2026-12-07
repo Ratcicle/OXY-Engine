@@ -21,6 +21,8 @@ pub const ACCENT: Color32 = Color32::from_rgb(86, 140, 205);
 /// Lighter accent for thin strokes and overlays drawn over the 3D scene.
 pub const ACCENT_BRIGHT: Color32 = Color32::from_rgb(132, 178, 236);
 pub const ACCENT_SOFT: Color32 = Color32::from_rgb(48, 74, 108);
+/// Text over [`ACCENT_SOFT`]: the name of a lit button, the notes of a selected row.
+pub const ACCENT_TEXT: Color32 = Color32::from_rgb(185, 211, 243);
 pub const ACCENT_FILL: Color32 = Color32::from_rgba_unmultiplied_const(86, 140, 205, 28);
 
 pub const WARNING: Color32 = Color32::from_rgb(224, 184, 104);

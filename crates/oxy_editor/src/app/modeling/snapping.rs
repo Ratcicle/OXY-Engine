@@ -190,13 +190,15 @@ impl Editor {
                     if let Some(error) = &state.error {
                         ui.colored_label(theme::WARNING, error);
                     }
+                    let other = "Outros pontos";
                     match widgets::preview_footer(
                         ui,
                         ready,
                         "Escolha a origem e o destino primeiro.",
+                        widgets::button_width(ui, other),
                         |ui| {
                             reset = ui
-                                .add(egui::Button::new("Outros pontos").frame(false))
+                                .add(egui::Button::new(other).frame(false))
                                 .on_hover_text("Escolher outros pontos")
                                 .clicked();
                         },

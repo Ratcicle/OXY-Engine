@@ -108,19 +108,14 @@ impl Editor {
                 self.state.project.start_scene = id;
             }
             widgets::property_row(ui, "Conteúdo", "", |ui| {
-                ui.label(
-                    egui::RichText::new({
-                        let count = |n: usize, one: &str, many: &str| {
-                            format!("{n} {}", if n == 1 { one } else { many })
-                        };
-                        format!(
-                            "{} · {}",
-                            count(self.state.project.scenes.len(), "cena", "cenas"),
-                            count(self.state.project.assets.len(), "recurso", "recursos")
-                        )
-                    })
-                    .size(12.5),
+                use super::library::model::count;
+                let text = format!(
+                    "{} · {}",
+                    count(self.state.project.scenes.len(), "cena", "cenas"),
+                    count(self.state.project.assets.len(), "recurso", "recursos")
                 );
+                // Cut short, it shows whole when pointed at, as egui does with a cut label.
+                ui.add(egui::Label::new(egui::RichText::new(text).size(12.5)).truncate());
             });
         });
         ui.add_space(8.);

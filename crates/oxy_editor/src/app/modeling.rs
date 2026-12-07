@@ -1448,32 +1448,48 @@ pub(crate) fn mesh_card(ui: &mut egui::Ui, summary: &MeshSummary) -> bool {
     crate::widgets::header_card(ui, "mesh_info", "Malha", header, |ui| {
         ui.spacing_mut().item_spacing.y = 6.;
         let gap = 4.;
-        let width = ((ui.available_width() - 3. * gap) / 4.).max(8.);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = gap;
-            for (count, names) in summary.counts.iter().zip(MESH_PARTS) {
-                let (cell, _) = ui.allocate_exact_size(Vec2::new(width, 38.), Sense::hover());
-                let name = if *count == 1 { names.0 } else { names.1 };
-                crate::icons::register_qa(ui, &format!("Malha: {name}"), cell);
-                // Narrow cells cut their texts instead of growing the side panel.
-                let painter = ui.painter_at(cell);
-                painter.rect_filled(cell, 4., theme::VIEW_TRACK);
-                painter.text(
-                    egui::pos2(cell.center().x, cell.top() + 12.),
-                    egui::Align2::CENTER_CENTER,
-                    count,
-                    egui::FontId::monospace(13.),
-                    theme::TEXT,
-                );
-                painter.text(
-                    egui::pos2(cell.center().x, cell.bottom() - 10.),
-                    egui::Align2::CENTER_CENTER,
-                    name,
-                    egui::FontId::proportional(11.),
-                    theme::TEXT_MUTED,
-                );
-            }
+        let parts: Vec<(usize, &str)> = summary
+            .counts
+            .iter()
+            .zip(MESH_PARTS)
+            .map(|(count, names)| (*count, if *count == 1 { names.0 } else { names.1 }))
+            .collect();
+        let name_font = egui::FontId::proportional(11.);
+        let widest = parts.iter().fold(0., |widest: f32, (_, name)| {
+            let painter = ui.painter();
+            let name = painter.layout_no_wrap((*name).into(), name_font.clone(), theme::TEXT);
+            widest.max(name.size().x)
         });
+        // Two rows of two where a name does not fit a quarter of the card.
+        let quarter = (ui.available_width() - 3. * gap) / 4.;
+        let columns = if widest + 4. <= quarter { 4 } else { 2 };
+        let width = ((ui.available_width() - (columns - 1) as f32 * gap) / columns as f32).max(8.);
+        for row in parts.chunks(columns) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for (count, name) in row {
+                    let (cell, _) = ui.allocate_exact_size(Vec2::new(width, 38.), Sense::hover());
+                    crate::icons::register_qa(ui, &format!("Malha: {name}"), cell);
+                    // Narrow cells cut their texts instead of growing the side panel.
+                    let painter = ui.painter_at(cell);
+                    painter.rect_filled(cell, 4., theme::VIEW_TRACK);
+                    painter.text(
+                        egui::pos2(cell.center().x, cell.top() + 12.),
+                        egui::Align2::CENTER_CENTER,
+                        count,
+                        egui::FontId::monospace(13.),
+                        theme::TEXT,
+                    );
+                    painter.text(
+                        egui::pos2(cell.center().x, cell.bottom() - 10.),
+                        egui::Align2::CENTER_CENTER,
+                        name,
+                        name_font.clone(),
+                        theme::TEXT_MUTED,
+                    );
+                }
+            });
+        }
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.;
             let muted = |text: &str| egui::RichText::new(text).size(12.).color(theme::TEXT_MUTED);
@@ -1904,13 +1920,19 @@ mod tests {
             ] {
                 assert_eq!(drawn(&output, label), times, "{label} at {width}");
             }
-            // Four equal cells, side by side.
+            // Four equal cells, side by side or, where "triângulos" does not fit one of the four,
+            // in two rows of two.
             let cells: Vec<Rect> = cells.into_iter().map(Option::unwrap).collect();
-            for pair in cells.windows(2) {
-                assert!((pair[0].width() - pair[1].width()).abs() < 0.01);
-                assert_eq!(pair[0].top(), pair[1].top());
-                assert!(pair[1].left() > pair[0].right());
+            let columns = if width == 260. { 4 } else { 2 };
+            for row in cells.chunks(columns) {
+                for pair in row.windows(2) {
+                    assert!((pair[0].width() - pair[1].width()).abs() < 0.01);
+                    assert_eq!(pair[0].top(), pair[1].top());
+                    assert!(pair[1].left() > pair[0].right());
+                }
             }
+            assert_eq!(cells[0].top() == cells[3].top(), columns == 4, "{width}");
+            assert!(cells[3].width() > 49., "{width}: room for the longest name");
             // The card has no chevron: it is always open.
             let chevron = ["Recolher Malha", "Expandir Malha"];
             let mut found = [None, None];

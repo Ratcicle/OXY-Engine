@@ -101,6 +101,38 @@ pub(super) fn falloff_name(falloff: Falloff) -> &'static str {
         .map_or("Suave", |(_, _, name, _)| name)
 }
 
+/// Where a label of `size` goes in `view`, beside a ring whose corners are `out` points across
+/// and down from `around`: at its upper right or, where that is under the axes in the corner of
+/// the view, the `ball`, at another corner, or else at the left of the axes.
+fn label_place(view: Rect, ball: Option<Rect>, around: Pos2, out: f32, size: Vec2) -> Rect {
+    let corner = |across: f32, down: f32| {
+        let at = around + Vec2::new(across, down) * out;
+        let left = if across > 0. {
+            at.x + 4.
+        } else {
+            at.x - 4. - size.x
+        };
+        let top = if down < 0. { at.y - size.y } else { at.y };
+        Rect::from_min_size(egui::pos2(left, top), size)
+    };
+    let kept = |chip: Rect| {
+        let min = chip.min.clamp(view.min, (view.max - size).max(view.min));
+        Rect::from_min_size(min, size)
+    };
+    let first = kept(corner(1., -1.));
+    let Some(ball) = ball.map(|ball| ball.expand(4.)) else {
+        return first;
+    };
+    if !ball.intersects(first) {
+        return first;
+    }
+    [(-1., -1.), (1., 1.), (-1., 1.)]
+        .map(|(across, down)| corner(across, down))
+        .into_iter()
+        .find(|chip| view.contains_rect(*chip) && !ball.intersects(*chip))
+        .unwrap_or_else(|| kept(first.translate(Vec2::new(ball.left() - first.right(), 0.))))
+}
+
 /// "0,40 m": a radius as the person reads it.
 pub(super) fn metres(radius: f32) -> String {
     format!("{radius:.2} m").replace('.', ",")
@@ -1244,13 +1276,14 @@ impl Editor {
                     "Anel da edição proporcional",
                     Rect::from_center_size(origin, Vec2::splat(radius * 2.)),
                 );
-                label.get_or_insert(
-                    origin + Vec2::new(radius, -radius) * std::f32::consts::FRAC_1_SQRT_2,
-                );
+                label.get_or_insert((origin, radius * std::f32::consts::FRAC_1_SQRT_2));
             }
         }
         let gizmo = project(&self.camera, rect, rings.middle);
-        if let Some(at) = label.or_else(|| gizmo.map(|g| g + Vec2::new(16., 16.))) {
+        // Without a ring the label is below the gizmo, as high as a ring's would be.
+        if let Some((around, reach_out)) =
+            label.or_else(|| gizmo.map(|g| (g + Vec2::new(0., 32.), 16.)))
+        {
             let text = format!("raio {}", metres(reach.radius));
             let galley = painter.layout_no_wrap(
                 text,
@@ -1262,9 +1295,8 @@ impl Editor {
                 },
             );
             let size = galley.size() + Vec2::new(12., 4.);
-            let min =
-                (at + Vec2::new(4., -size.y)).clamp(rect.min, (rect.max - size).max(rect.min));
-            let chip = Rect::from_min_size(min, size);
+            let ball = self.orientation_area(rect);
+            let chip = label_place(rect, ball, around, reach_out, size);
             painter.rect(
                 chip,
                 4.,
@@ -2499,5 +2531,32 @@ mod tests {
         );
         p.set_proportional(false, p.proportional.reach);
         assert!(p.proportional_hint().is_none());
+    }
+
+    #[test]
+    fn the_label_of_the_radius_keeps_off_the_axes() {
+        let view = Rect::from_min_size(Pos2::ZERO, Vec2::new(600., 400.));
+        let ball = Rect::from_min_size(egui::pos2(510., 10.), Vec2::splat(80.));
+        let size = Vec2::new(80., 18.);
+        let place =
+            |x: f32, y: f32, out: f32| label_place(view, Some(ball), egui::pos2(x, y), out, size);
+        // Clear of them it is at the upper right, as without them.
+        let free = place(200., 200., 50.);
+        assert_eq!(free.min, egui::pos2(254., 132.));
+        assert_eq!(
+            free,
+            label_place(view, None, egui::pos2(200., 200.), 50., size)
+        );
+        for (x, y, out) in [
+            (450., 120., 70.),
+            (550., 50., 30.),
+            (300., 200., 190.),
+            (590., 10., 500.),
+            (560., 60., 4.),
+        ] {
+            let chip = place(x, y, out);
+            assert!(view.contains_rect(chip), "{x} {y} {out}: {chip:?}");
+            assert!(!ball.intersects(chip), "{x} {y} {out}: {chip:?}");
+        }
     }
 }

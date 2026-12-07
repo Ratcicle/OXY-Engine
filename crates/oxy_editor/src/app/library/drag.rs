@@ -281,9 +281,10 @@ impl Editor {
                 let (Landing::Move(text) | Landing::Refused(text)) = &landing else {
                     return;
                 };
-                let (fill, _, color) = landing.colors().expect("a landing that shows");
+                let (fill, border, color) = landing.colors().expect("a landing that shows");
                 egui::Frame::new()
                     .fill(fill)
+                    .stroke(egui::Stroke::new(1., border))
                     .corner_radius(4)
                     .inner_margin(egui::Margin::symmetric(8, 3))
                     .show(ui, |ui| {
