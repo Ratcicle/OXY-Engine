@@ -3,9 +3,10 @@
 //! person picks in "Localizar arquivo…".
 use oxy_core::{
     document::*,
-    graph::Node,
+    fs_ops,
     painting::PaintImage,
     persistence::{self, AssetState, KnownFiles},
+    project_tree,
     script::ScriptRef,
     texture_cache::TextureCache,
 };
@@ -111,12 +112,18 @@ fn the_library_imports_into_the_folder_it_shows() {
     fs::remove_dir_all(origin.parent().unwrap()).unwrap();
 }
 
-/// A project in folders saved at `root` whose box plays the sound Largada, saved as
-/// `Pista/Largada.wav` and moved outside OXY to `Sons/Largada.wav`, with the unused sound Bip
-/// and the image Pedra on the box.
-fn moved_sound(root: &Path) -> (Project, Id) {
-    put(root, "Sons/Largada.wav", &wav(4));
+/// A project in folders saved at `root` whose box has a script that plays the sounds Largada and
+/// Bip by name, with the image Pedra on the box, opened and then left without
+/// `Pista/Largada.wav`, which is moved outside OXY to `Sons/Largada.wav` and registered there by
+/// the scan. Answers the project, the ID of the missing Largada and what OXY knows of the files.
+fn moved_sound(root: &Path) -> (Project, Id, KnownFiles) {
+    put(root, "Pista/Largada.wav", &wav(4));
     put(root, "Sons/Bip.wav", &wav(6));
+    put(
+        root,
+        "Pista/caixa.luau",
+        b"return { on_start = function() audio.play(\"Largada\") audio.play(\"Bip\") end }\n",
+    );
     put(
         root,
         "Imagens/Pedra.png",
@@ -143,24 +150,52 @@ fn moved_sound(root: &Path) -> (Project, Id) {
     let pedra = add("Pedra", "Imagens/Pedra.png", AssetKind::Texture);
     let mut caixa = Entity::new("Caixa", Some(Primitive::Cube));
     caixa.material.texture = Some(pedra);
-    let mut sound = Node::new("action.sound", [0.; 2]);
-    sound
-        .params
-        .insert("asset".into(), Value::Text(largada.clone()));
-    caixa.graph.nodes.push(sound);
+    caixa.scripts.push(ScriptRef::new("Pista/caixa.luau"));
     project.scenes[0].entities.push(caixa);
-    persistence::save_project(&root.join(persistence::PROJECT_FILE), &project).unwrap();
-    let (project, report) =
-        persistence::open_project(&root.join(persistence::PROJECT_FILE)).unwrap();
-    assert_eq!(report.assets.get(&largada), Some(&AssetState::Missing));
-    (project, largada)
+    let file = root.join(persistence::PROJECT_FILE);
+    persistence::save_project(&file, &project).unwrap();
+    let (mut project, mut report) = persistence::open_project(&file).unwrap();
+    assert!(report.assets.is_empty(), "{:?}", report.assets);
+    let before = project_tree::walk(root).unwrap();
+    fs_ops::move_no_replace(
+        &root.join("Pista/Largada.wav"),
+        &root.join("Sons/Largada.wav"),
+    )
+    .unwrap();
+    let (_, changes) = persistence::scan(&file, &before, &project, &report.known).unwrap();
+    let told = persistence::adopt(&mut project, root, &changes, &mut report.known);
+    assert_eq!(
+        told.warnings,
+        [
+            "Largada (som): o arquivo Pista/Largada.wav não está mais na pasta do projeto (talvez \
+             seja Sons/Largada.wav); jogar e exportar ficam recusados enquanto o recurso for usado"
+        ]
+    );
+    let refused = persistence::assets_to_run(&project, root, |_| false).unwrap_err();
+    assert!(
+        refused.starts_with("Largada: o arquivo Pista/Largada.wav não existe"),
+        "{refused}"
+    );
+    (project, largada, report.known)
+}
+
+/// The path of each sound of `project` that its scripts name, by that name.
+fn played(project: &Project, root: &Path) -> Vec<(String, String)> {
+    let sources = persistence::load_scripts(root).unwrap();
+    let mut found: Vec<_> = oxy_core::script::citations(project, &sources)
+        .keys()
+        .filter_map(|id| project.asset(id))
+        .map(|asset| (asset.name.clone(), asset.path.clone()))
+        .collect();
+    found.sort();
+    found
 }
 
 #[test]
 fn a_missing_sound_takes_the_file_the_person_picks() {
     let root = temp("religar");
-    let (mut project, largada) = moved_sound(&root);
-    // Opening registered the moved file as a new sound, which nothing uses.
+    let (mut project, largada, mut known) = moved_sound(&root);
+    // The scan registered the moved file as a new sound.
     let registered = project
         .assets
         .iter()
@@ -170,8 +205,8 @@ fn a_missing_sound_takes_the_file_the_person_picks() {
         .clone();
     assert_ne!(registered, largada);
     let count = project.assets.len();
-    let mut known = KnownFiles::default();
-    // What is no sound of the tree, or the file of a sound in use, is refused.
+    let knew = known.clone();
+    // What is no sound of the tree is refused.
     let mut refused = |project: &mut Project, path: &str| {
         let before = project.clone();
         let error =
@@ -187,23 +222,20 @@ fn a_missing_sound_takes_the_file_the_person_picks() {
         refused(&mut project, "Sons/Sumido.wav"),
         "Sons/Sumido.wav não está na pasta do projeto"
     );
-    let mut used = project.clone();
-    let bip = used
-        .assets
-        .iter()
-        .find(|a| a.name == "Bip")
-        .unwrap()
-        .id
-        .clone();
-    let mut node = Node::new("action.sound", [0.; 2]);
-    node.params.insert("asset".into(), Value::Text(bip));
-    used.scenes[0].entities[0].graph.nodes.push(node);
+    // A sound takes the name of its file: taking the one of a sound scripts play by name leaves
+    // them playing that file.
+    let mut other = project.clone();
+    let told =
+        persistence::relink_asset(&mut other, &root, &largada, "Sons/Bip.wav", &mut known).unwrap();
     assert_eq!(
-        refused(&mut used, "Sons/Bip.wav"),
-        "Sons/Bip.wav já é o arquivo de Bip (som), que está em uso"
+        told,
+        "Bip (som): o arquivo agora é Sons/Bip.wav (era Pista/Largada.wav)"
     );
-    // Religar: the sound the box plays keeps its ID, takes the file and its name, and the entry
-    // opening registered for the file leaves.
+    let both = [("Bip", "Sons/Bip.wav"), ("Largada", "Sons/Largada.wav")]
+        .map(|(name, path)| (name.to_owned(), path.to_owned()));
+    assert_eq!(played(&other, &root), both);
+    // Religar: the missing sound keeps its ID, takes the file and its name, and the entry the
+    // scan registered for the file leaves.
     let told = persistence::relink_asset(
         &mut project,
         &root,
@@ -223,11 +255,10 @@ fn a_missing_sound_takes_the_file_the_person_picks() {
     );
     assert!(project.asset(&registered).is_none());
     assert_eq!(project.assets.len(), count - 1);
-    assert!(
-        persistence::asset_problem(&project, &root, project.asset(&largada).unwrap()).is_none()
-    );
+    assert_eq!(played(&project, &root), both);
+    persistence::assets_to_run(&project, &root, |_| false).unwrap();
     // A sound has no pixels to paint: nothing is noted of it.
-    assert_eq!(known, KnownFiles::default());
+    assert_eq!(known, knew);
     // A model is found by the ID inside its file, never picked.
     let model = Asset {
         id: new_id(),
@@ -242,6 +273,25 @@ fn a_missing_sound_takes_the_file_the_person_picks() {
             .unwrap_err()
             .contains("um modelo é achado pelo ID")
     );
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn opening_finds_a_sound_moved_outside_oxy_by_the_name_scripts_play() {
+    let root = temp("som-movido");
+    let (_, largada, _) = moved_sound(&root);
+    // The project saved before the move: scripts name sounds, so the entry without a file leaves
+    // and the one of the moved file, with the same name, is what they play.
+    let (project, report) =
+        persistence::open_project(&root.join(persistence::PROJECT_FILE)).unwrap();
+    assert!(report.assets.is_empty(), "{:?}", report.assets);
+    assert!(project.asset(&largada).is_none());
+    assert_eq!(
+        played(&project, &root),
+        [("Bip", "Sons/Bip.wav"), ("Largada", "Sons/Largada.wav")]
+            .map(|(name, path)| (name.to_owned(), path.to_owned()))
+    );
+    persistence::assets_to_run(&project, &root, |_| false).unwrap();
     fs::remove_dir_all(&root).unwrap();
 }
 

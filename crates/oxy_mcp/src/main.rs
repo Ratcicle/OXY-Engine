@@ -489,6 +489,8 @@ mod tests {
         let file = dir.join(persistence::PROJECT_FILE);
         let project = editing::blank_project("Arquivo", SceneKind::ThreeD).unwrap();
         persistence::save_project(&file, &project).unwrap();
+        let script = "return { on_start = function() print('pelo MCP') end }\n";
+        std::fs::write(dir.join("caixa.luau"), script).unwrap();
         let mut tools = tools::Tools::default();
         let project_arg = dir.display().to_string();
         let applied = tools
@@ -496,11 +498,7 @@ mod tests {
                 "oxy_apply",
                 &json!({"project": project_arg, "commands": [
                     {"op": "create_entity", "kind": {"type": "shape", "shape": "Cube"}, "name": "Caixa"},
-                    {"op": "add_node", "entity": "$0", "operation": "event.scene_start"},
-                    {"op": "add_node", "entity": "$0", "operation": "debug.message",
-                     "params": {"message": {"Text": "pelo MCP"}}},
-                    {"op": "connect", "entity": "$0", "from_node": "$1", "from_port": "exec",
-                     "to_node": "$2", "to_port": "exec"},
+                    {"op": "attach_script", "entity": "$0", "path": "caixa.luau"},
                 ]}),
             )
             .unwrap();
@@ -634,6 +632,9 @@ mod tests {
         let project = editing::blank_project("Simulação", SceneKind::ThreeD).unwrap();
         persistence::save_project(&file, &project).unwrap();
         let saved = std::fs::read(&file).unwrap();
+        let script = "local M = {}\nfunction M.ready()\n    print('pronto')\nend\n\
+                      function M.on_start(self)\n    self:after(0.25, M.ready)\nend\nreturn M\n";
+        std::fs::write(dir.join("espera.luau"), script).unwrap();
         let mut tools = tools::Tools::default();
         let project_arg = dir.display().to_string();
         let output = tools
@@ -643,15 +644,7 @@ mod tests {
                     "setup": [
                         {"op": "create_entity", "kind": {"type": "shape", "shape": "Cube"},
                          "name": "Teste"},
-                        {"op": "add_node", "entity": "$0", "operation": "event.scene_start"},
-                        {"op": "add_node", "entity": "$0", "operation": "control.wait",
-                         "params": {"seconds": {"Number": 0.25}}},
-                        {"op": "add_node", "entity": "$0", "operation": "debug.message",
-                         "params": {"message": {"Text": "pronto"}}},
-                        {"op": "connect", "entity": "$0", "from_node": "$1", "from_port": "exec",
-                         "to_node": "$2", "to_port": "exec"},
-                        {"op": "connect", "entity": "$0", "from_node": "$2", "from_port": "exec",
-                         "to_node": "$3", "to_port": "exec"},
+                        {"op": "attach_script", "entity": "$0", "path": "espera.luau"},
                     ],
                     "spawn": {"entity": "$0", "position": [1.0, 2.0, 3.0]},
                     "watch": [{"id": "$0", "fields": ["position"]}],
@@ -661,9 +654,9 @@ mod tests {
         let report: Json = serde_json::from_str(&output.text).unwrap();
         assert_eq!(report["stopped_at"]["reason"], "log_contains", "{report}");
         assert!((report["stopped_at"]["time"].as_f64().unwrap() - 0.25).abs() < 0.05);
-        assert_eq!(report["logs"][0]["text"], "pronto");
-        assert_eq!(report["logs"][0]["object"]["name"], "Teste");
-        assert_eq!(report["setup"].as_array().unwrap().len(), 6);
+        assert_eq!(report["logs"][0]["text"], "Teste · pronto");
+        assert_eq!(report["logs"][0]["script"]["path"], "espera.luau");
+        assert_eq!(report["setup"].as_array().unwrap().len(), 2);
         let position = &report["watched"][0]["samples"][0]["position"];
         for (axis, expected) in [1.0, 2.0, 3.0].into_iter().enumerate() {
             assert!(
@@ -671,10 +664,6 @@ mod tests {
                 "{position}"
             );
         }
-        assert!(
-            report["actions"][0]["count"].is_number(),
-            "summary by default"
-        );
         assert_eq!(
             std::fs::read(&file).unwrap(),
             saved,
@@ -682,8 +671,8 @@ mod tests {
         );
         assert_eq!(
             std::fs::read_dir(&dir).unwrap().count(),
-            1,
-            "no backup either"
+            2,
+            "the project and the script: no backup either"
         );
         for (args, expected) in [
             (

@@ -53,10 +53,10 @@ fn wav() -> Vec<u8> {
     bytes
 }
 
-/// A project in folders in a folder of its own: the sound `Pista/Pulo.wav` a node of Caixa plays,
-/// the image `Imagens/Pedra.png` whose file went, the scripts `Pista/porta.luau` (attached to
-/// Porta, requiring `Comum/dados.luau`) and `Menu/velho.luau` (unused, broken), the model Torre
-/// at `Pista/Torre.modelo.json`, and notes OXY does not use in Pista.
+/// A project in folders in a folder of its own: the sound `Pista/Pulo.wav`, the
+/// image `Imagens/Pedra.png` whose file went, the scripts `Pista/porta.luau` (attached to Porta,
+/// requiring `Comum/dados.luau` and playing Pulo) and `Menu/velho.luau` (unused, broken), the
+/// model Torre at `Pista/Torre.modelo.json`, and notes OXY does not use in Pista.
 struct Fixture {
     root: PathBuf,
 }
@@ -69,7 +69,8 @@ impl Fixture {
         put(
             &root,
             "Pista/porta.luau",
-            b"local dados = require(\"@project/Comum/dados\")\nlocal M = {}\nreturn M\n",
+            b"local dados = require(\"@project/Comum/dados\")\nlocal M = {}\n\
+              function M.on_start() audio.play(\"Pulo\") end\nreturn M\n",
         );
         put(&root, "Comum/dados.luau", b"return { vida = 3 }\n");
         put(&root, "Menu/velho.luau", b"local M = {\nreturn M\n");
@@ -78,9 +79,8 @@ impl Fixture {
             oxy_core::editing::blank_project("Biblioteca", SceneKind::ThreeD).unwrap();
         project.layout = Layout::Tree;
         let scene = project.start_scene.clone();
-        let sound = new_id();
         project.assets.push(Asset {
-            id: sound.clone(),
+            id: new_id(),
             name: "Pulo".into(),
             path: "Pista/Pulo.wav".into(),
             kind: AssetKind::Audio,
@@ -96,9 +96,6 @@ impl Fixture {
         });
         let mut cube = Entity::new("Caixa", Some(Primitive::Cube));
         cube.material.texture = Some(image);
-        let mut play = oxy_core::graph::Node::new("action.sound", [0., 0.]);
-        play.params.insert("asset".into(), Value::Text(sound));
-        cube.graph.nodes.push(play);
         let mut door = Entity::new("Porta", Some(Primitive::Cube));
         door.scripts.push(ScriptRef::new("Pista/porta.luau"));
         let tower = Entity::new("Torre", Some(Primitive::Cube));
@@ -335,7 +332,7 @@ fn scripts_are_listed_with_who_runs_them_and_the_check_tells_the_unused() {
     let scripts = &listed["scripts"];
     let door = entry(scripts, "path", "Pista/porta.luau");
     assert_eq!(door["kind"], "script");
-    assert_eq!(door["lines"], 3);
+    assert_eq!(door["lines"], 4);
     assert_eq!(door["requires"], json!(["Comum/dados.luau"]));
     assert_eq!(door["used_by"][0]["name"], "Porta");
     let data = entry(scripts, "path", "Comum/dados.luau");

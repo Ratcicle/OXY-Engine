@@ -5,12 +5,11 @@
 use oxy_core::{
     command,
     document::*,
-    export, fs_ops,
-    graph::Node,
-    model_file,
+    export, fs_ops, model_file,
     painting::PaintImage,
     persistence::{self, AssetState, KnownFiles},
     query,
+    script::ScriptRef,
 };
 use serde_json::{Value as Json, json};
 use std::{
@@ -59,9 +58,12 @@ fn wav() -> Vec<u8> {
     bytes
 }
 
+/// The script of the fixture's box.
+const PLAYS: &str = "return { on_start = function() audio.play(\"Música\") end }\n";
+
 /// A project of the tree layout saved in a folder of its own: the image `Imagens/Pedra.png` on
-/// a box, the sound `Sons/Música.wav` a node of the box plays, and the model `Torre` (a group
-/// with a block), saved and placed once.
+/// a box, the sound `Sons/Música.wav`, which the box's script `Sons/caixa.luau` plays, and the
+/// model `Torre` (a group with a block), saved and placed once.
 struct Fixture {
     root: PathBuf,
     project: Project,
@@ -76,6 +78,7 @@ impl Fixture {
         let root = folder(label);
         put(&root, "Imagens/Pedra.png", &png());
         put(&root, "Sons/Música.wav", &wav());
+        put(&root, "Sons/caixa.luau", PLAYS.as_bytes());
         let mut project = Project::new("Árvore");
         project.layout = Layout::Tree;
         let scene = project.start_scene.clone();
@@ -94,10 +97,7 @@ impl Fixture {
         let sound = add("Música", "Sons/Música.wav", AssetKind::Audio);
         let mut cube = Entity::new("Caixa", Some(Primitive::Cube));
         cube.material.texture = Some(image.clone());
-        let mut play = Node::new("action.sound", [0., 0.]);
-        play.params
-            .insert("asset".into(), Value::Text(sound.clone()));
-        cube.graph.nodes.push(play);
+        cube.scripts.push(ScriptRef::new("Sons/caixa.luau"));
         let group = Entity::new("Torre", None);
         let mut block = Entity::new("Bloco", Some(Primitive::Cube));
         block.parent = Some(group.id.clone());
@@ -773,7 +773,7 @@ fn saved_paths_the_rules_refuse_open_with_a_warning_on_the_asset() {
         "{:?}",
         report.warnings
     );
-    // The sound a node plays refuses the test; the strict load refuses the project.
+    // The sound a script may play refuses the test; the strict load refuses the project.
     let refused = persistence::assets_to_run(&opened, &fixture.root, |_| false).unwrap_err();
     assert!(
         refused.starts_with("Música: o caminho Sons/con.wav é inválido"),
@@ -852,10 +852,10 @@ fn a_model_file_that_cannot_be_used_leaves_the_model_unavailable_not_the_project
     unplaced.scenes[0]
         .entities
         .retain(|e| e.model_source.as_deref() != Some(fixture.model.as_str()));
+    let scripts = std::mem::take(&mut unplaced.scenes[0].entities[0].scripts);
+    assert_eq!(scripts.len(), 1);
     persistence::assets_to_run(&unplaced, &fixture.root, |_| false).unwrap();
-    unplaced.scenes[0].entities[0]
-        .scripts
-        .push(oxy_core::script::ScriptRef::new("scripts/porta.luau"));
+    unplaced.scenes[0].entities[0].scripts = scripts;
     let refused = persistence::assets_to_run(&unplaced, &fixture.root, |_| false).unwrap_err();
     assert!(
         refused.starts_with("Torre: o arquivo Torre.modelo.json não é JSON válido"),

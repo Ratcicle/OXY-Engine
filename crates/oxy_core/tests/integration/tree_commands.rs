@@ -78,11 +78,14 @@ fn files(root: &Path) -> BTreeMap<String, Vec<u8>> {
     found
 }
 
+/// The script of the fixture's door.
+const DOOR: &[u8] = b"return { on_start = function() audio.play(\"Pulo\") end }\n";
+
 /// A project in folders saved in a folder of its own: the image `Imagens/Pedra.png` on the box
-/// Caixa, the sound `Sons/Pulo.wav` a node of the box plays, the unused sounds `Sons/Bip.wav`
-/// and `Menu/Clique.wav`, `scripts/porta.luau` attached to Porta and to the block of the model
-/// Torre (`Torre.modelo.json`, placed once), and in Menu a Thumbs.db, a `.vscode` folder and
-/// notes whose name the root has too.
+/// Caixa, the sound `Sons/Pulo.wav`, the unused sounds `Sons/Bip.wav` and `Menu/Clique.wav`,
+/// `scripts/porta.luau`, which plays Pulo, attached to Porta and to the block of the model Torre
+/// (`Torre.modelo.json`, placed once), and in Menu a Thumbs.db, a `.vscode` folder and notes
+/// whose name the root has too.
 struct Fixture {
     root: PathBuf,
 }
@@ -98,7 +101,7 @@ impl Fixture {
         put(&root, "Menu/notas.txt", b"notas do menu");
         put(&root, "Menu/.vscode/settings.json", b"{}");
         put(&root, "notas.txt", b"notas da raiz");
-        put(&root, "scripts/porta.luau", b"return {}\n");
+        put(&root, "scripts/porta.luau", DOOR);
         let mut project = Project::new("Árvore");
         project.layout = Layout::Tree;
         let scene = project.start_scene.clone();
@@ -114,14 +117,11 @@ impl Fixture {
             id
         };
         let image = add("Pedra", "Imagens/Pedra.png", AssetKind::Texture);
-        let sound = add("Pulo", "Sons/Pulo.wav", AssetKind::Audio);
+        add("Pulo", "Sons/Pulo.wav", AssetKind::Audio);
         add("Bip", "Sons/Bip.wav", AssetKind::Audio);
         add("Clique", "Menu/Clique.wav", AssetKind::Audio);
         let mut cube = Entity::new("Caixa", Some(Primitive::Cube));
         cube.material.texture = Some(image);
-        let mut play = oxy_core::graph::Node::new("action.sound", [0., 0.]);
-        play.params.insert("asset".into(), Value::Text(sound));
-        cube.graph.nodes.push(play);
         let mut door = Entity::new("Porta", Some(Primitive::Cube));
         door.scripts.push(ScriptRef::new("scripts/porta.luau"));
         let group = Entity::new("Torre", None);

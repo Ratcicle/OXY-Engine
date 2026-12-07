@@ -4675,6 +4675,9 @@ fn highlight_text(highlighted: &Highlighted, scene: &Scene) -> Json {
 }
 
 #[cfg(test)]
+mod node_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use oxy_core::{editing, persistence};
@@ -4687,6 +4690,13 @@ mod tests {
             .find(|t| t["name"] == tool)
             .unwrap()["inputSchema"]["properties"]
             .clone()
+    }
+
+    /// Writes `text` as the script `path` of the project in `dir`.
+    fn script(dir: &Path, path: &str, text: &str) {
+        let file = dir.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
     }
 
     /// Numbers of an answer written with an exponent, such as 1.788e-7.
@@ -5176,238 +5186,6 @@ mod tests {
     }
 
     #[test]
-    fn the_catalog_lists_the_math_and_time_nodes_with_their_choices() {
-        let catalog = |args: Json| -> Json {
-            serde_json::from_str(&Tools::default().call("oxy_catalog", &args).unwrap().text)
-                .unwrap()
-        };
-        let data = catalog(json!({"category": "Dados", "brief": true}));
-        let listed: Vec<&str> = data["nodes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|node| node["operation"].as_str().unwrap())
-            .collect();
-        for operation in ["math.binary", "math.unary", "math.clamp", "text.time"] {
-            assert!(listed.contains(&operation), "{operation}: {listed:?}");
-        }
-        let full = catalog(json!({"operations": ["math.", "text.time"]}));
-        let nodes = full["nodes"].as_array().unwrap();
-        let choices = |operation: &str, param: &str| -> Vec<String> {
-            let node = nodes.iter().find(|n| n["operation"] == operation).unwrap();
-            let param = node["params"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|p| p["id"] == param)
-                .unwrap();
-            param["choices"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|choice| choice["value"].as_str().unwrap().to_owned())
-                .collect()
-        };
-        assert_eq!(
-            choices("math.binary", "operator"),
-            ["+", "-", "*", "/", "%", "min", "max"]
-        );
-        assert_eq!(
-            choices("math.unary", "operator"),
-            ["floor", "ceil", "round", "trunc", "abs", "sign", "sqrt"]
-        );
-        assert_eq!(
-            choices("text.time", "format"),
-            [
-                "mm:ss.cc",
-                "m:ss.cc",
-                "mm:ss",
-                "ss.cc",
-                "h:mm:ss",
-                "mm:ss.mmm"
-            ]
-        );
-        let clamp = nodes
-            .iter()
-            .find(|n| n["operation"] == "math.clamp")
-            .unwrap();
-        let inputs: Vec<&str> = clamp["inputs"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|port| port["id"].as_str().unwrap())
-            .collect();
-        assert_eq!(inputs, ["value", "min", "max"]);
-        // The random draws are actions, with their modes listed.
-        let random = catalog(json!({"operations": ["random."]}));
-        let random = random["nodes"].as_array().unwrap();
-        let listed: Vec<_> = random
-            .iter()
-            .map(|node| {
-                (
-                    node["operation"].as_str().unwrap(),
-                    node["category"].as_str().unwrap(),
-                )
-            })
-            .collect();
-        assert_eq!(
-            listed,
-            [("random.number", "Ações"), ("random.seed", "Ações")]
-        );
-        let modes: Vec<_> = random[0]["params"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|p| p["id"] == "mode")
-            .unwrap()["choices"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|choice| choice["value"].as_str().unwrap())
-            .collect();
-        assert_eq!(modes, ["real", "integer"]);
-    }
-
-    #[test]
-    fn the_catalog_lists_the_current_scene_and_the_scene_input_of_scene_changes() {
-        let catalog = |args: Json| -> Json {
-            serde_json::from_str(&Tools::default().call("oxy_catalog", &args).unwrap().text)
-                .unwrap()
-        };
-        let brief = catalog(json!({"nodes": true}));
-        assert!(
-            brief["categories"]
-                .as_array()
-                .unwrap()
-                .contains(&json!("Jogo"))
-        );
-        let game = catalog(json!({"category": "Jogo"}));
-        let current = game["nodes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|n| n["operation"] == "scene.current")
-            .unwrap();
-        let outputs: Vec<(&str, &str)> = current["outputs"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|port| (port["id"].as_str().unwrap(), port["type"].as_str().unwrap()))
-            .collect();
-        assert_eq!(outputs, [("scene", "text"), ("name", "text")]);
-        let change = catalog(json!({"operations": ["action.scene"]}))["nodes"][0].clone();
-        assert_eq!(change["inputs"][1]["id"], "scene");
-        assert_eq!(change["inputs"][1]["type"], "text");
-        assert_eq!(change["params"][0]["ref"], "scene");
-        for text in [
-            "scene.current.scene -> action.scene.scene",
-            "attribute.get.value -> action.scene.scene",
-            "unless their scene input is connected",
-            "delete_scene does not refuse over it and empties it",
-        ] {
-            assert!(APPLY_DESCRIPTION.contains(text), "{text}");
-        }
-    }
-
-    #[test]
-    fn the_catalog_lists_the_transform_write_with_its_choices() {
-        let catalog = |args: Json| -> Json {
-            serde_json::from_str(&Tools::default().call("oxy_catalog", &args).unwrap().text)
-                .unwrap()
-        };
-        let category = catalog(json!({"category": "Transformação 3D", "brief": true}));
-        let listed: Vec<&str> = category["nodes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|node| node["operation"].as_str().unwrap())
-            .collect();
-        assert_eq!(
-            listed,
-            [
-                "transform.read",
-                "transform.write",
-                "character.yaw",
-                "character.teleport"
-            ]
-        );
-        let write = catalog(json!({"operations": ["transform.write"]}))["nodes"][0].clone();
-        assert_eq!(write["label"], "Mover / girar / escalar objeto");
-        let inputs: Vec<(&str, &str)> = write["inputs"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|port| (port["id"].as_str().unwrap(), port["type"].as_str().unwrap()))
-            .collect();
-        assert_eq!(
-            inputs,
-            [
-                ("exec", "exec"),
-                ("target", "object"),
-                ("value", "vector3"),
-                ("jump", "bool")
-            ]
-        );
-        let choices = |param: &str| -> Vec<String> {
-            write["params"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|p| p["id"] == param)
-                .unwrap()["choices"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|choice| choice["value"].as_str().unwrap().to_owned())
-                .collect()
-        };
-        assert_eq!(choices("channel"), ["position", "rotation", "scale"]);
-        assert_eq!(choices("mode"), ["set", "add"]);
-        assert_eq!(choices("space"), ["world", "local"]);
-        assert!(
-            APPLY_DESCRIPTION
-                .contains("obj.position and transform.write refuse what a playing clip poses")
-        );
-    }
-
-    #[test]
-    fn the_catalog_lists_the_scene_reference_next_to_the_object_reference() {
-        let catalog = |args: Json| -> Json {
-            serde_json::from_str(&Tools::default().call("oxy_catalog", &args).unwrap().text)
-                .unwrap()
-        };
-        let data = catalog(json!({"category": "Dados", "brief": true}));
-        let listed: Vec<&str> = data["nodes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|node| node["operation"].as_str().unwrap())
-            .collect();
-        let object = listed.iter().position(|op| *op == "value.object").unwrap();
-        assert_eq!(listed.get(object + 1), Some(&"value.scene"), "{listed:?}");
-        let reference = catalog(json!({"operations": ["value.scene"]}))["nodes"][0].clone();
-        assert_eq!(reference["inputs"], json!([]));
-        assert_eq!(
-            reference["outputs"],
-            json!([
-                {"id": "value", "label": "Cena", "type": "text"},
-                {"id": "name", "label": "Nome", "type": "text"},
-            ])
-        );
-        assert_eq!(reference["params"][0]["id"], "scene");
-        assert_eq!(reference["params"][0]["ref"], "scene");
-        // Scripts come first; the legacy wiring stays documented for graphs that have it.
-        for text in [
-            "a script calls scene.restart() or scene.change(name)",
-            "value.scene.value (the ID of the scene its param names)",
-            "action.scene and value.scene nodes keep their scene",
-            "value.scene.name is that scene's name",
-        ] {
-            assert!(APPLY_DESCRIPTION.contains(text), "{text}");
-        }
-    }
-
-    #[test]
     fn reads_on_files_take_their_options_and_reject_bad_ones_first() {
         let dir =
             std::env::temp_dir().join(format!("oxy-mcp-reads-{}", oxy_core::document::new_id()));
@@ -5426,10 +5204,6 @@ mod tests {
                 {"op": "add_component", "entity": "$1", "component": "collider3d"},
                 {"op": "create_entity", "kind": {"type": "shape", "shape": "Cube"},
                  "name": "Plataforma 2", "parent": "$0"},
-                {"op": "add_node", "entity": "$1", "operation": "event.scene_start"},
-                {"op": "add_node", "entity": "$1", "operation": "debug.message"},
-                {"op": "connect", "entity": "$1", "from_node": "$5", "from_port": "exec",
-                 "to_node": "$6", "to_port": "exec"},
             ]))
             .unwrap(),
         )
@@ -5467,10 +5241,6 @@ mod tests {
         assert_eq!(inside["next_offset"], 1);
 
         let entity = read("oxy_entity", json!({"id": platform})).unwrap();
-        assert_eq!(
-            entity["graph"]["edges"],
-            json!(["event.scene_start.exec -> debug.message(Ação executada).exec"])
-        );
         assert_eq!(entity["world"]["position"], json!([10.1, 0.2, 0.3]));
         let both = read(
             "oxy_entity",
@@ -5482,8 +5252,6 @@ mod tests {
             both["objects"][1]["world"]["position"],
             json!([10.0, 0.0, 0.0])
         );
-        let full = read("oxy_entity", json!({"id": platform, "graph": "full"})).unwrap();
-        assert!(full["graph"]["nodes"][0]["position"].is_array());
 
         let found = read("oxy_find", json!({"text": "plataforma", "limit": 1})).unwrap();
         assert_eq!(found["objects"][0]["name"], "Plataforma 1");
@@ -5492,10 +5260,10 @@ mod tests {
             (json!(2), json!(1))
         );
         let catalog = Tools::default()
-            .call("oxy_catalog", &json!({"operations": ["debug.message"]}))
+            .call("oxy_catalog", &json!({"api": ["audio.play"]}))
             .unwrap();
         let catalog: Json = serde_json::from_str(&catalog.text).unwrap();
-        assert_eq!(catalog["nodes"][0]["params"][0]["id"], "message");
+        assert_eq!(catalog["api"][0]["name"], "audio.play");
 
         // Bad options are refused before the project is looked for.
         for (tool, args, expected) in [
@@ -5504,8 +5272,8 @@ mod tests {
             ("oxy_entity", json!({}), "Informe id ou ids"),
             (
                 "oxy_entity",
-                json!({"id": "x", "graph": "tudo"}),
-                "graph inválido",
+                json!({"id": "x", "geometry": "tudo"}),
+                "geometry inválido",
             ),
             (
                 "oxy_entity",
@@ -5520,8 +5288,8 @@ mod tests {
             ),
             (
                 "oxy_catalog",
-                json!({"category": "Mágica"}),
-                "Categoria desconhecida",
+                json!({"area": "mágica"}),
+                "Área desconhecida",
             ),
         ] {
             let mut args = args;
@@ -5636,7 +5404,7 @@ mod tests {
         }
         for command in [
             json!({"op": "create_entity", "kind": {"type": "group"}, "scene": "s"}),
-            json!({"op": "add_node", "entity": "e", "operation": "event.input", "scene": "s"}),
+            json!({"op": "attach_script", "entity": "e", "path": "porta.luau", "scene": "s"}),
             json!({"op": "copy_entities", "ids": ["e"], "to_scene": "t", "scene": "s"}),
             json!({"op": "save_model", "entity": "e", "scene": "s"}),
             json!({"op": "place_model", "model": "m", "scene": "s"}),
@@ -6866,27 +6634,34 @@ mod tests {
                 {"op": "create_entity", "kind": {"type": "shape", "shape": "Cube"}, "name": "Pista"},
                 {"op": "add_component", "entity": "$2", "component": "collider3d"},
                 {"op": "update_entity", "entity": "$2", "patch": {"physics3d": {"surface": "$1"}}},
-                {"op": "add_node", "entity": "$2", "operation": "event.input",
-                 "params": {"action": {"Text": "$0"}}},
-                {"op": "add_node", "entity": "$2", "operation": "input.read",
-                 "params": {"action": {"Text": "pausar"}}},
+                {"op": "create_entity", "kind": {"type": "group"}, "name": "Corredor"},
+                {"op": "add_component", "entity": "$5", "component": "character"},
+                {"op": "update_entity", "entity": "$5",
+                 "patch": {"character3d": {"sprint_action": "$0"}}},
+                {"op": "create_input_action", "name": "Pausar", "key": "R"},
             ]}),
         )
         .unwrap();
         let created = applied["created"].as_object().unwrap();
         assert_eq!(
             created.keys().collect::<Vec<_>>(),
-            ["0", "1", "2", "5", "6"]
+            ["0", "1", "2", "5", "8"]
         );
         assert_eq!(applied["created"]["0"][0]["name"], "Reiniciar");
         assert_eq!(applied["created"]["1"][0]["name"], "Gelo");
-        assert_eq!(applied["created"]["5"][0]["name"], "event.input");
+        assert_eq!(applied["created"]["5"][0]["name"], "Corredor");
         assert!(applied["saved"].is_string() && applied["previous_version"].is_string());
         let warnings = applied["warnings"].as_array().unwrap();
         assert_eq!(warnings.len(), 1);
-        assert!(warnings[0].as_str().unwrap().contains("\"pausar\""));
+        assert!(
+            warnings[0]
+                .as_str()
+                .unwrap()
+                .starts_with("A tecla R é de 2 ações de entrada"),
+            "{warnings:?}"
+        );
         let action = applied["created"]["0"][0]["id"].clone();
-        let track = applied["created"]["2"][0]["id"].clone();
+        let runner = applied["created"]["5"][0]["id"].clone();
         // A surface goes by its name too, as objects do; one the project lacks is refused with
         // the closest names.
         call(
@@ -6910,22 +6685,28 @@ mod tests {
         );
 
         let summary = call("oxy_project", json!({})).unwrap();
-        assert_eq!(summary["input_actions"][0]["id"], action);
-        assert_eq!(summary["input_actions"][0]["key"], "R");
-        assert_eq!(summary["input_actions"][0]["used_by"][0]["entity"], track);
+        let restart = summary["input_actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["id"] == action)
+            .unwrap();
+        assert_eq!(restart["key"], "R");
+        assert_eq!(restart["used_by"][0]["entity"], runner);
         assert_eq!(summary["surfaces"][0]["used_by"][0]["role"], "collider3d");
         assert_eq!(summary["collision_groups"][1]["name"], "Personagens");
-        let validation = call("oxy_validate", json!({})).unwrap();
-        assert_eq!(validation["valid"], true);
-        assert_eq!(validation["warnings"].as_array().unwrap().len(), 1);
+        // A key two actions share may be on purpose: only the batch tells it.
+        assert_eq!(
+            call("oxy_validate", json!({})).unwrap(),
+            json!({"valid": true})
+        );
 
         let refused = call(
             "oxy_apply",
-            json!({"commands": [{"op": "add_node", "entity": track, "operation": "event.input",
-                                 "params": {"mode": {"Text": "segurando"}}}]}),
+            json!({"commands": [{"op": "delete_input_action", "action": "reiniciar"}]}),
         )
         .unwrap_err();
-        assert!(refused.contains("released (Soltar)"), "{refused}");
+        assert!(refused.contains("Corredor → personagem 3D"), "{refused}");
         let unknown = call(
             "oxy_simulate",
             json!({"seconds": 0.1, "inputs": [{"type": "press", "at": 0.0, "action": "voar"}]}),
@@ -6937,14 +6718,6 @@ mod tests {
             json!({"seconds": 0.1, "inputs": [{"type": "press", "at": 0.0, "action": "reiniciar"}]}),
         )
         .unwrap();
-        let catalog = Tools::default()
-            .call("oxy_catalog", &json!({"operations": ["event.input"]}))
-            .unwrap();
-        let catalog: Json = serde_json::from_str(&catalog.text).unwrap();
-        assert_eq!(
-            catalog["nodes"][0]["params"][1]["choices"][0]["value"],
-            "pressed"
-        );
         let all: Json = serde_json::from_str(
             &Tools::default()
                 .call("oxy_catalog", &json!({}))
@@ -6958,186 +6731,6 @@ mod tests {
                 .unwrap()
                 .contains(&json!("Space"))
         );
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn ranges_show_in_the_catalog_and_failures_and_values_reach_the_logs() {
-        let dir =
-            std::env::temp_dir().join(format!("oxy-mcp-ranges-{}", oxy_core::document::new_id()));
-        let file = dir.join(persistence::PROJECT_FILE);
-        let project = editing::blank_project("Faixas", SceneKind::ThreeD).unwrap();
-        persistence::save_project(&file, &project).unwrap();
-        let project_arg = dir.display().to_string();
-        let mut tools = Tools::default();
-        let mut call = |tool: &str, extra: Json| -> Result<Json, String> {
-            let mut args = json!({"project": project_arg});
-            args.as_object_mut()
-                .unwrap()
-                .extend(extra.as_object().unwrap().clone());
-            tools
-                .call(tool, &args)
-                .map(|output| serde_json::from_str(&output.text).unwrap())
-        };
-        let catalog = call("oxy_catalog", json!({"operations": ["character.teleport"]})).unwrap();
-        let search = catalog["nodes"][0]["params"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|p| p["id"] == "search")
-            .unwrap()
-            .clone();
-        assert_eq!(
-            (search["min"].clone(), search["max"].clone()),
-            (json!(0.), json!(2.))
-        );
-        let error = call(
-            "oxy_apply",
-            json!({"commands": [
-                {"op": "create_entity", "kind": {"type": "group"}, "name": "Zona"},
-                {"op": "add_node", "entity": "$0", "operation": "character.teleport",
-                 "params": {"search": 3}},
-            ]}),
-        )
-        .unwrap_err();
-        assert!(
-            error.contains("Teleportar com segurança aceita números de 0 a 2; recebeu 3"),
-            "{error}"
-        );
-        // A ray with no direction fails in the game; nothing reads Consulta válida or Motivo.
-        call(
-            "oxy_apply",
-            json!({"commands": [
-                {"op": "create_entity", "kind": {"type": "group"}, "name": "Sonda"},
-                {"op": "add_node", "entity": "$0", "operation": "event.scene_start"},
-                {"op": "add_node", "entity": "$0", "operation": "query.ray",
-                 "params": {"direction": {"Vector3": [0.0, 0.0, 0.0]}},
-                 "links": [["$1", "exec", "exec"]]},
-                {"op": "add_node", "entity": "$0", "operation": "value.number",
-                 "params": {"value": 3}},
-                {"op": "add_node", "entity": "$0", "operation": "debug.message",
-                 "params": {"message": "Valor"},
-                 "links": [["$2", "exec", "exec"], ["$3", "value", "value"]]},
-            ]}),
-        )
-        .unwrap();
-        let report = call("oxy_simulate", json!({"seconds": 0.1, "ui": false})).unwrap();
-        let logs: Vec<&str> = report["logs"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|l| l["text"].as_str().unwrap())
-            .collect();
-        assert_eq!(
-            logs,
-            [
-                "Sonda · Consultar raio falhou: Direção da consulta não pode ser zero.",
-                "Valor: 3"
-            ]
-        );
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn logic_is_wired_with_links_in_add_node_and_connect() {
-        let dir =
-            std::env::temp_dir().join(format!("oxy-mcp-links-{}", oxy_core::document::new_id()));
-        let file = dir.join(persistence::PROJECT_FILE);
-        let project = editing::blank_project("Ligações", SceneKind::ThreeD).unwrap();
-        persistence::save_project(&file, &project).unwrap();
-        let project_arg = dir.display().to_string();
-        let mut tools = Tools::default();
-        let mut call = |tool: &str, extra: Json| -> Result<Json, String> {
-            let mut args = json!({"project": project_arg});
-            args.as_object_mut()
-                .unwrap()
-                .extend(extra.as_object().unwrap().clone());
-            tools
-                .call(tool, &args)
-                .map(|output| serde_json::from_str(&output.text).unwrap())
-        };
-        let applied = call(
-            "oxy_apply",
-            json!({"commands": [
-                {"op": "create_entity", "kind": {"type": "group"}, "name": "Painel"},
-                {"op": "add_node", "entity": "$0", "operation": "event.scene_start"},
-                {"op": "add_node", "entity": "$0", "operation": "debug.message",
-                 "params": {"message": "Oi"}, "links": [["$1", "exec", "exec"]]},
-                {"op": "add_node", "entity": "$0", "operation": "debug.message",
-                 "params": {"message": "Tchau"}},
-                {"op": "add_node", "entity": "$0", "operation": "debug.message",
-                 "params": {"message": "Fim"}},
-                {"op": "connect", "entity": "$0", "links": [
-                    ["$2", "exec", "$3", "exec"], ["$3", "exec", "$4", "exec"]]},
-            ]}),
-        )
-        .unwrap();
-        let painel = applied["created"]["0"][0]["id"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        assert!(applied["created"].get("5").is_none(), "{applied}");
-        let brief = call("oxy_entity", json!({"id": painel})).unwrap();
-        let mut edges: Vec<&str> = brief["graph"]["edges"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|e| e.as_str().unwrap())
-            .collect();
-        edges.sort();
-        assert_eq!(
-            edges,
-            [
-                "debug.message(Oi).exec -> debug.message(Tchau).exec",
-                "debug.message(Tchau).exec -> debug.message(Fim).exec",
-                "event.scene_start.exec -> debug.message(Oi).exec",
-            ]
-        );
-        let report = call("oxy_simulate", json!({"seconds": 0.1, "ui": false})).unwrap();
-        let logs: Vec<&str> = report["logs"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|l| l["text"].as_str().unwrap())
-            .collect();
-        assert_eq!(logs, ["Oi", "Tchau", "Fim"]);
-        // A refused link leaves the file as it was, saying which link and why.
-        let saved = std::fs::read(&file).unwrap();
-        let error = call(
-            "oxy_apply",
-            json!({"commands": [{"op": "connect", "entity": painel, "links": [
-                ["$9", "exec", "x", "exec"]]}]}),
-        )
-        .unwrap_err();
-        assert!(
-            error.contains("\"$9\" não se refere a um ID criado antes"),
-            "{error}"
-        );
-        let error = call(
-            "oxy_apply",
-            json!({"commands": [
-                {"op": "add_node", "entity": painel, "operation": "debug.message",
-                 "links": [["nenhum", "exec", "exec"]]}]}),
-        )
-        .unwrap_err();
-        assert!(
-            error.contains(
-                "Comando 0 (add_node, o 1º do lote): Ligação 0 de links (a 1ª): Painel não tem \
-                 o nó nenhum na lógica"
-            ),
-            "{error}"
-        );
-        assert_eq!(std::fs::read(&file).unwrap(), saved);
-        for text in [
-            "links?: [[from_node, from_port, to_port], …]",
-            "{entity, links: [[from_node, from_port, to_node, to_port], …]}, many links in one \
-             command",
-            "named \"Ligação N de links (a Kª)\"",
-            "pause_at_ends?: seconds standing still at each end",
-            "spin?: [x,y,z] degrees turned per period",
-        ] {
-            assert!(APPLY_DESCRIPTION.contains(text), "{text}");
-        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -7162,6 +6755,17 @@ mod tests {
                 .call(tool, &args)
                 .map(|output| serde_json::from_str(&output.text).unwrap())
         };
+        script(
+            &dir,
+            "contador.luau",
+            "local M = {}\nfunction M.on_step(self)\n    local n = vars.get(\"Moedas\")\n    \
+             vars.set(\"Moedas\", n + 1)\nend\nreturn M\n",
+        );
+        script(
+            &dir,
+            "salvar.luau",
+            "return { on_start = function() save.write() end }\n",
+        );
         // A counter that adds 1 to Moedas every step; with the tool's scene, which variable
         // commands must not receive.
         let applied = call(
@@ -7171,18 +6775,7 @@ mod tests {
                 {"op": "create_variable", "name": "Recorde", "value": {"Number": 0},
                  "persistent": true},
                 {"op": "create_entity", "kind": {"type": "group"}, "name": "Contador"},
-                {"op": "add_node", "entity": "$2", "operation": "event.step"},
-                {"op": "add_node", "entity": "$2", "operation": "variable.get",
-                 "params": {"variable": "moedas"}},
-                {"op": "add_node", "entity": "$2", "operation": "math.binary", "params": {"b": 1}},
-                {"op": "add_node", "entity": "$2", "operation": "variable.set",
-                 "params": {"variable": "Moedas"}},
-                {"op": "connect", "entity": "$2", "from_node": "$3", "from_port": "exec",
-                 "to_node": "$6", "to_port": "exec"},
-                {"op": "connect", "entity": "$2", "from_node": "$4", "from_port": "value",
-                 "to_node": "$5", "to_port": "a"},
-                {"op": "connect", "entity": "$2", "from_node": "$5", "from_port": "value",
-                 "to_node": "$6", "to_port": "value"},
+                {"op": "attach_script", "entity": "$2", "path": "contador.luau"},
             ]}),
         )
         .unwrap();
@@ -7196,38 +6789,14 @@ mod tests {
             summary["variables"][0],
             json!({"id": coins, "name": "Moedas", "type": "Number", "value": {"Number": 0.0},
             "persistent": false, "used_by": [
-                {"entity": counter, "name": "Contador", "role": "variable.get"},
-                {"entity": counter, "name": "Contador", "role": "variable.set"},
+                {"script": "contador.luau", "line": 3, "role": "vars.get"},
+                {"script": "contador.luau", "line": 4, "role": "vars.set"},
             ]})
         );
         assert_eq!(summary["variables"][1]["persistent"], true);
-        let nodes = call(
-            "oxy_entity",
-            json!({"id": counter, "graph": "full", "fields": ["graph.nodes"]}),
-        )
-        .unwrap();
-        assert_eq!(
-            nodes["graph"]["nodes"][1]["params"]["variable"]["Text"],
-            coins
-        );
-        // The summarized graph names the variable, not its ID.
-        let brief = call("oxy_entity", json!({"id": counter})).unwrap();
-        assert!(
-            brief["graph"]["nodes"]
-                .as_object()
-                .unwrap()
-                .contains_key("variable.get(Moedas)"),
-            "{brief}"
-        );
-        assert_eq!(
-            call("oxy_validate", json!({})).unwrap(),
-            json!({"valid": true})
-        );
-        let catalog = Tools::default()
-            .call("oxy_catalog", &json!({"operations": ["variable.get"]}))
-            .unwrap();
-        let catalog: Json = serde_json::from_str(&catalog.text).unwrap();
-        assert_eq!(catalog["nodes"][0]["params"][0]["ref"], "variable");
+        let validation = call("oxy_validate", json!({})).unwrap();
+        assert_eq!(validation["valid"], true);
+        assert!(validation.get("warnings").is_none(), "{validation}");
 
         // 30 steps reach 30; setup starts the copy's counter at 10.
         let report = call(
@@ -7250,15 +6819,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(report["variables"]["Moedas"], json!({"Number": 16.0}));
-        // A returning player's progress, saved again by logic setup adds: only Recorde is kept
-        // between runs, and the report's save chains into the next run.
+        // A returning player's progress, saved again by a script setup attaches: only Recorde is
+        // kept between runs, and the report's save chains into the next run.
         let report = call(
             "oxy_simulate",
             json!({"seconds": 0.1, "ui": false, "save": {"recorde": 7}, "setup": [
-                {"op": "add_node", "entity": counter, "operation": "event.scene_start"},
-                {"op": "add_node", "entity": counter, "operation": "save.write"},
-                {"op": "connect", "entity": counter, "from_node": "$0", "from_port": "exec",
-                 "to_node": "$1", "to_port": "exec"},
+                {"op": "attach_script", "entity": counter, "path": "salvar.luau"},
             ]}),
         )
         .unwrap();
@@ -7289,14 +6855,16 @@ mod tests {
             error.starts_with("Progresso salvo (save) inválido"),
             "{error}"
         );
-        let error = call(
+        // Deleted, the lines that name it come back as warnings.
+        let deleted = call(
             "oxy_apply",
             json!({"commands": [{"op": "delete_variable", "variable": "Moedas"}]}),
         )
-        .unwrap_err();
+        .unwrap();
+        let warnings = deleted["warnings"].to_string();
         assert!(
-            error.contains("Contador → nó Ler variável do jogo"),
-            "{error}"
+            warnings.contains("contador.luau:3: vars.get: a variável do jogo \\\"Moedas\\\""),
+            "{warnings}"
         );
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -7319,7 +6887,18 @@ mod tests {
                 .call(tool, &args)
                 .map(|output| serde_json::from_str(&output.text).unwrap())
         };
-        // A hidden group that Ao pausar shows, with a Continuar button that resumes.
+        script(
+            &dir,
+            "menu.luau",
+            "return { on_pause = function(self, paused) if paused then self.visible = true end \
+             end }\n",
+        );
+        script(
+            &dir,
+            "continuar.luau",
+            "return { on_click = function() game.resume() end }\n",
+        );
+        // A hidden group that on_pause shows, with a Continuar button that resumes.
         let applied = call(
             "oxy_apply",
             json!({"commands": [
@@ -7327,17 +6906,8 @@ mod tests {
                 {"op": "update_entity", "entity": "$0", "patch": {"visible": false}},
                 {"op": "create_entity", "kind": {"type": "ui", "element": "Button"},
                  "name": "Continuar", "parent": "$0"},
-                {"op": "add_node", "entity": "$0", "operation": "event.pause",
-                 "params": {"when": "pause"}},
-                {"op": "add_node", "entity": "$0", "operation": "action.component",
-                 "params": {"component": "visible"}},
-                {"op": "connect", "entity": "$0", "from_node": "$3", "from_port": "exec",
-                 "to_node": "$4", "to_port": "exec"},
-                {"op": "add_node", "entity": "$2", "operation": "event.click"},
-                {"op": "add_node", "entity": "$2", "operation": "game.pause",
-                 "params": {"mode": "resume"}},
-                {"op": "connect", "entity": "$2", "from_node": "$6", "from_port": "exec",
-                 "to_node": "$7", "to_port": "exec"},
+                {"op": "attach_script", "entity": "$0", "path": "menu.luau"},
+                {"op": "attach_script", "entity": "$2", "path": "continuar.luau"},
             ]}),
         )
         .unwrap();
@@ -7390,10 +6960,10 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// The test run's findings on files: a collider left at a shape's old size, input actions
-    /// by name, plain parameters, shared keys and objects only inside models.
+    /// The test run's findings on files: a collider left at a shape's old size, shared keys
+    /// and values without their type.
     #[test]
-    fn files_fit_colliders_and_take_actions_by_name_and_plain_parameters() {
+    fn files_fit_colliders_and_tell_shared_keys_and_values_without_type() {
         let dir =
             std::env::temp_dir().join(format!("oxy-mcp-fit-{}", oxy_core::document::new_id()));
         let file = dir.join(persistence::PROJECT_FILE);
@@ -7419,8 +6989,6 @@ mod tests {
                 {"op": "update_entity", "entity": "$0", "patch": {"dimensions": [9, 0.4, 7]}},
                 {"op": "create_input_action", "name": "Voltar ao checkpoint", "key": "R"},
                 {"op": "create_input_action", "name": "Reiniciar fase", "key": "r"},
-                {"op": "add_node", "entity": "$0", "operation": "event.input",
-                 "params": {"action": "Reiniciar fase", "mode": "held"}},
             ]}),
         )
         .unwrap();
@@ -7447,16 +7015,6 @@ mod tests {
             warnings[1].starts_with("Comando 2 (update_entity, o 3º do lote)")
                 && warnings[1].contains("fit_collider"),
             "{warnings:?}"
-        );
-        let node = call(
-            "oxy_entity",
-            json!({"id": pad, "graph": "full", "fields": ["graph.nodes"]}),
-        )
-        .unwrap();
-        assert_eq!(
-            node["graph"]["nodes"][0]["params"],
-            json!({"action": {"Text": restart}, "mode": {"Text": "held"}}),
-            "{node}"
         );
 
         call(
@@ -7487,12 +7045,13 @@ mod tests {
             "oxy_apply",
             json!({"commands": [
                 {"op": "rename_entity", "entity": pad, "name": "Pouso"},
-                {"op": "set_node_params", "entity": pad, "node": "nao-existe", "params": {}},
+                {"op": "set_visible", "entity": "nao-existe", "visible": false},
             ]}),
         )
         .unwrap_err();
         assert!(
-            error.starts_with("Comando 1 (set_node_params, o 2º do lote): Nó nao-existe"),
+            error.starts_with("Comando 1 (set_visible, o 2º do lote): ")
+                && error.contains("nao-existe"),
             "{error}"
         );
         let error = call(
@@ -7502,38 +7061,16 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.contains("como {\"Number\":3}"), "{error}");
-        // A parameter of any type keeps a plain text as text, though its default is a number.
-        call(
-            "oxy_apply",
-            json!({"commands": [{"op": "add_node", "entity": pad, "operation": "attribute.set",
-                                 "params": {"attribute": "Checkpoint", "value": "Outro"}}]}),
-        )
-        .unwrap();
-        let nodes = call(
-            "oxy_entity",
-            json!({"id": pad, "graph": "full", "fields": ["graph.nodes"]}),
-        )
-        .unwrap();
-        assert_eq!(
-            nodes["graph"]["nodes"][1]["params"]["value"],
-            json!({"Text": "Outro"}),
-            "{nodes}"
-        );
-        for text in [
-            "fit_collider",
-            "plain when oxy_catalog gives",
-            "of type any (attribute.set",
-            "two actions on one key",
-        ] {
+        for text in ["fit_collider", "two actions on one key"] {
             assert!(APPLY_DESCRIPTION.contains(text), "{text}");
         }
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// Authoring helpers on files: logic laid out, colliders shaped like the piece and copies
-    /// reached by their originals in the batch that made them.
+    /// Authoring helpers on files: colliders shaped like the piece and copies reached by their
+    /// originals in the batch that made them.
     #[test]
-    fn files_lay_out_logic_fit_shaped_colliders_and_reach_copies() {
+    fn files_fit_shaped_colliders_and_reach_copies() {
         let dir =
             std::env::temp_dir().join(format!("oxy-mcp-helpers-{}", oxy_core::document::new_id()));
         let file = dir.join(persistence::PROJECT_FILE);
@@ -7558,33 +7095,19 @@ mod tests {
                  "name": "Corpo", "parent": "$0"},
                 {"op": "add_component", "entity": "$1", "component": "sensor3d"},
                 {"op": "fit_collider", "entity": "$1", "shape": "auto"},
-                {"op": "add_node", "entity": "$0", "operation": "event.scene_start"},
-                {"op": "add_node", "entity": "$0", "operation": "debug.message",
-                 "params": {"message": "Moeda"}},
-                {"op": "connect", "entity": "$0", "from_node": "$4", "from_port": "exec",
-                 "to_node": "$5", "to_port": "exec"},
                 {"op": "duplicate_entities", "ids": ["$0"], "offset": [2, 0, 0], "count": 2},
-                {"op": "set_node_params", "entity": "$7.1", "node": "$7.1@$5",
-                 "params": {"message": "Segunda moeda"}},
+                {"op": "rename_entity", "entity": "$4.1@$1", "name": "Corpo da segunda"},
             ]}),
         )
         .unwrap();
-        let second = applied["created"]["7"][1]["id"]
-            .as_str()
+        let tree = call("oxy_scene", json!({})).unwrap();
+        let bodies: Vec<&Json> = tree["objects"]
+            .as_array()
             .unwrap()
-            .to_owned();
-        let graph = call(
-            "oxy_entity",
-            json!({"id": second, "graph": "full", "fields": ["graph.nodes"]}),
-        )
-        .unwrap();
-        let nodes = graph["graph"]["nodes"].as_array().unwrap();
-        assert_eq!(nodes[0]["position"], json!([0.0, 0.0]), "{graph}");
-        assert_eq!(nodes[1]["position"], json!([260.0, 0.0]), "{graph}");
-        assert_eq!(
-            nodes[1]["params"]["message"],
-            json!({"Text": "Segunda moeda"})
-        );
+            .iter()
+            .map(|coin| &coin["children"][0]["name"])
+            .collect();
+        assert_eq!(bodies, ["Corpo", "Corpo", "Corpo da segunda"], "{tree}");
         let body = applied["created"]["1"][0]["id"]
             .as_str()
             .unwrap()
@@ -7600,11 +7123,6 @@ mod tests {
             .as_str()
             .unwrap()
             .to_owned();
-        call(
-            "oxy_apply",
-            json!({"commands": [{"op": "arrange_logic", "entity": moeda}]}),
-        )
-        .unwrap();
         let error = call(
             "oxy_apply",
             json!({"commands": [
@@ -7621,8 +7139,6 @@ mod tests {
         for text in [
             "\"$N@<id>\"",
             "\"$P@$S@<id>\" when save_model S saved it",
-            "arrange_logic {entity, nodes?, split_shared_data?}",
-            "laid out when the batch ends",
             "box|sphere|capsule|convex|mesh|auto",
             "a convex or mesh collider left at an object's old shape",
         ] {
@@ -7632,7 +7148,7 @@ mod tests {
     }
 
     #[test]
-    fn files_read_replace_rename_and_delete_models_and_split_shared_logic() {
+    fn files_read_replace_rename_and_delete_models() {
         let dir =
             std::env::temp_dir().join(format!("oxy-mcp-models-{}", oxy_core::document::new_id()));
         let file = dir.join(persistence::PROJECT_FILE);
@@ -7807,50 +7323,12 @@ mod tests {
         assert!(!dir.join("Modelos/Ladrilho frágil.modelo.json").exists());
         assert!(model_entry(&call("oxy_project", json!({})).unwrap()).is_none());
 
-        // Shared data gets a copy per lane, and disconnect takes links like connect.
-        let logic = call(
-            "oxy_apply",
-            json!({"commands": [
-                {"op": "create_entity", "kind": {"type": "group"}, "name": "Contador"},
-                {"op": "add_node", "entity": "$0", "operation": "attribute.get",
-                 "params": {"attribute": "Etapa"}},
-                {"op": "add_node", "entity": "$0", "operation": "event.scene_start"},
-                {"op": "add_node", "entity": "$0", "operation": "debug.message",
-                 "links": [["$2", "exec", "exec"], ["$1", "value", "value"]]},
-                {"op": "add_node", "entity": "$0", "operation": "event.click"},
-                {"op": "add_node", "entity": "$0", "operation": "debug.message",
-                 "links": [["$4", "exec", "exec"], ["$1", "value", "value"]]},
-                {"op": "arrange_logic", "entity": "$0", "split_shared_data": true},
-                {"op": "disconnect", "entity": "$0", "links": [
-                    ["$2", "exec", "$3", "exec"], ["$4", "exec", "$5", "exec"]]},
-            ]}),
-        )
-        .unwrap();
-        assert_eq!(logic["created"]["6"][0]["name"], "attribute.get");
-        let counter = logic["created"]["0"][0]["id"].as_str().unwrap().to_owned();
-        let graph = call(
-            "oxy_entity",
-            json!({"id": counter, "graph": "full", "fields": ["graph"]}),
-        )
-        .unwrap();
-        assert_eq!(graph["graph"]["nodes"].as_array().unwrap().len(), 6);
-        let edges = graph["graph"]["edges"].as_array().unwrap();
-        let sources: HashSet<&str> = edges
-            .iter()
-            .map(|e| e["from_node"].as_str().unwrap())
-            .collect();
-        assert_eq!((edges.len(), sources.len()), (2, 2), "{graph}");
-
         for text in [
             "save_model {entity, name?, replace?, folder?}",
             "rename_asset {asset, name, kind?}",
             "delete_asset {asset, kind?, detach?}",
             "create_folder {path}; rename_folder {folder, name}; move {items, to, kind?}",
-            "disconnect takes the same two forms",
-            "split_shared_data: true",
-            "names it and suggests split_shared_data",
             "two of one kind: by path or ID",
-            "wires arrange_logic left running across the logic",
             "a part ID from oxy_project {model}",
         ] {
             assert!(APPLY_DESCRIPTION.contains(text), "{text}");
@@ -7953,6 +7431,8 @@ mod tests {
         assert!(catalog["presets"][0]["creates"].is_array());
         assert_eq!(catalog["movement_profiles"][1]["id"], "parkour");
         for text in [
+            "pause_at_ends?: seconds standing still at each end",
+            "spin?: [x,y,z] degrees turned per period",
             "copy_entities",
             "save_model",
             "place_model",
@@ -8856,31 +8336,14 @@ mod tests {
 
     #[test]
     fn simulate_draws_from_the_seed_asked_and_echoes_it() {
-        use oxy_core::graph::{Edge, Node};
         let mut project = editing::blank_project("Sorteio", SceneKind::TwoD).unwrap();
         let mut dice = Entity::new("Dado", None);
         dice.attributes.insert("valor".into(), Value::Number(0.));
-        let start = Node::new("event.scene_start", [0.; 2]);
-        let mut draw = Node::new("random.number", [0.; 2]);
-        draw.params.insert("max".into(), Value::Number(1e6));
-        draw.params
-            .insert("mode".into(), Value::Text("integer".into()));
-        let mut write = Node::new("attribute.set", [0.; 2]);
-        write
-            .params
-            .insert("attribute".into(), Value::Text("valor".into()));
-        let edge = |from: &Node, port: &str, to: &Node, input: &str| Edge {
-            from_node: from.id.clone(),
-            from_port: port.into(),
-            to_node: to.id.clone(),
-            to_port: input.into(),
-        };
-        dice.graph.edges = vec![
-            edge(&start, "exec", &draw, "exec"),
-            edge(&draw, "exec", &write, "exec"),
-            edge(&draw, "value", &write, "value"),
-        ];
-        dice.graph.nodes = vec![start, draw, write];
+        oxy_core::qa::on(
+            &mut dice,
+            "on_start",
+            "self.attr.valor = random.integer(0, 1000000)",
+        );
         let id = dice.id.clone();
         project.scenes[0].entities.push(dice);
         // The arguments as the tool reads them, run on the project as it would be.
@@ -8890,11 +8353,13 @@ mod tests {
                 .unwrap()
                 .extend(extra.as_object().unwrap().clone());
             let request = Tools::simulation_request(&args, 0.1)?;
-            let report = headless::simulate(&project, &request)?;
-            // All but the steps' wall time, which varies from run to run.
+            let report = oxy_core::qa::simulate(&project, &request)?;
+            // All but the wall time of the steps and the script, which varies from run to run.
             let mut report = serde_json::to_value(report).unwrap();
             assert!(report["step_ms"]["total"]["max"].is_number(), "{report}");
-            report.as_object_mut().unwrap().remove("step_ms");
+            for timing in ["step_ms", "script_time"] {
+                report.as_object_mut().unwrap().remove(timing);
+            }
             Ok(report)
         };
         let drawn = |report: &Json| report["watched"][0]["samples"][0]["attributes"].clone();
@@ -8961,6 +8426,12 @@ mod tests {
         let file = dir.join(persistence::PROJECT_FILE);
         let project = editing::blank_project("Saída", SceneKind::TwoD).unwrap();
         persistence::save_project(&file, &project).unwrap();
+        script(
+            &dir,
+            "porta.luau",
+            "local M = {}\nfunction M.leave()\n    game.quit()\nend\n\
+             function M.on_start(self)\n    self:after(0.5, M.leave)\nend\nreturn M\n",
+        );
         let project_arg = dir.display().to_string();
         let mut tools = Tools::default();
         let applied = on_files(
@@ -8969,14 +8440,7 @@ mod tests {
             "oxy_apply",
             json!({"commands": [
                 {"op": "create_entity", "kind": {"type": "group"}, "name": "Porta"},
-                {"op": "add_node", "entity": "$0", "operation": "event.scene_start"},
-                {"op": "add_node", "entity": "$0", "operation": "control.wait",
-                 "params": {"seconds": 0.5}},
-                {"op": "add_node", "entity": "$0", "operation": "game.quit"},
-                {"op": "connect", "entity": "$0", "from_node": "$1", "from_port": "exec",
-                 "to_node": "$2", "to_port": "exec"},
-                {"op": "connect", "entity": "$0", "from_node": "$2", "from_port": "exec",
-                 "to_node": "$3", "to_port": "exec"},
+                {"op": "attach_script", "entity": "$0", "path": "porta.luau"},
             ]}),
         )
         .unwrap();
@@ -9011,7 +8475,12 @@ mod tests {
     }
 
     /// `tool` on the project files in `project`, with `extra` arguments.
-    fn on_files(tools: &mut Tools, project: &str, tool: &str, extra: Json) -> Result<Json, String> {
+    pub(super) fn on_files(
+        tools: &mut Tools,
+        project: &str,
+        tool: &str,
+        extra: Json,
+    ) -> Result<Json, String> {
         let mut args = json!({"project": project});
         args.as_object_mut()
             .unwrap()
@@ -11731,8 +11200,8 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// The parkour build's frictions on files: scenes and clicks by name, summaries that name
-    /// what nodes name, who references an object and keyframes in degrees.
+    /// The parkour build's frictions on files: scenes and clicks by name, who references an
+    /// object and keyframes in degrees.
     #[test]
     fn files_take_scenes_and_clicks_by_name_and_read_names_and_references() {
         let dir = std::env::temp_dir().join(format!("oxy-mcp-names-{}", new_id()));
@@ -11750,6 +11219,11 @@ mod tests {
                 .call(tool, &args)
                 .map(|output| serde_json::from_str(&output.text).unwrap())
         };
+        script(
+            &dir,
+            "jogar.luau",
+            "return { on_click = function() scene.change(\"pista\") end }\n",
+        );
         // The menu's Jogar opens the track, both named; the tool's scene is a name too.
         let applied = call(
             "oxy_apply",
@@ -11758,19 +11232,14 @@ mod tests {
                 {"op": "set_start_scene", "scene": "menu"},
                 {"op": "create_entity", "kind": {"type": "ui", "element": "Button"},
                  "name": "Jogar", "scene": "Menu"},
-                {"op": "add_node", "entity": "$2", "scene": "Menu", "operation": "event.click"},
-                {"op": "add_node", "entity": "$2", "scene": "Menu", "operation": "action.scene",
-                 "params": {"scene": "CENA 3D"}},
-                {"op": "connect", "entity": "$2", "scene": "Menu", "from_node": "$3",
-                 "from_port": "exec", "to_node": "$4", "to_port": "exec"},
+                {"op": "attach_script", "entity": "$2", "scene": "MENU", "path": "jogar.luau"},
                 {"op": "create_entity", "kind": {"type": "group"}, "name": "Resultado"},
                 {"op": "create_entity", "kind": {"type": "group"}, "name": "Controle"},
-                {"op": "add_node", "entity": "$7", "operation": "action.component",
-                 "params": {"component": "visible", "enabled": false,
-                            "target": {"Object": "$6"}}},
+                {"op": "set_attribute", "entity": "$5", "name": "Painel",
+                 "value": {"Object": "$4"}},
                 {"op": "create_entity", "kind": {"type": "shape", "shape": "Cube"},
                  "name": "Disco"},
-                {"op": "set_clip", "entity": "$9", "name": "Giro", "duration": 4.0, "tracks": [
+                {"op": "set_clip", "entity": "$7", "name": "Giro", "duration": 4.0, "tracks": [
                     {"keyframes": [{"time": 0.0}, {"time": 1.0, "rotation": [0.0, 90.0, 0.0]}]}]},
                 {"op": "rename_scene", "scene": "Cena 3D", "name": "Pista"},
             ]}),
@@ -11782,16 +11251,12 @@ mod tests {
                 .unwrap()
                 .to_owned()
         };
-        let (menu, panel, control) = (id("0"), id("6"), id("7"));
+        let (menu, panel, control) = (id("0"), id("4"), id("5"));
         let saved = persistence::load_project(&file).unwrap();
         let track = saved.scenes[0].id.clone();
         assert_eq!(saved.start_scene, menu);
         let button = saved.scene(&menu).unwrap().entity(&id("2")).unwrap();
-        assert_eq!(
-            button.graph.nodes[1].text("scene"),
-            track,
-            "stored as the ID"
-        );
+        assert_eq!(button.scripts[0].path, "jogar.luau");
 
         let tree = call("oxy_scene", json!({"scene": "MENU"})).unwrap();
         assert_eq!(tree["objects"][0]["name"], "Jogar");
@@ -11799,30 +11264,11 @@ mod tests {
         assert_eq!(
             read["referenced_by"],
             json!([{"scene": {"id": track, "name": "Pista"}, "entity": control,
-                    "name": "Controle", "role": "action.component",
-                    "node": "action.component(visible → Resultado)", "param": "target"}])
-        );
-        let logic = call(
-            "oxy_entity",
-            json!({"scene": "Pista", "id": control, "fields": ["graph.nodes"]}),
-        )
-        .unwrap();
-        assert_eq!(
-            logic["graph"]["nodes"]["action.component(visible → Resultado)"]["params"]["target"],
-            json!({"Object": panel, "name": "Resultado"})
-        );
-        let jump = call(
-            "oxy_entity",
-            json!({"scene": "Menu", "id": id("2"), "fields": ["graph.edges"]}),
-        )
-        .unwrap();
-        assert_eq!(
-            jump["graph"]["edges"],
-            json!(["event.click.exec -> action.scene(Pista).exec"])
+                    "name": "Controle", "role": "attribute Painel"}])
         );
         let clips = call(
             "oxy_entity",
-            json!({"scene": "Pista", "id": id("9"), "fields": ["clips"]}),
+            json!({"scene": "Pista", "id": id("7"), "fields": ["clips"]}),
         )
         .unwrap();
         let keyframes = &clips["clips"][0]["tracks"][0]["keyframes"];
@@ -11873,9 +11319,9 @@ mod tests {
             ),
             (
                 "oxy_apply",
-                json!({"scene": "Menu", "commands": [{"op": "add_node", "entity": id("2"),
-                       "operation": "value.scene", "params": {"scene": "Fase 9"}}]}),
-                "O parâmetro scene do nó value.scene recebeu \"Fase 9\"".to_owned(),
+                json!({"scene": "Menu", "commands": [{"op": "copy_entities", "ids": [id("2")],
+                       "to_scene": "Fase 9"}]}),
+                "to_scene recebeu \"Fase 9\"".to_owned(),
             ),
         ] {
             let error = call(tool, args).unwrap_err();
@@ -12274,7 +11720,8 @@ mod tests {
             json!({"op": "create_entity", "scene": "Pista", "kind": {"type": "group"},
                    "name": "Controle"}),
             // No scene: the placeholder's object is in the Pista.
-            json!({"op": "add_node", "entity": "$1", "operation": "event.scene_start"}),
+            json!({"op": "create_entity", "parent": "$1", "kind": {"type": "group"},
+                   "name": "Bandeira"}),
             json!({"op": "create_entity", "scene": "Pista", "kind": {"type": "shape",
                    "shape": "Cube"}, "name": "Área"}),
             json!({"op": "add_component", "entity": "$3", "component": "sensor3d"}),
@@ -12320,15 +11767,15 @@ mod tests {
             (&filter["category_groups"], &filter["mask_groups"]),
             (&json!(["Áreas"]), &json!(["Personagens"]))
         );
-        let brief: Json = serde_json::from_str(
-            &call("oxy_entity", json!({"scene": "Pista", "id": control})).unwrap(),
+        let inside: Json = serde_json::from_str(
+            &call("oxy_scene", json!({"scene": "Pista", "root": control})).unwrap(),
         )
         .unwrap();
-        assert_eq!(brief["graph"]["nodes"].as_object().unwrap().len(), 1);
+        assert_eq!(inside["objects"][0]["name"], "Bandeira");
         // Later, without scene, the ID alone uses the start scene, and the error says so.
         let error = call(
             "oxy_apply",
-            json!({"commands": [{"op": "add_node", "entity": control, "operation": "event.step"}]}),
+            json!({"commands": [{"op": "set_visible", "entity": control, "visible": false}]}),
         )
         .unwrap_err();
         assert!(
