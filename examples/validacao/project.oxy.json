@@ -1,5 +1,5 @@
 {
-  "schema_version": 6,
+  "schema_version": 7,
   "layout": "Tree",
   "id": "ffe26d59-c650-4688-a1e0-c22155f00cb1",
   "name": "OXY Engine · validação v0.1",
@@ -73,10 +73,6 @@
           "controller": null,
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
@@ -143,10 +139,6 @@
           "controller": null,
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
@@ -213,10 +205,6 @@
           "controller": null,
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
@@ -283,10 +271,6 @@
           "controller": null,
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
@@ -361,10 +345,6 @@
             "binding_object": "93f26b6f-1c8a-41ec-99bf-c36489419e52",
             "binding_attribute": "Vida",
             "max_value": 100.0
-          },
-          "graph": {
-            "nodes": [],
-            "edges": []
           },
           "clips": [],
           "model_source": null
@@ -441,10 +421,6 @@
             "binding_attribute": "Vida",
             "max_value": 100.0
           },
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
@@ -520,10 +496,6 @@
             "binding_attribute": "",
             "max_value": 100.0
           },
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
@@ -598,10 +570,6 @@
             "binding_object": null,
             "binding_attribute": "",
             "max_value": 100.0
-          },
-          "graph": {
-            "nodes": [],
-            "edges": []
           },
           "clips": [],
           "model_source": null
@@ -691,10 +659,6 @@
           },
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "scripts": [
             {
               "path": "Comum/ataque.luau"
@@ -877,10 +841,6 @@
           "controller": null,
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
@@ -951,10 +911,6 @@
           "controller": null,
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "scripts": [
             {
               "path": "Comum/regiao_de_acerto.luau"
@@ -1030,10 +986,6 @@
           "controller": null,
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
@@ -1100,10 +1052,6 @@
           "controller": null,
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "scripts": [
             {
               "path": "Sala 2D/coletavel.luau"
@@ -1179,10 +1127,6 @@
           "controller": null,
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "scripts": [
             {
               "path": "Sala 2D/porta.luau"
@@ -1245,10 +1189,6 @@
             "fov": 60.0
           },
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         }
@@ -1322,10 +1262,6 @@
           "controller": null,
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
@@ -1401,10 +1337,6 @@
             "binding_attribute": "Vida",
             "max_value": 150.0
           },
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
@@ -1479,10 +1411,6 @@
             "binding_object": null,
             "binding_attribute": "",
             "max_value": 100.0
-          },
-          "graph": {
-            "nodes": [],
-            "edges": []
           },
           "clips": [],
           "model_source": null
@@ -1569,10 +1497,6 @@
           },
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "scripts": [
             {
               "path": "Comum/ataque.luau"
@@ -1755,10 +1679,6 @@
           "controller": null,
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
@@ -1829,10 +1749,6 @@
           "controller": null,
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "scripts": [
             {
               "path": "Comum/regiao_de_acerto.luau"
@@ -1908,10 +1824,6 @@
           "controller": null,
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
@@ -1965,10 +1877,6 @@
           "controller": null,
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
@@ -2022,10 +1930,6 @@
           "controller": null,
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
@@ -2079,10 +1983,6 @@
           "controller": null,
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
@@ -2136,10 +2036,6 @@
           "controller": null,
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
@@ -2193,10 +2089,6 @@
           "controller": null,
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
@@ -2250,10 +2142,6 @@
           "controller": null,
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
@@ -2311,10 +2199,6 @@
             "fov": 60.0
           },
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         }
@@ -2397,10 +2281,6 @@
             "binding_attribute": "Energia",
             "max_value": 3.0
           },
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
@@ -2475,10 +2355,6 @@
             "binding_object": "2aad34e7-58fc-4a9f-9022-705f5efd0b6e",
             "binding_attribute": "Vida",
             "max_value": 100.0
-          },
-          "graph": {
-            "nodes": [],
-            "edges": []
           },
           "clips": [],
           "model_source": null
@@ -2555,10 +2431,6 @@
             "binding_attribute": "",
             "max_value": 100.0
           },
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
@@ -2616,10 +2488,6 @@
           "controller": null,
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
@@ -2690,10 +2558,6 @@
           "controller": null,
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
@@ -2782,10 +2646,6 @@
             "binding_attribute": "",
             "max_value": 100.0
           },
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "scripts": [
             {
               "path": "Carta/carta.luau"
@@ -2848,10 +2708,6 @@
             "fov": 60.0
           },
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         }

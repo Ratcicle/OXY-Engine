@@ -39,7 +39,7 @@ if ([version]([Diagnostics.FileVersionInfo]::GetVersionInfo($editor.FullName).Pr
         if (!(Test-Path -LiteralPath (Join-Path $package $file) -PathType Leaf)) { throw "Arquivo da 0.6.0 ausente: $file" }
     }
     # OXY Parkour, opened from the home screen as a copy, needs every file its project names: in
-    # 0.6 (schema 5) the sounds its assets name; from 0.7 (schema 6, in folders) every file of its
+    # 0.6 (schema 5) the sounds its assets name; from 0.7 (schema 6 or 7, in folders) every file of its
     # register, each model in its own file, and the scripts its objects attach.
     $parkour = [IO.Path]::GetFullPath((Join-Path $package 'parkour'))
     $parkourManifest = Get-Content -LiteralPath (Join-Path $parkour 'project.oxy.json') -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -49,7 +49,7 @@ if ([version]([Diagnostics.FileVersionInfo]::GetVersionInfo($editor.FullName).Pr
         if (!$path.StartsWith($parkour + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase) -or !(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Arquivo do parkour inválido/ausente: $Relative" }
         $path
     }
-    if ($parkourManifest.schema_version -eq 6) {
+    if ($parkourManifest.schema_version -in @(6,7)) {
         if ($parkourManifest.layout -ne 'Tree') { throw 'O parkour da 0.7 deve estar em pastas.' }
         foreach ($asset in $parkourManifest.assets) {
             $file = Get-ParkourFile $asset.path
@@ -67,7 +67,7 @@ if ([version]([Diagnostics.FileVersionInfo]::GetVersionInfo($editor.FullName).Pr
             if ($asset.kind -ne 'Model') { Get-ParkourFile $asset.path | Out-Null }
         }
     } else {
-        throw 'O parkour deve estar no schema 5 (0.6) ou 6 (0.7).'
+        throw 'O parkour deve estar no schema 5 (0.6), 6 (0.7) ou 7 (0.7.3).'
     }
     # Backups an agent or a schema conversion leaves next to a project never ship.
     $backups = @(Get-ChildItem -LiteralPath $package -Recurse -File | Where-Object { $_.Name -like '*.agente.bak' -or $_.Name -like '*.backup.json' })
@@ -190,7 +190,7 @@ if ($luauLspVersion) {
     }
 }
 $manifest = Get-Content -LiteralPath (Join-Path $package 'data/project.oxy.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-if ($manifest.schema_version -notin @(1,2,3,4,5,6) -or $manifest.scenes.Count -lt 3) { throw 'As cenas de exemplo devem estar presentes em formato suportado (schema 1 a 6).' }
+if ($manifest.schema_version -notin @(1,2,3,4,5,6,7) -or $manifest.scenes.Count -lt 3) { throw 'As cenas de exemplo devem estar presentes em formato suportado (schema 1 a 7).' }
 foreach ($asset in $manifest.assets) {
     if ($asset.kind -eq 'Model') { continue }
     $data = [IO.Path]::GetFullPath((Join-Path $package 'data'))

@@ -1,5 +1,5 @@
 {
-  "schema_version": 6,
+  "schema_version": 7,
   "layout": "Tree",
   "id": "02000000-0000-4000-8000-000000000190",
   "name": "Guia de scripts · Ataque por marcador",
@@ -60,10 +60,6 @@
           "controller": null,
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "scripts": [
             {
               "path": "ataque.luau"
@@ -246,10 +242,6 @@
           "controller": null,
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
@@ -303,10 +295,6 @@
           "controller": null,
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
@@ -377,10 +365,6 @@
           "controller": null,
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "scripts": [
             {
               "path": "area_de_acerto.luau"
@@ -456,10 +440,6 @@
           "controller": null,
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
@@ -526,10 +506,6 @@
           "controller": null,
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
@@ -604,10 +580,6 @@
             "binding_object": "02000000-0000-4000-8000-00000000019e",
             "binding_attribute": "Vida",
             "max_value": 100.0
-          },
-          "graph": {
-            "nodes": [],
-            "edges": []
           },
           "clips": [],
           "model_source": null

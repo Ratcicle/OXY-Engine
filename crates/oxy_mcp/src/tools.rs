@@ -1417,8 +1417,10 @@ as previous_version; each model's file the save changes gets the same in \
 .oxy/agente/<path>.bak, answered as previous_models, and so does each PNG the save writes \
 over with pixels the batch painted, answered as previous_textures; a project from an older OXY \
 is saved in the current format and its original is kept once: in the full copy in .oxy/backup when the write \
-organizes it in folders, answered as converted, else as project.oxy.json.schema-N.….backup.json; \
-a batch that needs folders organizes an old project first). The answer is {created, \
+organizes it in folders, answered as converted, else in .oxy/backup/formato-N-<date>/, the project \
+file and each model's file the save converts at their own paths; a batch that needs folders \
+organizes an old project first). A project that still uses nodes (made by 0.7.2 or older) is refused by \
+every tool and left as it is: OXY no longer uses nodes. The answer is {created, \
 warnings?}: created maps the index of each command that created something to [{id, name}] \
 (keys in command order, \"2\" before \"10\"; every piece of a preset, its root first; what a later command removed keeps the name it was created with), and \
 warnings lists what the batch left that the game will ignore, stop on or take otherwise than it \
@@ -1864,7 +1866,7 @@ files) and the person saves (or oxy_save, if they allow it; the project needs a 
 refused before its first save); on files, the project file is saved once \
 (.oxy/agente/project.oxy.json.bak keeps it as it was before this server session first changed \
 it, as oxy_apply does; an older project is saved in the current format and its original is kept \
-once, as oxy_apply says: .oxy/backup or project.oxy.json.schema-N.….backup.json). Answers \
+once, as oxy_apply says: in the full copy or in .oxy/backup/formato-N-<date>/). Answers \
 {asset, name, kind, path (where the file is, from the project folder), width and height \
 (images), seconds (sounds), applied_to?, in_place?, warning? (a name taken from a file named \
 like an ID: give it one the person knows with rename_asset)}; with paths, {imported: [one such entry per \
@@ -3152,6 +3154,14 @@ impl Tools {
             };
             if !file.is_file() {
                 return Err(format!("Projeto não encontrado: {}", file.display()));
+            }
+            // Before any lock, copy or write: a project with nodes stays as it is.
+            if let Some(found) = oxy_core::old_nodes::in_project(&file) {
+                return Err(format!(
+                    "{} {}",
+                    migration::MigrationError::Nodes(found.clone()),
+                    found.where_they_are()
+                ));
             }
             return Ok(Target::File(file));
         }
@@ -5388,7 +5398,7 @@ mod tests {
             "setup in oxy_simulate and oxy_screenshot does not paint",
             "edit_keys {entity (the model that owns the animation), clip (ID or name), keys?",
             "split_long_turns",
-            "schema-N.….backup.json",
+            ".oxy/backup/formato-N-",
         ] {
             assert!(APPLY_DESCRIPTION.contains(text), "{text}");
         }
@@ -6359,7 +6369,7 @@ mod tests {
         };
         assert!(call("list").get("open_warnings").is_none());
         let mut json: Json = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-        json["schema_version"] = 7.into();
+        json["schema_version"] = 8.into();
         std::fs::write(&file, serde_json::to_vec(&json).unwrap()).unwrap();
         for action in ["list", "check"] {
             let answer = call(action);
@@ -6368,9 +6378,120 @@ mod tests {
             assert!(
                 lines.len() == 1
                     && line.starts_with("O projeto não abriu")
-                    && line.contains("OXY mais nova (formato 7)"),
+                    && line.contains("OXY mais nova (formato 8)"),
                 "{action}: {answer}"
             );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Every tool, the ones that only read and those of the scripts' files included, refuses a
+    /// project with nodes with the same numbers, says where they are and writes nothing.
+    #[test]
+    fn a_project_with_nodes_is_refused_by_every_tool_and_left_as_it_was() {
+        fn everything(root: &Path) -> std::collections::BTreeMap<PathBuf, Option<Vec<u8>>> {
+            let mut found = std::collections::BTreeMap::new();
+            let mut pending = vec![root.to_owned()];
+            while let Some(folder) = pending.pop() {
+                for entry in std::fs::read_dir(&folder).unwrap() {
+                    let path = entry.unwrap().path();
+                    if path.is_dir() {
+                        pending.push(path.clone());
+                    }
+                    found.insert(path.clone(), std::fs::read(path).ok());
+                }
+            }
+            found
+        }
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../oxy_core/tests/fixtures/com-nos/formato-6");
+        let dir = std::env::temp_dir().join(format!("oxy-mcp-nos-{}", new_id()));
+        let model = "Modelos/Ladrilho que cai.modelo.json";
+        for path in [persistence::PROJECT_FILE, model] {
+            let bytes = std::fs::read(fixture.join(path)).unwrap();
+            persistence::safe_write(&dir.join(path), &bytes).unwrap();
+        }
+        // Left by an OXY that is gone: looking at the lock would take it away.
+        persistence::safe_write(&dir.join(".oxy/editor.lock"), b"{}").unwrap();
+        let before = everything(&dir);
+        let project = dir.display().to_string();
+        let mut tools = Tools::default();
+        for (tool, args) in [
+            ("oxy_project", json!({})),
+            ("oxy_scene", json!({})),
+            ("oxy_find", json!({"text": "a"})),
+            ("oxy_validate", json!({})),
+            ("oxy_simulate", json!({"seconds": 0.1})),
+            ("oxy_scripts", json!({"action": "list"})),
+            (
+                "oxy_scripts",
+                json!({"action": "write", "path": "novo.luau", "text": "return {}"}),
+            ),
+            (
+                "oxy_apply",
+                json!({"commands": [{"op": "create_entity", "kind": {"type": "group"}, "name": "A"}]}),
+            ),
+            (
+                "oxy_import",
+                json!({"data_base64": "AAAA", "kind": "texture", "name": "A"}),
+            ),
+            (
+                "oxy_export",
+                json!({"destination": dir.join("jogo").display().to_string()}),
+            ),
+        ] {
+            let mut args = args;
+            args["project"] = project.clone().into();
+            let error = tools.call(tool, &args).map(|_| ()).unwrap_err();
+            assert!(
+                error.contains(
+                    "Disco com nós tem 11 nós em 2 objetos, e esta versão da OXY não usa mais \
+                     nós. Nada foi alterado. Para abrir este projeto, use a OXY 0.7.2. Objetos \
+                     com nós: "
+                ) && error.contains(" (9)"),
+                "{tool}: {error}"
+            );
+            assert!(everything(&dir) == before, "{tool}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// An agent's save of a project of format 6 in folders keeps it as it was once, and organizes
+    /// nothing.
+    #[test]
+    fn an_agents_first_save_of_a_project_of_format_6_keeps_its_files_once() {
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../oxy_core/tests/fixtures/formato-6");
+        let dir = std::env::temp_dir().join(format!("oxy-mcp-formato-6-{}", new_id()));
+        let model = "Sala/Porta.modelo.json";
+        for path in [
+            persistence::PROJECT_FILE,
+            model,
+            "Sala/Porta.wav",
+            "Sala/porta.luau",
+        ] {
+            let bytes = std::fs::read(fixture.join(path)).unwrap();
+            persistence::safe_write(&dir.join(path), &bytes).unwrap();
+        }
+        let mut tools = Tools::default();
+        for name in ["A", "B"] {
+            let args = json!({"project": dir.display().to_string(), "commands": [
+                {"op": "create_entity", "kind": {"type": "group"}, "name": name}]});
+            let answer: Json =
+                serde_json::from_str(&tools.call("oxy_apply", &args).unwrap().text).unwrap();
+            assert!(answer.get("converted").is_none(), "{answer}");
+            let kept: Vec<PathBuf> = std::fs::read_dir(dir.join(".oxy/backup"))
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .collect();
+            assert_eq!(kept.len(), 1, "{kept:?}");
+            for path in [persistence::PROJECT_FILE, model] {
+                let original = std::fs::read(fixture.join(path)).unwrap();
+                assert!(std::fs::read(kept[0].join(path)).unwrap() == original);
+                let saved: Json =
+                    serde_json::from_slice(&std::fs::read(dir.join(path)).unwrap()).unwrap();
+                assert_eq!(saved["schema_version"], 7, "{path}");
+            }
         }
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -10290,7 +10411,7 @@ mod tests {
             "16 MB",
             "Agente: Importar",
             ".oxy/agente/project.oxy.json.bak",
-            "schema-N.….backup.json",
+            ".oxy/backup/formato-N-",
             "<name>.<ext> in folder",
             "in_place: true",
             "audio.play",

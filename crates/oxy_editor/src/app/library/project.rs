@@ -20,8 +20,8 @@ pub(crate) struct Organize {
     notes: Vec<String>,
     /// The images, sounds and models of the folder the project does not name.
     others: Vec<String>,
-    /// The project file is of a format the OXY 0.6 opens.
-    old_format: bool,
+    /// The older OXY the copy of the project still opens in (see [`conversion::still_opens`]).
+    opens: &'static str,
     /// What waited for the save (the project closing, another one opening).
     then: Option<Transition>,
 }
@@ -198,16 +198,15 @@ impl Editor {
         let Ok(plan) = conversion::plan_all(&root, &self.state.project, &painted) else {
             return false;
         };
-        let old_format = std::fs::read(&path)
+        let format = std::fs::read(&path)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-            .and_then(|json| json["schema_version"].as_u64())
-            .is_some_and(|format| format <= 5);
+            .and_then(|json| json["schema_version"].as_u64());
         self.library.organize = Some(Organize {
             rows: organize_rows(&plan),
             notes: plan.notes.clone(),
             others: plan.others.clone(),
-            old_format,
+            opens: conversion::still_opens(format),
             then: None,
         });
         true
@@ -390,11 +389,7 @@ impl Editor {
                 );
             }
             ui.add_space(12.);
-            let opens = if dialog.old_format {
-                ", que ainda abre na OXY 0.6"
-            } else {
-                ""
-            };
+            let opens = dialog.opens;
             note_row(
                 ui,
                 "✓",

@@ -10,8 +10,8 @@
 //!   names such as "Textura") beside the model;
 //! - a surface is relinked to the one here with its name (told when its values differ), else its
 //!   definition is copied;
-//! - node logic of a piece that names a sound, a scene or a variable refuses the model, with the
-//!   list: the node graph is frozen, and those stay in their project;
+//! - a model with the logic nodes of the formats before 7, or from a project that has them, is
+//!   refused (see [`crate::old_nodes`]);
 //! - collision groups are per project by position: those whose names differ are told;
 //! - the scripts the pieces attach, and the modules they require with a path written whole, are
 //!   copied at the same paths when missing here; a file here with other content is kept and
@@ -25,7 +25,6 @@
 use crate::{
     asset_import::{self, Making},
     document::*,
-    graph::{self, Reference},
     model_file, names,
     painting::PaintImage,
     persistence::{self, FileWrite, PROJECT_FILE, resolve_asset_path},
@@ -249,8 +248,6 @@ struct Uses {
     textures: Vec<Id>,
     surfaces: Vec<Id>,
     scripts: Vec<String>,
-    /// Node parameters naming a scene, a sound or a variable: piece, node label, kind, ID.
-    named: Vec<(String, String, Reference, String)>,
     /// The collision filters that differ from the default: piece, category, mask.
     filters: Vec<(String, u32, u32)>,
 }
@@ -286,36 +283,13 @@ fn uses_of(pieces: &[Entity]) -> Uses {
         {
             push_new(&mut uses.surfaces, surface.clone());
         }
-        for value in piece
-            .attributes
-            .values()
-            .chain(piece.graph.nodes.iter().flat_map(|n| n.params.values()))
-        {
+        for value in piece.attributes.values() {
             if let Some(surface) = value.surface() {
                 push_new(&mut uses.surfaces, surface.to_owned());
             }
         }
         for attached in &piece.scripts {
             push_new(&mut uses.scripts, attached.path.clone());
-        }
-        for node in &piece.graph.nodes {
-            for (param, reference, _) in graph::node_references(node) {
-                let id = node.text(param.id);
-                if !id.is_empty()
-                    && matches!(
-                        reference,
-                        Reference::Scene | Reference::Audio | Reference::Variable
-                    )
-                {
-                    let label = graph::definition(&node.operation).map_or("", |d| d.label);
-                    uses.named.push((
-                        piece.name.clone(),
-                        label.to_owned(),
-                        reference,
-                        id.to_owned(),
-                    ));
-                }
-            }
         }
         for filter in [
             piece.physics3d.as_ref().map(|c| &c.filter),
@@ -384,28 +358,6 @@ fn same_folder(a: &Path, b: &Path) -> bool {
     let a = asset_import::real(&asset_import::normalized(a));
     let b = asset_import::real(&asset_import::normalized(b));
     a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
-}
-
-/// How a node's reference reads in the list of a refusal, by the name it has in `source`.
-fn named_line(
-    source: Option<&Project>,
-    (piece, label, reference, id): &(String, String, Reference, String),
-) -> String {
-    let what = match reference {
-        Reference::Scene => match source.and_then(|s| s.scene(id)) {
-            Some(scene) => format!("a cena \"{}\"", scene.name),
-            None => "uma cena que o projeto de origem não tem".to_owned(),
-        },
-        Reference::Audio => match source.and_then(|s| s.asset(id)) {
-            Some(sound) => format!("o som \"{}\"", sound.name),
-            None => "um som que o projeto de origem não tem".to_owned(),
-        },
-        _ => match source.and_then(|s| crate::variables::get(s, id)) {
-            Some(variable) => format!("a variável \"{}\"", variable.name),
-            None => "uma variável que o projeto de origem não tem".to_owned(),
-        },
-    };
-    format!("peça {piece}, nó {label}: {what}")
 }
 
 /// The names of a surface's values that differ between `a` and `b`.
@@ -524,14 +476,7 @@ fn remap(pieces: &mut [Entity], textures: &HashMap<Id, Id>, surfaces: &HashMap<I
         {
             swap(surface, surfaces);
         }
-        let values = piece.attributes.values_mut().chain(
-            piece
-                .graph
-                .nodes
-                .iter_mut()
-                .flat_map(|n| n.params.values_mut()),
-        );
-        for value in values {
+        for value in piece.attributes.values_mut() {
             if let Value::Surface(Some(surface)) = value {
                 swap(surface, surfaces);
             }
@@ -617,9 +562,6 @@ pub fn plan(
             [one] => what.push(format!("o script {one}")),
             many => what.push(format!("os scripts {}", many.join(", "))),
         }
-        if !uses.named.is_empty() {
-            what.push("lógica de nós que cita sons, cenas ou variáveis".to_owned());
-        }
         if let Some(last) = what.pop() {
             let listed = if what.is_empty() {
                 last
@@ -641,23 +583,6 @@ pub fn plan(
              porque as peças não usam texturas, superfícies nem scripts"
         ));
     }
-    if !uses.named.is_empty() {
-        let list: Vec<String> = uses
-            .named
-            .iter()
-            .map(|named| named_line(source.as_ref(), named))
-            .collect();
-        return Err(refusal(
-            &wanted,
-            format!(
-                "a lógica de nós das peças cita sons, cenas ou variáveis do projeto de origem, \
-                 que ficam lá: {}. Troque esses nós por um script (audio.play, scene.change, \
-                 vars.get) ou tire-os do modelo no projeto de origem, e importe de novo",
-                list.join("; ")
-            ),
-        ));
-    }
-
     // Matched against a copy of the project that takes each addition as it is planned.
     let mut copy = project.clone();
     let mut taken = persistence::identifiers(&copy);

@@ -1,6 +1,6 @@
 {
   "oxy": "modelo",
-  "schema_version": 6,
+  "schema_version": 7,
   "id": "375acea9-b8ed-40e3-905c-620929d3f7ac",
   "entities": [
     {
@@ -87,10 +87,6 @@
       "controller": null,
       "camera": null,
       "ui": null,
-      "graph": {
-        "nodes": [],
-        "edges": []
-      },
       "clips": [],
       "model_source": null
     },
@@ -169,10 +165,6 @@
       "controller": null,
       "camera": null,
       "ui": null,
-      "graph": {
-        "nodes": [],
-        "edges": []
-      },
       "scripts": [
         {
           "path": "Pista/gatilho.luau"

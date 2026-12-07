@@ -558,8 +558,8 @@ mod tests {
             std::fs::read(dir.join(".oxy/agente/project.oxy.json.bak")).unwrap(),
             original
         );
-        // Organized in folders on the way, the project as it was is in the full copy, and no
-        // backup of the format is left beside it.
+        // Organized in folders on the way, the project as it was is in the full copy, and only
+        // there.
         assert_eq!(saved["layout"], "Tree");
         let copy = std::fs::read_dir(dir.join(".oxy/backup"))
             .unwrap()
@@ -570,14 +570,8 @@ mod tests {
             std::fs::read(copy.join(persistence::PROJECT_FILE)).unwrap(),
             original
         );
-        let names: Vec<String> = std::fs::read_dir(&dir)
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        assert!(
-            names.iter().all(|name| !name.contains(".schema-")),
-            "{names:?}"
-        );
+        let kept = std::fs::read_dir(dir.join(".oxy/backup")).unwrap().count();
+        assert_eq!(kept, 1);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

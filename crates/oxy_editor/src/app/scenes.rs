@@ -130,7 +130,36 @@ impl Editor {
             }
         }
     }
+    /// "Este projeto usa nós": why a project was not opened, over whatever is open.
+    fn node_project_dialog(&mut self, ctx: &egui::Context) {
+        let Some(found) = &self.node_project else {
+            return;
+        };
+        let mut close = false;
+        let response = egui::Modal::new("node_project".into()).show(ctx, |ui| {
+            ui.set_width((ctx.content_rect().width() - 48.).clamp(160., 440.));
+            close = widgets::dialog_header(ui, "Este projeto usa nós");
+            widgets::hint(ui, &found.to_string());
+            ui.add_space(6.);
+            widgets::hint(
+                ui,
+                &format!(
+                    "Nada foi alterado. Para abrir este projeto, use a OXY {}.",
+                    oxy_core::old_nodes::LAST_VERSION
+                ),
+            );
+            widgets::dialog_footer(ui, |ui| {
+                close |= widgets::primary_button(ui, "Entendi", true).clicked();
+            });
+        });
+        close |= response.should_close()
+            || response.is_top_modal && ctx.input(|i| i.key_pressed(egui::Key::Enter));
+        if close {
+            self.node_project = None;
+        }
+    }
     pub(super) fn project_dialogs(&mut self, ctx: &egui::Context) {
+        self.node_project_dialog(ctx);
         if let Some(mut new) = self.new_project.take() {
             let mut create = false;
             let mut cancel = false;

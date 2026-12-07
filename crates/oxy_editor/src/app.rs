@@ -403,6 +403,8 @@ pub struct Editor {
     navigation: navigation::Navigation,
     body_tools: body_tools::BodyTools,
     new_project: Option<scenes::NewProject>,
+    /// The nodes of the project that was not opened for having them, while the dialog tells.
+    node_project: Option<oxy_core::old_nodes::NodesFound>,
     scene_dialog: Option<scenes::SceneDialog>,
     /// Exportar jogo and an agent's export.
     export: export::ExportUi,
@@ -582,6 +584,7 @@ impl Editor {
             navigation: Default::default(),
             body_tools: Default::default(),
             new_project: None,
+            node_project: None,
             scene_dialog: None,
             export: Default::default(),
             game_dialogs: Default::default(),
@@ -724,6 +727,20 @@ impl Editor {
     pub(crate) fn open(&mut self, path: PathBuf) {
         self.open_with_recent(path, true);
     }
+    /// Whether the project at `path` has the logic nodes of the older formats, which this OXY
+    /// does not open: the dialog "Este projeto usa nós" tells. Nothing of it is written, and the
+    /// open project stays.
+    fn refuse_nodes(&mut self, path: &Path) -> bool {
+        let Some(found) = oxy_core::old_nodes::in_project(path) else {
+            return false;
+        };
+        self.log(format!(
+            "Não foi possível abrir: {found} {}",
+            found.where_they_are()
+        ));
+        self.node_project = Some(found);
+        true
+    }
     /// Opens the project at `path`; answers whether it opened.
     fn open_with_recent(&mut self, path: PathBuf, add_recent: bool) -> bool {
         let path = if path.is_dir() {
@@ -731,6 +748,10 @@ impl Editor {
         } else {
             path
         };
+        // Before the lock, which a project left as it is must not get.
+        if self.refuse_nodes(&path) {
+            return false;
+        }
         let root = path.parent().unwrap_or(Path::new(".")).to_owned();
         // Held before the files are read, so an agent's write that starts meanwhile is refused;
         // let go when the open fails.
@@ -765,7 +786,7 @@ impl Editor {
                 // Informational, like the old layout's notice: it goes by itself and stays in the
                 // Console, so it does not cover the end of the bottom dock.
                 if let Some(version) = report.migrated {
-                    self.log(format!("Projeto convertido em memória do formato {version}. O original continua intacto. Ao salvar, será criado um backup identificado; versões antigas da engine não abrirão o novo formato."));
+                    self.log(format!("Projeto convertido em memória do formato {version}. O original continua intacto. Ao salvar, os arquivos como estão agora ficam guardados em .oxy/backup/; a OXY {} e as anteriores não abrem o novo formato.", oxy_core::old_nodes::LAST_VERSION));
                     self.notice_last(false);
                 }
                 // What opening fixed in memory, which the next save writes.
@@ -1161,6 +1182,12 @@ impl Editor {
         Ok(told)
     }
     fn transition(&mut self, transition: Transition) {
+        // Before asking about the changes of the open project, which stays.
+        if let Transition::Open(path) = &transition
+            && self.refuse_nodes(path)
+        {
+            return;
+        }
         self.end_paint_drag();
         if self.export.running() {
             // The export finishes, and answers, in the project that started it.
@@ -2232,6 +2259,7 @@ impl eframe::App for Editor {
             || self.modeling.help
             || self.pending_preferences.is_some()
             || self.new_project.is_some()
+            || self.node_project.is_some()
             || self.scene_dialog.is_some()
             || self.export.is_open()
             || self.pending.is_some()

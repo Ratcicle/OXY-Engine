@@ -1739,7 +1739,7 @@ fn the_palette_is_kept_in_the_project_and_left_out_while_empty() {
                 .unwrap()
                 .replace("\r\n", "\n");
         assert!(!text.contains("\"palette\""), "{path}");
-        let example: Project = serde_json::from_str(&text).unwrap();
+        let example = oxy_core::migration::read(text.as_bytes()).unwrap();
         assert!(example.palette.is_empty());
         let written = serde_json::to_string_pretty(&example).unwrap();
         assert!(!written.contains("\"palette\""), "{path}");

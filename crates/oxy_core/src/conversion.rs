@@ -727,9 +727,9 @@ fn manifest(project: &Project) -> Result<Vec<u8>, serde_json::Error> {
     serde_json::to_vec_pretty(&manifest)
 }
 
-/// The first of `BACKUP-<date>`, `BACKUP-<date>-2`… that the project at `root` lacks, `date`
+/// The first of `<folder>-<date>`, `<folder>-<date>-2`… that the project at `root` lacks, `date`
 /// as `AAAAMMDD-HHMMSS` in UTC.
-fn free_backup(root: &Path, now: SystemTime) -> String {
+pub(crate) fn dated(root: &Path, folder: &str, now: SystemTime) -> String {
     let date: String = fs_ops::utc(now)
         .chars()
         .filter_map(|c| match c {
@@ -741,9 +741,9 @@ fn free_backup(root: &Path, now: SystemTime) -> String {
     (1..)
         .map(|n: usize| {
             if n == 1 {
-                format!("{BACKUP}-{date}")
+                format!("{folder}-{date}")
             } else {
-                format!("{BACKUP}-{date}-{n}")
+                format!("{folder}-{date}-{n}")
             }
         })
         .find(|backup| fs::symlink_metadata(root.join(backup)).is_err())
@@ -1003,7 +1003,7 @@ fn organize(
         }
     }
     let parts = plan.parts();
-    let backup = free_backup(&root, SystemTime::now());
+    let backup = dated(&root, BACKUP, SystemTime::now());
     let summary = summary(who, &parts, &backup, source_format);
     if who == Who::Agent {
         let lines: Vec<&String> = std::iter::once(&summary).chain(&plan.notes).collect();
@@ -1127,6 +1127,16 @@ fn organize(
     })
 }
 
+/// What to say after the copy of a project of format `format`: the older OXY it still opens in,
+/// when there is one.
+pub fn still_opens(format: Option<u64>) -> &'static str {
+    match format {
+        Some(0..=5) => ", que ainda abre na OXY 0.6",
+        Some(6) => ", que ainda abre na OXY 0.7.2",
+        _ => "",
+    }
+}
+
 /// The line on a conversion by `who` that put `parts` in their folders and the copy of the
 /// project, of format `format`, in `backup`.
 fn summary(who: Who, parts: &[String], backup: &str, format: Option<u64>) -> String {
@@ -1139,11 +1149,7 @@ fn summary(who: Who, parts: &[String], backup: &str, format: Option<u64>) -> Str
     } else {
         format!(": {}", parts.join(", "))
     };
-    let opens = if format.is_some_and(|format| format <= 5) {
-        ", que ainda abre na OXY 0.6"
-    } else {
-        ""
-    };
+    let opens = still_opens(format);
     format!("{done}{what}. Cópia do projeto como estava em {backup}/{opens}.")
 }
 

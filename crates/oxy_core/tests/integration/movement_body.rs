@@ -287,12 +287,9 @@ fn schema_three_migration_preserves_ids_feet_filters_and_requires_no_external_co
         oxy_core::persistence::load_project(&path).unwrap(),
         converted
     );
-    let backup = std::fs::read_dir(&folder)
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .find(|p| p.to_string_lossy().ends_with("backup.json"))
-        .unwrap();
-    assert_eq!(std::fs::read(backup).unwrap(), bytes);
+    let kept = crate::old_formats::format_copies(&folder);
+    let copy = kept[0].join(path.file_name().unwrap());
+    assert_eq!(std::fs::read(copy).unwrap(), bytes);
     std::fs::remove_dir_all(folder).unwrap();
     value["scenes"][0]["entities"][1]["physics3d"]["center"][0] = 0.2.into();
     assert!(matches!(

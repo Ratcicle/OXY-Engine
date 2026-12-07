@@ -1330,7 +1330,7 @@ mod tests {
         }
     }
     #[test]
-    fn creation_deletion_graph_and_array_order_roundtrip() {
+    fn creation_deletion_and_array_order_roundtrip() {
         let (mut project, mut cache, id) = setup();
         let initial = project.clone();
         let mut history = CommandHistory::new();
@@ -1373,11 +1373,10 @@ mod tests {
         assert!(!history.is_dirty());
     }
     #[test]
-    fn graph_parameters_tracks_attributes_and_subtree_deletion_store_only_changes() {
+    fn tracks_attributes_and_subtree_deletion_store_only_changes() {
         use crate::{
             animation::{Clip, Interpolation, Keyframe, Track},
             document::{Transform, Value as Attribute},
-            graph::Node,
         };
         let (mut project, mut cache, id) = setup();
         let mut child = Entity::new("Filho", Some(Primitive::Sphere));
@@ -1400,18 +1399,17 @@ mod tests {
         entity.clips.push(clip);
         for n in 0..100 {
             entity
-                .graph
-                .nodes
-                .push(Node::new("control.message", [n as f32, 0.]));
+                .attributes
+                .insert(format!("Fala {n}"), Attribute::Text(String::new()));
         }
         let original = project.clone();
         let mut history = CommandHistory::new();
         for n in 1..=20 {
             history.begin("Campos", &project, &cache);
             let entity = project.scenes[0].entity_mut(&id).unwrap();
-            entity.graph.nodes[50]
-                .params
-                .insert("message".into(), Attribute::Text(format!("{n}")));
+            entity
+                .attributes
+                .insert("Fala 50".into(), Attribute::Text(format!("{n}")));
             entity.clips[0].tracks[0].keyframes[100].transform.rotation[1] = n as f32;
             entity
                 .attributes

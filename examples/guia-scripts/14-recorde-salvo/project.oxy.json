@@ -1,5 +1,5 @@
 {
-  "schema_version": 6,
+  "schema_version": 7,
   "layout": "Tree",
   "id": "02000000-0000-4000-8000-0000000002bc",
   "name": "Guia de scripts · Recorde salvo",
@@ -77,10 +77,6 @@
           "controller": null,
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "scripts": [
             {
               "path": "chegada.luau"
@@ -146,10 +142,6 @@
           "controller": null,
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
@@ -228,10 +220,6 @@
           },
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
@@ -298,10 +286,6 @@
           "controller": null,
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
@@ -368,10 +352,6 @@
           "controller": null,
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
@@ -446,10 +426,6 @@
             "binding_object": null,
             "binding_attribute": "",
             "max_value": 100.0
-          },
-          "graph": {
-            "nodes": [],
-            "edges": []
           },
           "clips": [],
           "model_source": null
@@ -526,10 +502,6 @@
             "binding_attribute": "Tempo",
             "max_value": 100.0
           },
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
@@ -604,10 +576,6 @@
             "binding_object": "02000000-0000-4000-8000-0000000002c7",
             "binding_attribute": "Recorde",
             "max_value": 100.0
-          },
-          "graph": {
-            "nodes": [],
-            "edges": []
           },
           "clips": [],
           "model_source": null

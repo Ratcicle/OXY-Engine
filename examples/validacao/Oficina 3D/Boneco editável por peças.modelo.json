@@ -1,6 +1,6 @@
 {
   "oxy": "modelo",
-  "schema_version": 6,
+  "schema_version": 7,
   "id": "ed048625-ec9a-4829-97d1-b6e228f84f6b",
   "entities": [
     {
@@ -85,10 +85,6 @@
       },
       "camera": null,
       "ui": null,
-      "graph": {
-        "nodes": [],
-        "edges": []
-      },
       "scripts": [
         {
           "path": "Comum/ataque.luau"
@@ -271,10 +267,6 @@
       "controller": null,
       "camera": null,
       "ui": null,
-      "graph": {
-        "nodes": [],
-        "edges": []
-      },
       "clips": [],
       "model_source": null
     },
@@ -345,10 +337,6 @@
       "controller": null,
       "camera": null,
       "ui": null,
-      "graph": {
-        "nodes": [],
-        "edges": []
-      },
       "scripts": [
         {
           "path": "Comum/regiao_de_acerto.luau"
@@ -407,10 +395,6 @@
       "controller": null,
       "camera": null,
       "ui": null,
-      "graph": {
-        "nodes": [],
-        "edges": []
-      },
       "clips": [],
       "model_source": null
     },
@@ -464,10 +448,6 @@
       "controller": null,
       "camera": null,
       "ui": null,
-      "graph": {
-        "nodes": [],
-        "edges": []
-      },
       "clips": [],
       "model_source": null
     },
@@ -521,10 +501,6 @@
       "controller": null,
       "camera": null,
       "ui": null,
-      "graph": {
-        "nodes": [],
-        "edges": []
-      },
       "clips": [],
       "model_source": null
     },
@@ -578,10 +554,6 @@
       "controller": null,
       "camera": null,
       "ui": null,
-      "graph": {
-        "nodes": [],
-        "edges": []
-      },
       "clips": [],
       "model_source": null
     },
@@ -635,10 +607,6 @@
       "controller": null,
       "camera": null,
       "ui": null,
-      "graph": {
-        "nodes": [],
-        "edges": []
-      },
       "clips": [],
       "model_source": null
     },
@@ -692,10 +660,6 @@
       "controller": null,
       "camera": null,
       "ui": null,
-      "graph": {
-        "nodes": [],
-        "edges": []
-      },
       "clips": [],
       "model_source": null
     }

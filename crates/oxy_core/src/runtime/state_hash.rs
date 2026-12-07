@@ -168,9 +168,6 @@ impl Sink {
     }
 }
 
-/// An empty set, written where the state of the node graph was.
-const NO_NODES: BTreeSet<()> = BTreeSet::new();
-
 impl Runtime {
     /// A hash of the game state: runs that reached the same state have the same one, in this
     /// process or in another. The [`state_digest`](Self::state_digest) in one number.
@@ -286,10 +283,8 @@ impl Runtime {
                 .debug(step_input);
         });
         digest.add(None, "tasks", |s| {
-            // Lines written so far, which the host's taking leaves as they are. The zero and
-            // the empty sets here and in "random" are what the node graph kept in a project
-            // without nodes: they go, and the hash changes, with the next format.
-            s.debug(&(logs_written, 0, ready.len())).debug(&NO_NODES);
+            // Lines written so far, which the host's taking leaves as they are.
+            s.debug(&(logs_written, ready.len()));
             for task in ready.iter().chain(waiting) {
                 let Task {
                     due,
@@ -298,7 +293,6 @@ impl Runtime {
                     context,
                 } = task;
                 let Context {
-                    other,
                     activation,
                     hits,
                     trajectory,
@@ -306,9 +300,7 @@ impl Runtime {
                 let hits = hits
                     .as_ref()
                     .map(|hits| sorted(hits.lock().unwrap().iter().cloned()));
-                s.debug(&(
-                    due, owner, script, owner, other, activation, &NO_NODES, hits, trajectory,
-                ));
+                s.debug(&(due, owner, script, activation, hits, trajectory));
             }
             // The last number a script's timer got, which names the next one.
             if *timers > 0 {
@@ -333,7 +325,7 @@ impl Runtime {
             let _ = characters.write_shared(s);
         });
         digest.add(None, "random", |s| {
-            s.debug(seed).debug(&NO_NODES).debug(&NO_NODES);
+            s.debug(seed);
             if !script_rolls.is_empty() || !script_spawns.is_empty() {
                 s.debug(script_rolls).debug(script_spawns);
             }

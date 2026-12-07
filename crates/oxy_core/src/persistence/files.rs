@@ -5,10 +5,11 @@
 //! next opening does not register them again. All of it or nothing.
 use super::{
     Expected, FileWrite, KnownFiles, PersistenceError, WriteMode, copy_write, open::name_of,
-    resolve_asset_path, schema_backup, size, transaction_write,
+    resolve_asset_path, size, transaction_write,
 };
 use crate::{
-    document::{Asset, AssetKind, Entity, Id, Layout, Project, new_id},
+    conversion,
+    document::{Asset, AssetKind, Entity, Id, Layout, Project, SCHEMA_VERSION, new_id},
     fs_ops::{self, Op},
     model_file, names, project_tree,
 };
@@ -22,11 +23,19 @@ use std::{
 
 /// Where the copies of models' files changed outside OXY go, from the project's folder.
 pub const MODEL_BACKUPS: &str = ".oxy/backup/modelos";
+/// Where the files a save converts from an older format are kept as they were, from the project's
+/// folder, followed by the format and the date (`.oxy/backup/formato-6-20261207-213000`): the
+/// project file and the models' files at their own paths, so that putting them back over the
+/// project's is all it takes to open it in the OXY that made it.
+pub const FORMAT_BACKUPS: &str = ".oxy/backup/formato";
 
 /// What a save of a project writes, planned before anything is written.
 pub(super) struct Plan {
-    /// The models' files, the backup of the project file's format and the project file, last.
+    /// The models' files and the project file, last.
     writes: Vec<FileWrite>,
+    /// The files the save converts from an older format, as they are: the format, the path and
+    /// the bytes of each (see [`FORMAT_BACKUPS`]).
+    older: Vec<(u64, String, Vec<u8>)>,
     /// The files whose assets left the project, to the project's trash before the writes.
     trash: Vec<Op>,
     pub(super) warnings: Vec<String>,
@@ -91,8 +100,9 @@ impl Plan {
     /// not change in OXY; a file changed outside it stays, with a warning); only created when
     /// there is none (or it leaves for the trash first); replaced while it is the model's (OXY
     /// read it at its path, or the ID inside it is the model's), first kept in
-    /// [`MODEL_BACKUPS`] when it changed since OXY read it; refused when it is another's. A copy
-    /// only creates. A file past the limit OXY reads is refused, and one past half of it told.
+    /// [`MODEL_BACKUPS`] when it changed since OXY read it, or in [`FORMAT_BACKUPS`] when it is of
+    /// an older format; refused when it is another's. A copy only creates. A file past the limit
+    /// OXY reads is refused, and one past half of it told.
     fn model(
         &mut self,
         root: &Path,
@@ -150,7 +160,16 @@ impl Plan {
             .get(&asset.id)
             .filter(|(path, _)| names::same_name(path, &asset.path))
             .map(|(_, bytes)| bytes);
-        if read_here == Some(&*bytes) {
+        // Read in an older format, the model as it is now has other bytes: what it holds tells.
+        let changed_outside = read_here != Some(disk.as_slice());
+        let same_here = read_here.is_some_and(|read| {
+            *read == *bytes
+                || changed_outside
+                    && format_of(read) < Some(SCHEMA_VERSION.into())
+                    && model_file::from_bytes(read)
+                        .is_ok_and(|(id, pieces)| id == asset.id && pieces == entities)
+        });
+        if same_here && changed_outside {
             self.warnings.push(format!(
                 "{} (modelo): o arquivo {} mudou fora da OXY desde que ela o leu; o salvamento o \
                  deixou como está, e reabrir o projeto carrega a versão de fora",
@@ -165,7 +184,7 @@ impl Plan {
                 path: asset.path.clone(),
             });
         }
-        if read_here != Some(disk.as_slice()) {
+        if changed_outside {
             let backup = self.backup_path(root, &asset.name)?;
             self.warnings.push(format!(
                 "{} (modelo): o arquivo {} mudou fora da OXY desde que ela o leu; a versão de \
@@ -176,6 +195,8 @@ impl Plan {
                 resolve_asset_path(root, &backup)?,
                 disk.clone(),
             ));
+        } else if let Some(format) = format_of(&disk).filter(|f| *f < SCHEMA_VERSION.into()) {
+            self.older.push((format, asset.path.clone(), disk.clone()));
         }
         self.tell_size(&asset.path, length, told);
         self.writes.push(FileWrite {
@@ -188,6 +209,12 @@ impl Plan {
         Ok(())
     }
 
+    /// What the save writes, in order.
+    #[cfg(test)]
+    pub(super) fn into_writes(self) -> Vec<FileWrite> {
+        self.writes
+    }
+
     /// Tells `line`, when there is one, of the size of `file` (`bytes` bytes) among the warnings.
     fn tell_size(&mut self, file: &str, bytes: u64, line: Option<String>) {
         if let Some(line) = line {
@@ -198,6 +225,24 @@ impl Plan {
                 line,
             });
         }
+    }
+
+    /// Plans the copies of the files the save converts from an older format, before every other
+    /// write: one that stops halfway has them all. Together in one folder, named by the format of
+    /// the first (the project file's, when it converts too).
+    fn keep_older(&mut self, root: &Path) {
+        let Some((format, _, _)) = self.older.first() else {
+            return;
+        };
+        let folder = root.join(conversion::dated(
+            root,
+            &format!("{FORMAT_BACKUPS}-{format}"),
+            SystemTime::now(),
+        ));
+        let copies = std::mem::take(&mut self.older)
+            .into_iter()
+            .map(|(_, path, bytes)| FileWrite::create(folder.join(path), bytes));
+        self.writes.splice(0..0, copies);
     }
 
     /// A free path in [`MODEL_BACKUPS`] for a copy of the file of the model `name`:
@@ -274,6 +319,7 @@ pub(super) fn plan(
     let root = path.parent().unwrap_or(Path::new("."));
     let mut plan = Plan {
         writes: Vec::new(),
+        older: Vec::new(),
         trash: Vec::new(),
         warnings: Vec::new(),
         sizes: Vec::new(),
@@ -320,11 +366,25 @@ pub(super) fn plan(
     }
     let told = size::project_warning(written, length, limit);
     plan.tell_size(super::PROJECT_FILE, length, told);
-    plan.writes.extend(schema_backup(path)?);
+    if let Some((format, bytes)) = crate::migration::older(path)? {
+        let file = path.file_name().unwrap_or_default().to_string_lossy();
+        plan.older.insert(0, (format, file.into_owned(), bytes));
+    }
+    plan.keep_older(root);
     plan.manifest = crate::journal::hash(&manifest);
     plan.writes
         .push(FileWrite::replace(path.to_owned(), manifest));
     Ok(plan)
+}
+
+/// The format the model's file `bytes` says.
+fn format_of(bytes: &[u8]) -> Option<u64> {
+    #[derive(serde::Deserialize)]
+    struct Format {
+        schema_version: u64,
+    }
+    let read = serde_json::from_slice::<Format>(bytes).ok()?;
+    Some(read.schema_version)
 }
 
 /// The assets the project file at `path` lists, when it is of the tree layout: each one's path

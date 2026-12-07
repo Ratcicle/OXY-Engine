@@ -1,10 +1,10 @@
 //! Models brought from another project (model_import): what comes along, what is relinked by
 //! name, what refuses the model, and that a refusal writes nothing.
+use crate::old_formats::fixture;
 use oxy_core::{
     asset_import::Making,
     document::*,
     editing,
-    graph::Node,
     model_import::{self, How, ModelImportRequest},
     painting::PaintImage,
     persistence::{self, KnownFiles},
@@ -403,82 +403,61 @@ fn a_surface_with_the_same_name_is_relinked_and_one_with_other_values_is_told() 
 }
 
 #[test]
-fn node_logic_naming_a_sound_scene_or_variable_refuses_the_model_and_writes_nothing() {
-    let from = source("origem-som", RED, |project, cube| {
-        let sound = new_id();
-        project.assets.push(Asset {
-            id: sound.clone(),
-            name: "Pulo".into(),
-            path: "Pulo.wav".into(),
-            kind: AssetKind::Audio,
-            model: None,
-        });
-        let mut play = Node::new("action.sound", [0., 0.]);
-        play.params.insert("asset".into(), Value::Text(sound));
-        cube.graph.nodes.push(play);
-        let level = Scene::new("Fase 2", SceneKind::ThreeD);
-        let mut change = Node::new("action.scene", [0., 80.]);
-        change
-            .params
-            .insert("scene".into(), Value::Text(level.id.clone()));
-        cube.graph.nodes.push(change);
-        project.scenes.push(level);
-        let coins = new_id();
-        project.variables.push(oxy_core::variables::GameVariable {
-            id: coins.clone(),
-            name: "Moedas".into(),
-            value: Value::Number(0.),
-            persistent: false,
-        });
-        let mut read = Node::new("variable.get", [0., 160.]);
-        read.params.insert("variable".into(), Value::Text(coins));
-        cube.graph.nodes.push(read);
-    });
-    let (mut project, root) = destination("destino-som", |_, _| {});
+fn a_model_with_nodes_is_refused_and_nothing_is_written() {
+    let (mut project, root) = destination("destino-nos", |_, _| {});
     let before = (project.clone(), files(&root));
+    let place = folder("origem-nos");
+    for (format, nodes) in [
+        (1, "8 nós em 2 objetos"),
+        (5, "9 nós em 1 objeto"),
+        (6, "9 nós em 1 objeto"),
+    ] {
+        // A model's file with nodes, in a project that has none.
+        let model = fs::read(fixture(&format!(
+            "com-nos/modelos/formato-{format}.modelo.json"
+        )))
+        .unwrap();
+        put(&place, "Bloco.modelo.json", &model);
+        let error = import(
+            &mut project,
+            &root,
+            &request(&place.join("Bloco.modelo.json")),
+        )
+        .unwrap_err();
+        assert!(
+            error.contains(&format!(
+                "tem {nodes}, e esta versão da OXY não usa mais nós"
+            )) && error.contains("0.7.2"),
+            "{error}"
+        );
+        assert_eq!(fs::read(place.join("Bloco.modelo.json")).unwrap(), model);
+    }
+    // A model without nodes of a project that has them: what the project says of the model's
+    // textures, surfaces and scripts cannot be read.
+    let mut saved: serde_json::Value = serde_json::from_slice(
+        &fs::read(fixture("com-nos/formato-6").join(persistence::PROJECT_FILE)).unwrap(),
+    )
+    .unwrap();
+    saved["assets"] = serde_json::json!([]);
+    put(
+        &place,
+        persistence::PROJECT_FILE,
+        &serde_json::to_vec_pretty(&saved).unwrap(),
+    );
+    let plain = [Entity::new("Pedra", Some(Primitive::Sphere))];
+    let plain = oxy_core::model_file::to_bytes(&new_id(), &plain).unwrap();
+    put(&place, "Bloco.modelo.json", &plain);
+    let source = files(&place);
     let error = import(
         &mut project,
         &root,
-        &ModelImportRequest {
-            folder: Some("Novos".into()),
-            ..request(&from.file)
-        },
+        &request(&place.join("Bloco.modelo.json")),
     )
     .unwrap_err();
-    assert!(
-        error.starts_with("O modelo \"Bloco\" não pode ser importado: a lógica de nós das peças cita sons, cenas ou variáveis"),
-        "{error}"
-    );
-    assert!(error.contains("peça Peça, nó "), "{error}");
-    assert!(error.contains(": o som \"Pulo\""), "{error}");
-    assert!(error.contains(": a cena \"Fase 2\""), "{error}");
-    assert!(error.contains(": a variável \"Moedas\""), "{error}");
-    assert!(!error.contains(&from.model), "no IDs: {error}");
-    assert_eq!((project.clone(), files(&root)), before, "nothing written");
-
-    // A scene the source project lacks is told without its ID.
-    let mut change = Node::new("action.scene", [0., 0.]);
-    let lost = new_id();
-    change
-        .params
-        .insert("scene".into(), Value::Text(lost.clone()));
-    let mut piece = Entity::new("Porta", Some(Primitive::Cube));
-    piece.graph.nodes.push(change);
-    let file = from.root.join("Porta.modelo.json");
-    fs::write(
-        &file,
-        oxy_core::model_file::to_bytes(&new_id(), &[piece]).unwrap(),
-    )
-    .unwrap();
-    let error = import(&mut project, &root, &request(&file)).unwrap_err();
-    assert!(
-        error.contains("peça Porta, nó ")
-            && error.contains(": uma cena que o projeto de origem não tem"),
-        "{error}"
-    );
-    assert!(!error.contains(&lost), "no IDs: {error}");
+    assert!(error.contains("tem 2 nós em 1 objeto"), "{error}");
+    assert_eq!(files(&place), source);
     assert_eq!((project, files(&root)), before, "nothing written");
-    clean(&[&from.root, &root]);
+    clean(&[&place, &root]);
 }
 
 #[test]
@@ -516,26 +495,6 @@ fn a_model_file_without_its_project_comes_only_when_it_needs_nothing_from_it() {
         "{:?}",
         imported.warnings
     );
-
-    // Alone, node logic that names a sound is counted with what is missing.
-    let mut play = Node::new("action.sound", [0., 0.]);
-    play.params.insert("asset".into(), Value::Text(new_id()));
-    let mut noisy = Entity::new("Sino", Some(Primitive::Cube));
-    noisy.graph.nodes.push(play);
-    let file = lone.join("Sino.modelo.json");
-    fs::write(
-        &file,
-        oxy_core::model_file::to_bytes(&new_id(), &[noisy]).unwrap(),
-    )
-    .unwrap();
-    let before = (project.clone(), files(&root));
-    let error = import(&mut project, &root, &request(&file)).unwrap_err();
-    assert!(
-        error.contains("as peças usam lógica de nós que cita sons, cenas ou variáveis, que moram")
-            && error.contains("o arquivo sozinho não basta"),
-        "{error}"
-    );
-    assert_eq!((project.clone(), files(&root)), before);
 
     // Collision filters come, told that their groups' names stayed behind.
     let mut wall = Entity::new("Muro", Some(Primitive::Cube));
@@ -702,7 +661,7 @@ fn the_source_project_is_found_where_the_path_really_leads() {
 #[test]
 fn ids_and_names_taken_here_get_free_ones_and_the_pieces_follow() {
     // Every place a piece names a texture or a surface follows the new IDs: the material and
-    // the interface image, the collider, an attribute and a node's parameter.
+    // the interface image, the collider and an attribute.
     let from = source("origem-ids", RED, |project, cube| {
         let ice = project.surfaces[0].id.clone();
         let texture = project
@@ -713,12 +672,7 @@ fn ids_and_names_taken_here_get_free_ones_and_the_pieces_follow() {
             .id
             .clone();
         cube.attributes
-            .insert("chão".into(), Value::Surface(Some(ice.clone())));
-        let mut reference = Node::new("value.surface", [0., 0.]);
-        reference
-            .params
-            .insert("value".into(), Value::Surface(Some(ice)));
-        cube.graph.nodes.push(reference);
+            .insert("chão".into(), Value::Surface(Some(ice)));
         cube.ui = Some(UiElement {
             texture: Some(texture),
             ..Default::default()
@@ -770,7 +724,6 @@ fn ids_and_names_taken_here_get_free_ones_and_the_pieces_follow() {
     assert_eq!(piece.physics3d.unwrap().surface, Some(ice.id.clone()));
     let followed = Value::Surface(Some(ice.id.clone()));
     assert_eq!(piece.attributes["chão"], followed);
-    assert_eq!(piece.graph.nodes[0].params["value"], followed);
     validate_project(&project).unwrap();
     // A name asked for that a model has takes a free one too.
     let again = import(

@@ -49,7 +49,6 @@ mod movement_replay;
 mod movement_scripts;
 mod movement_track;
 mod names_and_models;
-mod node_pipeline;
 mod old_formats;
 mod operations;
 mod painting;

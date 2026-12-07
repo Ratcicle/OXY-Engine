@@ -215,15 +215,15 @@ pub fn project_summary(project: &Project) -> Json {
         .variables
         .iter()
         .map(|v| {
-            let mut variable = json!({
+            json!({
                 "id": v.id,
                 "name": v.name,
                 "type": variables::type_name(&v.value),
                 "value": v.value,
                 "persistent": v.persistent,
-            });
-            uses_json(&mut variable, variables::uses(project, &v.id));
-            variable
+                // Only scripts use one, and those come with the project's folder.
+                "used_by": [],
+            })
         })
         .collect();
     // The three groups named by default and the ones the project names; the others read
@@ -1044,7 +1044,6 @@ fn entity_view(
         .as_object_mut()
         .ok_or("Objeto sem forma de documento")?;
     map.retain(|_, part| !part.is_null());
-    map.remove("graph");
     if query.geometry == Detail::Summary {
         for part in map.values_mut() {
             summarize_geometry(part);

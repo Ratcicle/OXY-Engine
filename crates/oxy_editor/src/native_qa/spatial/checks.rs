@@ -11,7 +11,7 @@ impl NativeQa {
             .iter()
             .map(|e| (e.id.clone(), new_id()))
             .collect();
-        remap_entities(&mut scene.entities, &ids)?;
+        remap_entities(&mut scene.entities, &ids);
         for e in &mut scene.entities {
             if e.primitive.is_some() {
                 e.primitive = Some(Primitive::Cube);

@@ -748,6 +748,33 @@ fn windowless(folder: &Path) -> Player {
     }
 }
 
+/// A game with the nodes of 0.7.2 and older: the player says so, and leaves its folder as it is.
+#[test]
+fn a_game_with_nodes_is_told_and_left_as_it_was() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../oxy_core/tests/fixtures/com-nos/formato-5")
+        .join(persistence::PROJECT_FILE);
+    let folder =
+        std::env::temp_dir().join(format!("oxy-player-nos-{}", oxy_core::document::new_id()));
+    let file = folder.join(persistence::PROJECT_FILE);
+    let saved = std::fs::read(fixture).unwrap();
+    persistence::safe_write(&file, &saved).unwrap();
+    let mut player = windowless(&folder);
+    player.reload();
+    assert!(player.runtime.is_none());
+    let error = player.error.as_deref().unwrap_or_default();
+    assert!(
+        error.contains(
+            "Disco com nós tem 11 nós em 2 objetos, e esta versão da OXY não usa mais nós. Nada \
+             foi alterado. Para abrir este projeto, use a OXY 0.7.2."
+        ),
+        "{error}"
+    );
+    assert_eq!(std::fs::read(&file).unwrap(), saved);
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
 #[test]
 fn a_reload_runs_the_scripts_next_to_the_project() {
     use oxy_core::{

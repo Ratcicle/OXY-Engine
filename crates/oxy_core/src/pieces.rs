@@ -254,9 +254,6 @@ fn refusal(
     if !piece.scripts.is_empty() {
         carried.push("scripts anexados");
     }
-    if !piece.graph.nodes.is_empty() {
-        carried.push("nós de lógica");
-    }
     if !piece.clips.is_empty() {
         carried.push("animações");
     }
@@ -319,14 +316,6 @@ fn refusal(
         {
             Some(format!(
                 "o elemento de interface {who} mostra um atributo de {name}; ligue-o a outro objeto"
-            ))
-        } else if other.graph.nodes.iter().any(|node| {
-            node.params
-                .values()
-                .any(|value| value.object() == Some(piece.id.as_str()))
-        }) {
-            Some(format!(
-                "um nó da lógica de {who} aponta para {name}; aponte-o para outro objeto"
             ))
         } else {
             None

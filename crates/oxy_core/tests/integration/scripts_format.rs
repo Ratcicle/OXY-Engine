@@ -443,7 +443,7 @@ fn placed_models_keep_the_scripts_of_their_pieces() {
 }
 
 #[test]
-fn projects_without_scripts_keep_their_document_and_state_through_format_6() {
+fn projects_without_scripts_keep_their_document_and_state_through_format_7() {
     let source = crate::old_formats::fixture("formato-5");
     let file = source.join(persistence::PROJECT_FILE);
     let original: serde_json::Value =
@@ -459,10 +459,18 @@ fn projects_without_scripts_keep_their_document_and_state_through_format_6() {
     persistence::save_cached_copy(&copy, &project, &mut images, &source).unwrap();
     let mut saved: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&copy).unwrap()).unwrap();
-    assert_eq!(saved["schema_version"], 6);
+    assert_eq!(saved["schema_version"], 7);
     saved["schema_version"] = 5.into();
-    // Format 6 leaves out the empty pieces of images and sounds, and nothing else changes.
+    // Format 6 leaves out the empty pieces of images and sounds and format 7 the graphs, and
+    // nothing else changes.
     let mut original = original;
+    for (holders, field) in [("scenes", "entities"), ("assets", "model")] {
+        for holder in original[holders].as_array_mut().unwrap() {
+            for entity in holder[field].as_array_mut().into_iter().flatten() {
+                assert!(entity.as_object_mut().unwrap().remove("graph").is_some());
+            }
+        }
+    }
     for asset in original["assets"].as_array_mut().unwrap() {
         if asset["model"].is_null() {
             asset.as_object_mut().unwrap().remove("model");
@@ -470,7 +478,7 @@ fn projects_without_scripts_keep_their_document_and_state_through_format_6() {
     }
     assert_eq!(saved, original);
     assert!(!output.join("scripts").exists());
-    // The copy, opened in format 6, plays as the format 5 project does.
+    // The copy, opened in format 7, plays as the format 5 project does.
     let (reopened, from) = persistence::load_project_lazy_report(&copy).unwrap();
     assert_eq!((&reopened, from), (&project, None));
     crate::old_formats::assert_plays_as_the_fixture(&reopened);

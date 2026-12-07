@@ -501,7 +501,6 @@ fn a_new_shape_converts_to_the_mesh_it_shows_and_goes_through_the_document() {
 
 #[test]
 fn the_document_keeps_its_format_and_names_the_new_shapes() {
-    assert_eq!(SCHEMA_VERSION, 6);
     // A shape with the parameters of before writes them exactly as before.
     let mut cube = Entity::new("Caixa", Some(Primitive::Cube));
     cube.primitive_parameters = Some(Parameters::default());

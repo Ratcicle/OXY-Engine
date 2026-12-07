@@ -153,9 +153,6 @@ fn the_example_is_in_folders_and_its_logic_is_in_scripts_every_one_of_them_attac
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/validacao");
     let (_, report) = persistence::open_project(&root).unwrap();
     assert_eq!((report.migrated, report.lines().count()), (None, 0));
-    let models = project.assets.iter().filter_map(|a| a.model.as_ref());
-    let objects = project.scenes.iter().map(|s| &s.entities).chain(models);
-    assert!(objects.flatten().all(|e| e.graph.nodes.is_empty()));
     assert!(scripts.unreadable.is_empty(), "{:?}", scripts.unreadable);
     let files: Vec<&String> = scripts.files.keys().collect();
     assert_eq!(

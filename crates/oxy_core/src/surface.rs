@@ -70,8 +70,8 @@ impl SurfaceMaterial {
         Ok(())
     }
 }
-/// Where the surface `id` is used: 3D colliders, 3D character bodies, attributes and logic
-/// nodes, in each object's order.
+/// Where the surface `id` is used: 3D colliders, 3D character bodies and attributes, in
+/// each object's order.
 pub fn uses(project: &Project, id: &str) -> Vec<Use> {
     let mut found = Vec::new();
     for (scope, e) in every_entity(project) {
@@ -91,11 +91,6 @@ pub fn uses(project: &Project, id: &str) -> Vec<Use> {
         for (name, value) in &e.attributes {
             if value.surface() == Some(id) {
                 add(format!("attribute {name}"));
-            }
-        }
-        for node in &e.graph.nodes {
-            if node.params.values().any(|v| v.surface() == Some(id)) {
-                add(node.operation.clone());
             }
         }
     }

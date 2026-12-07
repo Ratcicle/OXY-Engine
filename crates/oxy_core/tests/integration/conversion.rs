@@ -219,7 +219,10 @@ fn the_development_format_6_converts_with_its_models_and_scripts_in_the_backup()
     let model = project.save_model(&scene, &door_id, "Porta").unwrap();
     persistence::save_project(&root, &project).unwrap();
     let text = fs::read_to_string(root.join(PROJECT_FILE)).unwrap();
-    assert!(text.contains("\"schema_version\": 6") && !text.contains("\"layout\""));
+    assert!(!text.contains("\"layout\""));
+    let text = text.replacen("\"schema_version\": 7", "\"schema_version\": 6", 1);
+    assert!(text.contains("\"schema_version\": 6"));
+    fs::write(root.join(PROJECT_FILE), text).unwrap();
     let before = files(&root);
 
     let converted = convert(&root);
@@ -229,16 +232,14 @@ fn the_development_format_6_converts_with_its_models_and_scripts_in_the_backup()
         "Modelos/Porta.modelo.json"
     );
     assert_eq!(after["scripts/porta.luau"], before["scripts/porta.luau"]);
-    assert!(
-        after.keys().all(|path| !path.contains(".schema-")),
-        "a format 6 file has no format backup: the full copy is it"
-    );
+    // The full copy is the only one: no other of the format.
     let backup = backup_of(&root);
     assert_eq!(files(&backup), before);
     assert!(!backup.join(".solucoes").exists());
     let summary = converted.summary.as_deref().unwrap();
     assert!(summary.contains("os scripts ficam onde estão"), "{summary}");
     assert!(!summary.contains("0.6"), "{summary}");
+    assert!(summary.contains("ainda abre na OXY 0.7.2"), "{summary}");
     let loaded = persistence::load_project(&root).unwrap();
     assert_eq!(
         loaded.asset(&model).unwrap().model,

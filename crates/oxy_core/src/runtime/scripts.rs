@@ -322,7 +322,7 @@ impl Runtime {
             if !callbacks.contains(callback) || self.script_stopped(&entity.id, script) {
                 continue;
             }
-            let ((other, activation, trajectory), args) = heard.get_or_insert_with(|| {
+            let ((activation, trajectory), args) = heard.get_or_insert_with(|| {
                 (
                     self.event_context(event, &entity.id, generated_activation),
                     callback_args(event, &self.project),
@@ -338,7 +338,6 @@ impl Runtime {
                     timer: None,
                 },
                 context: Context {
-                    other: other.clone(),
                     activation: *activation,
                     hits: None,
                     trajectory: trajectory.clone(),
@@ -385,7 +384,6 @@ impl Runtime {
                         timer: None,
                     },
                     context: Context {
-                        other: Some(owner.clone()),
                         activation: 0,
                         hits: None,
                         trajectory: None,
@@ -777,7 +775,6 @@ fn timer_task(
             timer: Some(timer),
         },
         context: Context {
-            other: None,
             activation: 0,
             hits: None,
             trajectory: None,

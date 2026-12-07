@@ -124,11 +124,13 @@ com os avisos de terceiros.
 
 oxy_player.exe é o runtime separado de jogos exportados. Neste pacote,
 abre os dados de exemplo; os painéis de edição pertencem apenas ao editor.
-Projetos antigos (schema 1 a 5) são convertidos em memória, sem alterar o original
-ao abrir. O primeiro salvamento abre Organizar o projeto em pastas, que mostra o que
-vai para onde e guarda antes uma cópia completa do projeto em .oxy\backup.
-O schema 6 requer OXY Engine 0.7 ou mais recente: a 0.6.x e versões anteriores
-não abrem projetos salvos pela 0.7.
+Projetos antigos (schema 1 a 6) são convertidos em memória, sem alterar o original
+ao abrir, e o primeiro salvamento guarda antes os arquivos como estavam em .oxy\backup.
+Num projeto da 0.6 ou anterior, esse salvamento abre Organizar o projeto em pastas, que
+mostra o que vai para onde.
+Um projeto que usa nós não abre nesta versão e fica como está: use a OXY 0.7.2.
+O schema 7 requer OXY Engine 0.7.3 ou mais recente: a 0.7.2 e versões anteriores
+não abrem projetos salvos por ela.
 Sem instalador, atualização automática ou assinatura digital.
 "@
 [IO.File]::WriteAllText((Join-Path $destinationPath 'LEIA-ME.txt'), $instructions, [Text.Encoding]::UTF8)

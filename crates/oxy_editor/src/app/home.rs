@@ -892,6 +892,165 @@ mod tests {
             );
         }
     }
+    /// The middle of the text `wanted`, when `shape` draws it.
+    fn text_at(shape: &egui::Shape, wanted: &str) -> Option<egui::Pos2> {
+        match shape {
+            egui::Shape::Text(text) if text.galley.text() == wanted => {
+                Some(text.visual_bounding_rect().center())
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| text_at(shape, wanted)),
+            _ => None,
+        }
+    }
+
+    /// Every file under `root`, OXY's own folder included, with its bytes.
+    fn everything(root: &Path) -> std::collections::BTreeMap<PathBuf, Option<Vec<u8>>> {
+        let mut found = std::collections::BTreeMap::new();
+        let mut pending = vec![root.to_owned()];
+        while let Some(folder) = pending.pop() {
+            for entry in std::fs::read_dir(&folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    pending.push(path.clone());
+                }
+                found.insert(path.clone(), std::fs::read(path).ok());
+            }
+        }
+        found
+    }
+
+    /// A project with nodes: a double click on its file (which the editor opens when it starts),
+    /// Abrir projeto and the recent projects, all [`Transition::Open`] but the first, tell so in
+    /// the dialog, leave the open project and its changes alone and write nothing.
+    #[test]
+    fn a_project_with_nodes_is_told_in_a_dialog_and_left_as_it_was() {
+        use crate::app::headless::Headless;
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../oxy_core/tests/fixtures");
+        let dir = std::env::temp_dir().join(format!("oxy-editor-nos-{}", new_id()));
+        for path in [
+            persistence::PROJECT_FILE,
+            "Modelos/Ladrilho que cai.modelo.json",
+        ] {
+            let bytes = std::fs::read(fixtures.join("com-nos/formato-6").join(path)).unwrap();
+            persistence::safe_write(&dir.join(path), &bytes).unwrap();
+        }
+        // Left by an OXY that is gone: looking at the lock would take it away.
+        persistence::safe_write(&dir.join(".oxy/editor.lock"), b"{}").unwrap();
+        let before = everything(&dir);
+        let file = dir.join(persistence::PROJECT_FILE);
+        let texts = [
+            "Este projeto usa nós",
+            "Disco com nós tem 11 nós em 2 objetos, e esta versão da OXY não usa mais nós.",
+            "Nada foi alterado. Para abrir este projeto, use a OXY 0.7.2.",
+            "Entendi",
+        ];
+        for home in [true, false] {
+            let project = oxy_core::document::Project::new("Aberto");
+            let mut h = Headless::new(project, Default::default(), None);
+            h.editor.home.visible = home;
+            h.frame(Vec::new());
+            // A change not saved, which nothing asks about.
+            h.editor.state.project.name = "Mudado".into();
+            let recent = h.editor.home.recent.clone();
+            type Open = fn(&mut Editor, PathBuf);
+            let opens: [(Open, egui::Key); 2] = [
+                (|editor, path| editor.open(path), egui::Key::Escape),
+                (
+                    |editor, path| editor.transition(Transition::Open(path)),
+                    egui::Key::Enter,
+                ),
+            ];
+            for (open, key) in opens {
+                for path in [&file, &dir] {
+                    open(&mut h.editor, path.clone());
+                    h.frame(Vec::new());
+                    h.frame(Vec::new());
+                    for text in texts {
+                        assert!(h.shows(text), "{text}: {:?}", h.texts);
+                    }
+                    assert!(!h.asks_to_save());
+                    assert_eq!(h.editor.state.project.name, "Mudado");
+                    assert_eq!(h.editor.home.visible, home);
+                    assert_eq!(h.editor.home.recent, recent);
+                    assert!(h.editor.path.is_none() && h.editor.lock.is_none());
+                    let told = h.editor.console.messages.last().unwrap();
+                    assert!(
+                        told.starts_with("Não foi possível abrir: Disco com nós tem 11 nós")
+                            && told.contains("Objetos com nós: "),
+                        "{told}"
+                    );
+                    assert!(everything(&dir) == before);
+                    h.key(key, egui::Modifiers::NONE);
+                    h.frame(Vec::new());
+                    assert!(!h.shows(texts[0]), "{:?}", h.texts);
+                }
+            }
+            h.editor.open(file.clone());
+            h.frame(Vec::new());
+            h.frame(Vec::new());
+            let at = h
+                .shapes
+                .iter()
+                .find_map(|clipped| text_at(&clipped.shape, "Entendi"))
+                .unwrap();
+            h.frame(vec![egui::Event::PointerMoved(at)]);
+            h.frame(vec![h.button(at, true)]);
+            h.frame(vec![h.button(at, false)]);
+            h.frame(Vec::new());
+            assert!(!h.shows(texts[0]), "{:?}", h.texts);
+        }
+        assert!(everything(&dir) == before);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A project of format 6, in folders, is saved at once: nothing asks to organize it.
+    #[test]
+    fn a_project_of_format_6_in_folders_is_saved_without_organizing_it_again() {
+        use crate::app::headless::Headless;
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../oxy_core/tests/fixtures/formato-6");
+        let dir = std::env::temp_dir().join(format!("oxy-editor-formato-6-{}", new_id()));
+        for path in [
+            persistence::PROJECT_FILE,
+            "Sala/Porta.modelo.json",
+            "Sala/Porta.wav",
+            "Sala/porta.luau",
+        ] {
+            let bytes = std::fs::read(fixture.join(path)).unwrap();
+            persistence::safe_write(&dir.join(path), &bytes).unwrap();
+        }
+        let project = oxy_core::document::Project::new("Vazio");
+        let mut h = Headless::new(project, Default::default(), None);
+        h.editor.open(dir.join(persistence::PROJECT_FILE));
+        h.frame(Vec::new());
+        let told = &h.editor.console.messages;
+        assert!(
+            told.iter().any(|line| line.contains(
+                "do formato 6. O original continua intacto. Ao salvar, os arquivos como estão \
+                 agora ficam guardados em .oxy/backup/; a OXY 0.7.2 e as anteriores não abrem o \
+                 novo formato."
+            )),
+            "{told:?}"
+        );
+        assert!(
+            told.iter().all(|line| !line.contains("formato antigo")),
+            "{told:?}"
+        );
+        assert!(!h.editor.organize_first());
+        assert!(h.editor.save());
+        let kept: Vec<PathBuf> = std::fs::read_dir(dir.join(".oxy/backup"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        for path in [persistence::PROJECT_FILE, "Sala/Porta.modelo.json"] {
+            let original = std::fs::read(fixture.join(path)).unwrap();
+            assert!(std::fs::read(kept[0].join(path)).unwrap() == original);
+            assert!(std::fs::read(dir.join(path)).unwrap() != original);
+        }
+        drop(h);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
     #[test]
     fn examples_open_as_copies_in_folders_with_their_scripts() {
         let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");

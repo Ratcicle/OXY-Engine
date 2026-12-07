@@ -217,7 +217,7 @@ fn converts_in_place_with_a_full_backup_and_the_names_of_the_library() {
     let text = fs::read_to_string(&file).unwrap();
     fs::write(
         &file,
-        text.replacen("\"schema_version\": 6", "\"schema_version\": 5", 1),
+        text.replacen("\"schema_version\": 7", "\"schema_version\": 5", 1),
     )
     .unwrap();
     let before = files(&old.root);
@@ -259,12 +259,6 @@ fn converts_in_place_with_a_full_backup_and_the_names_of_the_library() {
         Some(&pieces),
         old.asset(&old.project, "checkpoint-modelo").model.as_ref()
     );
-    // No backup of the format beside the project file: the copy below keeps it.
-    assert!(
-        after.keys().all(|path| !path.contains(".schema-")),
-        "{:?}",
-        after.keys()
-    );
     // The strict load reads it whole, and so does opening, without a word.
     let loaded = persistence::load_project(&old.root).unwrap();
     assert_eq!(&loaded, project);
@@ -272,7 +266,7 @@ fn converts_in_place_with_a_full_backup_and_the_names_of_the_library() {
     assert_eq!(&opened, project);
     assert!(report.warnings.is_empty(), "{:?}", report.warnings);
     assert!(!old.root.join(JOURNAL).exists());
-    // The copy of the project as it was, which opens as it did.
+    // The copy of the project as it was, which opens as it did, and no other of its format.
     let backup = backup_of(&old.root);
     let name = backup.file_name().unwrap().to_string_lossy().into_owned();
     assert!(name.starts_with("antes-das-pastas-2"), "{name}");
@@ -1006,10 +1000,10 @@ fn only_the_files_the_old_layout_named_after_ids_are_old_assets() {
 fn the_backup_is_named_by_its_date_and_numbered_when_taken() {
     let root = temp("data");
     let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_792_713_600 + 3723);
-    let first = free_backup(&root, at);
+    let first = dated(&root, BACKUP, at);
     assert_eq!(first, ".oxy/backup/antes-das-pastas-20261023-010203");
     fs::create_dir_all(root.join(&first)).unwrap();
-    assert_eq!(free_backup(&root, at), format!("{first}-2"));
+    assert_eq!(dated(&root, BACKUP, at), format!("{first}-2"));
     fs::remove_dir_all(root).unwrap();
 }
 

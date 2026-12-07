@@ -218,14 +218,16 @@ impl OpenReport {
 /// path is invalid, one whose content is not usable and a model that cannot be read or does not
 /// fit the project stay, told in the report (see [`AssetState`]); one missing that nothing uses
 /// leaves the project. Only a project file that cannot be read or whose structure is invalid
-/// fails. Nothing is written, but first an organization of the project in folders that stopped
-/// is finished or undone, told in the report.
+/// fails, and so does a project with the logic nodes of the formats before 7
+/// ([`super::refuse_nodes`]), before anything else. Nothing is written, but first an organization
+/// of the project in folders that stopped is finished or undone, told in the report.
 pub fn open_project(path: &Path) -> Result<(Project, OpenReport), PersistenceError> {
     let path = if path.is_dir() {
         path.join(PROJECT_FILE)
     } else {
         path.to_owned()
     };
+    super::refuse_nodes(&path)?;
     let root = path.parent().unwrap_or(Path::new("."));
     let resumed = crate::conversion::resume(root);
     let bytes = read_document(&path)?;

@@ -210,7 +210,6 @@ pub struct Recording {
 }
 #[derive(Clone, Debug)]
 struct Context {
-    other: Option<Id>,
     activation: u64,
     hits: Option<HitLease>,
     /// While an event waits to run: the character whose trajectory it comes from, and which
@@ -1053,25 +1052,18 @@ impl Runtime {
             self.waiting.clear();
         }
     }
-    /// What a task of `event` for `owner` keeps as the object it is about, its activation and the
-    /// character trajectory it hangs on.
+    /// What a task of `event` for `owner` keeps: its activation and the character trajectory it
+    /// hangs on.
     fn event_context(
         &self,
         event: &RuntimeEvent,
         owner: &Id,
         generated_activation: u64,
-    ) -> (Option<Id>, u64, Option<(Id, u64)>) {
-        let (other, activation) = match event {
-            RuntimeEvent::Movement(record) => (Some(record.object.clone()), generated_activation),
-            RuntimeEvent::AreaEnter {
-                other, activation, ..
-            }
-            | RuntimeEvent::AreaExit {
-                other, activation, ..
-            } => (Some(other.clone()), *activation),
-            RuntimeEvent::Click(id) => (Some(id.clone()), generated_activation),
-            RuntimeEvent::Animation { object, .. } => (Some(object.clone()), generated_activation),
-            _ => (Some(owner.clone()), generated_activation),
+    ) -> (u64, Option<(Id, u64)>) {
+        let activation = match event {
+            RuntimeEvent::AreaEnter { activation, .. }
+            | RuntimeEvent::AreaExit { activation, .. } => *activation,
+            _ => generated_activation,
         };
         let trajectory = match event {
             RuntimeEvent::Movement(record) => {
@@ -1090,7 +1082,7 @@ impl Runtime {
             }
             _ => None,
         };
-        (other, activation, trajectory)
+        (activation, trajectory)
     }
     fn process_tasks(&mut self) {
         let mut future = Vec::new();

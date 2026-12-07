@@ -263,7 +263,7 @@ fn a_moving_platform_goes_by_itself_made_in_the_editor_by_command_or_duplicated(
     assert_eq!(ids.len(), 3);
     for id in &ids {
         let e = p.scenes[0].entity(id).unwrap();
-        assert!(e.graph.nodes.is_empty() && e.scripts.is_empty());
+        assert!(e.scripts.is_empty());
         assert!(e.clips[0].play_on_start);
     }
     let mut rt = qa::runtime(&p);

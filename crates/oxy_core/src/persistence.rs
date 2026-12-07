@@ -191,6 +191,7 @@ fn load_project_with(path: &Path, lazy: bool) -> Result<(Project, Option<u32>), 
     } else {
         path.to_owned()
     };
+    refuse_nodes(&path)?;
     let bytes = read_document(&path)?;
     let (mut project, migrated) = crate::migration::read_report(&bytes)?;
     let root = path.parent().unwrap_or(Path::new("."));
@@ -222,6 +223,16 @@ fn load_project_with(path: &Path, lazy: bool) -> Result<(Project, Option<u32>), 
         validate_asset_files(&project, root)?;
     }
     Ok((project, migrated))
+}
+/// Refuses the project at `path` (its folder or its project file) when it has the logic nodes of
+/// the formats before 7, with the nodes of its models' files counted too
+/// ([`crate::old_nodes::in_project`]). Nothing is written: it comes before the locks, the
+/// conversions and anything else that opening a project does.
+pub fn refuse_nodes(path: &Path) -> Result<(), PersistenceError> {
+    match crate::old_nodes::in_project(path) {
+        Some(found) => Err(MigrationError::Nodes(found).into()),
+        None => Ok(()),
+    }
 }
 /// The bytes of the project file `path`, up to 64 MB.
 fn read_document(path: &Path) -> Result<Vec<u8>, PersistenceError> {
@@ -293,14 +304,6 @@ fn save_project_within(
     let root = path.parent().unwrap_or(Path::new("."));
     let plan = files::plan(&path, project, known, None, limit)?;
     files::commit(root, Vec::new(), plan, known)
-}
-/// The copy of the project file at `path` a save keeps when it migrates the file (see
-/// [`crate::migration::backup`]), only created.
-fn schema_backup(path: &Path) -> Result<Vec<FileWrite>, PersistenceError> {
-    Ok(crate::migration::backup(path)?
-        .into_iter()
-        .map(|(target, bytes)| FileWrite::create(target, bytes))
-        .collect())
 }
 /// Writes `project` as a new project in `folder`, as the editor's first Salvar of a new project
 /// does (the project file alone, in the current format), where an agent may create one: a full
@@ -2527,12 +2530,8 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
     #[test]
-    fn painted_model_animation_and_instanced_graph_survive_bundle() {
-        use crate::{
-            animation::{AnimationEvent, Clip, Interpolation, Keyframe},
-            document::Value,
-            graph::Node,
-        };
+    fn painted_model_and_its_animation_survive_bundle() {
+        use crate::animation::{AnimationEvent, Clip, Interpolation, Keyframe};
         let dir = temp();
         let mut project = Project::new("Fluxo integrado");
         let scene_id = project.scenes[0].id.clone();
@@ -2572,10 +2571,6 @@ mod tests {
             time: 0.4,
             name: "Impacto".into(),
         });
-        let mut play = Node::new("action.animation", [200., 100.]);
-        play.params
-            .insert("clip".into(), Value::Text(clip.id.clone()));
-        actor.graph.nodes.push(play);
         actor.clips.push(clip);
         let actor_id = actor.id.clone();
         project.scenes[0].entities = vec![actor, arm];
@@ -2593,7 +2588,6 @@ mod tests {
         let scene = restored.scene(&scene_id).unwrap();
         let root = scene.entity(&instance).unwrap();
         let clip = &root.clips[0];
-        assert_eq!(root.graph.nodes[0].text("clip"), clip.id);
         let child = scene.entity(&clip.tracks[0].target).unwrap();
         assert_eq!(child.parent.as_deref(), Some(instance.as_str()));
         assert_eq!(child.material.texture, Some(texture));
@@ -2611,6 +2605,57 @@ mod tests {
         );
         assert_eq!(restored, project);
         fs::remove_dir_all(dir).unwrap();
+    }
+    /// The save that converts a project of format 6 stopping, as in a crash, before any of the
+    /// files it puts in place: the project opens the same, and once a file it had is rewritten
+    /// its copy is there.
+    #[test]
+    fn a_first_save_to_the_current_format_that_stops_loses_nothing() {
+        use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/formato-6");
+        let model = "Sala/Porta.modelo.json";
+        let paths = [PROJECT_FILE, model, "Sala/Porta.wav", "Sala/porta.luau"];
+        // Two copies, the model's file and the project file.
+        for stop in 0..4 {
+            let dir = temp();
+            for path in paths {
+                safe_write(&dir.join(path), &fs::read(source.join(path)).unwrap()).unwrap();
+            }
+            let (project, report) = open_project(&dir).unwrap();
+            let file = dir.join(PROJECT_FILE);
+            let plan = files::plan(&file, &project, &report.known, None, DOCUMENT_LIMIT).unwrap();
+            let mut installed = 0;
+            let crashed = catch_unwind(AssertUnwindSafe(|| {
+                transaction_write_hooked(plan.into_writes(), |index| {
+                    installed = index;
+                    if index == stop {
+                        resume_unwind(Box::new(()));
+                    }
+                })
+            }));
+            assert!(crashed.is_err());
+            assert_eq!(installed, stop);
+            let copies: Vec<PathBuf> = fs::read_dir(dir.join(".oxy/backup"))
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .collect();
+            assert_eq!(copies.len(), 1);
+            for path in [PROJECT_FILE, model] {
+                let original = fs::read(source.join(path)).unwrap();
+                let now = fs::read(dir.join(path)).unwrap();
+                let copy = fs::read(copies[0].join(path)).ok();
+                assert!(
+                    now == original || copy.as_ref() == Some(&original),
+                    "{stop}: {path}"
+                );
+                assert_eq!(copy.is_some(), stop > usize::from(path == model), "{stop}");
+            }
+            assert_eq!(open_project(&dir).unwrap().0, project, "{stop}");
+            assert_eq!(load_project(&dir).unwrap(), project, "{stop}");
+            save_project(&dir, &project).unwrap();
+            assert_eq!(open_project(&dir).unwrap().1.migrated, None);
+            fs::remove_dir_all(dir).unwrap();
+        }
     }
     #[test]
     fn new_projects_go_only_to_new_or_empty_folders_and_leave_nothing_when_refused() {

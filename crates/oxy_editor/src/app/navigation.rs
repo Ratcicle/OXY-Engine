@@ -236,6 +236,7 @@ impl Editor {
             || self.body_dragging()
             || self.pending_preferences.is_some()
             || self.new_project.is_some()
+            || self.node_project.is_some()
             || self.scene_dialog.is_some()
             || self.pending.is_some()
             || self.library.dialog_open()

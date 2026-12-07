@@ -13,7 +13,6 @@ use crate::{
     character::MovementProfile,
     document::*,
     editing,
-    graph::{self, Reference},
     input_actions::{self, every_entity},
     movement_presets::{self, MovementPreset, PresetCamera, PresetOptions},
     painting::palette,
@@ -572,7 +571,6 @@ pub enum Command {
         #[serde(default)]
         events: Vec<MarkerSpec>,
     },
-    /// Refused while an `action.animation` node plays the clip.
     DeleteClip {
         #[serde(default)]
         scene: Option<Id>,
@@ -713,7 +711,7 @@ pub enum Command {
         action: Id,
         key: String,
     },
-    /// Refused while a component or logic node uses the action.
+    /// Refused while a component uses the action.
     DeleteInputAction {
         action: Id,
     },
@@ -751,8 +749,7 @@ pub enum Command {
         #[serde(default)]
         conveyor_space: Option<VelocitySpace>,
     },
-    /// Refused while a collider, character, attribute or logic node uses the surface, by ID or
-    /// name.
+    /// Refused while a collider, character or attribute uses the surface, by ID or name.
     DeleteSurface {
         surface: Id,
     },
@@ -775,7 +772,6 @@ pub enum Command {
         #[serde(default)]
         persistent: Option<bool>,
     },
-    /// Refused while a logic node uses the variable.
     DeleteVariable {
         variable: Id,
     },
@@ -3740,15 +3736,6 @@ fn apply_one(
                 .entity(entity)
                 .ok_or_else(|| absent(entity))?;
             let index = find_clip(owner, clip)?;
-            let found = &owner.clips[index];
-            let uses = clip_uses(project, &found.id);
-            if !uses.is_empty() {
-                return Err(format!(
-                    "Altere estes nós antes de excluir a animação {}:\n{}",
-                    found.name,
-                    uses.join("\n")
-                ));
-            }
             entity_mut(scene_mut(project, &id), entity)?
                 .clips
                 .remove(index);
@@ -4641,135 +4628,71 @@ pub(crate) fn check_kind(entities: &[Entity], kind: SceneKind, scene: &str) -> R
     Ok(())
 }
 
-/// What a piece points to outside the pieces taken ([`outside_references`]): an object of the
-/// scene, or an animation of another object, which a node plays.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum OutsideTarget {
-    Object(Id),
-    Clip(Id),
-}
-
-/// A reference from one of the pieces taken out of a scene to something left behind.
+/// A reference from one of the pieces taken out of a scene to an object left behind.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OutsideReference {
     /// The name of the piece that points.
     pub object: String,
-    /// Where it points from, as agents read it: "atributo Alvo", "nó action.play (clip)".
+    /// Where it points from: "atributo Alvo".
     pub link: String,
-    /// The same for the person, with the node's and the parameter's labels.
-    pub shown: String,
-    pub target: OutsideTarget,
+    /// The object it points to.
+    pub target: Id,
 }
 
 impl OutsideReference {
-    fn new(object: &Entity, link: String, shown: String, target: OutsideTarget) -> Self {
-        Self {
-            object: object.name.clone(),
-            link,
-            shown,
-            target,
-        }
-    }
     /// For agents, with the ID of the object pointed at: "Porta → atributo Alvo → Chave (id)".
     pub fn agent_line(&self, scene: &Scene) -> String {
-        let target = match &self.target {
-            OutsideTarget::Object(id) => scene
-                .entity(id)
-                .map_or_else(|| id.clone(), |e| format!("{} ({id})", e.name)),
-            OutsideTarget::Clip(clip) => format!("animação de outro objeto ({clip})"),
-        };
+        let id = &self.target;
+        let target = scene
+            .entity(id)
+            .map_or_else(|| id.clone(), |e| format!("{} ({id})", e.name));
         format!("{} → {} → {target}", self.object, self.link)
     }
     /// For the person, names only and without the piece: "atributo Alvo → Chave".
     pub fn detail(&self, scene: &Scene) -> String {
-        let target = match &self.target {
-            OutsideTarget::Object(id) => scene.entity(id).map_or_else(
-                || "um objeto que não está na cena".to_owned(),
-                |e| e.name.clone(),
-            ),
-            OutsideTarget::Clip(_) => "animação de outro objeto".to_owned(),
-        };
-        format!("{} → {target}", self.shown)
+        let target = scene
+            .entity(&self.target)
+            .map_or("um objeto que não está na cena", |e| e.name.as_str());
+        format!("{} → {target}", self.link)
     }
 }
 
-/// What `pieces` of `scene` point to that is not among them: objects (attributes, interface
-/// bindings, camera targets and hidden pieces, node parameters, animation tracks) and
-/// animations of other objects that nodes play. Taking the pieces into a model or another
-/// scene would leave these pointing to nothing.
+/// The objects `pieces` of `scene` point to that are not among them (attributes, interface
+/// bindings, camera targets and hidden pieces, animation tracks). Taking the pieces into a model
+/// or another scene would leave these pointing to nothing.
 pub fn outside_references(scene: &Scene, pieces: &HashSet<Id>) -> Vec<OutsideReference> {
-    let taken: Vec<&Entity> = scene
-        .entities
-        .iter()
-        .filter(|e| pieces.contains(&e.id))
-        .collect();
-    let clips: HashSet<&str> = taken
-        .iter()
-        .flat_map(|e| e.clips.iter().map(|clip| clip.id.as_str()))
-        .collect();
     let mut found = Vec::new();
-    for e in taken {
-        // What the object points to: (where, where for the person, target).
-        let mut links: Vec<(String, String, &str)> = Vec::new();
-        fn same<'a>(links: &mut Vec<(String, String, &'a str)>, link: String, target: &'a str) {
-            links.push((link.clone(), link, target));
-        }
+    for e in scene.entities.iter().filter(|e| pieces.contains(&e.id)) {
+        // What the object points to, and from where.
+        let mut links: Vec<(String, &str)> = Vec::new();
         for (key, value) in &e.attributes {
             if let Some(target) = value.object() {
-                same(&mut links, format!("atributo {key}"), target);
+                links.push((format!("atributo {key}"), target));
             }
         }
         if let Some(target) = e.ui.as_ref().and_then(|ui| ui.binding_object.as_deref()) {
-            same(&mut links, "vínculo da interface".into(), target);
+            links.push(("vínculo da interface".into(), target));
         }
         if let Some(rig) = &e.camera_rig {
             if let Some(target) = rig.target.as_deref() {
-                same(&mut links, "alvo da câmera".into(), target);
+                links.push(("alvo da câmera".into(), target));
             }
             for hidden in &rig.hidden {
-                same(&mut links, "peça oculta pela câmera".into(), hidden);
-            }
-        }
-        for node in &e.graph.nodes {
-            let def = graph::definition(&node.operation);
-            let title = def.map_or(node.operation.as_str(), |def| def.label);
-            for (key, value) in &node.params {
-                if let Some(target) = value.object() {
-                    let label = def
-                        .and_then(|def| def.params.iter().find(|p| p.id == key.as_str()))
-                        .map_or(key.as_str(), |param| param.label);
-                    links.push((
-                        format!("nó {} ({key})", node.operation),
-                        format!("nó {title} ({label})"),
-                        target,
-                    ));
-                }
-            }
-            for (param, reference, _) in graph::node_references(node) {
-                let clip = node.text(param.id);
-                if reference == Reference::Clip && !clip.is_empty() && !clips.contains(clip) {
-                    found.push(OutsideReference::new(
-                        e,
-                        format!("nó {}", node.operation),
-                        format!("nó {title}"),
-                        OutsideTarget::Clip(clip.to_owned()),
-                    ));
-                }
+                links.push(("peça oculta pela câmera".into(), hidden));
             }
         }
         for clip in &e.clips {
             for track in &clip.tracks {
-                same(&mut links, format!("animação {}", clip.name), &track.target);
+                links.push((format!("animação {}", clip.name), &track.target));
             }
         }
-        for (link, shown, target) in links {
+        for (link, target) in links {
             if !pieces.contains(target) {
-                found.push(OutsideReference::new(
-                    e,
+                found.push(OutsideReference {
+                    object: e.name.clone(),
                     link,
-                    shown,
-                    OutsideTarget::Object(target.to_owned()),
-                ));
+                    target: target.to_owned(),
+                });
             }
         }
     }
@@ -4777,7 +4700,7 @@ pub fn outside_references(scene: &Scene, pieces: &HashSet<Id>) -> Vec<OutsideRef
 }
 
 /// Refuses to take `pieces` out of `scene`, into a model or another scene, while they point to
-/// objects or animations left behind, which would not exist where they go. `what` completes
+/// objects left behind, which would not exist where they go. `what` completes
 /// "fora": "do modelo", "da cópia".
 fn refuse_outside(scene: &Scene, pieces: &HashSet<Id>, what: &str) -> Result<(), String> {
     let mut found: Vec<String> = outside_references(scene, pieces)
@@ -4789,8 +4712,8 @@ fn refuse_outside(scene: &Scene, pieces: &HashSet<Id>, what: &str) -> Result<(),
     }
     first_ten(&mut found);
     Err(format!(
-        "Estas referências apontam para fora {what}; leve junto os objetos e animações \
-         que elas usam ou tire as referências antes:\n{}",
+        "Estas referências apontam para fora {what}; leve junto os objetos que \
+         elas usam ou tire as referências antes:\n{}",
         found.join("\n")
     ))
 }
@@ -4849,7 +4772,7 @@ fn copy_entities(
         })
         .collect::<Result<Vec<_>, String>>()?;
     let map: HashMap<_, _> = copies.iter().map(|e| (e.id.clone(), new_id())).collect();
-    let map = remap_entities(&mut copies, &map)?;
+    let map = remap_entities(&mut copies, &map);
     for (root, space) in roots.iter().zip(spaces) {
         let id = &map[root];
         let entity = copies.iter_mut().find(|e| e.id == *id).unwrap();
@@ -5063,26 +4986,6 @@ pub(crate) fn find_clip(entity: &Entity, clip: &str) -> Result<usize, String> {
                 .position(|c| c.name.trim().to_lowercase() == wanted)
         })
         .ok_or_else(|| format!("{} não tem a animação {clip}", entity.name))
-}
-
-/// The logic nodes that name the animation `id`, in scenes and models.
-fn clip_uses(project: &Project, id: &str) -> Vec<String> {
-    every_entity(project)
-        .flat_map(|(scope, e)| {
-            e.graph
-                .nodes
-                .iter()
-                .filter(|n| {
-                    graph::node_references(n).any(|(param, reference, _)| {
-                        reference == Reference::Clip && n.text(param.id) == id
-                    })
-                })
-                .filter_map(move |n| {
-                    let label = graph::definition(&n.operation)?.label;
-                    Some(format!("{scope} → {} → {label} ({})", e.name, n.id))
-                })
-        })
-        .collect()
 }
 
 /// What [`Command::SetClip`] asks for, besides where.

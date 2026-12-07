@@ -67,13 +67,6 @@ fn the_recipes_are_projects_in_folders_whose_scripts_load_without_warnings() {
         assert_eq!(recipes[index].title, title);
         let (p, sources) = guide_recipes::load_script_recipe(folder).unwrap();
         assert_eq!(p.layout, Layout::Tree, "{folder}");
-        assert!(
-            p.scenes
-                .iter()
-                .flat_map(|s| &s.entities)
-                .all(|e| e.graph.nodes.is_empty()),
-            "{folder} não tem lógica de nós"
-        );
         // The scripts it carries are the files of its folder, each attached, loading without
         // warnings and naming only what the project has.
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))

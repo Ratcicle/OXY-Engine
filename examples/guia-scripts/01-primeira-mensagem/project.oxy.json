@@ -1,5 +1,5 @@
 {
-  "schema_version": 6,
+  "schema_version": 7,
   "layout": "Tree",
   "id": "00b22e36-5347-4a00-b00c-9c6aa9ab896b",
   "name": "Guia de scripts · Primeira mensagem",
@@ -60,10 +60,6 @@
           "controller": null,
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "scripts": [
             {
               "path": "mensagem.luau"

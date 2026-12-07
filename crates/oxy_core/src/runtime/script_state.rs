@@ -260,7 +260,6 @@ impl Runtime {
                         timer: None,
                     },
                     context: Context {
-                        other: Some(from.clone()),
                         activation: 0,
                         hits: None,
                         trajectory: None,

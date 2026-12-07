@@ -20,7 +20,7 @@ use std::sync::Arc;
 /// The state of the parkour in Luau at the finish line. A change of what the parkour does, or of
 /// what the hash reads (the form of an object's document, for one), made on purpose updates it
 /// and says why; a refactor of the runtime leaves it as it is.
-const FINISH_STATE: &str = "7d9095c9c61ce382";
+const FINISH_STATE: &str = "9ad2803f5a8316df";
 
 fn point(at: [f64; 3], sprint: bool, jump: bool) -> Json {
     json!({ "at": at, "sprint": sprint, "jump": jump })
@@ -90,14 +90,6 @@ fn bot_path() -> Json {
 fn luau() -> (Project, Arc<ScriptSources>) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/parkour");
     let project = persistence::load_project(&root.join(persistence::PROJECT_FILE)).unwrap();
-    assert!(
-        project
-            .scenes
-            .iter()
-            .flat_map(|s| &s.entities)
-            .all(|e| e.graph.nodes.is_empty()),
-        "o parkour da 0.7 não tem lógica de nós"
-    );
     let scripts = persistence::load_scripts(&root).unwrap();
     (project, Arc::new(scripts))
 }

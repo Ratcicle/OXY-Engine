@@ -1,10 +1,9 @@
 //! Versioned in-memory conversion. Loading never rewrites the source document.
-use crate::document::{Project, SCHEMA_VERSION};
-use std::path::{Path, PathBuf};
-
-/// The schema whose node parameters are the registry's: the node registry is frozen since 0.7,
-/// so only older documents lack parameters, and a later one that lacks some is broken.
-pub const NODE_REGISTRY_SCHEMA: u64 = 5;
+use crate::{
+    document::{Project, SCHEMA_VERSION},
+    old_nodes::{self, NodesFound},
+};
+use std::path::Path;
 
 /// Why a document could not be read or converted. Messages are shown to the user as-is.
 #[derive(Debug, thiserror::Error)]
@@ -29,6 +28,12 @@ pub enum MigrationError {
     UnsupportedVersion { found: u64 },
     #[error("Ações de entrada inválidas")]
     InvalidInputBindings,
+    /// A document of the formats with logic nodes that has some (see [`old_nodes`]).
+    #[error(
+        "{0} Nada foi alterado. Para abrir este projeto, use a OXY {version}.",
+        version = old_nodes::LAST_VERSION
+    )]
+    Nodes(NodesFound),
     /// A legacy 3D character cannot be converted without guessing.
     #[error(
         "Não foi possível converter Personagem 3D ‘{name}’ ({id}): {reason}. Documento original preservado."
@@ -129,8 +134,13 @@ pub fn read_report(bytes: &[u8]) -> Result<(Project, Option<u32>), MigrationErro
     if !(1..=u64::from(SCHEMA_VERSION)).contains(&version) {
         return Err(MigrationError::UnsupportedVersion { found: version });
     }
+    if version <= old_nodes::LAST_FORMAT {
+        if let Some(found) = old_nodes::in_document(&value) {
+            return Err(MigrationError::Nodes(found));
+        }
+        for_each_entity_list(&mut value, leave_out_graphs)?;
+    }
     if version == 1 {
-        value["schema_version"] = SCHEMA_VERSION.into();
         let bindings = value["input_bindings"]
             .as_object()
             .ok_or(MigrationError::InvalidInputBindings)?;
@@ -139,19 +149,12 @@ pub fn read_report(bytes: &[u8]) -> Result<(Project, Option<u32>), MigrationErro
             .map(|id| (id.clone(), crate::input_actions::legacy_label(id).into()))
             .collect();
         value["input_labels"] = labels.into();
-        for_each_entity_list(&mut value, |entities| {
-            migrate_entities(entities);
-            Ok(())
-        })?;
     }
     if version < 4 {
         for_each_entity_list(&mut value, migrate_movement)?;
     }
-    if version < NODE_REGISTRY_SCHEMA {
-        // Registry-driven: every older document gets the node parameters added since.
-        for_each_entity_list(&mut value, fill_node_params)?;
-    }
-    // 5 to 6 adds the objects' scripts, which documents leave out while there are none.
+    // 5 to 6 adds the objects' scripts, which documents leave out while there are none; 6 to 7
+    // takes their graphs away, done above.
     value["schema_version"] = SCHEMA_VERSION.into();
     let project = serde_json::from_value(value)
         .map_err(|error| unusable(&error, version == u64::from(SCHEMA_VERSION)))?;
@@ -161,19 +164,17 @@ pub fn read_report(bytes: &[u8]) -> Result<(Project, Option<u32>), MigrationErro
     ))
 }
 /// Converts the pieces of a model kept in its own file, written in the format `version`, as
-/// [`read_report`] converts the pieces of a model inside a project file of that format.
+/// [`read_report`] converts the pieces of a model inside a project file of that format; the
+/// nodes they may have are asked for before (see [`old_nodes::in_pieces`]).
 pub fn migrate_pieces(version: u64, pieces: &mut serde_json::Value) -> Result<(), MigrationError> {
     if !(1..=u64::from(SCHEMA_VERSION)).contains(&version) {
         return Err(MigrationError::UnsupportedVersion { found: version });
     }
-    if version == 1 {
-        migrate_entities(pieces);
+    if version <= old_nodes::LAST_FORMAT {
+        leave_out_graphs(pieces)?;
     }
     if version < 4 {
         migrate_movement(pieces)?;
-    }
-    if version < NODE_REGISTRY_SCHEMA {
-        fill_node_params(pieces)?;
     }
     Ok(())
 }
@@ -194,42 +195,13 @@ fn for_each_entity_list(
     }
     Ok(())
 }
-/// Gives each node the registry parameters it lacks, with their defaults, and never touches
-/// the values it has: a parameter added to an existing node must default to what the node
-/// did before it. Unknown operations are left for validation to report.
-fn fill_node_params(value: &mut serde_json::Value) -> Result<(), MigrationError> {
-    let Some(entities) = value.as_array_mut() else {
-        return Ok(());
-    };
-    for entity in entities {
-        let nodes = entity
-            .get_mut("graph")
-            .and_then(|graph| graph.get_mut("nodes"))
-            .and_then(serde_json::Value::as_array_mut);
-        for node in nodes.into_iter().flatten() {
-            let Some(definition) = node
-                .get("operation")
-                .and_then(serde_json::Value::as_str)
-                .and_then(crate::graph::definition)
-            else {
-                continue;
-            };
-            let Some(params) = node
-                .get_mut("params")
-                .and_then(serde_json::Value::as_object_mut)
-            else {
-                continue;
-            };
-            for param in &definition.params {
-                if !params.contains_key(param.id) {
-                    let default =
-                        serde_json::to_value(&param.default).map_err(MigrationError::Serialize)?;
-                    params.insert(param.id.into(), default);
-                }
-            }
-        }
-    }
-    Ok(())
+/// [`old_nodes::leave_out`], as a step of the conversion.
+fn leave_out_graphs(entities: &mut serde_json::Value) -> Result<(), MigrationError> {
+    old_nodes::leave_out(entities).map_err(|name| {
+        MigrationError::InvalidContent(format!(
+            "o campo `graph` de {name} não é o de um objeto da OXY"
+        ))
+    })
 }
 fn migrate_movement(value: &mut serde_json::Value) -> Result<(), MigrationError> {
     let Some(entities) = value.as_array_mut() else {
@@ -285,30 +257,11 @@ fn migrate_movement(value: &mut serde_json::Value) -> Result<(), MigrationError>
     }
     Ok(())
 }
-fn migrate_entities(value: &mut serde_json::Value) {
-    if let Some(entities) = value.as_array_mut() {
-        for entity in entities {
-            if let Some(nodes) = entity["graph"]["nodes"].as_array_mut() {
-                for node in nodes {
-                    if node["operation"] == "event.input"
-                        && let Some(params) = node["params"].as_object_mut()
-                    {
-                        params
-                            .entry("mode")
-                            .or_insert_with(|| serde_json::json!({"Text":"pressed"}));
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// Prepare a permanent source-manifest backup in the same transaction as the save.
-/// IDs, relative paths and source bytes are kept verbatim. Never overwrites a backup.
-/// A change of layout keeps a full copy of the project instead (see `crate::conversion`), and a
-/// future migration's backup covers every file its first save rewrites because of it: a 6 to 7
-/// that changed the models' pieces would keep each `.modelo.json` too.
-pub fn backup(path: &Path) -> Result<Option<(PathBuf, Vec<u8>)>, MigrationError> {
+/// The project file at `path` as a save that converts it to the current format must keep it: the
+/// format it has and its bytes. None when there is none, or it is of the current format. Refused
+/// when a save must not write over it: it cannot be read, it is of a newer format, or of an older
+/// one this version does not convert (a project with nodes, for one).
+pub fn older(path: &Path) -> Result<Option<(u64, Vec<u8>)>, MigrationError> {
     if !path.is_file() {
         return Ok(None);
     }
@@ -326,10 +279,5 @@ pub fn backup(path: &Path) -> Result<Option<(PathBuf, Vec<u8>)>, MigrationError>
     }
     // Unknown old versions must not be overwritten through a save operation either.
     read(&bytes)?;
-    let file = path.file_name().unwrap_or_default().to_string_lossy();
-    let destination = path.with_file_name(format!(
-        "{file}.schema-{version}.{}.backup.json",
-        crate::document::new_id()
-    ));
-    Ok(Some((destination, bytes)))
+    Ok(Some((version, bytes)))
 }
