@@ -50,6 +50,7 @@ mod movement_commands;
 mod movement_nodes;
 mod movement_projects;
 mod movement_replay;
+mod movement_scripts;
 mod movement_track;
 mod names_and_models;
 mod node_pipeline;

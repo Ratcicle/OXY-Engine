@@ -6,12 +6,12 @@ mod replay;
 fn parkour_camera_teleport_and_platform_replay_preserve_fixed_states_and_events() {
     for mode in ["sparse", "platforms", "turntable"] {
         let reference = replay::run(60, mode);
-        assert!(reference.events.len() > 20);
+        assert!(reference.events.len() > 20, "{:?}", reference.events);
         assert_eq!(
             reference
                 .events
                 .iter()
-                .filter(|(_, node)| *node == movement::id(7101))
+                .filter(|(_, event)| event == "teleport")
                 .count(),
             1
         );
@@ -89,7 +89,10 @@ fn benchmark_data_has_declared_counts_free_starts_and_real_moving_platforms() {
 }
 #[test]
 fn turning_a_character_reuses_its_validated_capsule_scale() {
-    use oxy_core::runtime::{FIXED_DT, InputFrame, Runtime};
+    use oxy_core::{
+        qa,
+        runtime::{FIXED_DT, InputFrame},
+    };
     let mut p = replay::project("sparse");
     p.scenes[0]
         .entity_mut(&movement::id(3000))
@@ -98,7 +101,7 @@ fn turning_a_character_reuses_its_validated_capsule_scale() {
         .as_mut()
         .unwrap()
         .mode = oxy_core::character::CameraMode::FirstPerson;
-    let mut r = Runtime::new(&p, &p.start_scene).unwrap();
+    let mut r = qa::runtime(&p);
     for _ in 0..10 {
         r.advance(FIXED_DT, &InputFrame::default());
     }
@@ -116,14 +119,14 @@ fn turning_a_character_reuses_its_validated_capsule_scale() {
         r.physics_world().unwrap().counters().shapes_prepared,
         prepared
     );
-    assert!(r.logs.is_empty(), "{:?}", r.logs);
+    replay::events(&mut r);
 }
 #[test]
 fn adding_an_exit_listener_after_entry_preserves_occupancy() {
     use oxy_core::{
         document::*,
-        graph::{Edge, Node},
-        runtime::{FIXED_DT, InputFrame, Runtime},
+        qa,
+        runtime::{FIXED_DT, InputFrame},
     };
     let mut p = Project::new("Saída tardia");
     let mut area = Entity::new("Área", None);
@@ -137,21 +140,15 @@ fn adding_an_exit_listener_after_entry_preserves_occupancy() {
     other.id = "visitor".into();
     other.collider = Some(Collider::default());
     p.scenes[0].entities = vec![area, other];
-    let mut r = Runtime::new(&p, &p.start_scene).unwrap();
+    // Another object, no area, has the script from the start; the area gets it later.
+    let mut spare = Entity::new("Reserva", None);
+    spare.attributes.insert("Saiu".into(), Value::Bool(false));
+    qa::on(&mut spare, "on_area_exit", "self.attr.Saiu = true");
+    let scripts = spare.scripts.clone();
+    p.scenes[0].entities.push(spare);
+    let mut r = qa::runtime(&p);
     r.advance(FIXED_DT, &InputFrame::default());
-    let e = r.scene_mut().entity_mut("area").unwrap();
-    let exit = Node::new("event.area_exit", [0.; 2]);
-    let mut set = Node::new("attribute.set", [0.; 2]);
-    set.params
-        .insert("attribute".into(), Value::Text("Saiu".into()));
-    set.params.insert("value".into(), Value::Bool(true));
-    e.graph.edges.push(Edge {
-        from_node: exit.id.clone(),
-        from_port: "exec".into(),
-        to_node: set.id.clone(),
-        to_port: "exec".into(),
-    });
-    e.graph.nodes = vec![exit, set];
+    r.scene_mut().entity_mut("area").unwrap().scripts = scripts;
     r.advance(FIXED_DT, &InputFrame::default());
     assert_eq!(
         r.scene().entity("area").unwrap().attributes["Saiu"],
@@ -173,9 +170,8 @@ fn adding_an_exit_listener_after_entry_preserves_occupancy() {
 fn event_owner_index_survives_same_length_reordering_removal_and_insertion() {
     use oxy_core::{
         document::*,
-        graph::{Edge, Node},
-        metrics,
-        runtime::{FIXED_DT, InputFrame, Runtime},
+        metrics, qa,
+        runtime::{FIXED_DT, InputFrame},
     };
     let mut p = Project::new("Índice de eventos");
     p.scenes[0].entities = (0..100)
@@ -188,19 +184,8 @@ fn event_owner_index_survives_same_length_reordering_removal_and_insertion() {
     let owner = p.scenes[0].entities.last_mut().unwrap();
     let id = owner.id.clone();
     owner.attributes.insert("Valor".into(), Value::Number(0.));
-    let event = Node::new("event.input", [0.; 2]);
-    let mut set = Node::new("attribute.set", [0.; 2]);
-    set.params
-        .insert("attribute".into(), Value::Text("Valor".into()));
-    set.params.insert("value".into(), Value::Number(7.));
-    owner.graph.edges.push(Edge {
-        from_node: event.id.clone(),
-        from_port: "exec".into(),
-        to_node: set.id.clone(),
-        to_port: "exec".into(),
-    });
-    owner.graph.nodes = vec![event, set];
-    let mut r = Runtime::new(&p, &p.start_scene).unwrap();
+    qa::on(owner, "on_input", "self.attr.Valor = 7");
+    let mut r = qa::runtime(&p);
     let input = InputFrame {
         pressed: ["atacar".into()].into(),
         ..Default::default()
@@ -244,7 +229,8 @@ fn event_owner_index_survives_same_length_reordering_removal_and_insertion() {
 fn a_game_pause_delays_the_replay_without_changing_it() {
     use oxy_core::{
         input_timeline::{InputChange, TimedInput},
-        runtime::{FIXED_DT, InputFrame, Runtime},
+        qa,
+        runtime::{FIXED_DT, InputFrame},
     };
     let dt = f64::from(FIXED_DT);
     // The pause starts after step 75, mid-jump, and lasts 90 steps.
@@ -262,7 +248,7 @@ fn a_game_pause_delays_the_replay_without_changing_it() {
             (3.9, InputChange::Movement([0.4, -1.])),
         ];
         let run = |paused: bool| {
-            let mut rt = Runtime::new(&p, &p.start_scene).unwrap();
+            let mut rt = qa::runtime(&p);
             for (at, change) in &inputs {
                 let at = if paused && *at > start as f64 * dt {
                     at + length as f64 * dt
@@ -293,10 +279,19 @@ fn a_game_pause_delays_the_replay_without_changing_it() {
                     s.support.as_ref().map(|s| s.object.clone()),
                 ));
             }
-            assert!(rt.logs.is_empty(), "{mode}: {:?}", rt.logs);
-            states
+            let late = if paused { length as u64 } else { 0 };
+            let mut events = replay::events(&mut rt);
+            events.retain(|(step, _)| *step <= 300 + late);
+            for (step, _) in &mut events {
+                if *step > start as u64 {
+                    *step -= late;
+                }
+            }
+            (states, events)
         };
-        let (plain, paused) = (run(false), run(true));
+        let ((plain, heard), (paused, heard_paused)) = (run(false), run(true));
+        assert!(heard.iter().any(|(_, event)| event == "land"), "{heard:?}");
+        assert_eq!(heard_paused, heard, "{mode}");
         assert!(plain.iter().any(|s| !s.2), "{mode}: the run jumps");
         assert_eq!(paused[..start], plain[..start], "{mode}");
         for (i, state) in paused[start..start + length].iter().enumerate() {
