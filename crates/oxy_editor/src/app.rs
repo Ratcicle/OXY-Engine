@@ -1123,8 +1123,8 @@ impl Editor {
     /// `conversion::convert`), leaving in `organized` the project as saved; one that cannot be
     /// organized now is saved in the old layout, telling why (also in `kept_layout`). An agent's
     /// save (`by_person` false) is told as the agent's, and `note_lines` counts the lines that
-    /// tell what was done: the summary and the notes on the names, which come first. `including` are
-    /// the other images, sounds and models of the folder the person chose to take in. Answers
+    /// tell what was done: the summary and the notes on the names, which come first. `including`
+    /// are the other images, sounds and models of the folder the person chose to take in. Answers
     /// the lines to tell.
     fn save_organizing(
         &mut self,

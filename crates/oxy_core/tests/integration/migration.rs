@@ -59,8 +59,20 @@ fn errors_are_typed_and_keep_their_messages() {
     assert_eq!(
         error.to_string(),
         format!(
-            "Versão de projeto {} incompatível; esta OXY Engine lê 1 a {SCHEMA_VERSION}. O arquivo foi preservado.",
+            "O projeto foi salvo por uma OXY mais nova (formato {}); esta OXY Engine lê até o \
+             formato {SCHEMA_VERSION}. Atualize a OXY Engine para abri-lo. O arquivo foi \
+             preservado.",
             SCHEMA_VERSION + 1
+        )
+    );
+    // No OXY ever wrote the version 0: nothing newer to update to.
+    assert_eq!(
+        migration::read(br#"{"schema_version": 0}"#)
+            .unwrap_err()
+            .to_string(),
+        format!(
+            "Versão de projeto 0 incompatível; esta OXY Engine lê 1 a {SCHEMA_VERSION}. O \
+             arquivo foi preservado."
         )
     );
     assert!(matches!(
@@ -427,7 +439,8 @@ fn documents_newer_than_6_are_refused_and_never_overwritten() {
     ));
     assert_eq!(
         error.to_string(),
-        "Versão de projeto 7 incompatível; esta OXY Engine lê 1 a 6. O arquivo foi preservado."
+        "O projeto foi salvo por uma OXY mais nova (formato 7); esta OXY Engine lê até o formato \
+         6. Atualize a OXY Engine para abri-lo. O arquivo foi preservado."
     );
     let root = std::env::temp_dir().join(format!("oxy-migration-7-{}", new_id()));
     std::fs::create_dir_all(&root).unwrap();

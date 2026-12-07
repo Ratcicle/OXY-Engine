@@ -724,8 +724,8 @@ impl Editor {
 }
 
 /// A folder of the tree in "Mover para…": its chevron (when it has subfolders), its name and,
-/// for the folder the items are in, `here`, "(onde estão)"; the row's response and whether the chevron
-/// was clicked.
+/// for the folder the items are in, `here`, "(onde estão)"; the row's response and whether the
+/// chevron was clicked.
 fn move_row(
     ui: &mut egui::Ui,
     folder: &model::Folder,

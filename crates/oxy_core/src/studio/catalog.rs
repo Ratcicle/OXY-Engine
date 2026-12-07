@@ -133,12 +133,15 @@ pub fn section() -> Json {
             "size_without_texture": mesh::PLAIN_ATLAS,
             "live_side_max": uv::LIVE_MAX_SIDE,
             "live_side_max_applies_to": ["auto", "unwrap", "separate_overlaps"],
+            "carry_paint": "pixels the faces leave turn transparent, and later new faces may \
+                land there (a note says so): false on a texture of one colour",
             "unwrap": {
                 "angle_degrees": [0., unfold::MAX_UNFOLD_ANGLE],
                 "angle_default": unfold::UNFOLD_ANGLE,
                 "angle_zero": "only neighbours on one plane (bending under 1 degree) join",
                 "density": "as auto: pixels per unit of the mesh, before its scale; without \
-                    it the density of the faces left out, else the largest that fits",
+                    it the density of the faces left out, else one that fits, up to a tenth \
+                    below the largest (a refusal of one too big gives the largest)",
                 "joins": "a neighbour joins its island turned about the shared edge when it \
                     bends there by angle or less, runs that edge the other way (not mirrored), \
                     lies on no face of the island and closes no seam; every face stays flat at \
@@ -151,8 +154,10 @@ pub fn section() -> Json {
                     chamfers cut; 8 sides (the default Cylinder and lathe) need 45; curved two \
                     ways (balls, curved lathes): 20 gives compact patches, more gives one \
                     sprawling island at a lower density",
-                "painted": "to carry paint pixel for pixel, pass the density the faces have now \
-                    (oxy_studio uv texel_density): without it the islands are resized to fit \
+                "painted": "to keep the paint its size, pass the density the faces have now \
+                    (oxy_studio uv texel_density): it may still shift half a pixel, and faces \
+                    joined in one island share border pixels, where different colours bleed \
+                    (cut there: seams, keep_seams); without it the islands are resized to fit \
                     and the paint is resampled; that density is the median of the faces, so a \
                     face at another density now (see each island's texel_density) is still \
                     resized and its paint resampled",
@@ -190,6 +195,8 @@ pub fn section() -> Json {
             "steps_max": paint::MAX_STEPS,
             "points_max": paint::MAX_POINTS,
             "brush_radius": range(&paint::RADIUS),
+            "brush_edges": "round, on a pixel: a whole radius leaves one-pixel tips on straight \
+                strokes; a half one (2.5, 5.5) is clean",
             "brush_shapes": variants::<paint::ShapeName>(),
             "opacity": [0, 1],
             "softness": [0, 1],

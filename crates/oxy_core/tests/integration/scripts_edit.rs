@@ -131,9 +131,39 @@ fn edits_apply_in_order_and_replace_all_changes_every_place() {
     .unwrap_err();
     assert_eq!(
         error,
-        "edits[0]: old foi achado 2 vezes em Pista/porta.luau; inclua mais linhas em volta \
-         para achar um só, ou use replace_all: true para trocar todos"
+        "edits[0]: old foi achado 2 vezes em Pista/porta.luau (linhas 3 e 4); inclua mais linhas \
+         em volta para achar um só, ou use replace_all: true para trocar todos"
     );
+    // The lines count the same with \r\n; many are cut, and one line is told once.
+    for breaks in ["\n", "\r\n"] {
+        let text = format!(
+            "{}fim fim{breaks}",
+            format!("a{breaks}b{breaks}").repeat(12)
+        );
+        let found = |old: &str, first: Option<(&str, &str)>| {
+            let edits: Vec<script_files::TextEdit> = first
+                .into_iter()
+                .chain([(old, "x")])
+                .map(|(old, new)| script_files::TextEdit {
+                    old: old.into(),
+                    new: new.into(),
+                    replace_all: false,
+                })
+                .collect();
+            let error = script_files::apply_edits("a.luau", &text, &edits).unwrap_err();
+            let (_, rest) = error.split_once('(').expect("the lines");
+            rest.split_once(')').unwrap().0.to_owned()
+        };
+        assert_eq!(
+            found("b\n", None),
+            "linhas 2, 4, 6, 8, 10, 12, 14, 16, 18, 20 e mais 2"
+        );
+        assert_eq!(found("fim", None), "linha 25");
+        assert_eq!(
+            found("fim", Some(("fim fim\n", "fim\nfim\n"))),
+            "linhas 25 e 26 do texto que as edições anteriores deixaram"
+        );
+    }
     assert_eq!(on_disk(&root), DOOR.as_bytes());
     // replace_all takes both; the next edit sees what the first left.
     let answer = edit(

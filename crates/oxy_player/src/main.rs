@@ -549,7 +549,7 @@ impl eframe::App for Player {
                             }
                             if let Some(runtime) = &self.runtime {
                                 for log in &runtime.logs {
-                                    ui.label(&log.text);
+                                    ui.label(oxy_core::headless::person_line(Some(runtime), log));
                                 }
                             }
                         });

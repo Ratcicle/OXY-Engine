@@ -7,7 +7,8 @@ use crate::{
         Applied, Check, StudioCtx, absent, box_fit, entity_mut, scene_id, scene_mut, stale_geometry,
     },
     document::{Id, Project, SceneKind},
-    geometry::selection::Mode,
+    geometry::{ComponentId, EditableMesh, selection::Mode},
+    painting::{PaintImage, PixelBox},
     pieces,
     studio::{
         mesh::{self as studio_mesh, FitError, MeshEdit, Piece, PiecePlace},
@@ -45,6 +46,52 @@ fn check_box(
             size,
         });
     }
+}
+
+/// What tells that some of the new `faces` of `piece` got room on a part of its texture that is
+/// wholly transparent, as the places an unwrap carried the paint away from: they do not show.
+fn unseen_note(
+    piece: &str,
+    mesh: &EditableMesh,
+    faces: &[ComponentId],
+    image: &PaintImage,
+) -> Option<String> {
+    const LISTED: usize = 20;
+    let [width, height] = image.size();
+    let pixel = |uv: f32, side: u32| ((uv * side as f32).max(0.) as u32).min(side - 1);
+    let unseen: Vec<String> = faces
+        .iter()
+        .filter(|id| {
+            // Each new face has room of its own: the box around its corners.
+            let Some(face) = mesh.face(**id) else {
+                return false;
+            };
+            let corners = face.corners.iter().map(|corner| {
+                let [x, y] = [pixel(corner.uv[0], width), pixel(corner.uv[1], height)];
+                PixelBox::new([x, y], [x, y])
+            });
+            corners
+                .reduce(|a, b| a.join(&b))
+                .is_some_and(|room| !image.shows_any(room))
+        })
+        .map(ComponentId::to_string)
+        .collect();
+    let ids = match unseen.len() {
+        0 => return None,
+        n if n > LISTED => format!("{}…", unseen[..LISTED].join(", ")),
+        _ => unseen.join(", "),
+    };
+    Some(match unseen.len() {
+        1 => format!(
+            "1 face nova de {piece} ficou numa parte transparente da textura e não aparece: \
+             pinte-a (paint fill_faces com select {{\"mode\": \"face\", \"ids\": [{ids}]}})"
+        ),
+        n => format!(
+            "{n} faces novas de {piece} ficaram numa parte transparente da textura e não \
+             aparecem: pinte-as (paint fill_faces com select {{\"mode\": \"face\", \"ids\": \
+             [{ids}]}})"
+        ),
+    })
 }
 
 /// mesh_edit: see [`crate::command::Command::MeshEdit`].
@@ -135,6 +182,9 @@ pub(super) fn mesh_edit(
             Err(FitError::Refused(error)) => return Err(error),
         }
     };
+    if let Some(image) = linked.as_deref().and_then(|id| images.get(id)) {
+        notes.extend(unseen_note(&owner, &fitted, &output.new_faces, image));
+    }
     let e = entity_mut(scene_mut(project, &id), entity)?;
     studio_mesh::set_piece_mesh(e, fitted, linked);
     if matched && stale_geometry(e) == Some(true) {

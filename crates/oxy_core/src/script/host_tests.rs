@@ -293,6 +293,14 @@ fn nothing_hidden_is_reachable_and_globals_cannot_be_written() {
             "scripts/teste.luau:1: variáveis globais não existem nos scripts (contador)"
         )
     );
+    // One named as a callback was meant for the module.
+    let (rt, _) = single("function on_start(self) end");
+    assert_eq!(
+        rt.logs[0].text,
+        "scripts/teste.luau:1: on_start é uma função do módulo: escreva function \
+         Modulo.on_start(self) na tabela que o script devolve (local Modulo = {} … return Modulo). \
+         Os objetos com este script ficam sem ele."
+    );
 }
 
 #[test]

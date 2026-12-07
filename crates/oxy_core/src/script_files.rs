@@ -561,9 +561,15 @@ pub fn apply_edits(
         match found.len() {
             0 => return Err(not_found(index, path, &edit.old)),
             n if n > 1 && !edit.replace_all => {
+                let lines = found_lines(&text, &found);
+                let of = match index {
+                    0 => "",
+                    _ => " do texto que as edições anteriores deixaram",
+                };
                 return Err(format!(
-                    "edits[{index}]: old foi achado {n} vezes em {path}; inclua mais linhas em \
-                     volta para achar um só, ou use replace_all: true para trocar todos"
+                    "edits[{index}]: old foi achado {n} vezes em {path} ({lines}{of}); inclua \
+                     mais linhas em volta para achar um só, ou use replace_all: true para trocar \
+                     todos"
                 ));
             }
             _ => {}
@@ -604,6 +610,28 @@ fn find_all(text: &str, old: &str) -> Vec<std::ops::Range<usize>> {
     flat.match_indices(old)
         .map(|(start, piece)| at(start)..at(start + piece.len()))
         .collect()
+}
+
+/// The lines of `text` where the places `found` start, each once, as "linhas 31, 41 e 59".
+fn found_lines(text: &str, found: &[std::ops::Range<usize>]) -> String {
+    const LISTED: usize = 10;
+    let mut lines: Vec<usize> = Vec::new();
+    let (mut line, mut from) = (1, 0);
+    for place in found {
+        line += text[from..place.start].matches('\n').count();
+        from = place.start;
+        if lines.last() != Some(&line) {
+            lines.push(line);
+        }
+    }
+    let mut names: Vec<String> = lines.iter().take(LISTED).map(usize::to_string).collect();
+    if lines.len() > LISTED {
+        names.push(format!("mais {}", lines.len() - LISTED));
+    }
+    match names.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("linhas {} e {last}", rest.join(", ")),
+        _ => format!("linha {}", names.concat()),
+    }
 }
 
 /// Why the edit `index` found no `old` in `path`, with a hint when `old` starts with the number

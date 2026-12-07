@@ -83,6 +83,32 @@ fn same_mesh(a: &oxy_core::geometry::MeshData, b: &oxy_core::geometry::MeshData)
     assert_eq!((a.next_id, a.shading), (b.next_id, b.shading));
 }
 
+/// A side in millimetres is told in thousandths, and never as zero.
+#[test]
+fn the_note_of_a_small_piece_tells_its_millimetres() {
+    for (width, height, thickness, size) in [
+        (0.022, 0.007, 0.003, "0,022 × 0,007 × 0,003 m"),
+        (0.4, 0.2, 0.003, "0,40 × 0,20 × 0,003 m"),
+        (0.4, 0.2, 0.0002, "0,40 × 0,20 × menos de 0,001 m"),
+        (0.4, 0.2, 0.05, "0,40 × 0,20 × 0,05 m"),
+    ] {
+        let corner = |x: f64, y: f64| json!({"at": [x, y], "corner": true});
+        let report = apply(
+            &mut blank(),
+            json!([{"op": "create_curve", "plane": {"view": "front"}, "closed": true,
+                    "points": [corner(0., 0.), corner(width, 0.), corner(width, height),
+                               corner(0., height)],
+                    "shape": {"type": "plate", "thickness": thickness}}]),
+        )
+        .unwrap();
+        let note = report["notes"]["0"][0].as_str().unwrap();
+        assert!(
+            note.starts_with(&format!("Placa com 6 faces, {size}")),
+            "{note}"
+        );
+    }
+}
+
 #[test]
 fn a_mirrored_plate_is_the_core_build_of_the_whole_outline_with_its_pivot_on_the_middle_line() {
     let mut project = blank();

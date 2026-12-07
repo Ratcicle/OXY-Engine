@@ -662,7 +662,8 @@ times, poses. Like those commands, mesh reads (mesh, components, uv, texture fac
 2D shape and an object with no shape of its own. Options of another what, and unknown ones, are \
 refused (with the nearest known one); a null option counts as left out.";
 const CATALOG_DESCRIPTION: &str = "Catalog of the Luau scripts' API and of what commands build. \
-By default: api {areas: [{area, title, names}], total, types_file}, each area of the API with \
+By default: api {areas: [{area, title, names}], total, types_file, skeleton (a whole script)}, \
+each area of the API with \
 the names of its callbacks, functions, properties and methods, then components, shapes, \
 interface elements (ui_elements: the kinds and the fields of an object's ui, text_align and \
 text_size among them), presets [{id, description, creates, params}] (creates lists the pieces in \
@@ -1889,7 +1890,8 @@ about?}; quarter {turns}; mirror {axis: u|v}; snap (points on pixel corners); se
 keep_seams?} (as auto, but neighbours bending by angle or less unfold about the shared edge \
 unless they would overlap; seams never join; keep_seams keeps today's UV splits; notes: \
 islands, density). A corner leaving the image is refused. With carry_paint the paint of the \
-faces that move goes with them on the texture, in the same undo step. A ready-made shape becomes a \
+faces that move goes with them on the texture, in the same undo step; the pixels they leave \
+turn transparent (carry_paint: false on a plain texture). A ready-made shape becomes a \
 mesh. The faces it took (every face without select) are its selection ({from: N}); an edit \
 that moves no UV changes nothing. Only in 3D scenes; live in the editor, auto, unwrap and \
 separate_overlaps are refused on a texture over 2048 pixels a side.
@@ -1989,7 +1991,8 @@ file, in the order of \
 paths]}. Use the asset's name or ID in set_material texture and in an interface element's \
 ui.texture (update_entity). A script plays a sound by its name (audio.play, audio.loop); the \
 legacy action.sound and action.sound_loop nodes take its ID in asset. A .modelo.json from \
-another project (alone in path; name and folder apply) imports the model and what its pieces use \
+another project (alone in path; name and folder apply; a taken name is numbered) imports the \
+model and what its pieces use \
 from that project (nearest folder up with project.oxy.json): textures relinked by name if the PNG \
 is identical, else copied; surfaces relinked or copied; scripts copied, never over a file. \
 Answers {asset, name, kind: model, path, textures, surfaces, scripts: [{name, was?, how}], \
@@ -2041,7 +2044,8 @@ which never block (a write is saved all the same), or types_unavailable: why (lu
 OXY_LUAU_LSP or luau-lsp.exe next to oxy-mcp; output it cannot read; a crash). vscode: writes what VS Code with the luau-lsp extension (1.70.1) needs: \
 .oxy/tipos/oxy.d.luau (the API's types), .luaurc with the alias \"project\": \"./\" (added to \
 the person's) and the luau-lsp keys .vscode/settings.json lacks, never changing a key it has: \
-{written, notes?}. The API (callbacks such as on_start(self), on_step(self, dt), \
+{written, notes?}. A script is local M = {} … function M.on_start(self) … end … return M; \
+vectors are vector.create(x, y, z). The API (callbacks such as on_start(self), on_step(self, dt), \
 on_input(self, action, phase), on_area_enter(self, other) and on_click(self); obj.attr.Name, \
 obj.position, self:after, audio.play(name), vars.get/set, scene.find…) is oxy_catalog's: by \
 default it names every function by area, and api or area gives their signatures and help (the \
@@ -2181,7 +2185,8 @@ Luau and the engine in one step: script memory read and written back, messages),
 as a whole, as the step's work spent), line?, text (the log line of the first one), \
 count (how many times it happened there), stopped? (a limit stopped the script on that \
 object), traceback? [{path, line, function?}] (the project's script levels the first one went \
-through, innermost first), original? (its text before translation, Luau's English, when text \
+through, innermost first; an inlined local function shows its line under its caller's name), \
+original? (its text before translation, Luau's English, when text \
 lacks it)}] each script error once per object and line (a copy removed during the run takes its \
 own with it); check_vm_reset checks that no script keeps state in its VM. \
 Watched objects' final sample adds state {<script path>: {memory?, timers? [{id, function, in \
@@ -3612,8 +3617,8 @@ impl Tools {
                     false => None,
                 };
                 // Which scripts objects attach; the files are answered all the same without it.
-                let opened = open_file(&file).ok();
-                let project = opened.as_ref().map(|(project, _)| project);
+                let opened = open_file(&file);
+                let project = opened.as_ref().ok().map(|(project, _)| project);
                 let mut answer =
                     script_files::answer(root, project, &request, &mut self.kept)?.json;
                 // The type check reads a mirror of its own, after the write.
@@ -3624,9 +3629,14 @@ impl Tools {
                         .map(|(path, text)| (path.as_str(), text.as_str()));
                     self.add_types(&mut answer, Ok(root), &scope, text);
                 }
-                if let Some((_, report)) = &opened {
-                    add_open_lines(&mut answer, report.lines());
-                }
+                let lines = match &opened {
+                    Ok((_, report)) => report.lines().cloned().collect(),
+                    Err(error) => vec![format!(
+                        "O projeto não abriu, então não dá para saber que objetos usam os \
+                         scripts (used_by e unused não valem): {error}"
+                    )],
+                };
+                add_open_lines(&mut answer, &lines);
                 Ok(Output::json(answer))
             }
         }
@@ -6712,6 +6722,43 @@ mod tests {
         assert!(SIMULATE_DESCRIPTION.contains("script_time [{path, calls"));
         assert!(SIMULATE_DESCRIPTION.contains("most_entries (the most table entries"));
         assert!(ENTITY_DESCRIPTION.contains("scripts [{path, enabled?, missing?}]"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A project this OXY cannot open still has its scripts read and written, and the answer
+    /// says that who uses them is unknown.
+    #[test]
+    fn scripts_of_a_project_that_does_not_open_say_so() {
+        let dir = std::env::temp_dir().join(format!("oxy-mcp-scripts-newer-{}", new_id()));
+        let file = dir.join(persistence::PROJECT_FILE);
+        let mut project = editing::blank_project("Nova", SceneKind::ThreeD).unwrap();
+        let mut door = Entity::new("Porta", None);
+        door.scripts = vec![oxy_core::script::ScriptRef::new("porta.luau")];
+        project.scenes[0].entities.push(door);
+        persistence::save_project(&file, &project).unwrap();
+        std::fs::write(dir.join("porta.luau"), "return {}\n").unwrap();
+        let project_arg = dir.display().to_string();
+        let mut tools = Tools::default();
+        let mut call = |action: &str| -> Json {
+            let args = json!({"project": project_arg, "action": action});
+            let output = tools.call("oxy_scripts", &args).unwrap();
+            serde_json::from_str(&output.text).unwrap()
+        };
+        assert!(call("list").get("open_warnings").is_none());
+        let mut json: Json = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        json["schema_version"] = 7.into();
+        std::fs::write(&file, serde_json::to_vec(&json).unwrap()).unwrap();
+        for action in ["list", "check"] {
+            let answer = call(action);
+            let lines = answer["open_warnings"].as_array().expect("the warning");
+            let line = lines[0].as_str().unwrap();
+            assert!(
+                lines.len() == 1
+                    && line.starts_with("O projeto não abriu")
+                    && line.contains("OXY mais nova (formato 7)"),
+                "{action}: {answer}"
+            );
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -11413,6 +11460,8 @@ mod tests {
                 .unwrap_err()
         };
         let games = dir.join("Jogos");
+        // The refusal names the folder it takes as the engine's.
+        let engine_named = format!("pasta da OXY Engine ({})", engine.display());
         let error = export_to(&engine.join("ausente.exe"), &games);
         assert!(
             error.contains(export::PLAYER_EXE) && error.contains("não foi encontrado"),
@@ -11420,7 +11469,7 @@ mod tests {
         );
         for (destination, expected) in [
             (dir.join("Projeto").join("assets"), "pasta do projeto"),
-            (engine.clone(), "pasta da OXY Engine"),
+            (engine.clone(), engine_named.as_str()),
             (PathBuf::from("C:\\"), "raiz de um disco"),
         ] {
             let error = export_to(&player, &destination);
@@ -11620,6 +11669,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("oxy-mcp-new-{}", new_id()));
         let engine = dir.join("OXY Engine");
         std::fs::create_dir_all(&engine).unwrap();
+        let engine_named = format!("pasta da OXY Engine ({})", engine.display());
         let occupied = dir.join("Ocupada");
         std::fs::create_dir_all(&occupied).unwrap();
         std::fs::write(occupied.join("nota.txt"), b"de outra pessoa").unwrap();
@@ -11664,7 +11714,7 @@ mod tests {
             (at(Path::new("//servidor/projetos")), "rede"),
             (at(Path::new(r"\\?\C:\Projetos")), "dispositivo"),
             (at(Path::new(r"C:\")), "raiz de um disco"),
-            (at(&engine.join("Novo")), "pasta da OXY Engine"),
+            (at(&engine.join("Novo")), engine_named.as_str()),
             (at(&occupied), "outros arquivos"),
             (at(&existing), "Já existe um projeto"),
             (

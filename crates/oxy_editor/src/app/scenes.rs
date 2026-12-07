@@ -35,7 +35,7 @@ impl Editor {
             let buttons = 2. * 26. + 2. * ui.spacing().item_spacing.x;
             let combo_padding = 2. * ui.spacing().button_padding.x + ui.spacing().icon_width + 4.;
             let room = (ui.available_width() - buttons).max(0.);
-            self.scene_picker(ui, room, (room - combo_padding).max(60.).min(room));
+            self.scene_picker(ui, room, room - combo_padding);
             if crate::icons::small(ui, crate::icons::Icon::Plus, "Criar cena", 26.).clicked() {
                 self.scene_dialog = Some(SceneDialog::Create {
                     name: "Nova cena".into(),
@@ -46,9 +46,10 @@ impl Editor {
             egui::Popup::menu(&more).show(|ui| self.scene_actions(ui));
         });
     }
-    /// The scene being edited and the list of the others, `least` points wide or more, up to
-    /// `room`: a longer name is cut short, and shows whole when pointed at.
-    fn scene_picker(&mut self, ui: &mut egui::Ui, room: f32, least: f32) {
+    /// The scene being edited and the list of the others, up to `room` points wide, of which
+    /// `name_room` are the name's: a longer one is cut short, and shows whole when pointed at.
+    fn scene_picker(&mut self, ui: &mut egui::Ui, room: f32, name_room: f32) {
+        let least = name_room.max(60.).min(room);
         let mut scene_id = self.scene_id.clone();
         let name = format!("{} · {}", self.scene().name, kind_label(self.scene().kind));
         // A name cut short takes all of the Ui it is in, not the width of the list.
@@ -82,7 +83,12 @@ impl Editor {
                     .response
             })
             .inner;
-        if picker.rect.width() > room - 1. {
+        // By the text: a name cut short ends at a whole letter, often well before the edge.
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        let whole = ui
+            .painter()
+            .layout_no_wrap(name.clone(), font, crate::theme::TEXT);
+        if whole.size().x > name_room {
             picker.on_hover_text(name);
         }
         if scene_id != self.scene_id {
@@ -272,13 +278,7 @@ impl Editor {
                                     }
                                 });
                         } else {
-                            widgets::hint(
-                                ui,
-                                &format!(
-                                    "A cena e seus {objects} objetos saem do projeto. Você \
-                                     poderá desfazer com Ctrl+Z."
-                                ),
-                            );
+                            widgets::hint(ui, &leaving_text(objects));
                         }
                         widgets::dialog_footer(ui, |ui| {
                             if free {
@@ -329,6 +329,16 @@ impl Editor {
             }
         }
     }
+}
+
+/// What deleting a scene with this many objects takes away.
+fn leaving_text(objects: usize) -> String {
+    let what = match objects {
+        0 => "A cena sai do projeto.".to_owned(),
+        1 => "A cena e seu objeto saem do projeto.".to_owned(),
+        n => format!("A cena e seus {n} objetos saem do projeto."),
+    };
+    format!("{what} Você poderá desfazer com Ctrl+Z.")
 }
 
 fn kind_text(ui: &egui::Ui, width: f32, text: &str) -> std::sync::Arc<egui::Galley> {
@@ -481,4 +491,23 @@ fn reference_row(ui: &mut egui::Ui, reference: &str) {
         _ => (reference, String::new()),
     };
     widgets::reference_row(ui, Icon::Logic, object, &detail);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::leaving_text;
+
+    #[test]
+    fn deleting_a_scene_counts_its_objects() {
+        for (objects, what) in [
+            (0, "A cena sai do projeto."),
+            (1, "A cena e seu objeto saem do projeto."),
+            (2, "A cena e seus 2 objetos saem do projeto."),
+        ] {
+            assert_eq!(
+                leaving_text(objects),
+                format!("{what} Você poderá desfazer com Ctrl+Z.")
+            );
+        }
+    }
 }

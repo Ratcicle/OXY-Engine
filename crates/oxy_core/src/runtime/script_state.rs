@@ -561,8 +561,7 @@ impl Runtime {
         };
         Some(format!(
             "{path} declara agora {}, que {who} {lack}: ler dá nil até você parar o teste e \
-             anexar o script de novo a eles (Anexar, na Biblioteca), o que cria os atributos \
-             que faltam",
+             criar o que falta (Criar atributos que faltam, nas Propriedades)",
             and(&names)
         ))
     }

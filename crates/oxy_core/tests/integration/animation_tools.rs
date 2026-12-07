@@ -1268,7 +1268,7 @@ fn a_mirror_that_would_shear_is_refused() {
         &piece,
         key(0., posed(&rig, "Peça", |t| t.scale = [2., 1., 1.]), Linear),
     );
-    refused(&clip, "Peça ficaria deformada ao espelhar.", |c| {
+    refused(&clip, "A peça Peça ficaria deformada ao espelhar.", |c| {
         mirror_clip(c, &rig.scene, &rig.id("Modelo"), Axis::X)
     });
 }

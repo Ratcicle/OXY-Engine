@@ -659,13 +659,15 @@ fn guard_target(
             shown(&target)
         )));
     }
-    if protected
+    if let Some(engine) = protected
         .iter()
-        .any(|folder| overlaps(&target, &real(folder)))
+        .find(|folder| overlaps(&target, &real(folder)))
     {
         return Err(ExportError::UnsafeDestination(format!(
-            "A pasta do jogo ({}) não pode ficar dentro da pasta da OXY Engine nem contê-la; escolha outro destino.",
-            shown(&target)
+            "A pasta do jogo ({}) não pode ficar dentro da pasta da OXY Engine ({}) nem contê-la; \
+             escolha outro destino.",
+            shown(&target),
+            shown(engine)
         )));
     }
     Ok(())

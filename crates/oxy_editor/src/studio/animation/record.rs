@@ -229,6 +229,9 @@ impl Editor {
     /// changed. The angles of a key are wound to its track: the gesture gets its own angles, the
     /// ones on screen when it began, with what the number changed.
     pub(crate) fn pose_animation_key(&mut self, id: &str, key: &Transform, mut edited: Transform) {
+        // The card shows the key, not the Pose-base: the gesture starts from the key's pose, so a
+        // number equal to the one at rest is a move too.
+        self.studio.animation.preview = true;
         let clip = self.chosen_animation().map(|clip| clip.id.clone());
         let gesture = self.studio.animation.record.as_ref();
         let posing = gesture
@@ -239,8 +242,8 @@ impl Editor {
             for (axis, angle) in edited.rotation.iter_mut().enumerate() {
                 let mut turns = posed.rotation[axis] - key.rotation[axis];
                 if !began {
-                    // The piece may be on screen away from its key, with the preview off: only
-                    // the whole turns between them count.
+                    // Rounding may leave the pose on screen a little away from the key: only the
+                    // whole turns between them count.
                     turns = (turns / TAU).round() * TAU;
                 }
                 if turns.abs() > 1e-4 {

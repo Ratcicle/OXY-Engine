@@ -10,6 +10,18 @@ use crate::script::{
 use crate::script_files::TYPES_PATH;
 use serde_json::{Map, Value as Json, json};
 
+/// A whole script, as small as one gets: the module's table, a declaration, two callbacks and
+/// the return.
+const SKELETON: &str = "\
+local M = {}
+M.attributes = { Velocidade = 2 }
+function M.on_start(self) print(self.name) end
+function M.on_step(self)
+    self.position += vector.create(0, self.attr.Velocidade * time.dt, 0)
+end
+return M
+";
+
 /// What a row is, in the catalog.
 fn kind_name(f: &ApiFn) -> &'static str {
     match f.kind {
@@ -134,8 +146,8 @@ fn area_named(asked: &str) -> Result<Area, String> {
 }
 
 /// The API section of the catalog. Without `names` and `area`, each area with the names of its
-/// rows, `total` and the file of the types; with them, those rows in full (see [`row`]), in the
-/// registry's order, paged by `page`.
+/// rows, `total`, the file of the types and a whole script ([`SKELETON`]); with them, those rows
+/// in full (see [`row`]), in the registry's order, paged by `page`.
 pub(super) fn section(names: &[String], area: Option<&str>, page: Page) -> Result<Json, String> {
     if names.is_empty() && area.is_none() {
         let areas: Vec<Json> = Area::ALL
@@ -155,6 +167,7 @@ pub(super) fn section(names: &[String], area: Option<&str>, page: Page) -> Resul
             "areas": areas,
             "total": API.len(),
             "types_file": TYPES_PATH,
+            "skeleton": SKELETON,
         }));
     }
     let mut rows: Vec<&'static ApiFn> = if names.is_empty() {
@@ -206,6 +219,36 @@ mod tests {
         assert!(named_rows(&["nada.".into()]).is_err());
         assert_eq!(area_named("Áudio").unwrap(), Area::Audio);
         assert!(area_named("som").unwrap_err().contains("audio"));
+    }
+
+    /// The script the catalog shows is one that runs.
+    #[test]
+    fn the_skeleton_runs() {
+        use crate::{
+            document::{Entity, Project, Value},
+            runtime::{FIXED_DT, InputFrame, Runtime, RuntimeOptions},
+            script::{ScriptRef, ScriptSources},
+        };
+        let brief = section(&[], None, Page::ALL).unwrap();
+        let text = brief["skeleton"].as_str().unwrap();
+        let mut project = Project::new("Esqueleto");
+        let mut lift = Entity::new("Elevador", None);
+        lift.scripts = vec![ScriptRef::new("a.luau")];
+        lift.attributes
+            .insert("Velocidade".into(), Value::Number(2.));
+        project.scenes[0].entities.push(lift);
+        let options = RuntimeOptions {
+            scripts: std::sync::Arc::new(ScriptSources::from_texts([("a.luau", text)])),
+            ..Default::default()
+        };
+        let mut rt = Runtime::with_options(&project, &project.start_scene, options).unwrap();
+        for _ in 0..60 {
+            rt.advance(FIXED_DT, &InputFrame::default());
+        }
+        let lines: Vec<&str> = rt.logs.iter().map(|line| line.text.as_str()).collect();
+        assert_eq!(lines, ["Elevador · Elevador"]);
+        let height = rt.scene().entities[0].transform.position[1];
+        assert!((height - 2.).abs() < 0.1, "{height}");
     }
 
     #[test]

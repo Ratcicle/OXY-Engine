@@ -153,14 +153,19 @@ fn install_proxy(lua: &Lua, base: &Table) -> mlua::Result<()> {
         })?
     };
     let write = lua.create_function(|lua, (_, key, _): (LuaValue, LuaValue, LuaValue)| {
-        Err::<(), _>(located(
-            lua,
+        let name = key.to_string().unwrap_or_default();
+        let message = if registry::callback(&name).is_some() {
             format!(
-                "variáveis globais não existem nos scripts ({}); use local, self.state ou um \
-                 atributo",
-                key.to_string().unwrap_or_default()
-            ),
-        ))
+                "{name} é uma função do módulo: escreva function Modulo.{name}(self) na tabela \
+                 que o script devolve (local Modulo = {{}} … return Modulo)"
+            )
+        } else {
+            format!(
+                "variáveis globais não existem nos scripts ({name}); use local, self.state ou um \
+                 atributo"
+            )
+        };
+        Err::<(), _>(located(lua, message))
     })?;
     let meta = lua.create_table()?;
     meta.raw_set("__index", read)?;

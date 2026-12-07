@@ -75,6 +75,9 @@ impl Editor {
             self.animation_properties(ui, &mut clip);
             self.animation_clip_card(ui, &mut clip);
             if clip != old {
+                // The card changed the clip itself: a recording gesture still held by a field
+                // would write its own start over the change.
+                self.studio.animation.record = None;
                 self.store_animation(clip);
             }
         });

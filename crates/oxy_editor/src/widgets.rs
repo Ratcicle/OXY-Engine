@@ -1843,19 +1843,21 @@ pub fn hint(ui: &mut Ui, text: &str) {
     ui.add(egui::Label::new(RichText::new(text).size(12.).color(theme::TEXT_MUTED)).wrap());
 }
 
-/// Title row of a dialog with its close button; true when the button was clicked.
+/// Title row of a dialog with its close button; true when the button was clicked. A title too
+/// long for the room beside the button is cut short, and shows whole when pointed at.
 pub fn dialog_header(ui: &mut Ui, title: &str) -> bool {
-    let mut close = false;
-    ui.horizontal(|ui| {
-        ui.label(
-            RichText::new(title)
-                .font(theme::medium(15.))
-                .color(theme::TEXT),
+    let title = RichText::new(title)
+        .font(theme::medium(15.))
+        .color(theme::TEXT);
+    let (_, close) = egui::containers::Sides::new()
+        .height(26.)
+        .shrink_left()
+        .truncate()
+        .show(
+            ui,
+            |ui| ui.with_layout(Layout::left_to_right(Align::Min), |ui| ui.label(title)),
+            |ui| icons::small(ui, Icon::Close, "Fechar", 26.).clicked(),
         );
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            close = icons::small(ui, Icon::Close, "Fechar", 26.).clicked();
-        });
-    });
     ui.add_space(8.);
     close
 }

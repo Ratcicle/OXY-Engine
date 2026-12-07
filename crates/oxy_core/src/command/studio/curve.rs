@@ -124,7 +124,16 @@ pub(super) fn create_curve(
     level.entities.push(entity);
     studio_curve::adopt_parent_source(level, &created);
     let size = placed.built.size;
-    let metres = |v: f32| format!("{v:.2}").replace('.', ",");
+    // Thousandths for a small piece and for a thin side: no side above zero reads as zero.
+    let small = size.max_element() < 0.1;
+    let metres = |v: f32| {
+        match v {
+            v if v > 0. && v < 0.0005 => "menos de 0.001".to_owned(),
+            v if small || v > 0. && v < 0.01 => format!("{v:.3}"),
+            v => format!("{v:.2}"),
+        }
+        .replace('.', ",")
+    };
     let mut notes = vec![format!(
         "{} com {faces} faces, {} × {} × {} m (largura e altura no plano, e a profundidade)",
         name.unwrap_or(drawn.name),

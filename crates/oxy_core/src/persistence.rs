@@ -352,13 +352,15 @@ fn new_project_folder(folder: &Path, protected: &[PathBuf]) -> Result<PathBuf, P
         ));
     }
     let resolved = real(&folder);
-    if protected
+    if let Some(engine) = protected
         .iter()
-        .any(|engine| overlaps(&resolved, &real(engine)))
+        .find(|engine| overlaps(&resolved, &real(engine)))
     {
         return refuse(format!(
-            "A pasta do projeto ({}) não pode ficar dentro da pasta da OXY Engine nem contê-la; escolha outra pasta.",
-            folder.display()
+            "A pasta do projeto ({}) não pode ficar dentro da pasta da OXY Engine ({}) nem \
+             contê-la; escolha outra pasta.",
+            folder.display(),
+            fs_ops::shown(engine)
         ));
     }
     let project_file = |path: &Path| {

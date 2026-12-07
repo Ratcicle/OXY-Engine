@@ -999,6 +999,25 @@ return M
     assert!(errors(&rt).is_empty(), "{:?}", rt.logs);
 }
 
+/// A script that came to declare an attribute after it was attached: the object lacks it, and
+/// the error says how to create it, not to declare it.
+#[test]
+fn an_error_about_nil_says_how_to_create_a_declared_attribute() {
+    let coin = object("Moeda");
+    let id = coin.id.clone();
+    let mut project = Project::new("Nil");
+    project.scenes[0].entities.push(coin);
+    let source = "local M = {}\nM.attributes = { Giro = 90 }\n\
+                  function M.turn(self) return self.attr.Giro + 1 end\nreturn M\n";
+    let mut rt = run(&project, &[(PATH, source)]);
+    assert_eq!(
+        failed(call(&mut rt, &id, "turn")).message,
+        "tentou fazer uma conta (add) com um valor nil e um número (esta linha leu \
+         Moeda.attr.Giro, que Moeda não tem, embora um script do objeto o declare: crie-o com \
+         Criar atributos que faltam, no cartão Scripts, ou com o create_missing_attributes do MCP)"
+    );
+}
+
 #[test]
 fn an_error_about_nil_names_the_attribute_the_call_read_as_nil() {
     let mut door = object("Porta");

@@ -830,7 +830,7 @@ impl Editor {
                     .unwrap_or_else(|| "mova ou gire a peça para criar uma pose provisória".into());
                 (
                     theme::ACCENT_BRIGHT,
-                    format!("{} pronta para posar", entity.name),
+                    format!("Peça {} pronta para posar", entity.name),
                     hint,
                 )
             }

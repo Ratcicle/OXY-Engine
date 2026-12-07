@@ -1140,6 +1140,75 @@ fn is_id(bytes: &[u8]) -> bool {
         })
 }
 
+/// `text` with each ID in it that `name` knows as that name.
+fn with_names<'a>(text: &str, mut name: impl FnMut(&str) -> Option<&'a str>) -> String {
+    let bytes = text.as_bytes();
+    let mut named = String::with_capacity(text.len());
+    let (mut start, mut i) = (0, 0);
+    while i + 36 <= bytes.len() {
+        if (i == 0 || !bytes[i - 1].is_ascii_alphanumeric()) && is_id(&bytes[i..i + 36]) {
+            if let Some(name) = name(&text[i..i + 36]) {
+                named.push_str(&text[start..i]);
+                named.push_str(name);
+                start = i + 36;
+            }
+            i += 36;
+        } else {
+            i += 1;
+        }
+    }
+    named.push_str(&text[start..]);
+    named
+}
+
+/// The text of a line of the log of `runtime` as a person reads it, without IDs: a node's as
+/// "Objeto · mensagem", and the engine's own with the names of what it is about. A script's is
+/// already so.
+pub fn person_line(runtime: Option<&Runtime>, line: &LogLine) -> String {
+    let text = line.text.as_str();
+    if line.script.is_some() || line.level == LogLevel::Error {
+        return text.to_owned();
+    }
+    let name = |id: &str| -> &str {
+        if let Some(object) = line.object.as_ref().filter(|object| object.id == id) {
+            return &object.name;
+        }
+        let Some(runtime) = runtime else {
+            return REMOVED;
+        };
+        let project = runtime.project();
+        let entity = runtime
+            .scene()
+            .entity(id)
+            .or_else(|| project.scenes.iter().find_map(|scene| scene.entity(id)));
+        entity
+            .map(|entity| entity.name.as_str())
+            .or_else(|| project.scene(id).map(|scene| scene.name.as_str()))
+            .or_else(|| project.asset(id).map(|asset| asset.name.as_str()))
+            .unwrap_or(REMOVED)
+    };
+    let named = |text: &str| with_names(text, |id| Some(name(id)));
+    if let Some((object, _, message)) = node_line(text) {
+        return format!("{} · {}", name(object), named(message));
+    }
+    // These name their object by its ID, whatever form it has.
+    for what in ["Personagem ", "Câmera "] {
+        if let Some((id, rest)) = text
+            .strip_prefix(what)
+            .and_then(|rest| rest.split_once(": "))
+        {
+            return format!("{what}{}: {}", name(id), named(rest));
+        }
+    }
+    if text.starts_with("Animação ")
+        && let Some((clip, rest)) = text.split_once(": trilha de ")
+        && let Some((id, why)) = rest.split_once(" ignorada ")
+    {
+        return format!("{clip}: trilha de {} ignorada {why}", name(id));
+    }
+    named(text)
+}
+
 /// A runtime log line as an entry with names: object and node IDs become fields, and IDs of
 /// objects and scenes left in the text become their names. `traces` are the step's own: they
 /// name the node of a spawned copy that is already gone. A script's line keeps its file and
@@ -1179,34 +1248,19 @@ fn log_entry(lookup: Lookup, traces: &[NodeTrace], time: f64, log: &LogLine) -> 
         entry.text = message.into();
     }
     let text = std::mem::take(&mut entry.text);
-    let bytes = text.as_bytes();
-    let mut start = 0;
-    let mut i = 0;
-    while i + 36 <= bytes.len() {
-        if (i == 0 || !bytes[i - 1].is_ascii_alphanumeric()) && is_id(&bytes[i..i + 36]) {
-            let id = &text[i..i + 36];
-            let name = if let Some(name) = lookup.name(id) {
-                if entry.object.is_none() {
-                    entry.object = Some(Named {
-                        id: id.into(),
-                        name: name.into(),
-                    });
-                }
-                Some(name)
-            } else {
-                lookup.runtime.project().scene(id).map(|s| s.name.as_str())
-            };
-            if let Some(name) = name {
-                entry.text.push_str(&text[start..i]);
-                entry.text.push_str(name);
-                start = i + 36;
+    entry.text = with_names(&text, |id| {
+        if let Some(name) = lookup.name(id) {
+            if entry.object.is_none() {
+                entry.object = Some(Named {
+                    id: id.into(),
+                    name: name.into(),
+                });
             }
-            i += 36;
+            Some(name)
         } else {
-            i += 1;
+            lookup.runtime.project().scene(id).map(|s| s.name.as_str())
         }
-    }
-    entry.text.push_str(&text[start..]);
+    });
     entry
 }
 
@@ -3938,6 +3992,71 @@ mod tests {
             }
         );
         assert!(stuck.runtime.is_none());
+    }
+
+    #[test]
+    fn a_person_reads_names_where_the_log_has_ids() {
+        let (project, id, node) = project();
+        let runtime = Runtime::new(&project, &project.start_scene).unwrap();
+        let scene = &project.scenes[0];
+        let gone = crate::document::new_id();
+        let line = |text: String, object: Option<(&str, &str)>| LogLine {
+            text,
+            object: object.map(|(id, name)| crate::runtime::LogObject {
+                id: id.into(),
+                name: name.into(),
+            }),
+            ..LogLine::default()
+        };
+        for (line, expected) in [
+            (
+                line(format!("[{id} / {node}] Abriu"), None),
+                "Porta · Abriu".to_owned(),
+            ),
+            // A copy that already left keeps the name it had.
+            (
+                line(
+                    format!("Objeto {gone} / nó {node}: falta {id}. Comportamento interrompido."),
+                    Some((&gone, "Cópia")),
+                ),
+                "Cópia · falta Porta. Comportamento interrompido.".into(),
+            ),
+            (
+                line(format!("[{gone} / {node}] Abriu"), None),
+                "objeto removido · Abriu".into(),
+            ),
+            // IDs of any form, as the examples have.
+            (
+                line("Personagem corpo: parado.".into(), Some(("corpo", "Ana"))),
+                "Personagem Ana: parado.".into(),
+            ),
+            (
+                line(format!("Câmera {}: sem alvo.", scene.id), None),
+                format!("Câmera {}: sem alvo.", scene.name),
+            ),
+            (
+                line(
+                    format!("Animação Andar: trilha de {id} ignorada porque a raiz se move."),
+                    None,
+                ),
+                "Animação Andar: trilha de Porta ignorada porque a raiz se move.".into(),
+            ),
+            (
+                line("Limite de trabalho atingido.".into(), None),
+                "Limite de trabalho atingido.".into(),
+            ),
+        ] {
+            assert_eq!(person_line(Some(&runtime), &line), expected);
+        }
+        // What a script printed stays as it printed it.
+        let printed = LogLine {
+            script: Some(crate::runtime::ScriptLocation {
+                path: "a.luau".into(),
+                line: 1,
+            }),
+            ..line(format!("Porta · {id}"), None)
+        };
+        assert_eq!(person_line(Some(&runtime), &printed), printed.text);
     }
 
     #[test]

@@ -25,10 +25,7 @@ pub enum MigrationError {
     UnknownName(UnknownName),
     #[error("Versão de projeto ausente ou inválida")]
     MissingVersion,
-    #[error(
-        "Versão de projeto {found} incompatível; esta OXY Engine lê 1 a {max}. O arquivo foi preservado.",
-        max = SCHEMA_VERSION
-    )]
+    #[error("{}", unsupported(*.found))]
     UnsupportedVersion { found: u64 },
     #[error("Ações de entrada inválidas")]
     InvalidInputBindings,
@@ -57,6 +54,22 @@ pub enum MigrationError {
 impl From<MigrationError> for String {
     fn from(error: MigrationError) -> Self {
         error.to_string()
+    }
+}
+
+/// Why a document of the format `found` is not read: a newer OXY saved it, or no OXY did.
+fn unsupported(found: u64) -> String {
+    if found > u64::from(SCHEMA_VERSION) {
+        format!(
+            "O projeto foi salvo por uma OXY mais nova (formato {found}); esta OXY Engine lê até \
+             o formato {SCHEMA_VERSION}. Atualize a OXY Engine para abri-lo. O arquivo foi \
+             preservado."
+        )
+    } else {
+        format!(
+            "Versão de projeto {found} incompatível; esta OXY Engine lê 1 a {SCHEMA_VERSION}. O \
+             arquivo foi preservado."
+        )
     }
 }
 

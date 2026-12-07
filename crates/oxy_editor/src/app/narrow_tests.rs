@@ -118,17 +118,38 @@ fn angle(h: &Headless, piece: &str) -> Option<f32> {
     Some(key.transform.rotation[2].to_degrees())
 }
 
+/// The middle of each number on the line of `label`, from the left.
+fn fields(h: &Headless, label: &str) -> Vec<Pos2> {
+    let line = text_rect(h, label);
+    let mut beside: Vec<Pos2> = texts(h)
+        .into_iter()
+        .filter(|(text, rect, _)| {
+            rect.left() > line.right()
+                && (rect.center().y - line.center().y).abs() < 4.
+                && text.contains(|c: char| c.is_ascii_digit())
+        })
+        .map(|(_, rect, _)| rect.center())
+        .collect();
+    beside.sort_by(|a, b| a.x.total_cmp(&b.x));
+    assert!(!beside.is_empty(), "no field of {label}: {:?}", h.texts);
+    beside
+}
+
 /// The middle of the Z field of Rotação: the last of the three numbers of its line.
 fn turn_field(h: &Headless) -> Pos2 {
-    let line = text_rect(h, "Rotação");
-    let texts = texts(h);
-    let beside = texts.iter().filter(|(_, rect, _)| {
-        rect.left() > line.right() && (rect.center().y - line.center().y).abs() < 4.
-    });
-    let last = beside.max_by(|a, b| a.1.left().total_cmp(&b.1.left()));
-    last.unwrap_or_else(|| panic!("no field: {:?}", h.texts))
-        .1
-        .center()
+    *fields(h, "Rotação").last().unwrap()
+}
+
+/// Clicks the number at `at` and types `text` over it, with no Enter.
+fn type_over(h: &mut Headless, at: Pos2, text: &str) {
+    h.frame_after(1., vec![Event::PointerMoved(at)]);
+    h.frame(vec![h.button(at, true)]);
+    h.frame(vec![h.button(at, false)]);
+    rest(h, 2);
+    for letter in text.chars() {
+        h.frame(vec![Event::Text(letter.into())]);
+        rest(h, 2);
+    }
 }
 
 #[test]
@@ -201,6 +222,61 @@ fn a_number_of_two_digits_typed_in_the_pose_reaches_both_sides() {
     assert!(sides[0] > 50., "{sides:?}");
     assert!((sides[1] + sides[0]).abs() < 0.01, "{sides:?}");
     assert_eq!(h.steps(), (steps + 2, false));
+}
+
+/// The instant and the duration are no part of the recording gesture that a field still typed in
+/// holds: the next number of the pose does not undo them.
+#[test]
+fn what_is_typed_between_two_numbers_of_the_pose_stays() {
+    let mut h = animating(true);
+    let at = turn_field(&h);
+    type_over(&mut h, at, "45");
+    assert!((angle(&h, LEFT).unwrap() - 45.).abs() < 0.01);
+    let at = fields(&h, "Instante")[0];
+    type_over(&mut h, at, "0.7");
+    let at = fields(&h, "Duração")[0];
+    type_over(&mut h, at, "3");
+    let at = fields(&h, "Rotação")[0];
+    type_over(&mut h, at, "10");
+    h.key(egui::Key::Enter, egui::Modifiers::NONE);
+    rest(&mut h, 3);
+    let clip = acenar(&h);
+    assert_eq!(clip.duration, 3.);
+    let keys = |piece: &str| {
+        let track = clip.tracks.iter().find(|track| track.target == piece);
+        let keys = track.unwrap().keyframes.iter().skip(1);
+        keys.map(|key| {
+            let turn = key.transform.rotation.map(|turn| turn.to_degrees().round());
+            ((key.time * 100.).round(), turn)
+        })
+        .collect::<Vec<_>>()
+    };
+    assert_eq!(keys(LEFT), [(70., [10., 0., 45.])]);
+    // The other arm follows the second number at the key's new instant.
+    assert_eq!(keys(RIGHT).last(), Some(&(70., [10., 0., -45.])));
+    assert!((h.editor.studio.animation.time - 0.7).abs() < 1e-3);
+}
+
+/// With the Pose-base showing, a number of the card of the key that is the one at rest is
+/// written too.
+#[test]
+fn a_key_takes_the_number_at_rest_with_the_pose_base_showing() {
+    let mut h = animating(true);
+    let at = turn_field(&h);
+    type_over(&mut h, at, "45");
+    h.key(egui::Key::Enter, egui::Modifiers::NONE);
+    rest(&mut h, 3);
+    h.editor.studio.animation.preview = false;
+    rest(&mut h, 2);
+    assert!(h.shows("Quadro-chave"), "{:?}", h.texts);
+    let at = turn_field(&h);
+    type_over(&mut h, at, "0");
+    h.key(egui::Key::Enter, egui::Modifiers::NONE);
+    rest(&mut h, 3);
+    for side in [LEFT, RIGHT] {
+        let turn = angle(&h, side).expect(side);
+        assert!(turn.abs() < 0.01, "{side} {turn}");
+    }
 }
 
 /// The angles of a key are wound to its track, a whole turn away from the ones on screen: a
@@ -301,6 +377,97 @@ fn a_long_scene_name_keeps_to_the_hierarchy() {
             let (_, name, _) = name.expect("the piece after the scene");
             assert!(name.right() <= panel.right(), "{width}: {name:?} {panel:?}");
         }
+    }
+}
+
+#[test]
+fn a_scene_name_cut_short_shows_whole_when_pointed_at() {
+    for (name, cut) in [
+        ("Corredor da escalada", true),
+        (LONG, true),
+        ("Pista", false),
+    ] {
+        for width in [920., 1440.] {
+            let mut h = model();
+            h.editor.scene_mut().name = name.into();
+            resize(&mut h, width, 600.);
+            let full = format!("{name} · 3D");
+            let plus = h.control("Criar cena").expect("Criar cena");
+            // The texts laid out whole: the one cut short, and its tooltip.
+            let shown = |h: &Headless| {
+                let texts = texts(h).into_iter().filter(|(text, ..)| *text == full);
+                texts.map(|(_, rect, _)| rect).collect::<Vec<_>>()
+            };
+            let before = shown(&h);
+            let picker = before.iter().find(|rect| rect.right() < plus.left());
+            let picker = picker.expect("the name of the scene").center();
+            h.frame(vec![Event::PointerMoved(picker)]);
+            for _ in 0..4 {
+                h.frame_after(1., Vec::new());
+            }
+            let more = shown(&h).len() - before.len();
+            assert_eq!(more, usize::from(cut), "{width} {name}");
+        }
+    }
+}
+
+/// The title of a dialog's header `width` points wide, whether it is cut short, and its X.
+fn header(
+    width: f32,
+    title: &str,
+    draw: impl Fn(&mut egui::Ui, &str) -> bool,
+) -> (Rect, bool, Rect) {
+    let ctx = egui::Context::default();
+    crate::theme::apply(&ctx);
+    let _ = crate::icons::qa_controls(&ctx);
+    let mut found = None;
+    for _ in 0..3 {
+        let mut close = None;
+        let output = ctx.run(Default::default(), |ctx| {
+            egui::Area::new("dialog".into())
+                .fixed_pos(pos2(20., 20.))
+                .show(ctx, |ui| {
+                    ui.set_width(width);
+                    draw(ui, title);
+                });
+            close = crate::icons::qa_controls(ctx)
+                .into_iter()
+                .find(|(name, _)| name == "Fechar");
+        });
+        let text = output.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) => Some((
+                text.galley.rect.translate(text.pos.to_vec2()),
+                text.galley.elided,
+            )),
+            _ => None,
+        });
+        found = text.zip(close);
+    }
+    let ((title, cut), (_, close)) = found.expect("the title and the X");
+    (title, cut, close)
+}
+
+#[test]
+fn the_title_of_a_dialog_never_runs_under_its_x() {
+    // A title that fits stays where it was before a long one could be cut.
+    let plain = |ui: &mut egui::Ui, title: &str| {
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(title).font(crate::theme::medium(15.)));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                crate::icons::small(ui, crate::icons::Icon::Close, "Fechar", 26.).clicked()
+            })
+            .inner
+        })
+        .inner
+    };
+    let short = "Novo projeto";
+    let long = format!("Não é possível excluir “{}”", "nome comprido".repeat(5));
+    for width in [460., 160.] {
+        let now = header(width, short, crate::widgets::dialog_header);
+        assert_eq!(now, header(width, short, plain), "{width}");
+        let (title, cut, close) = header(width, &long, crate::widgets::dialog_header);
+        assert!(cut && title.right() <= close.left(), "{title:?} {close:?}");
+        assert_eq!(close, now.2, "{width}");
     }
 }
 
@@ -406,5 +573,39 @@ fn the_import_button_never_covers_the_tabs() {
     }
     assert_eq!(labels[0], format!("Importar para {LONG}…"));
     assert!(labels[1..3].iter().all(|label| *label != labels[0]));
+    // With nothing searched, the button takes the room of the search; a search in use keeps its
+    // box, where it is cleared, also once its last letter goes.
+    let import = |h: &Headless| {
+        let mut texts = texts(h).into_iter();
+        let button = texts.find(|(text, ..)| text.starts_with("Importar"));
+        button.map_or(String::new(), |(text, ..)| text)
+    };
+    for (width, label) in [(920., &labels[1]), (600., &labels[3])] {
+        resize(&mut h, width, 600.);
+        assert!(!h.shows("Buscar no projeto…"), "{width} {:?}", h.texts);
+        h.editor.library.search = "porta".into();
+        rest(&mut h, 3);
+        assert!(import(&h).len() < label.len(), "{width} {}", import(&h));
+        let search = text_rect(&h, "porta");
+        let tabs = text_rect(&h, "Avisos");
+        assert!(search.left() > tabs.right(), "{width} {search:?} {tabs:?}");
+        let at = search.center();
+        h.frame_after(1., vec![Event::PointerMoved(at)]);
+        h.frame(vec![h.button(at, true)]);
+        h.frame(vec![h.button(at, false)]);
+        h.key(egui::Key::End, egui::Modifiers::NONE);
+        for _ in 0..5 {
+            h.key(egui::Key::Backspace, egui::Modifiers::NONE);
+        }
+        rest(&mut h, 2);
+        assert_eq!(h.editor.library.search, "");
+        assert!(h.keyboard_on_control() && h.shows("Buscar no projeto…"));
+        h.frame(vec![Event::Text("x".into())]);
+        assert_eq!(h.editor.library.search, "x");
+        h.key(egui::Key::Backspace, egui::Modifiers::NONE);
+        h.key(egui::Key::Escape, egui::Modifiers::NONE);
+        rest(&mut h, 3);
+        assert_eq!(&import(&h), label, "{width}");
+    }
     std::fs::remove_dir_all(root).unwrap();
 }

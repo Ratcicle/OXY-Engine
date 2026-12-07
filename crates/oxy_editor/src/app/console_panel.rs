@@ -156,9 +156,9 @@ pub(crate) fn remember_script_errors(seen: &mut ScriptErrors, runtime: &Runtime)
     }
 }
 
-/// The row of a line of the test's log: a script's error (one of `errors`), what a script
-/// printed or warned, or the game's own.
-pub(crate) fn log_row(line: &LogLine, errors: &ScriptErrors) -> Row {
+/// The row of a line of the log of the test `runtime`: a script's error (one of `errors`), what
+/// a script printed or warned, or the game's own, with names in place of its IDs.
+pub(crate) fn log_row(line: &LogLine, runtime: Option<&Runtime>, errors: &ScriptErrors) -> Row {
     let at = line.script.as_ref().map(|s| (s.path.clone(), s.line));
     if let Some((count, place)) = errors.get(line.text.as_str()) {
         let place = at.or_else(|| place.clone());
@@ -190,7 +190,7 @@ pub(crate) fn log_row(line: &LogLine, errors: &ScriptErrors) -> Row {
             row.script = true;
             row
         }
-        None => Row::new(Mark::Jogo, line.text.clone()),
+        None => Row::new(Mark::Jogo, oxy_core::headless::person_line(runtime, line)),
     }
 }
 
@@ -232,7 +232,7 @@ pub(crate) fn rows(
         .map(|message| message_row(message, warnings.contains(message.as_str())))
         .collect();
     if let Some(rt) = runtime {
-        rows.extend(rt.logs.iter().map(|line| log_row(line, errors)));
+        rows.extend(rt.logs.iter().map(|line| log_row(line, runtime, errors)));
         let operations = oxy_core::graph::registry();
         for trace in rt.traces.iter().rev().take(5).rev() {
             let operation = operations
@@ -504,6 +504,7 @@ mod tests {
         let mut errors = ScriptErrors::new();
         let error = "Porta · scripts/porta.luau:6: o atributo Nada não existe";
         errors.insert(error.into(), (37, Some(("scripts/porta.luau".into(), 6))));
+        let log_row = |line: &LogLine, errors: &ScriptErrors| log_row(line, None, errors);
         let row = log_row(&log(error, Some(("scripts/porta.luau", 6))), &errors);
         assert_eq!(
             row,
@@ -553,7 +554,38 @@ mod tests {
     }
 
     #[test]
+    fn the_games_lines_name_objects_and_never_show_an_id() {
+        let mut project = Project::new("Console");
+        let mut door = Entity::new("Porta", None);
+        let mut node = oxy_core::graph::Node::new("debug.message", [0.; 2]);
+        node.params
+            .insert("message".into(), Value::Text("Abriu".into()));
+        let start = oxy_core::graph::Node::new("event.scene_start", [0.; 2]);
+        door.graph.edges.push(oxy_core::graph::Edge {
+            from_node: start.id.clone(),
+            from_port: "exec".into(),
+            to_node: node.id.clone(),
+            to_port: "exec".into(),
+        });
+        door.graph.nodes.extend([start, node]);
+        let id = door.id.clone();
+        project.scenes[0].entities.push(door);
+        let mut runtime = Runtime::new(&project, &project.start_scene).unwrap();
+        runtime.advance(FIXED_DT, &InputFrame::default());
+        let written = runtime.logs.iter().find(|line| line.text.contains("Abriu"));
+        assert!(written.expect("the message").text.contains(&id));
+        let shown = rows(&[], &HashSet::new(), Some(&runtime), &ScriptErrors::new());
+        let game: Vec<&str> = shown
+            .iter()
+            .filter(|row| row.mark == Mark::Jogo)
+            .map(|row| row.text.as_str())
+            .collect();
+        assert_eq!(game, ["Porta · Abriu"]);
+    }
+
+    #[test]
     fn repeats_group_and_filters_pick_lines() {
+        let log_row = |line: &LogLine, errors: &ScriptErrors| log_row(line, None, errors);
         let printed = log("Porta · passo", Some(("scripts/porta.luau", 4)));
         let rows = grouped(vec![
             message_row("Salvo.", false),

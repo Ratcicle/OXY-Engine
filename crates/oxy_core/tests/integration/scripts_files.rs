@@ -485,8 +485,7 @@ fn a_reload_warns_of_attributes_a_new_text_declares_that_objects_lack() {
         report.warnings,
         [
             "scripts/vida.luau declara agora Escudo e Nome, que Porta e Porta 2 não têm: ler dá nil \
-          até você parar o teste e anexar o script de novo a eles (Anexar, na Biblioteca), o que \
-          cria os atributos que faltam"
+          até você parar o teste e criar o que falta (Criar atributos que faltam, nas Propriedades)"
         ]
     );
     // The reload wrote nothing in the game's log nor changed its state.
@@ -496,6 +495,21 @@ fn a_reload_warns_of_attributes_a_new_text_declares_that_objects_lack() {
     let report = rt.reload_scripts(Arc::new(ScriptSources::from_texts([(PATH, &*third)])));
     assert_eq!(report.reloaded, [PATH]);
     assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    // One object alone.
+    project.scenes[0].entities.retain(|e| e.name != "Porta 2");
+    let options = RuntimeOptions {
+        scripts: Arc::new(ScriptSources::from_texts([(PATH, first)])),
+        ..Default::default()
+    };
+    let mut rt = Runtime::with_options(&project, &project.start_scene, options).unwrap();
+    let report = rt.reload_scripts(Arc::new(ScriptSources::from_texts([(PATH, &*second)])));
+    assert_eq!(
+        report.warnings,
+        [
+            "scripts/vida.luau declara agora Escudo e Nome, que Porta não tem: ler dá nil até \
+             você parar o teste e criar o que falta (Criar atributos que faltam, nas Propriedades)"
+        ]
+    );
 }
 
 #[test]

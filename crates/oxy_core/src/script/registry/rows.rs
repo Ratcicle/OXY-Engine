@@ -1414,8 +1414,9 @@ pub static API: &[ApiFn] = &[
               tem; um que ele tem com outro tipo fica como está, com um aviso, e dois scripts do \
               objeto que declaram o mesmo nome com tipos diferentes também geram um aviso. Um \
               atributo declarado depois de anexar aparece ao anexar o script de novo, que só \
-              cria o que falta (o Anexar da Biblioteca e o arrastar também; um agente usa o \
-              `create_missing_attributes` do `oxy_apply`).",
+              cria o que falta (o botão Criar atributos que faltam, nas Propriedades, o Anexar da \
+              Biblioteca e o arrastar também; um agente usa o `create_missing_attributes` do \
+              `oxy_apply`).",
         help_en: "Module.attributes = {Name = default}: the attributes attach_script gives an \
                   object that lacks them (param.object(), param.surface(name?) and \
                   param.vector2(x, y) for the types with no literal); oxy_apply \

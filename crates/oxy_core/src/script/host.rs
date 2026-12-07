@@ -125,6 +125,7 @@ pub(crate) struct Module {
 /// An attribute the call in progress read as nil, which a later error about a nil names.
 #[derive(Clone, Debug)]
 pub(crate) struct NilRead {
+    pub id: Id,
     /// The object, by name.
     pub object: String,
     pub attribute: String,
@@ -348,7 +349,7 @@ impl Shared {
     }
 
     /// `error`, about a nil, with the attribute the call last read as nil.
-    fn explain_nil(&self, mut error: ScriptError) -> ScriptError {
+    fn explain_nil(&self, runtime: &Runtime, mut error: ScriptError) -> ScriptError {
         let Some(read) = self.nil_read.take() else {
             return error;
         };
@@ -364,6 +365,7 @@ impl Shared {
         let NilRead {
             object, attribute, ..
         } = &read;
+        let declared = !read.empty && self.declares(runtime, &read.id, attribute);
         let attribute = if is_identifier(attribute) {
             format!("{object}.attr.{attribute}")
         } else {
@@ -374,6 +376,12 @@ impl Shared {
                 " ({at} leu {attribute}, um atributo vazio, que dá nil: escolha o que ele aponta \
                  nas Propriedades ou com o set_attribute do MCP)"
             )
+        } else if declared {
+            format!(
+                " ({at} leu {attribute}, que {object} não tem, embora um script do objeto o \
+                 declare: crie-o com Criar atributos que faltam, no cartão Scripts, ou com o \
+                 create_missing_attributes do MCP)"
+            )
         } else {
             format!(
                 " ({at} leu {attribute}, que {object} não tem: um atributo ausente dá nil; \
@@ -381,6 +389,20 @@ impl Shared {
             )
         });
         error
+    }
+
+    /// Whether a script attached to the object `id` declares `attribute`.
+    fn declares(&self, runtime: &Runtime, id: &str, attribute: &str) -> bool {
+        let modules = self.modules.borrow();
+        runtime.entity(id).is_some_and(|e| {
+            e.scripts.iter().any(|script| {
+                let Some(Ok(module)) = modules.get(&script.path) else {
+                    return false;
+                };
+                let declared = module.attributes.as_ref();
+                declared.is_ok_and(|d| d.iter().any(|(name, _)| name == attribute))
+            })
+        })
     }
 
     /// The handle key of `id`, registering it: an error names the other object with the key.
@@ -926,7 +948,7 @@ impl ScriptHost {
             return ScriptCall::Failed(error);
         }
         if let Err(e) = result {
-            let failed = s.explain_nil(s.failure(&e, path, defined()));
+            let failed = s.explain_nil(runtime, s.failure(&e, path, defined()));
             // A memory past its limit stops the script, whatever stopped the call; a value
             // refused is said along with the call's error.
             return ScriptCall::Failed(match saved {

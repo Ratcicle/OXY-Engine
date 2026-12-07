@@ -427,6 +427,7 @@ fn index(shared: &Shared, mark: u64, key: u64, name: Option<&[u8]>) -> Result<Ou
             let e = runtime.entity(&id).expect("checked by object_id");
             let nil = |empty: bool| {
                 Out::NilFrom(NilRead {
+                    id: id.clone(),
                     object: e.name.clone(),
                     attribute: name.to_owned(),
                     empty,

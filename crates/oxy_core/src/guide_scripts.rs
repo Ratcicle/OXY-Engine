@@ -197,8 +197,9 @@ static PAGES: [Page; 4] = [
             Block::Text(
                 "Se o arquivo novo tem erro, o teste segue com a versão anterior, e o Console \
                  mostra a linha. Um atributo que o script passou a declarar é criado depois do \
-                 teste, ao anexar o script de novo: selecione os objetos e clique em Anexar na \
-                 Biblioteca, ou arraste o script para eles.",
+                 teste: nas Propriedades do objeto, o bloco do script fica com a borda amarela, e \
+                 **Criar atributos que faltam** os cria. Anexar o script de novo, pela Biblioteca \
+                 ou arrastando, faz o mesmo.",
             ),
             Block::Text(
                 "Um agente faz o mesmo pelo MCP: `oxy_scripts` grava e confere o arquivo, o \

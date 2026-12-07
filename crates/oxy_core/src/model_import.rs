@@ -1038,7 +1038,9 @@ pub fn plan(
     {
         warnings.push(format!(
             "O modelo \"{}\" deste projeto tem a mesma identidade do importado (talvez seja uma \
-             importação anterior dele); o importado ganhou outra, e os dois são modelos à parte",
+             importação anterior dele); o importado ganhou outra, e os dois são modelos à parte; \
+             para atualizar o antigo: place_model do importado, save_model dessa cópia com replace \
+             no antigo, e depois delete_entities da cópia e delete_asset do importado",
             holder.name
         ));
     }

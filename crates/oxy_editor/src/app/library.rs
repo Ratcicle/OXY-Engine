@@ -31,6 +31,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// The button that imports, where the folder it imports to is not told.
 const IMPORT: &str = "Importar…";
+/// The narrowest search box of the Biblioteca's header.
+const SEARCH_LEAST: f32 = 80.;
 /// The "novo" of a selected row, lighter than the row.
 const SELECTED_BADGE: Color32 = Color32::from_rgb(61, 95, 140);
 
@@ -527,9 +529,21 @@ impl Editor {
         );
         // Beside the tabs, never over them.
         let room = ui.available_width() - 8.;
-        let label = import_label(name.as_deref(), |label| {
-            crate::widgets::button_width(ui, label) <= room
-        });
+        let within = |room: f32| {
+            import_label(name.as_deref(), |label| {
+                crate::widgets::button_width(ui, label) <= room
+            })
+        };
+        // A search in use keeps its box, the only place to clear it.
+        let search = egui::Id::new("library_search");
+        let searching =
+            !self.library.search.is_empty() || ui.memory(|memory| memory.has_focus(search));
+        let beside = ui.available_width() - ui.spacing().item_spacing.x - SEARCH_LEAST - 12.;
+        let label = if searching && beside >= 26. {
+            within(beside)
+        } else {
+            within(room)
+        };
         let cut = label.as_ref() != Some(&whole);
         let import = ui
             .add_enabled_ui(!self.playing(), |ui| match label {
@@ -550,9 +564,10 @@ impl Editor {
         }
         // Narrow docks drop the search instead of overlapping the tabs.
         let width = (ui.available_width() - 12.).min(200.);
-        if width >= 80. {
+        if width >= SEARCH_LEAST {
             ui.add(
                 egui::TextEdit::singleline(&mut self.library.search)
+                    .id(search)
                     .hint_text("Buscar no projeto…")
                     .desired_width(width),
             );
@@ -1461,7 +1476,8 @@ impl Editor {
         };
         self.item_clicks(&response, lib, item, order, selected);
         if item.state == State::Missing {
-            let open = opening_click(&response).then_some(egui::SetOpenCommand::Bool(true));
+            let open =
+                opening_click(&response, selected).then_some(egui::SetOpenCommand::Bool(true));
             egui::Popup::from_response(&response)
                 .id(response.id.with("locate"))
                 .open_memory(open)
@@ -1481,7 +1497,8 @@ impl Editor {
         folder: &model::Folder,
     ) {
         let key = Key::Folder(folder.path.clone());
-        if open || response.double_clicked() {
+        let selected = self.library.selection.contains(&key);
+        if open || opening_click(response, selected) {
             self.open_place(Place::Folder(folder.path.clone()));
             self.library.selection.clear();
         } else if response.clicked() || response.secondary_clicked() {
@@ -1519,7 +1536,7 @@ impl Editor {
             self.library.selection = selection;
             self.library.anchor = Some(anchor);
         }
-        if opening_click(response) {
+        if opening_click(response, selected) {
             match (&item.key, item.kind) {
                 (Key::Script(path), _) if item.state != State::Missing => {
                     self.open_code(path, item.error_line.filter(|l| *l > 0).unwrap_or(1));
@@ -2651,11 +2668,14 @@ fn chip_width(ui: &egui::Ui, label: &str) -> f32 {
         + 18.
 }
 
-/// The double click that opens an item. With Ctrl or Shift a click only selects: egui counts
-/// two quick clicks as a double one even when each was on another item.
-fn opening_click(response: &egui::Response) -> bool {
+/// The double click that opens an item or a subfolder, `selected` when this frame began: egui
+/// counts two quick clicks as a double one even when each was on another item, and only the
+/// first click on this one selects it. With Ctrl or Shift a click only selects.
+fn opening_click(response: &egui::Response, selected: bool) -> bool {
     let modifiers = response.ctx.input(|i| i.modifiers);
-    response.double_clicked() && !(modifiers.ctrl || modifiers.command || modifiers.shift)
+    selected
+        && response.double_clicked()
+        && !(modifiers.ctrl || modifiers.command || modifiers.shift)
 }
 
 /// A chip of the Library's kinds: "Tudo 5", "Sons 2".
@@ -2954,6 +2974,55 @@ mod tests {
             let script = |name: &str| model::Key::Script(format!("Pista/{name}.luau"));
             assert_eq!(app.editor.library.selection, [script("um"), script("dois")]);
             assert!(!app.shows("Somente leitura"), "{:?}", app.texts);
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    /// Two quick clicks on different items, or on an item and a subfolder, only select the
+    /// second; two on the same one open it.
+    #[test]
+    fn quick_clicks_on_two_items_open_neither() {
+        for view in [View::List, View::Icons] {
+            let (mut app, root) = missing_sound(view, crate::app::headless::WINDOW);
+            std::fs::create_dir_all(root.join("Pista/Sons")).unwrap();
+            for name in ["um", "dois"] {
+                std::fs::write(root.join(format!("Pista/{name}.luau")), "return {}\n").unwrap();
+            }
+            app.editor.rebase_scan();
+            app.editor.script_status.look_again();
+            app.editor.refresh_scripts();
+            app.frame(Vec::new());
+            let pista = super::Place::Folder("Pista".into());
+            let script = model::Key::Script("Pista/dois.luau".into());
+            let folder = model::Key::Folder("Pista/Sons".into());
+            for (second, modifiers, selected) in [
+                ("Recurso: dois", egui::Modifiers::NONE, &script),
+                ("Subpasta: Sons", egui::Modifiers::NONE, &folder),
+                ("Subpasta: Sons", egui::Modifiers::CTRL, &folder),
+            ] {
+                app.frame_after(1., Vec::new());
+                let first = ("Recurso: um", egui::Modifiers::NONE);
+                for (name, modifiers) in [first, (second, modifiers)] {
+                    let at = app.control(name).expect(name).center();
+                    app.modifiers = modifiers;
+                    app.frame(vec![egui::Event::PointerMoved(at)]);
+                    app.frame(vec![app.button(at, true)]);
+                    app.frame(vec![app.button(at, false)]);
+                }
+                app.modifiers = egui::Modifiers::NONE;
+                app.frame(Vec::new());
+                assert!(app.editor.library.place == pista, "{second}");
+                assert_eq!(app.editor.library.selection, std::slice::from_ref(selected));
+                assert!(!app.shows("Somente leitura"), "{:?}", app.texts);
+            }
+            app.frame_after(1., Vec::new());
+            let at = app.control("Subpasta: Sons").unwrap().center();
+            for _ in 0..2 {
+                app.frame(vec![egui::Event::PointerMoved(at)]);
+                app.frame(vec![app.button(at, true)]);
+                app.frame(vec![app.button(at, false)]);
+            }
+            assert!(app.editor.library.place == super::Place::Folder("Pista/Sons".into()));
             std::fs::remove_dir_all(root).unwrap();
         }
     }

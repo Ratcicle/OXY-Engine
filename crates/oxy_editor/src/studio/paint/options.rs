@@ -40,7 +40,7 @@ const FILLED_TIP: &str = "Vale com Contorno.";
 const END_TIP: &str = "Até onde o gradiente vai: até a segunda cor, ou até sumir.";
 const BANDS_TIP: &str = "Faixas de cor lisa, de 2 a 256, em vez da passagem contínua.";
 const NO_BANDS_TIP: &str = "Vale com Faixas.";
-const WHERE_TIP: &str = "O que o gradiente pinta: a face onde o arraste começa ou a peça inteira. \
+const WHERE_TIP: &str = "O que o gradiente pinta: a face onde o arrasto começa ou a peça inteira. \
                          Com Só nas faces selecionadas, pinta as faces selecionadas.";
 const STAMP_TIPS: [&str; 2] = [
     "A origem anda junto com o traço.",

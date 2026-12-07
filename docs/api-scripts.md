@@ -917,7 +917,7 @@ end
 
 Os atributos que o script espera no objeto, com o valor padrão de cada um.
 
-O tipo sai do padrão: número, texto, booleano ou vetor (Vetor3); para os tipos sem valor literal, `param.object()`, `param.surface(nome?)` e `param.vector2(x, y)`. Anexar o script cria no objeto, no mesmo passo de desfazer, os que ele não tem; um que ele tem com outro tipo fica como está, com um aviso, e dois scripts do objeto que declaram o mesmo nome com tipos diferentes também geram um aviso. Um atributo declarado depois de anexar aparece ao anexar o script de novo, que só cria o que falta (o Anexar da Biblioteca e o arrastar também; um agente usa o `create_missing_attributes` do `oxy_apply`).
+O tipo sai do padrão: número, texto, booleano ou vetor (Vetor3); para os tipos sem valor literal, `param.object()`, `param.surface(nome?)` e `param.vector2(x, y)`. Anexar o script cria no objeto, no mesmo passo de desfazer, os que ele não tem; um que ele tem com outro tipo fica como está, com um aviso, e dois scripts do objeto que declaram o mesmo nome com tipos diferentes também geram um aviso. Um atributo declarado depois de anexar aparece ao anexar o script de novo, que só cria o que falta (o botão Criar atributos que faltam, nas Propriedades, o Anexar da Biblioteca e o arrastar também; um agente usa o `create_missing_attributes` do `oxy_apply`).
 
 - Para com erro: um padrão que não é número, texto, booleano, vetor nem marcador `param`: anexar avisa e não cria nenhum; `param.surface` com o nome de uma superfície que o projeto não tem: anexar avisa e não cria nenhum.
 - Em rede: leitura pura. Desde a 0.7.0.
