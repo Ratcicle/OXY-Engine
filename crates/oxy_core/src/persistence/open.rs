@@ -23,6 +23,10 @@ use std::{
 };
 
 /// What playing and exporting do while an asset with a problem is used, said after the problem.
+/// What a line says of a file that is not in the project's folder, as a scan of it and the
+/// opening tell.
+const GONE: &str = "não está mais na pasta do projeto";
+const NOT_THERE: &str = "não existe na pasta do projeto";
 const REFUSED: &str = "jogar e exportar ficam recusados enquanto o recurso for usado";
 
 /// What is wrong with an asset of an open project. The project opens all the same; playing and
@@ -451,7 +455,7 @@ pub fn adopt(
                     format!(" (talvez seja {})", near.join(" ou "))
                 };
                 adopted.warnings.push(format!(
-                    "{}: o arquivo {} não está mais na pasta do projeto{near}; {REFUSED}",
+                    "{}: o arquivo {} {GONE}{near}; {REFUSED}",
                     label(asset),
                     asset.path
                 ));
@@ -869,7 +873,7 @@ fn problem_line(asset: &Asset, state: &AssetState) -> String {
     let path = &asset.path;
     match state {
         AssetState::Missing => {
-            format!("{label}: o arquivo {path} não existe na pasta do projeto; {REFUSED}")
+            format!("{label}: o arquivo {path} {NOT_THERE}; {REFUSED}")
         }
         AssetState::Unreadable(why) => format!("{label}: o arquivo {path} {why}; {REFUSED}"),
         AssetState::InvalidPath(why) => {
@@ -882,6 +886,21 @@ fn problem_line(asset: &Asset, state: &AssetState) -> String {
             format!("{label}: o arquivo {path} não pode ser usado ({why}); {REFUSED}")
         }
     }
+}
+
+/// The path of the asset of `project` whose file `line`, a warning of the opening or of a scan
+/// of the folder ([`adopt`]), tells is not in the project's folder. None when it tells something
+/// else, or of a path no asset has anymore (a relinked one).
+pub fn missing_file<'a>(project: &'a Project, line: &str) -> Option<&'a str> {
+    if !line.contains(GONE) && !line.contains(NOT_THERE) {
+        return None;
+    }
+    let told = |asset: &&Asset| {
+        line.strip_prefix(&format!("{}: o arquivo {} ", label(asset), asset.path))
+            .is_some_and(|rest| rest.starts_with(GONE) || rest.starts_with(NOT_THERE))
+    };
+    let asset = project.assets.iter().find(told)?;
+    Some(&asset.path)
 }
 
 /// How an asset of an open project stands on the disk now (see [`check_assets`]).

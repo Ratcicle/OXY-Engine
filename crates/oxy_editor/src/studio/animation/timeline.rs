@@ -961,21 +961,28 @@ impl Editor {
             },
         );
         let pending = self.studio.animation.drafts.contains_key(&entity.id);
-        let text_right = rect.right() - if pending { 18.0 } else { 6.0 };
+        let text_right = rect.right() - if pending { 18.0 } else { 10.0 };
         let text_rect = Rect::from_min_max(
             Pos2::new(x + 40.0, rect.top()),
             Pos2::new(text_right.max(x + 41.0), rect.bottom()),
         );
-        ui.painter_at(text_rect).text(
-            Pos2::new(text_rect.left(), rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            &entity.name,
+        let color = if selected {
+            Color32::WHITE
+        } else {
+            theme::TEXT
+        };
+        // A name too long ends in "…", clear of the mark of a key at 0.
+        let mut name = egui::text::LayoutJob::simple_singleline(
+            entity.name.clone(),
             egui::FontId::proportional(12.5),
-            if selected {
-                Color32::WHITE
-            } else {
-                theme::TEXT
-            },
+            color,
+        );
+        name.wrap = egui::text::TextWrapping::truncate_at_width(text_rect.width());
+        let name = ui.painter().layout_job(name);
+        ui.painter_at(text_rect).galley(
+            Pos2::new(text_rect.left(), rect.center().y - name.size().y / 2.0),
+            name,
+            color,
         );
         if pending {
             ui.painter().circle_filled(

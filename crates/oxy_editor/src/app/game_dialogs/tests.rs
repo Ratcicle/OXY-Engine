@@ -231,7 +231,7 @@ fn the_dialogs_pause_the_test_and_name_the_scripts_that_use_each_item() {
     assert!(!h.editor.play.capture);
     assert!(h.shows("mensagem.luau"), "{:?}", h.texts);
     click_control(&mut h, "Excluir ação Mostrar mensagem");
-    assert!(h.shows("Excluir a ação? Estes scripts a usam:"));
+    assert!(h.shows("Excluir a ação Mostrar mensagem? Estes scripts a usam:"));
     assert!(h.shows("mensagem.luau, linha 7"), "{:?}", h.texts);
     assert_eq!(h.editor.state.project.input_bindings.len(), 1);
     h.stop_test();
@@ -284,7 +284,7 @@ fn a_script_with_an_error_does_not_make_an_item_unused() {
     click_control(&mut h, "Fechar variáveis do jogo");
     from_menu(&mut h, INPUTS);
     click_control(&mut h, "Excluir ação Voar");
-    let question = format!("Excluir a ação? {none}");
+    let question = format!("Excluir a ação Voar? {none}");
     assert!(h.shows(&question), "{:?}", h.texts);
     drop(h);
     std::fs::remove_dir_all(root).unwrap();

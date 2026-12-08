@@ -24,8 +24,8 @@ mod open;
 mod size;
 pub use files::departed;
 pub use open::{
-    Adopted, AssetState, Checked, KnownFiles, OpenReport, adopt, check_assets, open_project,
-    relink_asset, relink_script, scan, shared_names,
+    Adopted, AssetState, Checked, KnownFiles, OpenReport, adopt, check_assets, missing_file,
+    open_project, relink_asset, relink_script, scan, shared_names,
 };
 pub(crate) use open::{identifiers, name_of};
 #[cfg(test)]
@@ -1493,7 +1493,7 @@ pub(crate) fn validate_asset_header(asset: &Asset, path: &Path) -> Result<(), Pe
             );
             let (width, height) = reader
                 .into_dimensions()
-                .map_err(|e| content(format!("PNG inválido: {e}")))?;
+                .map_err(|e| content(crate::painting::png_error(&e)))?;
             if width == 0
                 || height == 0
                 || width > 16384

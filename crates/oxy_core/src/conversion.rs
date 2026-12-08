@@ -606,21 +606,30 @@ fn refuse_others(others: &[String], including: &[String]) -> Result<(), String> 
     if others.is_empty() {
         return Ok(());
     }
-    let shown: Vec<&str> = others.iter().take(3).map(|path| path.as_str()).collect();
+    Err(format!(
+        "a pasta do projeto tem {}; a OXY só organiza em pastas um projeto que está numa pasta só \
+         dele: mova {} para fora dela, ou o projeto para uma pasta nova",
+        unused(&others),
+        if others.len() == 1 {
+            "esse arquivo"
+        } else {
+            "esses arquivos"
+        }
+    ))
+}
+
+/// The files of a project's folder that the project does not name, counted and listed.
+fn unused<T: AsRef<str>>(others: &[T]) -> String {
+    let shown: Vec<&str> = others.iter().take(3).map(AsRef::as_ref).collect();
     let more = match others.len() - shown.len() {
         0 => String::new(),
         n => format!(" e mais {n}"),
     };
-    Err(format!(
-        "a pasta do projeto tem {} que ele não usa ({}{more}); a OXY só organiza em pastas um \
-         projeto que está numa pasta só dele: mova esses arquivos para fora dela, ou o \
-         projeto para uma pasta nova",
-        match others.len() {
-            1 => "1 imagem, som ou modelo".to_owned(),
-            n => format!("{n} imagens, sons ou modelos"),
-        },
-        shown.join(", ")
-    ))
+    let count = match others.len() {
+        1 => "1 imagem, som ou modelo".to_owned(),
+        n => format!("{n} imagens, sons ou modelos"),
+    };
+    format!("{count} que ele não usa ({}{more})", shown.join(", "))
 }
 
 /// [`plan`] without refusing the images, sounds and models of the project's folder that the
@@ -671,6 +680,9 @@ pub fn plan_all(root: &Path, project: &Project, painted: &HashSet<Id>) -> Result
     Ok(plan)
 }
 
+/// How what the editor tells of a project of the old layout starts ([`preview`]).
+pub const OLD_LAYOUT: &str = "Este projeto está no formato antigo da OXY";
+
 /// What the editor tells when it opens a project of the old layout ([`preview`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Preview {
@@ -687,9 +699,23 @@ pub fn preview(path: &Path, project: &Project) -> Preview {
     let root = file.parent().unwrap_or(Path::new("."));
     let planned = match other_name(&file) {
         Some(why) => Err(why),
-        None => plan(root, project, &HashSet::new()),
+        None => plan_all(root, project, &HashSet::new()),
     };
     match planned {
+        // The person's save asks what to do with them ([`plan_all`]).
+        Ok(plan) if !plan.others.is_empty() => Preview {
+            text: format!(
+                "{OLD_LAYOUT}. A pasta tem {}: ao salvar, a OXY pergunta se {} ou se organiza o \
+                 projeto numa pasta nova.",
+                unused(&plan.others),
+                if plan.others.len() == 1 {
+                    "o inclui"
+                } else {
+                    "os inclui"
+                }
+            ),
+            informational: true,
+        },
         Ok(plan) => {
             let parts = plan.parts();
             let what = if parts.is_empty() {
@@ -699,8 +725,7 @@ pub fn preview(path: &Path, project: &Project) -> Preview {
             };
             Preview {
                 text: format!(
-                    "Este projeto está no formato antigo da OXY. Ao salvar, a OXY o organiza em \
-                     pastas{what}, cada arquivo com o nome que aparece na Biblioteca, e antes \
+                    "{OLD_LAYOUT}. Ao salvar, a OXY o organiza em pastas{what}, cada arquivo com o nome que aparece na Biblioteca, e antes \
                      guarda uma cópia completa dele em .oxy/backup/. Os objetos e os scripts \
                      continuam funcionando."
                 ),
@@ -708,9 +733,7 @@ pub fn preview(path: &Path, project: &Project) -> Preview {
             }
         }
         Err(why) => Preview {
-            text: format!(
-                "Este projeto está no formato antigo da OXY e continua nele ao salvar: {why}."
-            ),
+            text: format!("{OLD_LAYOUT} e continua nele ao salvar: {why}."),
             informational: false,
         },
     }

@@ -379,11 +379,11 @@ impl Editor {
     }
     pub(super) fn properties(&mut self, ctx: &egui::Context) {
         let panel = crate::widgets::properties_panel(ctx, |ui| {
+            crate::widgets::panel_header(ui, "Propriedades", |_| {});
+            ui.add_space(8.);
             if self.snap_panel(ui) {
                 return;
             }
-            crate::widgets::panel_header(ui, "Propriedades", |_| {});
-            ui.add_space(8.);
             if self.playing() {
                 crate::widgets::hint(
                     ui,

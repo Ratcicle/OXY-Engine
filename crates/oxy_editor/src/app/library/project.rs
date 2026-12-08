@@ -378,12 +378,17 @@ impl Editor {
                     true,
                     &format!(
                         "A pasta do projeto tem {} que ele não usa: {list}. Organizado aqui, o \
-                         projeto passa a ter esses arquivos na Biblioteca. Para deixar esta \
-                         pasta como está, a OXY organiza o projeto numa pasta nova e passa a \
-                         editar a cópia.",
+                         projeto passa a ter {} na Biblioteca. Para deixar esta pasta como \
+                         está, a OXY organiza o projeto numa pasta nova e passa a editar a \
+                         cópia.",
                         match dialog.others.len() {
                             1 => "1 imagem, som ou modelo".to_owned(),
                             n => format!("{n} imagens, sons ou modelos"),
+                        },
+                        if dialog.others.len() == 1 {
+                            "esse arquivo"
+                        } else {
+                            "esses arquivos"
                         }
                     ),
                 );

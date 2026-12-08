@@ -759,6 +759,9 @@ impl Editor {
             oxy_core::project_lock::EditorLock::hold_to_open(&root, self.preferences.allow_agents);
         match persistence::open_project(&path) {
             Ok((project, report)) => {
+                if self.path.as_ref() != Some(&path) {
+                    self.leave_notices();
+                }
                 let mut images = TextureCache::default();
                 images.configure(&root, &project);
                 self.state = Snapshot { project, images };
@@ -816,7 +819,7 @@ impl Editor {
                     let about = if shared.contains(&warning) {
                         notices::About::SharedName
                     } else {
-                        notices::About::Failure
+                        self.about_file(&warning)
                     };
                     self.log(warning);
                     self.notice_last_about(true, about);
@@ -824,7 +827,13 @@ impl Editor {
                 true
             }
             Err(e) => {
-                self.log(format!("Não foi possível abrir: {e}"));
+                // An error of the file itself begins by saying so.
+                let error = e.to_string();
+                self.log(if error.starts_with(notices::OPEN_FAILED) {
+                    error
+                } else {
+                    format!("Não foi possível abrir: {error}")
+                });
                 self.notice_last(false);
                 false
             }
@@ -1072,6 +1081,8 @@ impl Editor {
                 self.home.example_copy = false;
                 if let Some((project, changed)) = organized {
                     self.state.project = project;
+                    // What the opening told of the old layout.
+                    self.retire_notices(conversion::OLD_LAYOUT);
                     // The edits before it name the files by their old paths.
                     if changed && (self.history.can_undo() || self.history.can_redo()) {
                         self.history.clear();
@@ -1214,6 +1225,7 @@ impl Editor {
                 true
             }
             Transition::Create(name, kind) => {
+                self.leave_notices();
                 self.home.visible = false;
                 self.home.example_copy = false;
                 self.state = Snapshot {

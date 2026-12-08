@@ -109,8 +109,9 @@ impl Editor {
             self.log(fix);
         }
         for warning in adopted.warnings {
+            let about = self.about_file(&warning);
             self.log(warning);
-            self.notice_last(true);
+            self.notice_last_about(true, about);
         }
         for id in adopted.images {
             let Some(asset) = self.state.project.asset(&id).cloned() else {

@@ -63,7 +63,12 @@ fn finish(response: &egui::Response, parsed: Option<bool>, invalid: &mut bool) {
 
 /// A number as the person reads it, with the Brazilian decimal comma: the parser takes it back.
 fn brazilian(number: f64, decimals: RangeInclusive<usize>) -> String {
-    egui::emath::format_with_decimals_in_range(number, decimals).replace('.', ",")
+    let text = egui::emath::format_with_decimals_in_range(number, decimals).replace('.', ",");
+    // A tiny negative number rounded to zero is just zero. egui may write the sign as "−".
+    match text.strip_prefix(['-', '−']) {
+        Some(zero) if !zero.contains(|c: char| ('1'..='9').contains(&c)) => zero.to_owned(),
+        _ => text,
+    }
 }
 
 /// Mouse dragging respects `limits`; typed values are validated before egui can clamp them.
@@ -468,5 +473,13 @@ mod tests {
         field.enter();
         assert!(!field.invalid);
         assert_eq!(field.value, 35.5);
+    }
+    #[test]
+    fn a_tiny_negative_number_shows_as_zero() {
+        assert_eq!(super::brazilian(-0.000_01, 4..=4), "0,0000");
+        assert_eq!(super::brazilian(-0.2, 0..=0), "0");
+        assert_eq!(super::brazilian(0., 2..=2), "0,00");
+        let text = super::brazilian(-0.05, 2..=2);
+        assert!(text.ends_with("0,05") && text.len() > 4, "{text}");
     }
 }

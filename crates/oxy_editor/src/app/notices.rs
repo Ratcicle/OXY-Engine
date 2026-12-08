@@ -10,6 +10,8 @@ pub(super) enum About {
     Done,
     /// A name two files share (see `persistence::shared_names`).
     SharedName,
+    /// A file that is not in the project's folder (see `persistence::missing_file`).
+    MissingFile,
 }
 #[derive(Clone)]
 struct Notice {
@@ -41,6 +43,8 @@ struct Info {
     text: String,
     expires: f64,
 }
+/// How the notice of a project that did not open starts.
+pub(super) const OPEN_FAILED: &str = "Não foi possível abrir";
 /// How long an informative toast stays.
 const INFO_SECONDS: f64 = 3.;
 #[derive(Default)]
@@ -109,6 +113,26 @@ impl Notices {
             }
         }
     }
+    /// Takes off the screen the notices of missing files not read yet that `missing` says are
+    /// no longer so: the file came back, or the asset has another one. They stay in Avisos.
+    fn follow_missing_files(&mut self, missing: impl Fn(&str) -> bool) {
+        for entry in &mut self.entries {
+            if entry.unread && entry.about == About::MissingFile {
+                entry.unread = missing(&entry.text);
+            }
+        }
+    }
+    /// Takes off the screen what starts with `prefix` and was raised before `now`: the notices
+    /// stay in Avisos, read.
+    fn retire_before(&mut self, prefix: &str, now: f64) {
+        for entry in &mut self.entries {
+            entry.unread &= entry.last_seen >= now || !entry.text.starts_with(prefix);
+        }
+        self.info = self
+            .info
+            .take()
+            .filter(|info| info.expires - INFO_SECONDS >= now || !info.text.starts_with(prefix));
+    }
     /// The informative toast shown at `now`, when no notice is.
     fn info_shown(&self, now: f64) -> Option<&Info> {
         self.info
@@ -168,6 +192,23 @@ impl Editor {
         if let Some(text) = self.console.messages.last() {
             self.notices.mark(text, about);
         }
+    }
+    /// What a warning of the project's files is about.
+    pub(super) fn about_file(&self, warning: &str) -> About {
+        if persistence::missing_file(&self.state.project, warning).is_some() {
+            About::MissingFile
+        } else {
+            About::Failure
+        }
+    }
+    /// Another project takes the place of the open one: what was told of it leaves the screen.
+    /// What this frame told stays, since nobody saw it yet: the save or the discard that let the
+    /// project go. So does what OXY told before any project, in the home screen, but for a
+    /// project that did not open.
+    pub(super) fn leave_notices(&mut self) {
+        let now = self.context.input(|i| i.time);
+        let about = if self.home.visible { OPEN_FAILED } else { "" };
+        self.notices.retire_before(about, now);
     }
     /// Notices not yet seen in the Avisos tab.
     pub(crate) fn unread_notices(&self) -> usize {
@@ -246,6 +287,15 @@ impl Editor {
         let project = &self.state.project;
         self.notices
             .follow_shared_names(|| persistence::shared_names(project));
+        let files = self.tree_scan.as_ref().map(|tree| &tree.files);
+        self.notices.follow_missing_files(|line| {
+            persistence::missing_file(project, line).is_some_and(|path| {
+                !files.is_some_and(|files| {
+                    let mut files = files.iter();
+                    files.any(|file| oxy_core::names::same_name(&file.path, path))
+                })
+            })
+        });
         if let Some(info) = self.notices.info_shown(now).cloned() {
             use crate::theme;
             ctx.request_repaint_after(until_expiry(info.expires - now, frame));
@@ -640,5 +690,120 @@ mod tests {
         assert_eq!(notices.texts().count(), 2, "it stays in Avisos");
         assert_eq!(notices.shown(1000.), Some(1));
         notices.follow_shared_names(|| panic!("nothing to look up"));
+    }
+
+    /// Another project leaves what was told of the one before in Avisos, but not what the frame
+    /// that opened it told; the same project opened again, or a screen with no project yet,
+    /// keeps its notices.
+    #[test]
+    fn another_project_drops_the_notices_of_the_last() {
+        use super::super::headless::Headless;
+        let root = std::env::temp_dir().join(format!("oxy-editor-notices-{}", new_id()));
+        let [one, two] = ["um", "dois"].map(|name| {
+            let mut project = editing::blank_project(name, SceneKind::TwoD).unwrap();
+            project.layout = Layout::Tree;
+            let file = root.join(name).join(persistence::PROJECT_FILE);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            persistence::save_project(&file, &project).unwrap();
+            file
+        });
+        let mut h = Headless::new(Project::new("Vazio"), Default::default(), None);
+        h.editor.home.visible = true;
+        let shown = |h: &Headless, text: &str| {
+            let mut entries = h.editor.notices.entries.iter();
+            entries.any(|e| e.unread && e.text.starts_with(text))
+        };
+        h.frame(Vec::new());
+        h.editor.warn("Preferências ilegíveis");
+        h.editor
+            .open(root.join("nenhum").join(persistence::PROJECT_FILE));
+        let failed = h.editor.console.messages.last().unwrap().clone();
+        assert_eq!(failed.matches(OPEN_FAILED).count(), 1, "{failed}");
+        assert!(failed.starts_with("Não foi possível abrir "), "{failed}");
+        assert!(shown(&h, OPEN_FAILED));
+        h.frame(Vec::new());
+        h.editor.open(one.clone());
+        assert!(!h.editor.home.visible);
+        assert!(shown(&h, "Preferências") && !shown(&h, OPEN_FAILED));
+        h.editor.warn("Aviso do um");
+        h.frame(Vec::new());
+        h.frame(Vec::new());
+        h.editor.open(one);
+        assert!(shown(&h, "Aviso do um"), "the same project");
+        h.frame(Vec::new());
+        h.editor.warn("Descartar: um arquivo ficou");
+        h.editor.open(two);
+        assert!(!shown(&h, "Aviso do um") && !shown(&h, "Preferências"));
+        assert!(shown(&h, "Descartar"), "told in this frame");
+        assert!(h.notices().any(|text| text == "Aviso do um"), "in Avisos");
+        h.frame(Vec::new());
+        h.frame(Vec::new());
+        h.go_home();
+        h.frame(Vec::new());
+        assert!(!shown(&h, "Descartar"));
+        drop(h);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The notice of a file missing from the folder goes when the asset gets another file, and
+    /// when the file comes back.
+    #[test]
+    fn a_notice_of_a_missing_file_goes_with_it() {
+        use super::super::headless::Headless;
+        for relinked in [true, false] {
+            let root = std::env::temp_dir().join(format!("oxy-editor-missing-{}", new_id()));
+            std::fs::create_dir_all(root.join("Pista")).unwrap();
+            let mut wav = Vec::new();
+            let spec = hound::WavSpec {
+                channels: 1,
+                sample_rate: 8000,
+                bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            };
+            let mut writer = hound::WavWriter::new(std::io::Cursor::new(&mut wav), spec).unwrap();
+            writer.write_sample(0i16).unwrap();
+            writer.finalize().unwrap();
+            let [here, there] = ["Pista/Largada.wav", "Largada.wav"].map(|path| root.join(path));
+            std::fs::write(&here, &wav).unwrap();
+            let mut project = editing::blank_project("Som", SceneKind::TwoD).unwrap();
+            project.layout = Layout::Tree;
+            project.assets.push(Asset {
+                id: "largada".into(),
+                name: "Largada".into(),
+                path: "Pista/Largada.wav".into(),
+                kind: AssetKind::Audio,
+                model: None,
+            });
+            let file = root.join(persistence::PROJECT_FILE);
+            persistence::save_project(&file, &project).unwrap();
+            let mut h = Headless::new(Project::new("Vazio"), Default::default(), None);
+            h.editor.open(file);
+            h.frame(Vec::new());
+            std::fs::remove_file(&here).unwrap();
+            std::fs::write(&there, &wav).unwrap();
+            h.editor.scan_project();
+            let waits = |h: &Headless| {
+                let mut entries = h.editor.notices.entries.iter();
+                entries.any(|e| e.unread && e.text.contains("não está mais na pasta"))
+            };
+            for _ in 0..3 {
+                h.frame(Vec::new());
+            }
+            assert!(waits(&h), "{:?}", h.editor.console.messages);
+            if relinked {
+                h.relink("largada", "Largada.wav");
+            } else {
+                std::fs::write(&here, &wav).unwrap();
+                h.editor.scan_project();
+            }
+            h.frame(Vec::new());
+            assert!(!waits(&h), "{relinked}");
+            assert!(
+                h.notices()
+                    .any(|text| text.contains("não está mais na pasta"))
+            );
+            drop(h);
+            std::fs::remove_dir_all(&root).unwrap();
+        }
     }
 }

@@ -1825,14 +1825,21 @@ impl NativeQa {
                     "A ação do modelo revelado não ficou inteira entre as linhas",
                 )
             }
-            "old_layout_notice_stays" => ensure(
-                // Why the project stays in the old layout waits to be dismissed.
-                self.surface.texts.iter().any(|t| {
-                    t.text
-                        .starts_with("Este projeto está no formato antigo da OXY e continua nele")
-                }),
-                "O aviso de que o projeto continua no formato antigo sumiu sozinho",
-            ),
+            "old_layout_notice_goes" => {
+                // Saving asks what to do with the extra file: the notice only tells, and the
+                // banner of the Library goes on saying it.
+                let told = oxy_core::conversion::OLD_LAYOUT;
+                ensure(
+                    self.editor.console.messages.iter().any(|text| {
+                        text.starts_with(told) && text.contains("a OXY pergunta se o inclui")
+                    }),
+                    "O aviso do formato antigo não disse o que salvar pergunta",
+                )?;
+                ensure(
+                    !self.surface.texts.iter().any(|t| t.text.starts_with(told)),
+                    "O aviso do formato antigo não sumiu sozinho",
+                )
+            }
             _ => self.check_spatial(label),
         }
     }

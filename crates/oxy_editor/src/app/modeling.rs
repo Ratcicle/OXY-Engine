@@ -41,6 +41,8 @@ pub(super) struct ModelState {
     source: Option<(SourceKey, EditableMesh)>,
     pub preview: Option<Preview>,
     last_operation: Option<direct::LastOperation>,
+    /// Why Enter did not apply the card in preview, as the notice told it.
+    refusal_told: Option<String>,
     pub creation: Option<Creation>,
     selection_gesture: Option<selection::BoxGesture>,
     /// Where the last click in the scene pressed and what it hit: a double click is the same
@@ -912,7 +914,10 @@ impl Editor {
             Mode::Object => match name {
                 Some(name) => (
                     theme::ACCENT_BRIGHT,
-                    format!("{name} selecionado"),
+                    match self.selection.ids.len() {
+                        0 | 1 => format!("Selecionado: {name}"),
+                        n => format!("{n} objetos selecionados"),
+                    },
                     with_segment(
                         if self.scene().kind == SceneKind::ThreeD {
                             self.view_state_hint().into()

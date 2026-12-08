@@ -765,10 +765,12 @@ pub fn viewport_chip(ui: &Ui, area: Rect, dot: Color32, title: &str, hint: &str)
     let painter = ui.painter_at(area);
     let font = egui::FontId::proportional(12.);
     let title = painter.layout_no_wrap(title.to_owned(), font.clone(), theme::TEXT);
+    // Asked of the text: the layout of an empty one is not empty.
+    let has_hint = !hint.is_empty();
     let hint = painter.layout_no_wrap(hint.to_owned(), font, theme::TEXT_MUTED);
     let room = area.width() - CHIP_MARGIN;
     let whole = chip_width(title.size().x, hint.size().x);
-    let show_hint = !hint.is_empty() && whole <= room;
+    let show_hint = has_hint && whole <= room;
     let width = if show_hint {
         whole
     } else {
@@ -812,7 +814,7 @@ pub fn viewport_chip(ui: &Ui, area: Rect, dot: Color32, title: &str, hint: &str)
 pub fn panel_card<R>(
     ui: &mut Ui,
     icon: Icon,
-    title: &str,
+    title: impl Into<egui::WidgetText>,
     trailing: &str,
     accent: bool,
     body: impl FnOnce(&mut Ui) -> R,
@@ -870,9 +872,8 @@ pub fn panel_card<R>(
                 };
                 let room = Vec2::new((ui.available_width() - right).max(24.), 26.);
                 ui.allocate_ui_with_layout(room, Layout::left_to_right(Align::Center), |ui| {
-                    ui.add(
-                        egui::Label::new(RichText::new(title).font(theme::medium(13.))).truncate(),
-                    );
+                    ui.style_mut().override_font_id = Some(theme::medium(13.));
+                    ui.add(egui::Label::new(title).truncate());
                 });
                 if !trailing.is_empty() {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1592,6 +1593,8 @@ const FIELD_SAMPLE: &str = "X -0.80";
 const FIELD_DECIMALS: usize = 3;
 /// The space between the X/Y/Z fields.
 const FIELD_GAP: f32 = 4.;
+/// The width of the axis colour before each field.
+const AXIS_STRIP: f32 = 2.;
 const AXIS_PREFIXES: [&str; 3] = ["X ", "Y ", "Z "];
 
 /// The width `text` takes in an X/Y/Z field, with the least space at its sides.
@@ -1697,7 +1700,9 @@ fn vec3_cells(ui: &mut Ui, values: &mut [f32; 3], speed: f64, nonzero: bool) -> 
         if shown != full {
             response = response.on_hover_text(format!("{prefix}{full}"));
         }
-        let strip = Rect::from_min_size(rect.left_top(), Vec2::new(2., rect.height()));
+        // In the gap before the field, so a value that fills it never touches the strip.
+        let corner = rect.left_top() - Vec2::new(AXIS_STRIP + 1., 0.);
+        let strip = Rect::from_min_size(corner, Vec2::new(AXIS_STRIP, rect.height()));
         ui.painter().rect_filled(strip, 1., theme::AXES[axis]);
         if nonzero && value.abs() < 0.0001 {
             *value = 0.0001;
@@ -2301,5 +2306,66 @@ mod tests {
             }
         }
         assert!(keys > 0 && lines > 0, "{keys} {lines}");
+    }
+
+    /// The colour of each axis stands before its field, clear of the longest values and inside
+    /// the card.
+    #[test]
+    fn the_axis_colours_never_touch_the_values() {
+        for screen in SCREENS {
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            let mut card = Rect::NOTHING;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0., 0.), screen)),
+                ..Default::default()
+            };
+            let output = ctx.run(input, |ctx| {
+                properties_panel(ctx, |ui| {
+                    card = ui.max_rect();
+                    panel_card(ui, Icon::Keyframe, "Quadro", "", true, |ui| {
+                        let mut values = [53.23, -0.16, -43.3];
+                        vec3_fields(ui, "Rotação", "", &mut values, 0.01, false);
+                    });
+                });
+            });
+            let shapes = output.shapes.iter().map(|clipped| &clipped.shape);
+            let strips: Vec<Rect> = shapes
+                .clone()
+                .filter_map(|shape| match shape {
+                    egui::Shape::Rect(rect) if theme::AXES.contains(&rect.fill) => Some(rect.rect),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(strips.len(), 3, "{screen:?}");
+            for strip in strips {
+                assert!(strip.left() > card.left(), "{screen:?} {strip:?}");
+                for shape in shapes.clone() {
+                    if let egui::Shape::Text(text) = shape {
+                        let text = text.visual_bounding_rect();
+                        assert!(!text.intersects(strip), "{screen:?} {text:?} {strip:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_status_line_has_a_dot_only_before_a_hint() {
+        for (hint, dots) in [("", 1), ("Ctrl+Z desfaz", 2)] {
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            let output = ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let area = Rect::from_min_size(pos2(0., 0.), Vec2::new(600., 300.));
+                    viewport_chip(ui, area, theme::SUCCESS, "Pronto.", hint);
+                });
+            });
+            let circles = output
+                .shapes
+                .iter()
+                .filter(|clipped| matches!(clipped.shape, egui::Shape::Circle(_)));
+            assert_eq!(circles.count(), dots, "{hint:?}");
+        }
     }
 }

@@ -6,7 +6,7 @@ use crate::app::{Editor, Tab};
 pub use animation::AnimationState;
 pub(crate) use paint::{
     AGENT_CHANGED, BANDS, ClipboardKeys, CopiedPixels, FILE_CHANGED, FloatingPiece, KeptOptions,
-    THICKNESS, press_event,
+    THICKNESS, check, press_event,
 };
 #[cfg(test)]
 pub(crate) use uv_editor::UvMode;

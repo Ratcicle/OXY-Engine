@@ -1,4 +1,7 @@
 use super::*;
+/// The space at the sides of the card of a shape, and the least it is wide.
+const CARD_MARGIN: f32 = 8.;
+const CARD_MIN_WIDTH: f32 = 230.;
 impl Editor {
     pub(crate) fn create_primitive(&mut self, primitive: Primitive, name: &str) {
         if self.mesh_operation_active() {
@@ -85,16 +88,19 @@ impl Editor {
         // Floats over the Properties panel, where the other operations in preview live;
         // a click outside it applies a valid shape.
         let top = crate::theme::TOPBAR_HEIGHT + crate::theme::PANEL_HEADER_HEIGHT + 8.;
+        // As wide as the cards of that panel, 8 points from each side of it.
+        let panel = egui::containers::panel::PanelState::load(ctx, "properties".into())
+            .map_or(290., |panel| panel.rect.width());
         let response = egui::Modal::new(egui::Id::new("primitive_creation"))
             .backdrop_color(Color32::TRANSPARENT)
             .frame(egui::Frame::new())
             .area(
                 egui::Area::new(egui::Id::new("primitive_creation_area"))
                     .order(egui::Order::Foreground)
-                    .anchor(egui::Align2::RIGHT_TOP, Vec2::new(-10., top)),
+                    .anchor(egui::Align2::RIGHT_TOP, Vec2::new(-CARD_MARGIN, top)),
             )
             .show(ctx, |ui| {
-                ui.set_width(300f32.min(ctx.content_rect().width() * 0.7));
+                ui.set_width((panel - 2. * CARD_MARGIN).max(CARD_MIN_WIDTH));
                 let kind = creation.candidate.primitive.unwrap();
                 let title = format!(
                     "{} · {}",
@@ -105,8 +111,12 @@ impl Editor {
                     },
                     oxy_render::labels::primitive(kind)
                 );
+                // The area remembers the height of the last shape's card, and the scroll area
+                // keeps to the height it is given: a longer card would be cut.
+                let height = (ctx.content_rect().height() - top - 40.).max(120.);
+                ui.set_max_height(height);
                 egui::ScrollArea::vertical()
-                    .max_height((ctx.content_rect().height() - top - 40.).max(120.))
+                    .max_height(height)
                     .show(ui, |ui| {
                         crate::widgets::panel_card(
                             ui,
@@ -131,6 +141,10 @@ impl Editor {
                                 if let Some(error) = &creation.error {
                                     ui.colored_label(crate::theme::WARNING, error);
                                 }
+                                crate::widgets::hint(
+                                    ui,
+                                    "Clicar fora da prévia também aplica uma forma válida.",
+                                );
                                 match crate::widgets::preview_footer(
                                     ui,
                                     ready,
@@ -151,10 +165,6 @@ impl Editor {
                                     None => {}
                                 }
                             },
-                        );
-                        crate::widgets::hint(
-                            ui,
-                            "Clicar fora da prévia também aplica uma forma válida.",
                         );
                     });
             });

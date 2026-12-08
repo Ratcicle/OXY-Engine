@@ -539,13 +539,24 @@ fn a_folder_with_other_files_stays_in_the_old_layout() {
     assert_eq!(files(&old.root), before);
     assert!(!old.root.join(".oxy").exists());
     let told = preview(&old.root, &old.project);
-    assert!(told.text.contains("continua nele ao salvar"), "{told:?}");
-    // Moving the photos is the person's to do: the editor's notice stays until dismissed.
-    assert!(!told.informational);
+    // The person's save asks what to do with the photos, so the notice only tells that.
+    assert_eq!(
+        told.text,
+        "Este projeto está no formato antigo da OXY. A pasta tem 2 imagens, sons ou modelos que \
+         ele não usa (assets/fundo.png, Fotos/praia.png): ao salvar, a OXY pergunta se os inclui \
+         ou se organiza o projeto numa pasta nova."
+    );
+    assert!(told.informational);
+    // One alone is told as one, here and in the refusal.
+    fs::remove_file(old.root.join("assets/fundo.png")).unwrap();
+    let told = preview(&old.root, &old.project).text;
+    assert!(told.contains("tem 1 imagem, som ou modelo que ele não usa (Fotos/praia.png)"));
+    assert!(told.contains("pergunta se o inclui"), "{told}");
+    let error = old.convert(Who::Person).unwrap_err().to_string();
+    assert!(error.contains("mova esse arquivo para fora"), "{error}");
     // The note and the scripts are no reason: without the photos, it says what saving does,
     // only information, which goes away by itself.
     fs::remove_dir_all(old.root.join("Fotos")).unwrap();
-    fs::remove_file(old.root.join("assets/fundo.png")).unwrap();
     let told = preview(&old.root, &old.project);
     assert!(told.text.contains("Ao salvar, a OXY o organiza em pastas (1 imagem em Imagens/, 3 sons em Sons/, 1 modelo em Modelos/, os scripts ficam onde estão)"), "{told:?}");
     assert!(told.informational);

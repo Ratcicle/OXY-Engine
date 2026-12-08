@@ -602,9 +602,9 @@ fn native_library_organize() {
         output.clone(),
         vec![
             Action::Wait(6),
-            // The photo keeps the project in the old layout: that notice waits to be dismissed.
+            // The save asks about the photo: the notice of the old layout goes by itself.
             Action::WaitSeconds(7.5),
-            Action::Check("old_layout_notice_stays"),
+            Action::Check("old_layout_notice_goes"),
             Action::Key(Key::S, true),
             Action::Wait(4),
             Action::Check("lib8o_variant"),

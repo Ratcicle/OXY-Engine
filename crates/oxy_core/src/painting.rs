@@ -20,6 +20,23 @@ pub use pixel_box::PixelBox;
 pub use preview::GesturePreview;
 pub use shapes::{Shape, ShapeKind};
 
+/// Why a PNG could not be read, as the person reads it: the decoder tells it in English.
+pub(crate) fn png_error(error: &image::ImageError) -> String {
+    use image::ImageError;
+    let why = match error {
+        ImageError::Limits(_) => {
+            "a imagem é grande demais (no máximo 16384 pixels de lado)".to_owned()
+        }
+        ImageError::Unsupported(_) => "a OXY não lê este tipo de PNG".to_owned(),
+        // A file cut short ends before the image does.
+        ImageError::IoError(error) if error.kind() != std::io::ErrorKind::UnexpectedEof => {
+            format!("não foi possível ler o arquivo: {error}")
+        }
+        _ => "o arquivo não é um PNG ou está danificado".to_owned(),
+    };
+    format!("PNG inválido: {why}")
+}
+
 /// Why painting refuses a clip made for an image of another size.
 const OTHER_CLIP: &str = "A área de pintura foi calculada para uma imagem de outro tamanho. \
     Escolha as faces de novo nesta imagem.";
@@ -288,10 +305,7 @@ impl PaintImage {
         limits.max_image_height = Some(16384);
         limits.max_alloc = Some(300_000_000);
         reader.limits(limits);
-        let rgba = reader
-            .decode()
-            .map_err(|e| format!("PNG inválido: {e}"))?
-            .to_rgba8();
+        let rgba = reader.decode().map_err(|e| png_error(&e))?.to_rgba8();
         let result = Self {
             width: rgba.width(),
             height: rgba.height(),
@@ -972,5 +986,21 @@ mod tests {
         p.flood_fill(0, 0, [255, 0, 0, 255]);
         assert_eq!(p.pixel(3, 7), [255, 0, 0, 255]);
         assert_eq!(p.pixel(5, 7), [0, 0, 0, 255]);
+    }
+    #[test]
+    fn what_is_wrong_with_a_png_is_told_in_portuguese() {
+        let damaged = "PNG inválido: o arquivo não é um PNG ou está danificado";
+        assert_eq!(PaintImage::from_png(b"texto").unwrap_err(), damaged);
+        let whole = PaintImage::new(8, 8, [1, 2, 3, 255]).unwrap();
+        let png = whole.to_png().unwrap();
+        for end in [20, png.len() / 2] {
+            assert_eq!(PaintImage::from_png(&png[..end]).unwrap_err(), damaged);
+        }
+        // A width past the limit, with the header's checksum right.
+        let wide = image::RgbaImage::new(20_000, 1);
+        let mut bytes = Cursor::new(Vec::new());
+        wide.write_to(&mut bytes, ImageFormat::Png).unwrap();
+        let error = PaintImage::from_png(bytes.get_ref()).unwrap_err();
+        assert!(error.contains("grande demais"), "{error}");
     }
 }

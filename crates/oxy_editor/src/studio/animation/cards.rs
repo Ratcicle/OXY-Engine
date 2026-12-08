@@ -9,12 +9,9 @@ use crate::{
 };
 use egui::{Rect, Sense, Vec2};
 use oxy_core::{
-    animation::{Clip, Interpolation, keys::KeySelection},
+    animation::{Clip, keys::KeySelection},
     document::Transform,
 };
-
-/// What Suave costs, under its segment.
-pub(crate) const SMOOTH_NOTE: &str = "Projetos com Suave não abrem na 0.7.0.";
 
 /// The name being typed in the card of event `index` of `clip`, and the event's name as the
 /// card last saw or wrote it.
@@ -207,9 +204,6 @@ impl Editor {
                     &mut key.interpolation,
                     &INTERPOLATIONS,
                 );
-                if key.interpolation == Interpolation::Smooth {
-                    widgets::hint(ui, SMOOTH_NOTE);
-                }
                 ui.add_space(2.);
                 ui.horizontal(|ui| {
                     let width =
@@ -273,7 +267,7 @@ impl Editor {
         widgets::panel_card(
             ui,
             Icon::Keyframe,
-            &format!("{count} quadros"),
+            format!("{count} quadros"),
             &span,
             true,
             |ui| {
@@ -296,9 +290,6 @@ impl Editor {
                             ui,
                             "Os quadros selecionados vão ao próximo de jeitos diferentes.",
                         );
-                    }
-                    if menu.interpolation == Some(Interpolation::Smooth) {
-                        widgets::hint(ui, SMOOTH_NOTE);
                     }
                 }
                 ui.add_space(2.);
@@ -685,6 +676,7 @@ mod tests {
     #[test]
     fn the_properties_panel_keeps_its_width_whatever_card_it_shows() {
         use super::*;
+        use oxy_core::animation::Interpolation;
         // A pose with a rotation of three decimals, the widest values of the captures.
         let pose = Transform {
             position: [-0.8, 1., 0.],
@@ -697,7 +689,6 @@ mod tests {
                 edit_pose(ui, &mut pose.clone());
                 let mut chosen = Interpolation::Smooth;
                 interpolation_row(ui, "", true, &mut chosen, &INTERPOLATIONS);
-                widgets::hint(ui, SMOOTH_NOTE);
             });
         };
         let keys = |ui: &mut egui::Ui| {
@@ -711,7 +702,6 @@ mod tests {
                     let mut chosen = Some(Interpolation::Smooth);
                     let items = INTERPOLATIONS.map(|(value, name)| (Some(value), name));
                     interpolation_row(ui, "", false, &mut chosen, &items);
-                    widgets::hint(ui, SMOOTH_NOTE);
                 },
             );
         };

@@ -520,7 +520,7 @@ impl eframe::App for Player {
                         for (action, key) in &runtime.project().input_bindings {
                             ui.label(format!(
                                 "{}: {}",
-                                input_action_label(runtime.project(), action),
+                                oxy_core::input_actions::label(runtime.project(), action),
                                 oxy_render::labels::key(key)
                             ));
                         }
@@ -626,22 +626,18 @@ fn store_progress(
     save::store(path, project, slot)
 }
 
-fn input_action_label<'a>(project: &'a oxy_core::document::Project, action: &'a str) -> &'a str {
-    project
-        .input_labels
-        .get(action)
-        .map_or(action, String::as_str)
-}
-
 #[test]
 fn player_controls_show_labels_and_preserve_legacy_actions() {
+    use oxy_core::input_actions::label;
     let mut project = oxy_core::document::Project::new("Controles");
     let id = "02000000-0000-4000-8000-000000000001";
     project
         .input_labels
         .insert(id.into(), "Ataque principal".into());
-    assert_eq!(input_action_label(&project, id), "Ataque principal");
-    assert_eq!(input_action_label(&project, "pular"), "pular");
+    assert_eq!(label(&project, id), "Ataque principal");
+    // An action never given a name shows OXY's own, not its ID.
+    assert_eq!(label(&project, "pular"), "Pular");
+    assert_eq!(label(&project, "mover_tras"), "Mover para trás");
 }
 
 #[test]

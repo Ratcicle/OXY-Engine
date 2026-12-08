@@ -164,20 +164,21 @@ impl Editor {
                         snap_step(ui, i + 1, title, &detail, point.is_some(), i == active);
                     }
                     ui.add_space(4.);
-                    widgets::property_row(ui, "Ajuste", "", |ui| {
-                        let mut axis = state.axis;
-                        changed |= widgets::segmented(
-                            ui,
-                            &mut axis,
-                            &[
-                                (None, "Mover"),
-                                (Some(0), "Escalar X"),
-                                (Some(1), "Escalar Y"),
-                                (Some(2), "Escalar Z"),
-                            ],
-                        );
-                        state.axis = axis;
-                    });
+                    // The four choices take the whole width, under their label: beside it
+                    // they would run past the panel.
+                    widgets::field_label(ui, "Ajuste");
+                    let width = ui.available_width();
+                    changed |= widgets::segmented_fitted(
+                        ui,
+                        &mut state.axis,
+                        &[
+                            (None, "Mover"),
+                            (Some(0), "Escalar X"),
+                            (Some(1), "Escalar Y"),
+                            (Some(2), "Escalar Z"),
+                        ],
+                        width,
+                    );
                     widgets::hint(
                         ui,
                         if state.axis.is_none() {

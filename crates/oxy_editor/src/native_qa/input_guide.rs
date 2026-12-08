@@ -42,7 +42,7 @@ impl NativeQa {
             "m2_delete_asked" => {
                 let visible = |text: &str| self.surface.texts.iter().any(|t| t.text == text);
                 if self.editor.state.project.input_bindings.len() != 1
-                    || !visible("Excluir a ação? Estes scripts a usam:")
+                    || !visible("Excluir a ação Mostrar mensagem? Estes scripts a usam:")
                     || !visible("mensagem.luau, linha 7")
                 {
                     return Err("A exclusão não listou o script que usa a ação".into());

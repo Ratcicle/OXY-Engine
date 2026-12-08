@@ -234,16 +234,35 @@ pub fn draw(
                 ),
                 (center.y - 28.).clamp(rect.top() + 4., (rect.bottom() - 22.).max(rect.top() + 4.)),
             );
-            shapes.push(Shape::rect_filled(
-                Rect::from_min_size(pos - Vec2::splat(3.), galley.size() + Vec2::splat(6.)),
-                3.,
-                Color32::from_black_alpha(210),
-            ));
-            shapes.push(Shape::galley(pos, galley, color));
+            shapes.extend(label_shapes(pos, galley, color));
         }
     }
     painter.extend(shapes);
     frame
+}
+
+/// A label over the scene with its left top at `pos`, on a dark background that keeps it
+/// readable over the piece and its lines.
+fn label_shapes(pos: Pos2, galley: std::sync::Arc<egui::Galley>, color: Color32) -> [Shape; 2] {
+    let back = Rect::from_min_size(pos - Vec2::splat(3.), galley.size() + Vec2::splat(6.));
+    [
+        Shape::rect_filled(back, 3., Color32::from_black_alpha(210)),
+        Shape::galley(pos, galley, color),
+    ]
+}
+
+/// Draws `text` over the scene as the labels of the colliders are, `align`ed at `pos`.
+pub fn label(
+    painter: &egui::Painter,
+    pos: Pos2,
+    align: egui::Align2,
+    text: String,
+    size: f32,
+    color: Color32,
+) {
+    let galley = painter.layout_no_wrap(text, egui::FontId::proportional(size), color);
+    let rect = align.anchor_size(pos, galley.size());
+    painter.extend(label_shapes(rect.min, galley, color));
 }
 
 #[cfg(test)]

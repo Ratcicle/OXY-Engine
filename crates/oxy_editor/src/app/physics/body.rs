@@ -232,8 +232,8 @@ impl Editor {
                 "Bloqueia",
                 "O que este corpo impede de atravessar.",
                 |ui| {
-                    ui.toggle_value(&mut config.body.filter.blocks_character, "Personagens");
-                    ui.toggle_value(&mut config.body.filter.blocks_camera, "Câmeras");
+                    ui.toggle_value(&mut config.body.filter.blocks_character, "Personagem");
+                    ui.toggle_value(&mut config.body.filter.blocks_camera, "Câmera");
                 },
             );
             self.surface_row(ui, &mut config.body.surface);

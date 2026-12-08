@@ -609,3 +609,225 @@ fn the_import_button_never_covers_the_tabs() {
     }
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// `text`, drawn whole: nothing cuts it.
+fn whole(h: &Headless, text: &str) -> Rect {
+    let texts = texts(h);
+    let found = texts.iter().rev().find(|(drawn, ..)| drawn == text);
+    let (_, rect, clip) = found.unwrap_or_else(|| panic!("no {text}: {:?}", h.texts));
+    assert!(
+        clip.expand(0.5).contains_rect(*rect),
+        "{text}: {rect:?} in {clip:?}"
+    );
+    *rect
+}
+
+/// The middle of `text`, clicked.
+fn click(h: &mut Headless, text: &str) {
+    let at = text_rect(h, text).center();
+    h.frame_after(1., vec![Event::PointerMoved(at)]);
+    h.frame(vec![h.button(at, true)]);
+    h.frame(vec![h.button(at, false)]);
+    rest(h, 3);
+}
+
+/// The card of a shape shows its buttons whichever shape was opened before it, as wide as the
+/// cards of the Properties it covers.
+#[test]
+fn the_card_of_a_shape_is_whole_after_a_shorter_one() {
+    const HINT: &str = "Clicar fora da prévia também aplica uma forma válida.";
+    let mut h = model();
+    for (width, height) in [(1440., 900.), (1920., 1001.)] {
+        resize(&mut h, width, height);
+        for shape in [Primitive::Plane, Primitive::BeveledCube] {
+            h.editor.create_primitive(shape, "Forma");
+            rest(&mut h, 4);
+            let hint = whole(&h, HINT);
+            let apply = whole(&h, "Aplicar");
+            assert!(hint.bottom() <= apply.top(), "{hint:?} {apply:?}");
+            let panel = width - panel_width(&h, "properties");
+            assert!(hint.left() > panel + 8. && apply.right() < width - 8.);
+            if shape == Primitive::BeveledCube {
+                whole(&h, "Segmentos do chanfro");
+            }
+            h.key(egui::Key::Escape, egui::Modifiers::NONE);
+            assert!(!h.shape_card());
+        }
+    }
+}
+
+#[test]
+fn the_card_of_the_vertex_snap_fits_the_properties() {
+    let mut h = model();
+    let owner = h.editor.scene().entities[0].id.clone();
+    h.editor.select(Some(owner));
+    h.editor.set_tab(Tab::Studio);
+    h.editor.studio.tab = StudioTab::Model;
+    rest(&mut h, 3);
+    h.editor.select(Some(LEFT.into()));
+    rest(&mut h, 3);
+    for width in [1440., 1920.] {
+        resize(&mut h, width, 1001.);
+        h.key(egui::Key::V, egui::Modifiers::SHIFT);
+        rest(&mut h, 3);
+        let title = whole(&h, "Ajuste");
+        let header = whole(&h, "PROPRIEDADES");
+        assert!(header.bottom() < title.top(), "{header:?} {title:?}");
+        let choices = ["Mover", "Escalar X", "Escalar Y", "Escalar Z"];
+        let [.., last] = choices.map(|text| {
+            let rect = whole(&h, text);
+            assert!(
+                rect.left() > width - panel_width(&h, "properties"),
+                "{text}"
+            );
+            rect
+        });
+        let apply = whole(&h, "Aplicar");
+        assert!(last.right().max(apply.right()) < width - 8.);
+        click(&mut h, "Escalar Z");
+        assert!(h.shows("Ajuste"));
+        assert!(h.texts.iter().any(|t| t.starts_with("Escala só no eixo")));
+        h.key(egui::Key::Escape, egui::Modifiers::NONE);
+        rest(&mut h, 2);
+        assert!(!h.shows("Ajuste"));
+    }
+}
+
+/// The row Bloqueia of a character's body ends inside its card.
+#[test]
+fn what_a_body_blocks_fits_its_card() {
+    let mut h = model();
+    let id = h.editor.scene().entities[0].id.clone();
+    let body = oxy_core::character::CharacterConfig::default();
+    h.editor.scene_mut().entity_mut(&id).unwrap().character3d = Some(body);
+    h.editor.select(Some(id));
+    h.window = vec2(1920., 1600.);
+    rest(&mut h, 4);
+    if !h.shows("Corpo de movimento") {
+        click(&mut h, "Personagem 3D");
+    }
+    click(&mut h, "Corpo de movimento");
+    assert!(h.shows("Bloqueia") && h.shows("Câmera"), "{:?}", h.texts);
+    // With the scroll bar of a shorter window too, the card ends where the others do.
+    for height in [1600., 1001., 700.] {
+        resize(&mut h, 1920., height);
+        let cards: Vec<f32> = h
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(rect)
+                    if rect.stroke.color == crate::theme::CARD_BORDER
+                        && rect.rect.left() > 1600. =>
+                {
+                    Some(rect.rect.right())
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(cards.len() > 1, "{height}");
+        let [least, most] = [f32::min, f32::max].map(|f| cards.iter().copied().reduce(f).unwrap());
+        assert!(most - least < 0.5, "{height}: {cards:?}");
+    }
+}
+
+#[test]
+fn a_long_track_name_ends_in_an_ellipsis() {
+    let mut h = animating(false);
+    let name = "Braço direito com a pintura e o pivô no ombro";
+    h.editor.scene_mut().entity_mut(LEFT).unwrap().name = name.into();
+    rest(&mut h, 3);
+    let track = h
+        .control(&format!("Expandir trilha {name}"))
+        .expect("the track");
+    let mut cut = None;
+    for clipped in &h.shapes {
+        if let egui::Shape::Text(text) = &clipped.shape
+            && text.galley.text() == name
+            && (text.pos.y - track.center().y).abs() < 14.
+            && text.pos.x > track.right()
+            && text.pos.x < track.right() + 40.
+        {
+            let right = text.pos.x + text.galley.size().x;
+            cut = Some((text.galley.elided, right <= clipped.clip_rect.right() + 0.5));
+        }
+    }
+    assert_eq!(cut, Some((true, true)));
+}
+
+#[test]
+fn the_status_line_names_the_selection_without_a_gender() {
+    let mut h = model();
+    h.editor.select(Some(LEFT.into()));
+    assert_eq!(h.editor.model_status().1, format!("Selecionado: {LEFT}"));
+    h.editor.selection.ids = vec![LEFT.into(), RIGHT.into()];
+    assert_eq!(h.editor.model_status().1, "2 objetos selecionados");
+}
+
+/// The hint under the palette is whole the first time the popup opens, and once the palette
+/// grows with it open.
+#[test]
+fn the_popup_of_the_colours_shows_its_last_line() {
+    const HINT: &str = "Arraste para fora para tirar da paleta.";
+    let mut h = model();
+    let part = h.editor.scene_mut().entity_mut(LEFT).unwrap();
+    part.material.texture = Some("pele".into());
+    h.editor.state.project.assets.push(Asset {
+        id: "pele".into(),
+        name: "Pele".into(),
+        path: "Pele.png".into(),
+        kind: AssetKind::Texture,
+        model: None,
+    });
+    let pixels = oxy_core::painting::PaintImage::new(16, 16, [90, 120, 200, 255]).unwrap();
+    h.editor.state.images.insert("pele".into(), pixels);
+    h.editor.select(Some(LEFT.into()));
+    h.editor.set_tab(Tab::Studio);
+    h.editor.studio.tab = StudioTab::Paint;
+    resize(&mut h, 1920., 1001.);
+    let at = h.control("Cor do pincel").expect("the colours").center();
+    h.frame_after(1., vec![Event::PointerMoved(at)]);
+    h.frame(vec![h.button(at, true)]);
+    h.frame(vec![h.button(at, false)]);
+    for rows in [0, 1, 4] {
+        h.editor.state.project.palette = (0..rows * 8).map(|i| [i as u8, 9, 9, 255]).collect();
+        rest(&mut h, 4);
+        let last = h.texts.iter().find(|text| text.contains(HINT)).cloned();
+        whole(&h, &last.unwrap_or_else(|| panic!("{rows}: {:?}", h.texts)));
+    }
+}
+
+/// "Escolher imagem…" ends where the other rows of Visualização do.
+#[test]
+fn the_button_of_the_reference_picture_is_as_wide_as_the_menu_rows() {
+    let mut h = model();
+    h.editor.set_tab(Tab::Studio);
+    h.editor.studio.tab = StudioTab::Model;
+    resize(&mut h, 1920., 1001.);
+    // In a ready-made view, where the button works.
+    h.editor.camera.apply_view(oxy_render::CameraView::Front);
+    let at = h.control("Visualização").expect("the menu").center();
+    h.frame_after(1., vec![Event::PointerMoved(at)]);
+    h.frame(vec![h.button(at, true)]);
+    h.frame(vec![h.button(at, false)]);
+    rest(&mut h, 3);
+    let label = text_rect(&h, "Escolher imagem…");
+    let button = h
+        .shapes
+        .iter()
+        .rev()
+        .find_map(|clipped| match &clipped.shape {
+            egui::Shape::Rect(rect)
+                if rect.rect.contains_rect(label) && rect.rect.height() < 30. =>
+            {
+                Some(rect.rect)
+            }
+            _ => None,
+        });
+    let button = button.expect("the button");
+    let views = text_rect(&h, "IMAGEM DE REFERÊNCIA").left();
+    assert!((button.left() - views).abs() < 3., "{button:?} {views}");
+    assert!(
+        (button.width() - super::viewport_controls::VIEW_MENU_WIDTH).abs() < 3.,
+        "{button:?}"
+    );
+}

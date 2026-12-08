@@ -142,7 +142,7 @@ impl Editor {
             ui.add_space(8.);
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let response = ui.button("Fechar");
+                    let response = crate::widgets::primary_button(ui, "Fechar", true);
                     icons::register_qa(ui, "Fechar ações de entrada", response.rect);
                     if response.clicked() {
                         close = true;
@@ -229,13 +229,14 @@ impl Editor {
                 ui.set_width(ui.available_width());
                 if uses.is_empty() {
                     if cited.is_empty() {
-                        ui.label(if self.script_status.all_read() {
-                            "Excluir a ação sem referências?"
+                        let none = if self.script_status.all_read() {
+                            "Nenhum script a usa."
                         } else {
-                            "Excluir a ação? Nenhum script que a OXY conseguiu ler a usa."
-                        });
+                            "Nenhum script que a OXY conseguiu ler a usa."
+                        };
+                        ui.label(format!("Excluir a ação {name}? {none}"));
                     } else {
-                        ui.label("Excluir a ação? Estes scripts a usam:");
+                        ui.label(format!("Excluir a ação {name}? Estes scripts a usam:"));
                         for line in citation_lines(cited) {
                             ui.label(egui::RichText::new(line).size(12.).color(theme::TEXT_MUTED));
                         }
@@ -266,8 +267,10 @@ impl Editor {
                     });
                 } else {
                     ui.label(
-                        egui::RichText::new("Altere estes vínculos antes de excluir:")
-                            .color(egui::Color32::from_rgb(232, 210, 160)),
+                        egui::RichText::new(format!(
+                            "Altere estes vínculos antes de excluir a ação {name}:"
+                        ))
+                        .color(egui::Color32::from_rgb(232, 210, 160)),
                     );
                     for usage in &uses {
                         ui.label(

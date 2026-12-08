@@ -1087,7 +1087,8 @@ impl Renderer {
                     }
                 }
                 if active && let Some(center) = collider_debug::project(camera, rect, position) {
-                    painter.text(
+                    collider_debug::label(
+                        &painter,
                         center,
                         egui::Align2::LEFT_BOTTOM,
                         format!(
@@ -1102,7 +1103,7 @@ impl Renderer {
                             },
                             if config.enabled { "" } else { " · desativado" }
                         ),
-                        egui::FontId::proportional(12.),
+                        12.,
                         color,
                     );
                 }
@@ -1593,52 +1594,39 @@ fn grid_lines(
     let step = 10f32.powf((span / 40.).log10().ceil()).max(0.1);
     let center = (camera.target / step).round() * step;
     let extent = step * 40.;
+    // The grid lies along X and the Y of a 2D scene or the Z of the ground.
+    let (up, middle) = if kind == SceneKind::TwoD {
+        (Vec3::Y, center.y)
+    } else {
+        (Vec3::Z, center.z)
+    };
     for index in -40..=40 {
         let offset = index as f32 * step;
-        if kind == SceneKind::TwoD {
-            line(
-                vertices,
-                Vec3::new(center.x + offset, center.y - extent, 0.),
-                Vec3::new(center.x + offset, center.y + extent, 0.),
-                color,
-            );
-            line(
-                vertices,
-                Vec3::new(center.x - extent, center.y + offset, 0.),
-                Vec3::new(center.x + extent, center.y + offset, 0.),
-                color,
-            );
-        } else {
-            line(
-                vertices,
-                Vec3::new(center.x + offset, 0., center.z - extent),
-                Vec3::new(center.x + offset, 0., center.z + extent),
-                color,
-            );
-            line(
-                vertices,
-                Vec3::new(center.x - extent, 0., center.z + offset),
-                Vec3::new(center.x + extent, 0., center.z + offset),
-                color,
-            );
+        // The line at 0 is the axis: one of the grid over it would hide its colour.
+        let (x, along) = (center.x + offset, middle + offset);
+        if x.abs() > step * 0.5 {
+            let x = Vec3::X * x;
+            let ends = [middle - extent, middle + extent].map(|end| x + up * end);
+            line(vertices, ends[0], ends[1], color);
+        }
+        if along.abs() > step * 0.5 {
+            let along = up * along;
+            let ends = [center.x - extent, center.x + extent].map(|end| Vec3::X * end + along);
+            line(vertices, ends[0], ends[1], color);
         }
     }
+    // Along the grid, which follows the view.
     line(
         vertices,
-        Vec3::NEG_X * extent,
-        Vec3::X * extent,
-        [0.48, 0.22, 0.24, 1.],
+        Vec3::X * (center.x - extent),
+        Vec3::X * (center.x + extent),
+        AXIS_LINES[0],
     );
-    let axis = if kind == SceneKind::TwoD {
-        Vec3::Y
-    } else {
-        Vec3::Z
-    };
     line(
         vertices,
-        -axis * extent,
-        axis * extent,
-        [0.24, 0.38, 0.48, 1.],
+        up * (middle - extent),
+        up * (middle + extent),
+        AXIS_LINES[2],
     );
 }
 /// Without perspective a ground plane seen from the front is a line, so the grid lies in the
@@ -1928,6 +1916,36 @@ mod tests {
         let mut vertices = Vec::new();
         grid_lines(&mut vertices, camera, camera.kind, SIZE, None);
         vertices
+    }
+
+    /// Nothing else of the grid lies on the axes, whose colours would come and go, and they
+    /// reach as far as the grid wherever the view is.
+    #[test]
+    fn the_axes_are_the_only_lines_at_zero() {
+        for (kind, up) in [(SceneKind::TwoD, 1), (SceneKind::ThreeD, 2)] {
+            let mut camera = CameraState::for_scene(&Scene::new("Grade", kind));
+            for target in [Vec3::ZERO, Vec3::new(37.3, -12.1, 8.6)] {
+                camera.target = target;
+                let vertices = grid_of(&camera);
+                let ends = |axis: usize| {
+                    vertices
+                        .iter()
+                        .fold([f32::MAX, f32::MIN], |[low, high], v| {
+                            [low.min(v.position[axis]), high.max(v.position[axis])]
+                        })
+                };
+                for (along, across, color) in [(0, up, AXIS_LINES[0]), (up, 0, AXIS_LINES[2])] {
+                    let mut at_zero = vertices
+                        .chunks_exact(2)
+                        .filter(|l| l.iter().all(|v| v.position[across].abs() < 1e-4));
+                    let axis = at_zero.next().expect("the axis");
+                    assert!(at_zero.next().is_none(), "{kind:?} {target}");
+                    assert_eq!(axis[0].color, color);
+                    let reach = [axis[0].position[along], axis[1].position[along]];
+                    assert_eq!(reach, ends(along), "{kind:?} {target}");
+                }
+            }
+        }
     }
 
     #[test]

@@ -517,8 +517,8 @@ impl Editor {
                     ui,
                     column,
                     "Velocidade",
-                    "Velocidade local da vista. RMB + roda ajusta em passos de ×1,2; Shift ×4, \
-                     Ctrl ×0,25; juntos usam a base.",
+                    "Velocidade local da vista. Botão direito + roda ajusta em passos de ×1,2; \
+                     Shift ×4, Ctrl ×0,25; juntos usam a base.",
                     |ui| {
                         ui.add(
                             egui::DragValue::new(&mut pending.navigation_speed)
@@ -560,7 +560,7 @@ impl Editor {
                     "O jogo segue rodando enquanto você usa outra janela, como o VS Code ou a \
                      conversa com o agente de IA, e você vê a recarga dos scripts na hora. \
                      Teclado e mouse só chegam ao jogo com a OXY em foco: o que estava apertado \
-                     é solto ao sair. Desligado, o teste pausa ao perder o foco, como hoje.",
+                     é solto ao sair. Desligado, o teste pausa ao perder o foco.",
                 );
                 ui.add_space(6.);
                 ui.separator();
