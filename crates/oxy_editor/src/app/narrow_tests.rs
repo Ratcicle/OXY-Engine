@@ -761,6 +761,48 @@ fn the_status_line_names_the_selection_without_a_gender() {
     assert_eq!(h.editor.model_status().1, format!("Selecionado: {LEFT}"));
     h.editor.selection.ids = vec![LEFT.into(), RIGHT.into()];
     assert_eq!(h.editor.model_status().1, "2 objetos selecionados");
+    // The bar at the bottom says the same.
+    rest(&mut h, 3);
+    let told = |text: &&String| text.as_str() == "2 objetos selecionados";
+    assert!(h.texts.iter().filter(told).count() >= 2, "{:?}", h.texts);
+    assert!(!h.texts.iter().any(|text| text.starts_with("Selecionado:")));
+}
+
+/// An attribute that is off shows a box with an outline: its label says "Verdadeiro" either way.
+#[test]
+fn an_attribute_that_is_off_shows_its_empty_box() {
+    for (on, outlined) in [(false, true), (true, false)] {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let mut value = Value::Bool(on);
+        let output = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                crate::value_editors::value_editor(ui, &mut value, &[], &[], "Aberta");
+            });
+        });
+        let outline = output.shapes.iter().any(|clipped| match &clipped.shape {
+            egui::Shape::Rect(rect) => {
+                rect.stroke.width > 0. && rect.stroke.color == crate::theme::TEXT_MUTED
+            }
+            _ => false,
+        });
+        assert_eq!(outline, outlined, "{on}");
+    }
+}
+
+/// The notice that asks for the larger copy leaves when no card waits for it.
+#[test]
+fn the_notice_of_the_larger_copy_goes_with_its_card() {
+    const ASKED: &str = "Autorize a cópia ampliada da textura";
+    let mut h = model();
+    h.editor.select(Some(LEFT.into()));
+    h.editor.set_tab(Tab::Studio);
+    h.editor.studio.tab = StudioTab::Model;
+    h.editor
+        .warn(format!("{ASKED} nas propriedades ou pressione Esc."));
+    rest(&mut h, 4);
+    let shown = h.texts.iter().any(|text| text.starts_with(ASKED));
+    assert!(!shown, "{:?}", h.texts);
 }
 
 /// The hint under the palette is whole the first time the popup opens, and once the palette

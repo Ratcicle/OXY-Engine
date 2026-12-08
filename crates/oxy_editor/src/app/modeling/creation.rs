@@ -102,14 +102,13 @@ impl Editor {
             .show(ctx, |ui| {
                 ui.set_width((panel - 2. * CARD_MARGIN).max(CARD_MIN_WIDTH));
                 let kind = creation.candidate.primitive.unwrap();
-                let title = format!(
-                    "{} · {}",
+                let title = super::direct::small_title(
                     if creation.original.is_some() {
-                        "Ajustar forma"
+                        "Ajustar forma · "
                     } else {
-                        "Nova forma"
+                        "Nova forma · "
                     },
-                    oxy_render::labels::primitive(kind)
+                    oxy_render::labels::primitive(kind),
                 );
                 // The area remembers the height of the last shape's card, and the scroll area
                 // keeps to the height it is given: a longer card would be cut.
@@ -121,7 +120,7 @@ impl Editor {
                         crate::widgets::panel_card(
                             ui,
                             crate::icons::Icon::Create,
-                            &title,
+                            title,
                             "Em prévia",
                             true,
                             |ui| {
@@ -133,7 +132,8 @@ impl Editor {
                                         "A nova topologia pode mudar onde a pintura aparece. \
                                          Os pixels do PNG serão preservados.",
                                     );
-                                    ui.checkbox(
+                                    crate::studio::check(
+                                        ui,
                                         &mut creation.allow_mapping,
                                         "Aceitar mudança do mapeamento",
                                     );

@@ -22,11 +22,11 @@ use std::{
     sync::Arc,
 };
 
-/// What playing and exporting do while an asset with a problem is used, said after the problem.
 /// What a line says of a file that is not in the project's folder, as a scan of it and the
 /// opening tell.
 const GONE: &str = "não está mais na pasta do projeto";
 const NOT_THERE: &str = "não existe na pasta do projeto";
+/// What playing and exporting do while an asset with a problem is used, said after the problem.
 const REFUSED: &str = "jogar e exportar ficam recusados enquanto o recurso for usado";
 
 /// What is wrong with an asset of an open project. The project opens all the same; playing and

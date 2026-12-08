@@ -17,7 +17,7 @@ pub fn value_editor(
             ui.add(egui::TextEdit::singleline(v).desired_width(ui.available_width()));
         }
         Value::Bool(v) => {
-            ui.checkbox(v, "Verdadeiro");
+            crate::studio::check(ui, v, "Verdadeiro");
         }
         Value::Object(v) => {
             object_picker(ui, v, objects, salt);

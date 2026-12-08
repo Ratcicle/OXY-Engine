@@ -498,7 +498,11 @@ impl Editor {
                     .map(|e| e.name.clone())
                 {
                     left.add_space(8.);
-                    left.add(egui::Label::new(muted(format!("Selecionado: {name}"))).truncate());
+                    let text = match self.selection.ids.len() {
+                        0 | 1 => format!("Selecionado: {name}"),
+                        n => format!("{n} objetos selecionados"),
+                    };
+                    left.add(egui::Label::new(muted(text)).truncate());
                 }
                 if let Some(place) = self.library_status() {
                     left.add_space(8.);

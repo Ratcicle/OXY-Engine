@@ -4,6 +4,7 @@ use oxy_core::geometry::proportional::{Falloff, MAX_RADIUS, MIN_RADIUS, Reach};
 use oxy_render::collider_debug::project;
 
 /// Asks for the larger copy of the texture an operation needs.
+const LAST_OPERATION: &str = "Última operação · ";
 const ALLOW_EXPANSION: &str =
     "Autorize a cópia ampliada da textura nas propriedades ou pressione Esc.";
 
@@ -408,6 +409,15 @@ impl Editor {
         if self.modeling.refusal_told.is_some() {
             self.follow_refusal_told();
         }
+        if !self
+            .modeling
+            .preview
+            .as_ref()
+            .is_some_and(Preview::waits_for_space)
+        {
+            // The copy was allowed, is not needed any more, or the operation ended.
+            self.retire_notices(ALLOW_EXPANSION);
+        }
         self.validate_last_mesh_operation();
         let armed = self.modeling.preview.is_some();
         let candidate = if let Some(p) = self.modeling.preview.as_ref() {
@@ -425,7 +435,7 @@ impl Editor {
         let (title, trailing): (egui::WidgetText, _) = if armed {
             (candidate.title().into(), "Em prévia")
         } else {
-            (last_title(candidate.title()).into(), "")
+            (small_title(LAST_OPERATION, candidate.title()).into(), "")
         };
         let mut action = None;
         crate::widgets::panel_card(ui, candidate.icon(), title, trailing, armed, |ui| {
@@ -486,10 +496,6 @@ impl Editor {
         // A radius, shape or "Só a parte ligada" chosen on the card is the next default too.
         if edit.changed {
             self.adopt_card_reach(before, controls.reach());
-        }
-        if controls.allow_expansion {
-            // What the warning asks for is done.
-            self.retire_notices(ALLOW_EXPANSION);
         }
         if armed {
             let candidate = self.modeling.preview.as_mut().unwrap();
@@ -1488,17 +1494,13 @@ fn step_rows(ui: &mut egui::Ui, p: &Preview, edit: &mut Edit) {
         edit.whole_curve = true;
     }
 }
-/// The title of the card of the last operation, with "Última operação" small before its name:
-/// the longest name fits the panel as it opens.
-fn last_title(name: &str) -> egui::text::LayoutJob {
+/// The title of a card with what it is ("Última operação · ") small before its name: the
+/// longest name fits the panel as it opens.
+pub(super) fn small_title(what: &str, name: &str) -> egui::text::LayoutJob {
     use crate::theme;
     let mut title = egui::text::LayoutJob::default();
     for (text, font, color) in [
-        (
-            "Última operação · ",
-            egui::FontId::proportional(11.5),
-            theme::TEXT_MUTED,
-        ),
+        (what, egui::FontId::proportional(11.5), theme::TEXT_MUTED),
         (name, theme::medium(12.5), theme::TEXT),
     ] {
         let mut format = egui::TextFormat::simple(font, color);
@@ -2497,12 +2499,14 @@ mod tests {
     /// The title of the last operation is whole in the Properties as they open, whatever the
     /// operation.
     #[test]
-    fn the_last_operation_is_named_in_full() {
-        for name in [
-            "Mover componentes",
-            "Escalar componentes",
-            "Espelhar geometria",
-            "Mesclar por distância",
+    fn the_titles_of_the_cards_are_whole() {
+        for (what, name, trailing) in [
+            (LAST_OPERATION, "Mover componentes", ""),
+            (LAST_OPERATION, "Escalar componentes", ""),
+            (LAST_OPERATION, "Espelhar geometria", ""),
+            (LAST_OPERATION, "Mesclar por distância", ""),
+            ("Nova forma · ", "Cubo chanfrado", "Em prévia"),
+            ("Ajustar forma · ", "Cubo chanfrado", "Em prévia"),
         ] {
             let ctx = egui::Context::default();
             crate::theme::apply(&ctx);
@@ -2516,10 +2520,11 @@ mod tests {
             let output = ctx.run(input, |ctx| {
                 crate::widgets::properties_panel(ctx, |ui| {
                     let icon = crate::icons::Icon::Extrude;
-                    crate::widgets::panel_card(ui, icon, last_title(name), "", false, |_| {});
+                    let title = small_title(what, name);
+                    crate::widgets::panel_card(ui, icon, title, trailing, false, |_| {});
                 });
             });
-            let whole = format!("Última operação · {name}");
+            let whole = format!("{what}{name}");
             let shown = output
                 .shapes
                 .iter()
