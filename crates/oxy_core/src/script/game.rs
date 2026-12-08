@@ -1,9 +1,9 @@
-//! The game as a whole for scripts (design §5.4), through the `Runtime`'s operations as the
-//! nodes: the global tables `game` (the game pause, the cursor, quitting), `save` (the saved
-//! progress), `input` (the input actions by name and the step's axes, of the one player there
-//! is: the argument `player` comes with networking), `time` (the game clock, the step and the
-//! text of a time) and `random` (the engine's draws, with a sequence per object and script and
-//! named ones, `random.stream`, whose methods are here too).
+//! The game as a whole for scripts (design §5.4), through the `Runtime`'s operations: the global
+//! tables `game` (the game pause, the cursor, quitting), `save` (the saved progress), `input` (the
+//! input actions by name and the step's axes, of the one player there is: the argument `player`
+//! comes with networking), `time` (the game clock, the step and the text of a time) and `random`
+//! (the engine's draws, with a sequence per object and script and named ones, `random.stream`,
+//! whose methods are here too).
 use super::api::{finite, text};
 use super::errors::closest;
 use super::handles::{self, In};
@@ -18,7 +18,7 @@ use std::rc::Rc;
 /// Actions a message lists before it counts the rest.
 const LISTED: usize = 12;
 
-/// The formats of `time.format`, as Formatar tempo lists them.
+/// The formats of `time.format`.
 pub(crate) const FORMATS: [&str; 6] = [
     "mm:ss",
     "mm:ss.cc",

@@ -495,7 +495,7 @@ impl eframe::App for Player {
             {
                 self.push_diagnostic(error);
             }
-            // Sair do jogo closes the window, after what the same frame saved.
+            // `game.quit` closes the window, after what the same frame saved.
             if quit {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }

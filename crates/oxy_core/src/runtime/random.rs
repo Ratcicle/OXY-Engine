@@ -101,7 +101,7 @@ fn draw(parts: &[&[u8]], min: f64, max: f64, integer: bool) -> Result<f64, Strin
         let limit = MAX_SEED as f64;
         if low < -limit || high > limit {
             return Err(format!(
-                "No modo Inteiro, mínimo e máximo precisam estar entre -{MAX_SEED} e \
+                "Para sortear um inteiro, o mínimo e o máximo precisam estar entre -{MAX_SEED} e \
                  {MAX_SEED}"
             ));
         }

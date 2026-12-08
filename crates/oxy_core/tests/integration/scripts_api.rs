@@ -177,7 +177,7 @@ return M
         e.message,
         "position recebe um vetor, como vector.create(0, 1, 0), não número"
     );
-    // A 3D character moves by itself: the same refusal as Mover / girar / escalar objeto.
+    // A 3D character moves by itself.
     let e = failed(call(&mut rt, &runner_id, "lift"));
     assert!(e.message.starts_with("Corredor é um personagem 3D"), "{e}");
     assert_eq!(call(&mut rt, &runner_id, "read"), ScriptCall::Done);

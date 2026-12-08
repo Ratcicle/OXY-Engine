@@ -140,3 +140,42 @@ fn the_time_of_a_line_is_the_one_the_simulation_reports() {
         assert!((written - reported).abs() < 1e-4, "{written} ≠ {reported}");
     }
 }
+
+/// The simulation's lines say which object wrote each one: two of the same name are told apart,
+/// and so is a copy that removed itself.
+#[test]
+fn the_simulation_reports_the_object_of_each_script_line() {
+    let talker = "local M = {}\nfunction M.on_start(self)\n    print('Olá')\n    if self.attr.Some \
+                  then self:destroy() end\nend\nreturn M\n";
+    let maker = "local M = {}\nfunction M.on_start(self)\n    local c = \
+                 scene.get('Molde'):clone()\n    c.attr.Some = true\nend\nreturn M\n";
+    let mut project = Project::new("Registros");
+    let mut ids = Vec::new();
+    for name in ["Porta", "Porta", "Molde"] {
+        let mut e = Entity::new(name, None);
+        e.attributes.insert("Some".into(), Value::Bool(false));
+        e.scripts = vec![ScriptRef::new(SIGN)];
+        ids.push(e.id.clone());
+        project.scenes[0].entities.push(e);
+    }
+    let mut e = Entity::new("Fábrica", None);
+    e.scripts = vec![ScriptRef::new(PATH)];
+    project.scenes[0].entities.push(e);
+    let sources = Arc::new(ScriptSources::from_texts([(SIGN, talker), (PATH, maker)]));
+    let request: SimulationRequest =
+        serde_json::from_value(serde_json::json!({"seconds": 0.2})).unwrap();
+    let (report, rt) = headless::run_with_scripts(&project, sources, &request).unwrap();
+    assert_eq!(rt.script_errors().count(), 0, "{:#?}", rt.logs);
+    let who: Vec<(String, String)> = (report.logs.iter())
+        .filter(|log| log.text.ends_with("Olá"))
+        .map(|log| log.object.clone().unwrap())
+        .map(|object| (object.id, object.name))
+        .collect();
+    assert_eq!(who.len(), 4, "{:#?}", report.logs);
+    for (id, name) in ids.iter().zip(["Porta", "Porta", "Molde"]) {
+        assert!(who.contains(&(id.clone(), name.into())), "{who:?}");
+    }
+    let (copy, name) = who.iter().find(|(id, _)| !ids.contains(id)).unwrap();
+    assert_eq!(name, "Molde (cópia)");
+    assert!(rt.scene().entity(copy).is_none());
+}

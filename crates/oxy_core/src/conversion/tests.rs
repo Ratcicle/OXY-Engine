@@ -743,6 +743,29 @@ fn a_document_of_the_old_layout_never_goes_over_a_project_organized_meanwhile() 
     assert_eq!(fs::read(old.root.join(PROJECT_FILE)).unwrap(), saved);
 }
 
+/// 0.6 puts nodes in a project of the old layout that this OXY has open: no opening takes it any
+/// more, and organizing it in folders does not write over it.
+#[test]
+fn a_project_that_got_nodes_outside_is_not_organized() {
+    let old = Old::new("nos-de-fora");
+    let file = old.root.join(PROJECT_FILE);
+    let mut saved: Json = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    saved["schema_version"] = 5.into();
+    saved["scenes"][0]["entities"][0]["graph"] = json!({"nodes": [{}]});
+    fs::write(&file, serde_json::to_vec(&saved).unwrap()).unwrap();
+    let before = files(&old.root);
+    for who in [Who::Person, Who::Agent] {
+        let error = old.convert(who).unwrap_err();
+        assert!(
+            matches!(&error, ConversionError::Kept(why) if why.contains("tem 1 nó em 1 objeto")),
+            "{error}"
+        );
+    }
+    assert_eq!(files(&old.root), before);
+    assert!(!old.root.join(".oxy/backup").exists());
+    assert!(!old.root.join(JOURNAL).exists());
+}
+
 /// Converts `old` in place, stopping at `step` as a crash would.
 fn crash_at(old: &Old, step: Step) {
     quiet_crashes();

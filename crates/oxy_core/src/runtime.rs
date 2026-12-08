@@ -333,8 +333,7 @@ pub struct Runtime {
     pub sounds: Vec<SoundRequest>,
     /// How many of `sounds` came before the first scene change logic asked for in this step. A
     /// later one in the same step drops the rest: they belong to scenes that started and ended
-    /// within the step, as in a scene that restarts itself as it starts until the work budget runs
-    /// out.
+    /// within the step, as a scene that changes the scene again as it starts.
     sounds_before_change: Option<usize>,
     /// The same for the recording's audio changes.
     audio_before_change: Option<usize>,

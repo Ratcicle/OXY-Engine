@@ -1,12 +1,11 @@
 //! The views of an object (design §5.4): `obj.character`, `obj.collider`, `obj.platform`,
 //! `obj.controller`, `obj.animation` and `obj.ui`, the object's handle with the view's mark
 //! (`handles`), which reading on an object without the component refuses, naming the object.
-//! Their properties read and write here through the `Runtime`'s operations, as the nodes do: the
-//! 3D character's state (Ler personagem 3D, with the aim and the look of the simulated input),
-//! the switches of Ativar / desativar componente, the surface of the 3D collider or of the
-//! character's body (Ler / Aplicar superfície ao colisor), the clip playing, and the text and
-//! color of an interface element (new in 0.7). The character's commands are `character`'s;
-//! `Animation:play` is here.
+//! Their properties read and write here through the `Runtime`'s operations: the 3D character's
+//! state (with the aim and the look of the simulated input), the switches that turn a component
+//! on and off, the surface of the 3D collider or of the character's body, the clip playing, and the
+//! text and color of an interface element (new in 0.7). The character's commands are
+//! `character`'s; `Animation:play` is here.
 use super::api::text;
 use super::handles::{self, In, MARK_SURFACE, Out, Property, object_id, unknown_member};
 use super::host::{Shared, api, door};

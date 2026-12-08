@@ -4,8 +4,7 @@
 //! after the events and timers due, so two objects answering each other trade one message per
 //! phase. In a step a script sends at most [`MAX_MESSAGES`] from one object, past which it stops
 //! there, as past any limit, and the scene's scripts send at most [`MAX_SCENE_MESSAGES`], past
-//! which a send fails without stopping anyone: a script that floods stops, the others do not. The
-//! graph sends and hears none (it is frozen).
+//! which a send fails without stopping anyone: a script that floods stops, the others do not.
 use super::handles::{self, MARK_OBJECT};
 use super::host::{Limit, Shared, api, locate, stack};
 use super::memory::{self, ScriptValue};

@@ -55,7 +55,7 @@ pub const MAX_SAMPLES: usize = 120;
 /// sample is also cut as it is taken, to its share of the cap (see `Sampler::state_room`), so
 /// a big table does not pile up while the run goes.
 pub const MAX_STATE_BYTES: usize = 32 * 1024;
-/// Steps a run keeps to spread `samples` over the time it ran when `until` or Sair do jogo stops
+/// Steps a run keeps to spread `samples` over the time it ran when `until` or `game.quit` stops
 /// it early: past it, every other one goes and only every second step after is kept, and so on.
 pub const SPREAD_KEPT: usize = 1024;
 
@@ -387,7 +387,7 @@ pub struct SimulationRequest {
     /// Evenly spaced samples of the watched objects, this many, the last one being the final
     /// state (0 or 1 report only the final state; at most [`MAX_SAMPLES`], and at most one per
     /// step). They are spaced across the time the run lasts: across `seconds`, or, when `until`
-    /// or Sair do jogo stops it early, across the time it ran, each at the step nearest its
+    /// or `game.quit` stops it early, across the time it ran, each at the step nearest its
     /// place (in runs longer than [`SPREAD_KEPT`] steps, within 1/[`SPREAD_KEPT`] of the run
     /// from it).
     #[serde(default)]
@@ -661,7 +661,7 @@ pub struct ReplayDifference {
     pub part: String,
 }
 
-/// A request of Salvar progresso (write, with the values saved) or Apagar progresso (clear).
+/// A request of `save.write` (with the values saved) or `save.clear`.
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct SaveEvent {
     pub time: f64,
@@ -711,7 +711,7 @@ pub struct BotReport {
     /// Where it gave up.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stuck: Option<BotStuck>,
-    /// The reasons logic held the character's movement by (Bloquear / liberar entrada) when the
+    /// The reasons logic held the character's movement by (`obj.character:block`) when the
     /// bot let go: with `stuck` reason held, or with `done_at` when the hold began on the way
     /// to the last point.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -810,7 +810,7 @@ pub struct SimulationReport {
     /// first `MAX_ENTRIES` of [`Runtime::variable_values`].
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub variables: BTreeMap<String, Value>,
-    /// What Salvar progresso and Apagar progresso asked, oldest first (the most recent
+    /// What `save.write` and `save.clear` asked, oldest first (the most recent
     /// `MAX_ENTRIES`). The run never touches the disk.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub saves: Vec<SaveEvent>,
@@ -1139,16 +1139,19 @@ pub fn person_line(runtime: Option<&Runtime>, line: &LogLine) -> String {
     named(text)
 }
 
-/// A runtime log line as an entry with names: the object's ID becomes a field, and IDs of
-/// objects and scenes left in the text become their names. A script's line keeps its file and
-/// line.
+/// A runtime log line as an entry with names: the object that wrote it, or else the first one
+/// whose ID is in the text, becomes a field, and IDs of objects and scenes left in the text become
+/// their names. A script's line keeps its file and line.
 fn log_entry(lookup: Lookup, time: f64, log: &LogLine) -> Log {
     let line = log.text.as_str();
     let mut entry = Log {
         time: rounded(time),
         text: line.into(),
         level: (log.level != LogLevel::Log).then_some(log.level),
-        object: None,
+        object: log.object.as_ref().map(|object| Named {
+            id: object.id.clone(),
+            name: object.name.clone(),
+        }),
         script: log.script.clone(),
     };
     let text = std::mem::take(&mut entry.text);
@@ -1209,7 +1212,7 @@ struct Happened {
     sounds: Vec<Id>,
     /// How the bot ended in the step (done or stuck), in words.
     bot: Option<(BotEnd, String)>,
-    /// The object whose Sair do jogo ran.
+    /// The object whose `game.quit` ran.
     quit: Option<Named>,
 }
 
@@ -1490,7 +1493,7 @@ type Taken = (usize, Vec<Sample>);
 /// Takes the samples of the watched objects as the run goes, and picks the ones reported.
 struct Sampler {
     plan: SamplePlan,
-    /// The steps the run lasts unless `until` or Sair do jogo stops it.
+    /// The steps the run lasts unless `until` or `game.quit` stops it.
     steps: usize,
     /// The step the run now ends at, whose state is taken apart: `steps`, or later once a
     /// condition with `then_seconds` held.
@@ -1528,7 +1531,7 @@ impl Sampler {
                 next: 1,
             }
         };
-        // Any run may stop early: Sair do jogo ends it whatever `until` asks.
+        // Any run may stop early: `game.quit` ends it whatever `until` asks.
         let spread =
             matches!(plan, SamplePlan::Even { count, .. } if count > 1).then(|| (1, Vec::new()));
         let planned = match &plan {
@@ -3055,7 +3058,7 @@ pub fn run_with_images(
         }
     };
     let mut directs = directs.into_iter().peekable();
-    // Sair do jogo ends the run whatever `until` asks.
+    // `game.quit` ends the run whatever `until` asks.
     let quit = |runtime: &Runtime, happened: &Happened| {
         runtime.quit_requested.then(|| {
             let asked = happened
@@ -3073,7 +3076,7 @@ pub fn run_with_images(
         })
     };
     let most = (MAX_SECONDS / f64::from(FIXED_DT)).round() as usize;
-    // Whether the run ends after `step` (0: the start): Sair do jogo, or an until condition,
+    // Whether the run ends after `step` (0: the start): `game.quit`, or an until condition,
     // `then` steps later when it asks for them. The run lasts `end` steps until then.
     let settle = |runtime: &Runtime,
                   happened: &Happened,
@@ -3081,7 +3084,7 @@ pub fn run_with_images(
                   stopped: &mut Option<StoppedAt>,
                   end: &mut usize| {
         if let Some(held) = stopped {
-            // Going on after the condition: only Sair do jogo ends it sooner.
+            // Going on after the condition: only `game.quit` ends it sooner.
             if let Some(quit) = quit(runtime, happened) {
                 held.detail = format!("{}; depois, {}", held.detail, quit.detail);
                 return true;

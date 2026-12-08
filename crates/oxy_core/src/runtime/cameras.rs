@@ -1059,7 +1059,9 @@ impl Runtime {
             self.update_presentation(0.);
             if let Some(pose) = self.cameras.pose.clone() {
                 self.place_at(id, pose.position, pose.rotation)
-                    .map_err(|error| format!("Fixa na vista atual não moveu a câmera: {error}"))?;
+                    .map_err(|error| {
+                        format!("A câmera não pôde parar na vista de agora: {error}")
+                    })?;
                 if before == Some(CameraMode::FirstPerson) {
                     eyes = self.entity(id).map(|e| e.transform.position);
                 }

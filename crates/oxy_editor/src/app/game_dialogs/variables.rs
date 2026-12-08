@@ -139,10 +139,11 @@ fn expected(like: &Value) -> &'static str {
     }
 }
 
-/// The scripts that name a variable, short; "não usada" when none does.
-fn uses_summary(cited: &[Citation]) -> String {
+/// The scripts that name a variable, short; when none does, "não usada", or a dash while some
+/// script could not be read (`all_read`).
+fn uses_summary(cited: &[Citation], all_read: bool) -> String {
     if cited.is_empty() {
-        return "não usada".into();
+        return if all_read { "não usada" } else { "—" }.into();
     }
     library::model::listed(&citing_scripts(cited))
 }
@@ -333,6 +334,7 @@ impl Editor {
         cited: &[Citation],
         columns: &Columns,
     ) {
+        let all_read = self.script_status.all_read();
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = GAP;
             cell(ui, columns.name, |ui| {
@@ -377,7 +379,7 @@ impl Editor {
                     };
                     let label = ui.add(
                         egui::Label::new(
-                            egui::RichText::new(uses_summary(cited))
+                            egui::RichText::new(uses_summary(cited, all_read))
                                 .size(12.)
                                 .color(color),
                         )
@@ -385,6 +387,11 @@ impl Editor {
                     );
                     if !cited.is_empty() {
                         label.on_hover_text(citation_lines(cited).join("\n"));
+                    } else if !all_read {
+                        label.on_hover_text(
+                            "Um script com erro, que a OXY não conseguiu ler, pode usar a \
+                             variável.",
+                        );
                     }
                 });
             }
@@ -411,7 +418,12 @@ impl Editor {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 let question = if cited.is_empty() {
-                    format!("Excluir a variável {}? Nenhum script a usa.", variable.name)
+                    let none = if all_read {
+                        "Nenhum script a usa."
+                    } else {
+                        "Nenhum script que a OXY conseguiu ler a usa."
+                    };
+                    format!("Excluir a variável {}? {none}", variable.name)
                 } else {
                     format!(
                         "Excluir a variável {}? Estes scripts a usam:",
@@ -779,10 +791,11 @@ mod tests {
             line,
             function: "vars.get".into(),
         };
-        assert_eq!(uses_summary(&[]), "não usada");
+        assert_eq!(uses_summary(&[], true), "não usada");
+        assert_eq!(uses_summary(&[], false), "—");
         assert!(citation_lines(&[]).is_empty());
         let one = [cited("Pista/checkpoint.luau", 12)];
-        assert_eq!(uses_summary(&one), "checkpoint.luau");
+        assert_eq!(uses_summary(&one, true), "checkpoint.luau");
         assert_eq!(citation_lines(&one), ["Pista/checkpoint.luau, linha 12"]);
         // One script counts once, whatever lines name the variable; the bytecode may carry none.
         let shared = [
@@ -792,7 +805,7 @@ mod tests {
             cited("Pista/checkpoint.luau", 31),
             cited("Pista/checkpoint.luau", 12),
         ];
-        assert_eq!(uses_summary(&shared), "menu.luau e checkpoint.luau");
+        assert_eq!(uses_summary(&shared, true), "menu.luau e checkpoint.luau");
         assert_eq!(
             citation_lines(&shared),
             [
@@ -801,7 +814,7 @@ mod tests {
             ]
         );
         let many = ["a.luau", "b.luau", "c.luau", "d.luau"].map(|path| cited(path, 1));
-        assert_eq!(uses_summary(&many), "a.luau, b.luau e mais 2");
+        assert_eq!(uses_summary(&many, false), "a.luau, b.luau e mais 2");
     }
 
     #[test]

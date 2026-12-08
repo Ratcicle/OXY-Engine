@@ -1,9 +1,8 @@
 //! The queries of the 3D physics for scripts (design §5.4): `physics.raycast`, `sphere_cast`,
-//! `capsule_cast` and `capsule_fits`, the four nodes of Consultas físicas 3D through the same
-//! `Runtime::query_scene`, which moves nothing. A query that touches nothing gives nil; one the
-//! engine refuses (a 2D scene, past 256 queries in the step, a zero direction) gives nil and
-//! the reason, as the nodes' Consulta válida and Motivo de recusa tell it; a wrong argument is
-//! an error. The collision groups go by their names in the project or as a number.
+//! `capsule_cast` and `capsule_fits`, through `Runtime::query_scene`, which moves nothing. A query
+//! that touches nothing gives nil; one the engine refuses (a 2D scene, past 256 queries in the
+//! step, a zero direction) gives nil and the reason; a wrong argument is an error. The collision
+//! groups go by their names in the project or as a number.
 use super::api::{finite, flag, option_name, text};
 use super::handles::{self, In, MARK_OBJECT};
 use super::host::{Shared, api, object, surface};

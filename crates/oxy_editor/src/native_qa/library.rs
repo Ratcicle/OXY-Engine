@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::headless::Headless;
 use oxy_core::document::{Asset, AssetKind, Entity, Layout, Primitive, Project};
 
 /// The project of the Library's flow, its name as the root of the PASTAS column.
@@ -59,6 +60,9 @@ impl NativeQa {
                 .collect::<Vec<Asset>>()
         };
         match label {
+            "lib7_move_outside" => {
+                move_largada_outside(&root).map_err(|e| format!("Largada não mudou: {e}"))?;
+            }
             "lib7_open" => {
                 for text in [
                     "PASTAS",
@@ -83,20 +87,7 @@ impl NativeQa {
                 if place != Some("Pista") {
                     return Err(format!("Clicar em Pista abriu {place:?}"));
                 }
-                for text in [
-                    "Checkpoints",
-                    "Bipe",
-                    "contagem",
-                    "Largada",
-                    "Localizar arquivo…",
-                    "ausente: Pista/Largada.wav não está na pasta",
-                    "tocado por checkpoint.luau",
-                    "1 outro arquivo (pista.psd) · ",
-                    "Tudo 3",
-                    "Sons 2",
-                    "Scripts 1",
-                    "Biblioteca: Pista",
-                ] {
+                for text in PISTA {
                     if !visible(text) {
                         return Err(format!("Pista não mostra {text}"));
                     }
@@ -117,11 +108,7 @@ impl NativeQa {
                 }
             }
             "lib7_locate" => {
-                for text in [
-                    "Localizar arquivo de “Largada”",
-                    "Sons/Largada.wav",
-                    "Religar",
-                ] {
+                for text in LOCATE {
                     if !visible(text) {
                         return Err(format!("Localizar arquivo… não mostra {text}"));
                     }
@@ -294,11 +281,7 @@ impl NativeQa {
                 if selection != ["Largada"] {
                     return Err(format!("O clique duplo selecionou {selection:?}"));
                 }
-                for text in [
-                    "Localizar arquivo de “Largada”",
-                    "Sons/Largada.wav",
-                    "Religar",
-                ] {
+                for text in LOCATE {
                     if !visible(text) {
                         return Err(format!("O clique duplo em Largada não mostra {text}"));
                     }
@@ -440,14 +423,8 @@ impl NativeQa {
     }
 }
 
-#[test]
-#[ignore = "Real native WGPU Library with the project's folders; RawInput only"]
-#[cfg(target_os = "windows")]
-fn native_library_tree() {
-    use winit::platform::windows::EventLoopBuilderExtWindows;
-    let output = oxy_core::qa::output_dir("v0.7/library-tree");
-    std::fs::create_dir_all(&output).unwrap();
-    let root = std::env::temp_dir().join(format!("oxy-library-tree-{}", new_id()));
+/// The project of the Library's flow in the new folder `root`: its file.
+fn library_project(root: &Path) -> PathBuf {
     let png = oxy_core::painting::PaintImage::new(2, 2, [90, 90, 90, 255])
         .unwrap()
         .to_png()
@@ -461,8 +438,7 @@ fn native_library_tree() {
                 .to_vec(),
         ),
         ("Pista/pista.psd", b"camadas".to_vec()),
-        // Largada was saved in Pista and moved to Sons outside OXY.
-        ("Sons/Largada.wav", wav(6)),
+        ("Pista/Largada.wav", wav(6)),
         ("Imagens/Pedra.png", png),
         ("Menu/menu.luau", b"return {}\n".to_vec()),
         ("notas.txt", b"notas".to_vec()),
@@ -492,6 +468,94 @@ fn native_library_tree() {
     chao.material.texture = Some(pedra);
     project.scenes[0].entities.extend([porta, chao]);
     save(&path, &project);
+    path
+}
+
+/// Largada moved from Pista to Sons outside OXY, while the project is open: nothing in a project
+/// names a sound, so one missing at the opening would leave the Library.
+fn move_largada_outside(root: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(root.join("Sons"))?;
+    std::fs::write(root.join("Sons/Largada.wav"), wav(6))?;
+    std::fs::remove_file(root.join("Pista/Largada.wav"))
+}
+
+/// A dock tall enough for the folder's rows, as the prototype shows it.
+fn tall_dock(ctx: &egui::Context) {
+    let rect = Rect::from_min_size(egui::pos2(0., 520.), Vec2::new(900., 330.));
+    let dock = egui::containers::panel::PanelState { rect };
+    ctx.data_mut(|data| data.insert_persisted(egui::Id::new("dock"), dock));
+}
+
+/// What Pista shows once Largada is gone from it.
+const PISTA: [&str; 12] = [
+    "Checkpoints",
+    "Bipe",
+    "contagem",
+    "Largada",
+    "Localizar arquivo…",
+    "ausente: Pista/Largada.wav não está na pasta",
+    "tocado por checkpoint.luau",
+    "1 outro arquivo (pista.psd) · ",
+    "Tudo 3",
+    "Sons 2",
+    "Scripts 1",
+    "Biblioteca: Pista",
+];
+/// What Localizar arquivo… shows of it.
+const LOCATE: [&str; 3] = [
+    "Localizar arquivo de “Largada”",
+    "Sons/Largada.wav",
+    "Religar",
+];
+
+/// How the flow below starts, without a window: the sound moved outside OXY stays in the Library,
+/// missing, and Localizar arquivo… finds it.
+#[test]
+fn the_library_flow_starts_with_a_missing_sound() {
+    let root = std::env::temp_dir().join(format!("oxy-library-flow-{}", new_id()));
+    let path = library_project(&root);
+    let mut h = Headless::new(Project::new("Vazio"), Default::default(), None);
+    tall_dock(&h.ctx);
+    h.editor.open(path);
+    let rest = |h: &mut Headless| (0..6).for_each(|_| h.frame(Vec::new()));
+    let click = |h: &mut Headless, name: &str, times: usize| {
+        let at = h.control(name).unwrap_or_else(|| panic!("no {name}"));
+        let at = at.center();
+        for _ in 0..times {
+            h.frame(vec![Event::PointerMoved(at)]);
+            h.frame(vec![h.button(at, true)]);
+            h.frame(vec![h.button(at, false)]);
+        }
+        rest(h);
+    };
+    rest(&mut h);
+    move_largada_outside(&root).unwrap();
+    h.key(Key::F5, Modifiers::NONE);
+    rest(&mut h);
+    click(&mut h, "Pasta: Pista", 1);
+    for text in PISTA {
+        assert!(h.shows(text), "{text}: {:?}", h.texts);
+    }
+    click(&mut h, "Ícones", 1);
+    // Two clicks this soon after the one on Ícones would be a triple click.
+    h.frame_after(0.7, Vec::new());
+    click(&mut h, "Recurso: Largada", 2);
+    for text in LOCATE {
+        assert!(h.shows(text), "{text}: {:?}", h.texts);
+    }
+    drop(h);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+#[ignore = "Real native WGPU Library with the project's folders; RawInput only"]
+#[cfg(target_os = "windows")]
+fn native_library_tree() {
+    use winit::platform::windows::EventLoopBuilderExtWindows;
+    let output = oxy_core::qa::output_dir("v0.7/library-tree");
+    std::fs::create_dir_all(&output).unwrap();
+    let root = std::env::temp_dir().join(format!("oxy-library-tree-{}", new_id()));
+    let path = library_project(&root);
     let report = Arc::new(Mutex::new(Report::default()));
     let shared = report.clone();
     let artifacts = output.clone();
@@ -510,17 +574,12 @@ fn native_library_tree() {
             ..Default::default()
         },
         Box::new(move |cc| {
-            // A dock tall enough for the folder's rows, as the prototype shows it.
-            cc.egui_ctx.data_mut(|data| {
-                data.insert_persisted(
-                    egui::Id::new("dock"),
-                    egui::containers::panel::PanelState {
-                        rect: Rect::from_min_size(egui::pos2(0., 520.), Vec2::new(900., 330.)),
-                    },
-                )
-            });
+            tall_dock(&cc.egui_ctx);
             let mut qa = NativeQa::new(cc, path, artifacts, shared);
             qa.actions = VecDeque::from([
+                Action::Wait(6),
+                Action::Check("lib7_move_outside"),
+                Action::Key(Key::F5, false),
                 Action::Wait(6),
                 Action::Check("lib7_open"),
                 Action::Screenshot("library-root.png"),

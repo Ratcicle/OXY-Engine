@@ -85,7 +85,8 @@ impl Runtime {
             TransformPart::Position => {
                 if world && (!parent.is_finite() || parent.determinant().abs() < 1e-8) {
                     return Err(format!(
-                        "A escala de um grupo acima de {name} é zero; use o espaço Local"
+                        "A escala de um grupo acima de {name} é zero, e o lugar no mundo não se \
+                         define: escreva obj.position, nos eixos do pai"
                     ));
                 }
                 let moved = if world {
@@ -99,9 +100,8 @@ impl Runtime {
                 transform.rotation = value.to_array().map(f32::to_radians);
             }
             TransformPart::Rotation => {
-                let refused = |reason: &str| {
-                    format!("{name} não pode girar no espaço Mundo: {reason}; use o espaço Local")
-                };
+                let refused =
+                    |reason: &str| format!("{name} não pode girar nos eixos do mundo: {reason}");
                 let (_, parent_rotation, parent_scale) = crate::physics3d::world_pose(parent)
                     .map_err(|_| refused("um grupo acima dele tem escala zero ou deformação"))?;
                 // A mirrored group (glam keeps the mirror on X) turns its children the other
@@ -128,9 +128,7 @@ impl Runtime {
             }
             TransformPart::Scale => {
                 if world {
-                    return Err(format!(
-                        "A escala de {name} só muda no espaço Local, relativa ao pai"
-                    ));
+                    return Err(format!("A escala de {name} só muda relativa ao pai"));
                 }
                 if value.abs().min_element() <= 0.00001 {
                     return Err(format!(

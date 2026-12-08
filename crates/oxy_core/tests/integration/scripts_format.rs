@@ -1,5 +1,5 @@
 //! Format 6: objects attach scripts by their path from the project's folder, whose tree holds
-//! the files; graph-only projects read, run and save as in format 5 but for the version.
+//! the files; projects without scripts read, run and save as in format 5 but for the version.
 use oxy_core::{
     document::*,
     persistence::{self, PersistenceError},
@@ -219,13 +219,13 @@ fn a_missing_attached_script_opens_and_saves_with_a_warning_and_stops_the_test()
     );
     // Without attached scripts, the folder is not even looked for.
     let nowhere = root.join("sem pasta");
-    let mut graph_only = project.clone();
-    graph_only.scenes[0].entities[0].scripts.clear();
-    graph_only.assets.clear();
-    persistence::validate_script_files(&graph_only, &nowhere).unwrap();
-    assert!(persistence::script_warnings(&graph_only, &nowhere).is_empty());
+    let mut without_scripts = project.clone();
+    without_scripts.scenes[0].entities[0].scripts.clear();
+    without_scripts.assets.clear();
+    persistence::validate_script_files(&without_scripts, &nowhere).unwrap();
+    assert!(persistence::script_warnings(&without_scripts, &nowhere).is_empty());
     assert!(
-        persistence::load_scripts_to_run(&graph_only, &nowhere)
+        persistence::load_scripts_to_run(&without_scripts, &nowhere)
             .unwrap()
             .files
             .is_empty()

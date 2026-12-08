@@ -186,7 +186,7 @@ pub(crate) struct PlaySession {
     /// The seed the current or last test of the project started with, for agents to repeat
     /// its draws in oxy_simulate after it stops too.
     pub(crate) seed: Option<u64>,
-    /// What Salvar progresso recorded in this editor session's tests, which the next test
+    /// What `save.write` recorded in this editor session's tests, which the next test
     /// starts from (see `test_progress`).
     pub(crate) test_save: oxy_core::save::SaveSlot,
     /// When the Console tells about the test's saves (see `test_progress`).
@@ -2098,7 +2098,7 @@ impl Editor {
         }
         self.update_test_audio();
         self.take_test_saves();
-        // Sair do jogo ends the test as Parar does; the exported game would close.
+        // `game.quit` ends the test as Parar does; the exported game would close.
         if self
             .play
             .runtime

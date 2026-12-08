@@ -305,7 +305,9 @@ impl Runtime {
         let speed = Vec3::new(state.velocity.x, 0., state.velocity.z).length();
         if !allow_lower_limit && config.horizontal_limit > 0. && config.horizontal_limit < speed {
             return Err(
-                "O novo limite reduziria o embalo atual. Autorize a redução explicitamente.".into(),
+                "O novo limite reduziria o embalo atual; para aceitar, passe true em \
+                        allow_limit."
+                    .into(),
             );
         }
         let body_changed = e.character3d.as_ref().is_some_and(|old| {

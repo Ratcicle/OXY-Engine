@@ -1619,17 +1619,19 @@ groups. oxy_entity shows category_groups and mask_groups beside the bits. materi
 and ui.texture take a texture as set_material does: by name (any case), by the path of its \
 file or by ID, stored as its ID
 - create_input_action {name, key}; rename_input_action {action, name}; set_input_key {action, \
-key}; delete_input_action {action}, refused while used (oxy_project lists used_by). action is \
-the ID or the name (an exact ID wins); key is one of oxy_catalog input_keys (Escape and F3 are \
-reserved). create and rename refuse a name another action has or uses as its ID; presets and \
+key}; delete_input_action {action}, refused while a component uses it; a script naming it only \
+gets a warning (oxy_project lists both in used_by). action is the ID or the name (an exact ID \
+wins); key is one of oxy_catalog input_keys (Escape and F3 are reserved). create and rename \
+refuse a name another action has or uses as its ID; presets and \
 components that add default actions (Pular, Correr…) do not check, so a name two actions share \
 comes back in warnings: use the ID then. A key another action already has is accepted with a \
 warning naming it: in the game the key fires both, and oxy_simulate, which presses actions, \
 never shows it.
 - create_surface {preset?: common|ice|mud|conveyor (default common), name?, friction?, traction?, \
 speed_multiplier?, conveyor?: [x,y,z] m/s, conveyor_space?: World|Local}; update_surface \
-{surface, and the same fields but preset}; delete_surface {surface}, refused while used. Assign \
-a surface with update_entity: physics3d.surface or character3d.body.surface.
+{surface, and the same fields but preset}; delete_surface {surface}, refused while a \
+collider, character or attribute uses it; a script naming it only gets a warning. \
+Assign a surface with update_entity: physics3d.surface or character3d.body.surface.
 - Game variables hold values for the whole game, kept across scene changes and reloads until \
 the run ends (oxy_project lists them). create_variable {name, value, persistent?: bool (kept \
 between runs: save.write saves it and the next run starts from it)}: value is its initial value \
@@ -5558,8 +5560,8 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// The switch of a script in the editor's Properties, on files: set_script_enabled switches a script
-    /// off on an object, oxy_entity shows it, and oxy_simulate runs the object without it.
+    /// The switch of a script in the editor's Properties, on files: set_script_enabled switches a
+    /// script off on an object, oxy_entity shows it, and oxy_simulate runs the object without it.
     #[test]
     fn files_switch_a_script_off_on_an_object() {
         let dir =

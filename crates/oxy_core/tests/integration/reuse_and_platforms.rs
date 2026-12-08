@@ -1324,7 +1324,6 @@ fn movement_profiles_are_applied_by_command_and_described_in_the_catalog() {
     assert_eq!(profiles[0]["values"]["jump_mode"], "Manual");
     // The profile names commands, scripts and the catalog use are the same.
     for profile in MovementProfile::ALL {
-        assert_eq!(MovementProfile::from_id(profile.id()), Some(profile));
         assert_eq!(serde_json::to_value(profile).unwrap(), profile.id());
     }
     // Ágil com embalo was called Parkour: its ID is still `parkour`.

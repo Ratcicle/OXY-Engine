@@ -133,6 +133,15 @@ fn the_top_bar_has_cena_and_estudio_and_the_menu_the_approved_items() {
         })
         .collect();
     assert!(rows.is_sorted(), "{rows:?}");
+    // The separators: the gaps after these items are wider than every other one.
+    let mut gaps = [Vec::new(), Vec::new()];
+    for (item, pair) in items.iter().zip(rows.windows(2)) {
+        let ends = ["Exportar jogo…", VARIABLES, "Esvaziar lixeira do projeto"].contains(item);
+        gaps[usize::from(ends)].push(pair[1] - pair[0]);
+    }
+    let widest = gaps[0].iter().copied().fold(0., f32::max);
+    assert_eq!(gaps[1].len(), 3);
+    assert!(gaps[1].iter().all(|gap| *gap > widest + 2.), "{gaps:?}");
     drop(h);
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -241,6 +250,62 @@ fn the_dialogs_pause_the_test_and_name_the_scripts_that_use_each_item() {
     assert_eq!(h.undo_label(), Some("Excluir variável do jogo"));
     drop(h);
     std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A script that does not compile now still uses what it named when last read; one that never
+/// compiled may use anything, and the dialogs do not say that no script uses an item.
+#[test]
+fn a_script_with_an_error_does_not_make_an_item_unused() {
+    let (mut h, root) = recipe("14-recorde-salvo");
+    let chegada = h.editor.script_status.files.iter();
+    let chegada = chegada.clone().find(|path| path.ends_with("chegada.luau"));
+    let chegada = h.editor.project_root().unwrap().join(chegada.unwrap());
+    let text = std::fs::read_to_string(&chegada).unwrap();
+    let broken = format!("local x = {{\n{text}");
+    std::fs::write(&chegada, &broken).unwrap();
+    h.editor.script_status.look_again();
+    from_menu(&mut h, VARIABLES);
+    assert!(!h.editor.script_status.all_read());
+    click_control(&mut h, "Excluir variável Melhor tempo");
+    assert!(h.shows("Excluir a variável Melhor tempo? Estes scripts a usam:"));
+    click_control(&mut h, "Fechar variáveis do jogo");
+
+    // Broken since the opening.
+    h.editor.script_status = Default::default();
+    rest(&mut h);
+    let action = input_actions::create(&mut h.editor.state.project, "Voar", "V").unwrap();
+    assert!(h.editor.state.project.input_bindings.contains_key(&action));
+    from_menu(&mut h, VARIABLES);
+    assert!(!h.shows("não usada"), "{:?}", h.texts);
+    click_control(&mut h, "Excluir variável Melhor tempo");
+    let none = "Nenhum script que a OXY conseguiu ler a usa.";
+    let question = format!("Excluir a variável Melhor tempo? {none}");
+    assert!(h.shows(&question), "{:?}", h.texts);
+    click_control(&mut h, "Fechar variáveis do jogo");
+    from_menu(&mut h, INPUTS);
+    click_control(&mut h, "Excluir ação Voar");
+    let question = format!("Excluir a ação? {none}");
+    assert!(h.shows(&question), "{:?}", h.texts);
+    drop(h);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// F2 renames the animation in the Estúdio, not the one behind an open dialog.
+#[test]
+fn f2_waits_for_the_dialog_to_close() {
+    for (item, close) in [
+        (INPUTS, "Fechar ações de entrada"),
+        (VARIABLES, "Fechar variáveis do jogo"),
+    ] {
+        let (mut h, _) = animated();
+        from_menu(&mut h, item);
+        // Read at once: the dialog takes the focus from the name's field, which ends the rename.
+        h.key(Key::F2, Modifiers::NONE);
+        assert!(!h.editor.qa_renaming_animation(), "{item}");
+        click_control(&mut h, close);
+        h.key(Key::F2, Modifiers::NONE);
+        assert!(h.editor.qa_renaming_animation(), "{item}");
+    }
 }
 
 #[test]

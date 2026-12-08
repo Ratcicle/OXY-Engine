@@ -3,7 +3,8 @@
 //! - `formato-1`: the Projeto de exemplo of 0.1 (scenes 2D and 3D, two images, a sound and a
 //!   model), without its nodes;
 //! - `formato-5`: pieces of the parkour as 0.6 shipped it (the runner, three blocks, a disc
-//!   with the animation of its spin and a checkpoint; three sounds and two models), without their nodes;
+//!   with the animation of its spin and a checkpoint; three sounds and two models), without their
+//!   nodes;
 //! - `formato-6`: a room with two doors, in folders, as 0.7.2 writes it, with the empty `graph`
 //!   of each object: one sound, one model in its own file (a door of two pieces, with a clip and
 //!   a script), placed twice;
@@ -14,10 +15,12 @@
 use crate::conversion::{copy_of, files};
 use oxy_core::{
     conversion,
-    document::{Layout, Project},
+    document::{AssetKind, Layout, Project},
+    fs_ops::{Op, trash_slot},
     headless::{self, SimulationReport, SimulationRequest},
-    migration, old_nodes,
+    journal, migration, old_nodes,
     persistence::{self, AssetState},
+    project_tree,
 };
 use serde_json::{Value as Json, json};
 use std::{
@@ -406,8 +409,9 @@ fn a_model_of_format_6_changed_outside_stays_until_it_changes_here() {
     assert_eq!(kept.len(), 1);
     assert_eq!(
         files(&kept[0]).keys().collect::<Vec<_>>(),
-        ["project.oxy.json"]
+        [path, "project.oxy.json"]
     );
+    assert_eq!(fs::read(kept[0].join(path)).unwrap(), outside);
     // Changed here too, it is replaced, with the version from outside kept first.
     let model = project.assets.iter_mut().find_map(|a| a.model.as_mut());
     model.unwrap()[0].name = "Porta daqui".into();
@@ -421,5 +425,257 @@ fn a_model_of_format_6_changed_outside_stays_until_it_changes_here() {
         .collect();
     assert_eq!(copies, [outside]);
     assert_eq!(format_copies(&root), kept);
+    fs::remove_dir_all(root).unwrap();
+}
+
+const DOOR: &str = "Sala/Porta.modelo.json";
+
+/// The fixture's model with a node, as 0.7.2 writes it.
+fn door_with_nodes() -> Vec<u8> {
+    let saved = fs::read(fixture("formato-6").join(DOOR)).unwrap();
+    let mut saved: Json = serde_json::from_slice(&saved).unwrap();
+    saved["entities"][0]["graph"]["nodes"] = json!([{}]);
+    serde_json::to_vec_pretty(&saved).unwrap()
+}
+
+/// `project` with its models deleted: the objects placed stay, without their models.
+fn without_models(project: &Project) -> Project {
+    let mut project = project.clone();
+    project
+        .assets
+        .retain(|asset| asset.kind != AssetKind::Model);
+    for entity in project.scenes.iter_mut().flat_map(|s| &mut s.entities) {
+        entity.model_source = None;
+    }
+    project
+}
+
+/// 0.7.2 puts nodes in a model of a project this OXY has open: no opening takes the project any
+/// more, so no save writes over it. A model's file the project does not list stops no save.
+#[test]
+fn a_save_is_refused_when_a_listed_model_got_nodes_outside() {
+    let root = copy_of(&fixture("formato-6"), "nos-de-fora");
+    let (mut project, report) = persistence::open_project(&root).unwrap();
+    let mut known = report.known;
+    write(&root, DOOR, &door_with_nodes());
+    let before = everything(&root);
+    let expected = persistence::refuse_nodes(&root).unwrap_err().to_string();
+    assert!(expected.contains("tem 1 nó em 1 objeto"), "{expected}");
+    let refused = persistence::save_project_with(&root, &project, &mut known).unwrap_err();
+    assert_eq!(refused.to_string(), expected);
+    // Nor once the model changed or was deleted here.
+    let model = project.assets.iter_mut().find_map(|a| a.model.as_mut());
+    model.unwrap()[0].name = "Porta daqui".into();
+    for project in [&project, &without_models(&project)] {
+        let refused = persistence::save_project_with(&root, project, &mut known).unwrap_err();
+        assert_eq!(refused.to_string(), expected);
+    }
+    assert_eq!(everything(&root), before);
+
+    let door = fs::read(fixture("formato-6").join(DOOR)).unwrap();
+    write(&root, DOOR, &door);
+    write(&root, "Sala/Solta.modelo.json", &door_with_nodes());
+    persistence::save_project_with(&root, &project, &mut known).unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// In a project of the current format, a model that got nodes outside is left as it is, and
+/// nothing promises that reopening loads it.
+#[test]
+fn a_model_that_got_nodes_outside_is_not_promised_at_the_next_opening() {
+    let root = copy_of(&fixture("formato-6"), "nos-de-fora-formato-7");
+    let (project, report) = persistence::open_project(&root).unwrap();
+    let mut known = report.known;
+    persistence::save_project_with(&root, &project, &mut known).unwrap();
+    let before = project_tree::walk(&root).unwrap();
+    write(&root, DOOR, &door_with_nodes());
+    let file = root.join(persistence::PROJECT_FILE);
+    let (_, changes) = persistence::scan(&file, &before, &project, &known).unwrap();
+    let mut scanned = project.clone();
+    let told = persistence::adopt(&mut scanned, &root, &changes, &mut known).warnings;
+    let saved = persistence::save_project_with(&root, &project, &mut known).unwrap();
+    for told in [told, saved] {
+        assert_eq!(told.len(), 1, "{told:?}");
+        let line = &told[0];
+        assert!(line.contains("não pode usar a versão de fora"), "{line}");
+        assert!(line.contains("o arquivo tem 1 nó em 1 objeto"), "{line}");
+        assert!(!line.contains("carrega"), "{line}");
+    }
+    assert_eq!(fs::read(root.join(DOOR)).unwrap(), door_with_nodes());
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// Holds `file` as another program would, letting no one read it, for `milliseconds`.
+#[cfg(windows)]
+fn held(file: &Path, milliseconds: u64) -> std::thread::JoinHandle<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let open = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(file)
+        .unwrap();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(milliseconds));
+        drop(open);
+    })
+}
+
+/// A model's file another program holds for a moment (an antivirus, a sync) hides no nodes: the
+/// count waits for it, up to 0.8 s, and what opening reads after a longer hold counts too.
+#[cfg(windows)]
+#[test]
+fn nodes_in_a_model_held_by_another_program_are_still_found() {
+    let root = copy_of(&fixture("formato-6"), "nos-presos");
+    write(&root, DOOR, &door_with_nodes());
+    let before = everything(&root);
+    let holding = held(&root.join(DOOR), 150);
+    assert!(old_nodes::in_project(&root).is_some());
+    holding.join().unwrap();
+    let holding = held(&root.join(DOOR), 1000);
+    let opened = persistence::open_project(&root).map(drop);
+    let error = opened.unwrap_err().to_string();
+    assert!(error.contains("tem 1 nó em 1 objeto"), "{error}");
+    holding.join().unwrap();
+    assert_eq!(everything(&root), before);
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// While a listed model cannot be read, nobody can tell that it has no nodes: the save that
+/// converts the project is refused.
+#[cfg(windows)]
+#[test]
+fn a_project_is_not_converted_while_a_listed_model_cannot_be_read() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let root = copy_of(&fixture("formato-6"), "modelo-preso");
+    let before = everything(&root);
+    let hold = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(root.join(DOOR))
+        .unwrap();
+    let (project, report) = persistence::open_project(&root).unwrap();
+    let state = report.assets.values().next();
+    assert!(
+        matches!(state, Some(AssetState::Unreadable(_))),
+        "{state:?}"
+    );
+    let mut known = report.known;
+    let error = persistence::save_project_with(&root, &project, &mut known).unwrap_err();
+    let text = error.to_string();
+    assert!(
+        text.contains("O modelo Porta: o arquivo Sala/Porta.modelo.json")
+            && text.contains("outro programa"),
+        "{text}"
+    );
+    drop(hold);
+    assert_eq!(everything(&root), before);
+    persistence::save_project_with(&root, &project, &mut known).unwrap();
+    // The model had no pieces here: its file stays in format 6, with its copy in the backup.
+    let kept = format_copies(&root);
+    assert_eq!(files(&kept[0]).len(), 2);
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// The copy of the first save has the models deleted before it, whether that save sends the file
+/// to the trash or the Library did.
+#[test]
+fn the_copy_of_the_first_save_has_the_models_deleted_before_it() {
+    let source = files(&fixture("formato-6"));
+    for by_library in [false, true] {
+        let root = copy_of(&fixture("formato-6"), "modelo-excluido");
+        let (project, report) = persistence::open_project(&root).unwrap();
+        let mut known = report.known;
+        if by_library {
+            let trash = Op::Trash {
+                from: DOOR.into(),
+                slot: trash_slot("excluir", 1, DOOR),
+                id: None,
+            };
+            journal::run(&root, &mut known, "Excluir", &[trash]).unwrap();
+        }
+        persistence::save_project_with(&root, &without_models(&project), &mut known).unwrap();
+        assert!(!root.join(DOOR).exists());
+        let kept = format_copies(&root);
+        assert_eq!(kept.len(), 1);
+        // Put back over the project, the copy makes it what it was.
+        for (path, bytes) in files(&kept[0]) {
+            write(&root, &path, &bytes);
+        }
+        assert_eq!(files(&root), source, "{by_library}");
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+/// A model deleted and another renamed to its name before the first save: the copy has each one
+/// where the project file it keeps lists it.
+#[test]
+fn the_copy_of_the_first_save_has_each_model_where_its_project_file_lists_it() {
+    let root = copy_of(&fixture("formato-6"), "modelo-renomeado");
+    let file = root.join(persistence::PROJECT_FILE);
+    let mut saved: Json = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let other = "Sala/Outra.modelo.json";
+    let mut model: Json = serde_json::from_slice(&fs::read(root.join(DOOR)).unwrap()).unwrap();
+    model["id"] = "outra".into();
+    write(&root, other, &serde_json::to_vec(&model).unwrap());
+    let assets = saved["assets"].as_array_mut().unwrap();
+    let mut asset = assets.last().unwrap().clone();
+    assert_eq!(asset["path"], DOOR);
+    asset["id"] = "outra".into();
+    asset["name"] = "Outra".into();
+    asset["path"] = other.into();
+    assets.push(asset);
+    fs::write(&file, serde_json::to_vec(&saved).unwrap()).unwrap();
+    let before = files(&root);
+
+    let (project, report) = persistence::open_project(&root).unwrap();
+    let mut known = report.known;
+    let ops = [
+        Op::Trash {
+            from: DOOR.into(),
+            slot: trash_slot("excluir", 1, DOOR),
+            id: None,
+        },
+        Op::Move {
+            from: other.into(),
+            to: DOOR.into(),
+        },
+    ];
+    journal::run(&root, &mut known, "Excluir e renomear", &ops).unwrap();
+    let mut renamed = without_models(&project);
+    let mut asset = project.asset("outra").unwrap().clone();
+    asset.name = "Porta".into();
+    asset.path = DOOR.into();
+    renamed.assets.push(asset);
+    persistence::save_project_with(&root, &renamed, &mut known).unwrap();
+    let kept = format_copies(&root);
+    assert_eq!(kept.len(), 1);
+    for (path, bytes) in files(&kept[0]) {
+        write(&root, &path, &bytes);
+    }
+    assert_eq!(files(&root), before);
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// A first save that fails leaves no empty folder that looks like a copy of the project.
+#[cfg(windows)]
+#[test]
+fn a_first_save_that_fails_leaves_no_folder_of_the_copy() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let root = copy_of(&fixture("formato-6"), "primeira-falha");
+    let (project, report) = persistence::open_project(&root).unwrap();
+    let mut known = report.known;
+    let before = everything(&root);
+    let hold = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(root.join(persistence::PROJECT_FILE))
+        .unwrap();
+    for _ in 0..2 {
+        assert!(persistence::save_project_with(&root, &project, &mut known).is_err());
+    }
+    drop(hold);
+    assert_eq!(everything(&root), before);
+    persistence::save_project_with(&root, &project, &mut known).unwrap();
+    assert_eq!(format_copies(&root).len(), 1);
     fs::remove_dir_all(root).unwrap();
 }

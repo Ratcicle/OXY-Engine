@@ -1,4 +1,4 @@
-//! Progresso do teste: what Salvar progresso recorded in the editor's tests. It lives in memory
+//! Progresso do teste: what `save.write` recorded in the editor's tests. It lives in memory
 //! for the editor session, so Parar and Jogar keep it, and opening another project or Apagar
 //! progresso do teste clears it. The exported game keeps its own file, which the editor never
 //! reads or writes.
@@ -17,7 +17,7 @@ const LINE_VALUES: usize = 5;
 /// The Console tells about the test's saves at most once in this time (L13).
 const SAVE_LINE_EVERY: Duration = Duration::from_secs(1);
 
-/// The values one or more writes of Salvar progresso changed, in one Console line.
+/// The values one or more writes of `save.write` changed, in one Console line.
 #[derive(Debug, PartialEq)]
 pub(crate) struct SavedValues {
     writes: usize,
@@ -30,7 +30,7 @@ pub(crate) struct SavedValues {
 /// line. The first write after a quiet second shows at once; the writes in the second after a
 /// line wait, together, for one line when that second ends, which names each value changed with
 /// its last value and how many writes there were. What still waits when the test stops, or
-/// before Apagar progresso, shows then: no write goes untold.
+/// before a `save.clear`, shows then: no write goes untold.
 #[derive(Debug, Default)]
 pub(crate) struct SaveLines {
     /// When the last line about writes showed.
@@ -92,7 +92,7 @@ impl PlaySession {
         }
     }
 
-    /// Carries the running test's Salvar progresso and Apagar progresso into the test progress,
+    /// Carries the running test's `save.write` and `save.clear` into the test progress,
     /// oldest first, with the Console lines `SaveLines` lets through.
     pub(crate) fn take_saves(&mut self, project: &Project) -> Vec<String> {
         self.take_saves_at(project, Instant::now())

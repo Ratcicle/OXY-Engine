@@ -329,7 +329,7 @@ fn oxy_validate_names_the_misspelled_names_of_the_folders_scripts() {
             .into(),
     );
     assert_eq!(validation["warnings"], json!(warnings));
-    // A project of nodes only, without the folder, validates as before.
+    // A project without scripts, and without the folder, validates as before.
     let (plain, _) = project_without_scripts();
     let nowhere = folder(&[]);
     assert_eq!(

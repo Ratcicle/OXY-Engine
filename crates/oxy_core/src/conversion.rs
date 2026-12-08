@@ -216,8 +216,9 @@ pub enum ConversionError {
     /// It stopped and undid what it had done: nothing changed.
     #[error("{0}")]
     Failed(String),
-    /// It stopped, and undoing failed too: its journal stays, and the next opening of the
-    /// project finishes or undoes it. Nothing else should write the project meanwhile.
+    /// Nothing else should write the project as it is on the disk: the conversion stopped and
+    /// undoing failed too, so its journal stays and the next opening of the project finishes or
+    /// undoes it; or nothing was written, since the project file there is not one to write over.
     #[error("{0}")]
     Kept(String),
     /// Nothing was written: another conversion of the project is at work, and saving it now in
@@ -933,6 +934,9 @@ fn organize(
                 .into(),
         ));
     }
+    // Nor over a file no save may write over, as one that got nodes in an older OXY since this
+    // one opened the project: saving in the old layout would be refused too.
+    crate::migration::older_format(&source).map_err(|error| Kept(error.to_string()))?;
     let source_format = source_json.and_then(|value| value["schema_version"].as_u64());
     let plan = plan_all(&root, project, painted).map_err(Refused)?;
     refuse_others(&plan.others, including).map_err(Refused)?;

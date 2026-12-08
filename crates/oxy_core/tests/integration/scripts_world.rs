@@ -2,7 +2,8 @@
 //! 3D character through `obj.character`, the physics (switches and queries), animations, the
 //! camera, the interface, the sound loops and volumes, the game, the saved progress, input,
 //! time and draws, and the names kept for the network. Each function refuses what it
-//! cannot do with a message that names the object; a project that uses every area replays alike and survives a VM made anew.
+//! cannot do with a message that names the object; a project that uses every area replays alike and
+//! survives a VM made anew.
 use oxy_core::{
     animation::Clip,
     character::{CameraMode, CameraRig, CharacterConfig, MovementProfile},
@@ -261,7 +262,7 @@ fn characters_read_their_state_aim_and_look_and_obey_their_commands() {
     let mut rt = run(&project, CHARACTER);
     step(&mut rt, 60);
     assert!(errors(&rt).is_empty(), "{:?}", errors(&rt));
-    // On the floor, standing, still: the state of Ler personagem 3D.
+    // On the floor, standing, still.
     assert_eq!(
         ask(&mut rt, &id, "estado"),
         "true false standing Chão 0.0 false"
@@ -285,7 +286,7 @@ fn characters_read_their_state_aim_and_look_and_obey_their_commands() {
     assert!(ask(&mut rt, &id, "estado").contains(" crouched "));
     assert_eq!(call(&mut rt, &id, "levantar"), ScriptCall::Done);
     step(&mut rt, 2);
-    // Velocities set and added at once, as Adicionar / definir velocidade.
+    // Velocities set and added at once.
     assert_eq!(ask(&mut rt, &id, "empurrar"), "4");
     step(&mut rt, 60);
     assert_eq!(ask(&mut rt, &id, "bloquear"), "diálogo true 0");
@@ -608,8 +609,7 @@ fn colliders_platforms_controllers_animations_and_interface_switch_through_their
         "o colisor de Caixa 2D é 2D e não tem superfície: só um colisor 3D tem (a do corpo de \
              um personagem é obj.character.body_surface)"
     ));
-    // The surface of a character's body, which Ler / Aplicar superfície ao colisor read and
-    // write on a character, and not the one under its feet.
+    // The surface of a character's body, and not the one under its feet.
     assert_eq!(
         ask(&mut rt, &id, "corpo"),
         format!("nil {} {rubber}", project.surfaces[0].name)
@@ -628,7 +628,7 @@ fn colliders_platforms_controllers_animations_and_interface_switch_through_their
     ));
     assert_eq!(ask(&mut rt, &id, "plataforma"), "false");
     assert_eq!(ask(&mut rt, &id, "controle"), "false");
-    // A clip by its name in any case, as Reproduzir animação plays it; false pauses it.
+    // A clip by its name in any case; false pauses it.
     assert_eq!(
         ask(&mut rt, &id, "animar"),
         "nil false | Abrir true | false"
@@ -910,7 +910,7 @@ fn sound_loops_stops_and_volumes_go_through_the_operations() {
     project.scenes[0].entities.push(player);
     let mut rt = run(&project, SOUNDS);
     step(&mut rt, 1);
-    // Volumes are kept within 0 and 1, as Volume do canal keeps them.
+    // Volumes are kept within 0 and 1.
     assert_eq!(ask(&mut rt, &id, "tocar"), "0.25 1 1");
     let audio = rt.audio();
     let music = audio.music.as_ref().unwrap();
@@ -1025,7 +1025,7 @@ fn the_game_pause_cursor_quitting_saved_progress_and_input_read_and_act() {
         ask(&mut rt, &id, "lido"),
         "Pular:falsefalsetrue atacar:falsetruefalse 1,0 0,0 1"
     );
-    // The game pause and the cursor, as Pausar / retomar jogo and Mostrar / esconder cursor.
+    // The game pause and the cursor.
     assert_eq!(ask(&mut rt, &id, "pausar"), "true");
     assert!(rt.game_paused() && rt.cursor_shown());
     assert_eq!(call(&mut rt, &id, "retomar"), ScriptCall::Done);
@@ -1414,4 +1414,76 @@ fn a_project_using_every_area_replays_and_survives_a_vm_made_anew() {
     assert_eq!(names.len(), 1);
     assert!(rt.audio().music.is_some());
     assert!(rt.save_slot().exists);
+}
+
+const REFUSALS: &str = r#"local M = {}
+local function motivo(f) return tostring(select(2, pcall(f))) end
+function M.limite(self)
+    local c = self.character
+    c:set_velocity(vector.create(6, 0, 0))
+    self.attr.Resultado = motivo(function() c:set_param("horizontal_limit", 2) end)
+    c:set_param("horizontal_limit", 2, true)
+    c:set_option("slide_enabled", true)
+end
+function M.sorteio(self)
+    self.attr.Resultado = motivo(function() return random.integer(0, 1e17) end)
+end
+function M.lugar(self)
+    self.attr.Resultado = motivo(function() scene.get("Caixa"):jump_to(vector.one) end)
+end
+function M.vista(self)
+    local camera_do_jogo = scene.get("Câmera do jogador")
+    self.attr.Resultado = motivo(function() camera.set_mode(camera_do_jogo, "fixed") end)
+end
+return M
+"#;
+
+/// What these refusals tell to do is what a script has: an argument, a property. Nothing of the
+/// fields the nodes had.
+#[test]
+fn refusals_name_what_a_script_can_write() {
+    let mut player = object("Jogador", None);
+    player.character3d = Some(CharacterConfig::default());
+    let id = player.id.clone();
+    let mut flat = Entity::new("Plano", None);
+    flat.transform.scale = [0.001; 3];
+    let mut crate_ = Entity::new("Caixa", Some(Primitive::Cube));
+    crate_.parent = Some(flat.id.clone());
+    let mut stretched = Entity::new("Esticado", None);
+    stretched.transform.scale = [1., 3., 1.];
+    stretched.transform.rotation = [0.3, 0.4, 0.5];
+    let mut view = Entity::new("Câmera do jogador", None);
+    view.camera = Some(Camera::default());
+    view.camera_rig = Some(CameraRig {
+        target: Some(id.clone()),
+        mode: CameraMode::ThirdPerson,
+        ..CameraRig::default()
+    });
+    view.parent = Some(stretched.id.clone());
+    let project = world(vec![player, flat, crate_, stretched, view]);
+    let mut rt = run(&project, REFUSALS);
+    step(&mut rt, 10);
+    for (function, expected) in [
+        (
+            "limite",
+            "O novo limite reduziria o embalo atual; para aceitar, passe true em allow_limit.",
+        ),
+        (
+            "sorteio",
+            "random.integer: Para sortear um inteiro, o mínimo e o máximo precisam estar entre",
+        ),
+        (
+            "lugar",
+            "A escala de um grupo acima de Caixa é zero, e o lugar no mundo não se define: \
+             escreva obj.position, nos eixos do pai",
+        ),
+        (
+            "vista",
+            "A câmera não pôde parar na vista de agora: Câmera do jogador não pode girar nos \
+             eixos do mundo: ",
+        ),
+    ] {
+        let told = ask(&mut rt, &id, function);
+        assert!(told.contains(expected), "{function}: {told}");
+    }
 }

@@ -43,8 +43,8 @@ pub(super) struct DeleteItems {
 /// Who uses an item about to be deleted.
 #[derive(Default)]
 struct Uses {
-    /// The objects whose material, interface, placement or logic uses an image, sound or model,
-    /// as `editing::asset_references` says them: they keep it from going.
+    /// The objects whose material, interface or placement uses an image or a model, as
+    /// `editing::asset_references` says them: they keep it from going.
     objects: Vec<String>,
     /// The scripts that name a sound or a model with a literal text, with the line.
     scripts: Vec<(String, u32)>,

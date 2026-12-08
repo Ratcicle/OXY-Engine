@@ -4,7 +4,7 @@
 use egui::{Color32, CornerRadius, FontFamily, FontId, Stroke, TextStyle, Vec2};
 use std::sync::Arc;
 
-// Surfaces, from the deepest (inputs, canvases) to the most raised (node titles).
+// Surfaces, from the deepest (inputs, canvases) to the most raised (menus, notices).
 pub const BG_BASE: Color32 = Color32::from_rgb(24, 24, 26);
 pub const BG_PANEL: Color32 = Color32::from_rgb(36, 36, 38);
 pub const BG_WINDOW: Color32 = Color32::from_rgb(42, 42, 45);

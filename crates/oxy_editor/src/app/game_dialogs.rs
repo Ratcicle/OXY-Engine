@@ -229,7 +229,11 @@ impl Editor {
                 ui.set_width(ui.available_width());
                 if uses.is_empty() {
                     if cited.is_empty() {
-                        ui.label("Excluir a ação sem referências?");
+                        ui.label(if self.script_status.all_read() {
+                            "Excluir a ação sem referências?"
+                        } else {
+                            "Excluir a ação? Nenhum script que a OXY conseguiu ler a usa."
+                        });
                     } else {
                         ui.label("Excluir a ação? Estes scripts a usam:");
                         for line in citation_lines(cited) {

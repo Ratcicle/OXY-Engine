@@ -58,12 +58,8 @@ impl MeshPlayerQa {
                 }
             }
         }
-        if runtime
-            .logs
-            .iter()
-            .any(|line| line.text.contains("Comportamento interrompido"))
-        {
-            return Err("Runtime interrompeu um comportamento da peça".into());
+        if let Some(error) = game_error(runtime) {
+            return Err(format!("O jogo teve um erro: {error}"));
         }
         if std::fs::read(&self.player.path).map_err(|e| e.to_string())? != self.original_bytes {
             return Err("Player modificou o documento portátil".into());

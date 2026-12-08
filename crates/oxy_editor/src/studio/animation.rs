@@ -558,6 +558,10 @@ impl Editor {
             ui.close();
         }
     }
+    #[cfg(test)]
+    pub(crate) fn qa_renaming_animation(&self) -> bool {
+        self.studio.animation.rename.is_some()
+    }
     /// Animation being edited: choose another one or create, rename, duplicate or delete.
     fn animation_clip_selector(&mut self, ui: &mut egui::Ui, width: f32) {
         let Some(model) = self.studio.owner.clone() else {
@@ -624,6 +628,7 @@ impl Editor {
         if let Some((id, name)) = current
             && !self.hierarchy_ui.focus
             && !oxy_render::input::text_input_active(ui.ctx())
+            && ui.memory(|m| m.top_modal_layer().is_none())
             && ui.input(|input| input.key_pressed(egui::Key::F2))
         {
             self.studio.animation.rename = Some(Rename {

@@ -785,7 +785,7 @@ fn luau_lsp_reads_the_types_without_false_errors_and_catches_wrong_names() {
 
 /// Loops over lists of objects, which `Object`'s generic timers made both solvers refuse
 /// (`Object` is not `Object`, the type gate of 0.7.3), and the character's event read by its new
-/// names and by the node's.
+/// names and by those of 0.7.2.
 const LOOPS: &str = r#"--!strict
 local Loops = {}
 

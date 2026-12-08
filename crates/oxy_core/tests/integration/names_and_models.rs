@@ -129,7 +129,7 @@ fn surfaces_objects_bindings_cameras_tracks_and_actions_go_by_name() {
     let clip = &named(&project, &scene, "Herói").clips[0];
     assert_eq!(clip.tracks[0].target, head);
 
-    // An action no action has stays as given, as node parameters keep it.
+    // A text that is no action's name or ID stays as given.
     command::apply(
         &mut project,
         &scene,

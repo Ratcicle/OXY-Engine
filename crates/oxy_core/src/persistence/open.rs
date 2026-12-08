@@ -281,6 +281,13 @@ pub fn open_project(path: &Path) -> Result<(Project, OpenReport), PersistenceErr
         name_by_files(&mut project, opening.report);
         opening.fit_models(&mut project);
     }
+    // A model's file that another program held while the nodes were looked for may have been
+    // read since: they count all the same.
+    if migrated.is_some()
+        && (report.assets.values()).any(|state| matches!(state, AssetState::Broken(_)))
+    {
+        super::refuse_nodes(&path)?;
+    }
     validate_project(&project).map_err(PersistenceError::InvalidProject)?;
     report.warnings.extend(script_warnings(&project, root));
     Ok((project, report))
@@ -454,6 +461,15 @@ pub fn adopt(
                     continue;
                 };
                 if asset.kind == AssetKind::Model {
+                    if let Err(FileProblem::Broken(why)) = read_model(root, &asset.path) {
+                        adopted.warnings.push(format!(
+                            "{}: o arquivo {} mudou fora da OXY, e ela não pode usar a versão de \
+                             fora: o arquivo {why}",
+                            label(asset),
+                            asset.path
+                        ));
+                        continue;
+                    }
                     adopted.warnings.push(format!(
                         "{}: o arquivo {} mudou fora da OXY; reabra o projeto para carregar a \
                          versão de fora (salvar antes guarda uma cópia dela em .oxy/backup)",

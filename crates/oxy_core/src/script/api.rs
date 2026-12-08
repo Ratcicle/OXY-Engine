@@ -1,10 +1,9 @@
 //! The global tables of the API (design §5.3, §5.4) and the functions of the base, installed
 //! from the registry (`registry`): only its rows exist, with the values of a table (`time.dt`).
-//! Their functions reach the world through the `Runtime`'s shared operations layer, so they
-//! check, refuse and act as the nodes do, and name what the person named (sounds and game
-//! variables by their names, never their IDs). The tables are frozen, and reading a name one
-//! lacks is an error with the nearest name it has, or says it comes with networking
-//! (`game.online`). Here are `audio` (sounds, loops and volumes), `vars` and `param`.
+//! Their functions reach the world through the `Runtime`'s shared operations layer, which checks
+//! and refuses, and name what the person named (sounds and game variables by their names, never
+//! their IDs). The tables are frozen, and reading a name one lacks is an error with the nearest
+//! name it has, or says it comes with networking (`game.online`). Here are `audio` (sounds, loops and volumes), `vars` and `param`.
 //!
 //! `param.object()`, `param.surface(name?)` and `param.vector2(x, y)` are the markers of
 //! `Module.attributes` and `Module.state` for the types with no literal (design §3.4, §4.3):
@@ -247,7 +246,7 @@ pub(crate) fn vars_get(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<Function>
             "vars.get precisa do nome da variável do jogo (um texto)",
         );
         let key = key_of(&key, "vars.get");
-        // A key never written reads the variable's initial value, as Ler variável do jogo.
+        // A key never written reads the variable's initial value.
         let value = api(lua, &s, "vars.get", |runtime| {
             let id = variable(runtime.project(), &name?)?;
             Ok(runtime.variable(&id, &key?).cloned())

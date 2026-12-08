@@ -1,7 +1,7 @@
-//! The game camera for scripts (design §5.4): the global table `camera`, what Ler câmera de jogo
-//! reads and what the camera nodes do, through the same operations of the `Runtime`. The
-//! commands take the camera object; one without Câmera, or without Controle de câmera for what
-//! needs it, is refused by name before the operation runs.
+//! The game camera for scripts (design §5.4): the global table `camera`, its readings and its
+//! commands, through the operations of the `Runtime`. The commands take the camera object; one
+//! without Câmera, or without Controle de câmera for what needs it, is refused by name before the
+//! operation runs.
 use super::api::{finite, text};
 use super::errors::closest;
 use super::handles::{self, In, MARK_OBJECT};
@@ -13,15 +13,15 @@ use glam::Vec3;
 use mlua::{Function, Lua, Value as LuaValue};
 use std::rc::Rc;
 
-/// The transition the nodes start from, in seconds.
+/// The transition of a command that gives none, in seconds.
 const TRANSITION: f64 = 0.25;
-/// The smoothing of a framing the nodes start from, in seconds.
+/// The smoothing of a framing that gives none, in seconds.
 const SMOOTHING: f64 = 0.15;
 
-/// The modes `camera.set_mode` names, as the node `camera.mode` lists them.
+/// The modes `camera.set_mode` names.
 pub(crate) const MODES: [&str; 4] = ["first_person", "third_person", "fixed", "fixed_object"];
 
-/// The settings `camera.set` names, as the node `camera.setting` lists them.
+/// The settings `camera.set` names.
 pub(crate) const SETTINGS: [&str; 3] = ["fov", "distance", "shoulder"];
 
 /// The object `value` is, in the scene: its ID; why not, in `function`'s words.
@@ -259,7 +259,7 @@ pub(crate) fn release_look(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<Funct
     })
 }
 
-/// Olhar assistido / liberar olhar on the camera `id`, which must be active.
+/// Turns the look of the camera `id`, which must be active, to `focus`, or frees it with none.
 fn look_command(
     runtime: &mut Runtime,
     id: &str,

@@ -314,7 +314,7 @@ fn each_tree_command_moves_its_files_and_references_and_undoes_and_redoes() {
     assert_eq!(session.asset("Pulo").path, "Corrida/Pulo.wav");
     assert_eq!(session.scripts("Porta"), ["Corrida/porta.luau"]);
     assert!(root.join("Corrida/Sons").is_dir());
-    // A sound renamed renames its file; nodes keep its ID.
+    // A sound renamed renames its file and keeps its ID.
     let pulo = session.asset("Pulo").id.clone();
     step(
         &mut session,

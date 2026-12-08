@@ -11,7 +11,7 @@ pub(crate) const WINDOW: Vec2 = Vec2::new(1440., 900.);
 
 pub(crate) struct Headless {
     pub(crate) editor: Editor,
-    ctx: egui::Context,
+    pub(crate) ctx: egui::Context,
     time: f64,
     /// The size of the window, in points: [`WINDOW`] unless a test changes it.
     pub(crate) window: Vec2,

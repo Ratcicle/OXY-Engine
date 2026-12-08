@@ -949,7 +949,8 @@ pub(crate) fn version_promise_in_code(code: &str) -> Option<String> {
     })
 }
 
-/// The names the operations of the node graph had, but for those of one plain word ("Comparar", "Texto").
+/// The names the operations of the node graph had, but for those of one plain word ("Comparar",
+/// "Texto").
 #[cfg(test)]
 const NODE_LABELS: [&str; 81] = [
     "Reproduzir animação",

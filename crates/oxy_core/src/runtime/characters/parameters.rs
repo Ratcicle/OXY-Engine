@@ -84,6 +84,7 @@ impl Runtime {
             }
             _ => return Err("Opção de personagem não permitida".into()),
         };
-        self.configure_character(id, c, false)
+        // No option lowers the limit.
+        self.configure_character(id, c, true)
     }
 }

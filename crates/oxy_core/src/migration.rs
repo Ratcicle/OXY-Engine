@@ -266,8 +266,13 @@ pub fn older(path: &Path) -> Result<Option<(u64, Vec<u8>)>, MigrationError> {
         return Ok(None);
     }
     let bytes = std::fs::read(path)?;
+    Ok(older_format(&bytes)?.map(|format| (format, bytes)))
+}
+/// The format of `bytes`, those of a project file a save is about to write over, when it is older
+/// than the current one. Refused as [`older`] refuses.
+pub(crate) fn older_format(bytes: &[u8]) -> Result<Option<u64>, MigrationError> {
     let value: serde_json::Value =
-        serde_json::from_slice(&bytes).map_err(MigrationError::PreviousInvalid)?;
+        serde_json::from_slice(bytes).map_err(MigrationError::PreviousInvalid)?;
     let Some(version) = value["schema_version"].as_u64() else {
         return Err(MigrationError::PreviousWithoutVersion);
     };
@@ -278,6 +283,6 @@ pub fn older(path: &Path) -> Result<Option<(u64, Vec<u8>)>, MigrationError> {
         return Ok(None);
     }
     // Unknown old versions must not be overwritten through a save operation either.
-    read(&bytes)?;
-    Ok(Some((version, bytes)))
+    read(bytes)?;
+    Ok(Some(version))
 }

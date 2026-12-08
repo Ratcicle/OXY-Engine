@@ -1,9 +1,9 @@
 //! The Console panel: the editor's messages, the agents' and the test's log, each marked by
-//! where it came from (Editor, Agente, Jogo, Script). A script's lines (what it prints, its errors, the reloads) carry the Script mark or say what
-//! failed, with the file and line as a link that opens the code tab there; an error a script
-//! repeats is told once by the runtime and shows how many times it happened, and a script's
-//! lines that repeat one after the other show once with their count. "Mostrar" picks which
-//! lines show.
+//! where it came from (Editor, Agente, Jogo, Script). A script's lines (what it prints, its
+//! errors, the reloads) carry the Script mark or say what failed, with the file and line as a
+//! link that opens the code tab there; an error a script repeats is told once by the runtime and
+//! shows how many times it happened, and a script's lines that repeat one after the other show
+//! once with their count. "Mostrar" picks which lines show.
 use super::*;
 use crate::theme;
 use egui::RichText;

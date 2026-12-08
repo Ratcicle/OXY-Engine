@@ -73,7 +73,7 @@ impl SaveSlot {
     }
 }
 
-/// What Salvar progresso and Apagar progresso ask the host, oldest first.
+/// What `save.write` and `save.clear` ask the host, oldest first.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SaveRequest {
     /// Every value of the persistent variables now, keys included.

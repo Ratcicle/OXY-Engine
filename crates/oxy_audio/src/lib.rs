@@ -130,7 +130,7 @@ impl Mixer {
         self.sync(root, runtime.project(), runtime.audio(), pause);
     }
 
-    /// Plays `request` once, as Reproduzir WAV does; past 64 at once, the oldest stops.
+    /// Plays `request` once (`audio.play`); past 64 at once, the oldest stops.
     pub fn play_once(&mut self, root: &Path, project: &Project, request: &SoundRequest) {
         self.advance_silent();
         if let Some(clip) = self.asset_clip(root, project, &request.asset) {

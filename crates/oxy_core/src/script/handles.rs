@@ -27,9 +27,9 @@
 //!   Vetor2 takes a vector's x and y);
 //! - `obj.position`, `obj.world_position`, `obj.rotation` (degrees), `obj.orientation` (a
 //!   quaternion) and `obj.scale`: its transform, in its parent's axes as Properties shows it,
-//!   but for the world position of its pivot (a 3D character's origin); writing one moves it as
-//!   Mover / girar / escalar objeto does, refusing what that refuses (a 3D character, an object
-//!   a playing clip poses); `obj.yaw`, its horizontal turn in the world, only reads;
+//!   but for the world position of its pivot (a 3D character's origin); writing one moves it
+//!   through `Runtime::write_transform`, which refuses a 3D character and an object a playing
+//!   clip poses; `obj.yaw`, its horizontal turn in the world, only reads;
 //! - `obj.visible`, whether it shows, and `obj.id`, `obj.name` and `obj.parent`;
 //! - `self.state`, the memory of the script running (see `memory`);
 //! - `obj.character`, `obj.collider`, `obj.platform`, `obj.controller`, `obj.animation` and

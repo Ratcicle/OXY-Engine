@@ -5,7 +5,7 @@
 //! files are read as plain JSON: nothing else here knows what a node is.
 use crate::{
     document::Layout,
-    model_file, names,
+    fs_ops, model_file, names,
     persistence::{DOCUMENT_LIMIT, PROJECT_FILE, resolve_asset_path},
     project_tree::{self, FileKind},
 };
@@ -74,7 +74,20 @@ impl NodesFound {
         }
     }
 
-    fn found(self) -> Option<Self> {
+    /// Adds the nodes of the model whose file is `path`, with the bytes `bytes`: none when they
+    /// are no model of OXY, or are of a format without nodes.
+    pub(crate) fn add_model_file(&mut self, path: &str, bytes: &[u8]) {
+        if let Ok(read) = serde_json::from_slice::<Json>(bytes)
+            && read["oxy"] == model_file::MARK
+            && read["schema_version"]
+                .as_u64()
+                .is_some_and(|format| format <= LAST_FORMAT)
+        {
+            self.add(model_file::stem(path).unwrap_or(path), &read["entities"]);
+        }
+    }
+
+    pub(crate) fn found(self) -> Option<Self> {
         (!self.objects.is_empty()).then_some(self)
     }
 }
@@ -152,34 +165,23 @@ pub fn in_project(path: &Path) -> Option<NodesFound> {
     if serde_json::from_value(document["layout"].clone()).ok() == Some(Layout::Tree) {
         let root = path.parent().unwrap_or(Path::new("."));
         for model in model_files(root, &document) {
-            let Some(bytes) = resolve_asset_path(root, &model)
+            if let Some(bytes) = resolve_asset_path(root, &model)
                 .ok()
                 .and_then(|file| read(&file, model_file::MAX_BYTES))
-            else {
-                continue;
-            };
-            if let Ok(read) = serde_json::from_slice::<Json>(&bytes)
-                && read["oxy"] == model_file::MARK
-                && read["schema_version"]
-                    .as_u64()
-                    .is_some_and(|format| format <= LAST_FORMAT)
             {
-                found.add(
-                    model_file::stem(&model).unwrap_or(&model),
-                    &read["entities"],
-                );
+                found.add_model_file(&model, &bytes);
             }
         }
     }
     found.found()
 }
 
-/// The bytes of `file`, up to `limit`.
+/// The bytes of `file`, up to `limit`, waiting a moment for a program that holds it.
 fn read(file: &Path, limit: u64) -> Option<Vec<u8>> {
     if fs::metadata(file).ok()?.len() > limit {
         return None;
     }
-    fs::read(file).ok()
+    fs_ops::retrying(|| fs::read(file)).ok()
 }
 
 /// The paths of the models' files of the project in folders at `root` whose project file is

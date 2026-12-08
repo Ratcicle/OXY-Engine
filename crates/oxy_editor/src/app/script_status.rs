@@ -1,7 +1,7 @@
 //! What the editor knows of the scripts the project's objects attach, for their blocks in the
 //! Properties and the { } mark of the Hierarchy: the project's scripts as its folder last held
-//! them, the attached ones the folder lacks or that do not load (checked as
-//! the runtime loads them, again when what is attached changes and when the files may have
+//! them, the attached ones the folder lacks or that do not load (checked as the runtime loads
+//! them, again when what is attached changes and when the files may have
 //! changed: the window got the focus back, F5, an agent's write), the attributes each one
 //! declares, and where the current or last test's scripts failed.
 use super::library::ScriptFacts;
@@ -204,17 +204,15 @@ impl ScriptStatus {
 
     /// Compiles every script of `sources` whose text changed since the last check, for the
     /// Library and the dialogs on the whole game: whether it compiles, and what it names with
-    /// literal texts. A script that cannot be read, an `attached` one in a folder that cannot be read included, is listed with why.
+    /// literal texts. A script that cannot be read, an `attached` one in a folder that cannot be
+    /// read included, is listed with why. One that does not compile or cannot be read now keeps
+    /// the variables and actions it named when last read.
     fn check_files(&mut self, sources: &ScriptSources, attached: &BTreeSet<String>) {
         let mut facts = BTreeMap::new();
         for (path, file) in &sources.files {
-            let known = self
-                .facts
-                .remove(path)
-                .filter(|(hash, _)| *hash == file.hash);
-            let found = match known {
-                Some((_, found)) => found,
-                None => {
+            let found = match self.facts.remove(path) {
+                Some((hash, found)) if hash == file.hash && found.unreadable.is_none() => found,
+                before => {
                     let mut found = ScriptFacts::default();
                     match script::check(path, &file.text) {
                         Ok(checked) => {
@@ -228,7 +226,10 @@ impl ScriptStatus {
                                 }
                             }
                         }
-                        Err(error) => found.error = Some((error.line, error.message)),
+                        Err(error) => {
+                            found.error = Some((error.line, error.message));
+                            found.game = before.map_or_else(Vec::new, |(_, before)| before.game);
+                        }
                     }
                     found
                 }
@@ -246,6 +247,7 @@ impl ScriptStatus {
         for (path, why) in unreadable.chain(unlisted) {
             let found = ScriptFacts {
                 unreadable: Some(why.to_owned()),
+                game: (self.facts.remove(path)).map_or_else(Vec::new, |(_, before)| before.game),
                 ..ScriptFacts::default()
             };
             facts.insert(path.clone(), (0, found));
@@ -295,6 +297,12 @@ impl ScriptStatus {
             }
         }
         found
+    }
+
+    /// Whether the last check read what every script of the folder names. A script that does not
+    /// compile or cannot be read may name more than [`Self::citations`] finds.
+    pub(crate) fn all_read(&self) -> bool {
+        (self.facts.values()).all(|(_, f)| f.error.is_none() && f.unreadable.is_none())
     }
 
     /// How many scripts the Library lists: those [`Self::library_facts`] has and the attached

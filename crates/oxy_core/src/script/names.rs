@@ -32,7 +32,7 @@ const OTHER_LINES: usize = 5;
 /// What a copy made during the game adds to the name of its root (`obj:clone`).
 const COPY: &str = " (cópia)";
 
-/// Texts a parameter takes that its type leaves out: the node's old name of a profile (design
+/// Texts a parameter takes that its type leaves out: the name projects keep of a profile (design
 /// §5.1), by row and parameter.
 const ACCEPTED: [(&str, &str, &str); 1] = [("Character:apply_profile", "profile", "parkour")];
 

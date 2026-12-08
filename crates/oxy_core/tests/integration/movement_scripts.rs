@@ -729,7 +729,7 @@ fn transform_write_sets_each_part_in_the_world_and_under_the_parent() {
                 // Turned under a group scaled unevenly, Peça would shear.
                 let error = result.unwrap_err();
                 assert!(
-                    error.contains("Peça não pode girar no espaço Mundo")
+                    error.contains("Peça não pode girar nos eixos do mundo")
                         && error.contains("escala não uniforme"),
                     "{error}"
                 );
@@ -750,7 +750,7 @@ fn transform_write_sets_each_part_in_the_world_and_under_the_parent() {
             let result = moved(group, &piece, Scale, space, v);
             if space == World {
                 let error = result.unwrap_err();
-                assert!(error.contains("A escala de Peça só muda no espaço Local"));
+                assert!(error.contains("A escala de Peça só muda relativa ao pai"));
                 continue;
             }
             let (_, before, after) = result.unwrap();

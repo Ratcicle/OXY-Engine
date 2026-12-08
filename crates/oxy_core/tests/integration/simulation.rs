@@ -3627,7 +3627,7 @@ fn escape_opens_the_pause_menu_whose_buttons_resume_and_quit() {
     );
     let stopped = quitting.stopped_at.as_ref().unwrap();
     assert_eq!(stopped.reason, "quit");
-    // The detail and the object name the button, not only the node every quit has.
+    // The detail and the object name the button that quit.
     assert_eq!(stopped.detail, "Sair pediu para sair do jogo");
     assert_eq!(
         stopped.object,

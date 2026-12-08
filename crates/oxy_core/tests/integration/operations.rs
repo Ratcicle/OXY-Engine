@@ -220,7 +220,7 @@ fn direct_calls_refuse_with_the_messages_people_read() {
             Vec3::ONE,
             false,
         ),
-        "A escala de Caixa só muda no espaço Local, relativa ao pai",
+        "A escala de Caixa só muda relativa ao pai",
     );
     assert!(rt.logs.is_empty(), "{:?}", rt.logs);
 }
@@ -350,7 +350,7 @@ fn draws_keep_to_their_bounds() {
     assert_eq!(
         rt.script_random_number("painel", "dado", "", -1e300, 1., true),
         Err(format!(
-            "No modo Inteiro, mínimo e máximo precisam estar entre -{MAX_SEED} e {MAX_SEED}"
+            "Para sortear um inteiro, o mínimo e o máximo precisam estar entre -{MAX_SEED} e {MAX_SEED}"
         ))
     );
 }

@@ -394,7 +394,7 @@ impl Editor {
             return;
         };
         // Only the small controls are copied during drawing. The immutable mesh,
-        // original entity/graph and selected component IDs remain borrowed.
+        // original entity and selected component IDs remain borrowed.
         let mut controls = Controls::from(candidate);
         let before = controls.reach();
         let mut edit = Edit::default();
@@ -761,7 +761,7 @@ struct Edit {
     /// "Selecionar a curva toda" was clicked.
     whole_curve: bool,
 }
-/// UI values have no mesh, pixels, graph, component arrays or gesture ownership. The edição
+/// UI values have no mesh, pixels, component arrays or gesture ownership. The edição
 /// proporcional is kept flat, so the whole stays within 32 bytes: a nested `Reach` would bring
 /// its own padding.
 #[derive(Clone, Copy, PartialEq)]

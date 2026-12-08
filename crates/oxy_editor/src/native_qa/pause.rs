@@ -3,7 +3,7 @@ use super::*;
 #[path = "../../../oxy_core/examples/support/pause_menu.rs"]
 mod pause_menu;
 
-/// The line the Console gets when Sair do jogo ends the test.
+/// The line the Console gets when `game.quit` ends the test.
 const QUIT_LINE: &str = "O jogo pediu para sair; o teste foi encerrado.";
 
 impl NativeQa {

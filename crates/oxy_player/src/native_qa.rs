@@ -8,6 +8,7 @@ use oxy_core::{
     document::{Id, UiKind, new_id},
     painting::PaintImage,
     persistence,
+    runtime::{LogLevel, Runtime},
 };
 use std::{
     collections::{HashSet, VecDeque},
@@ -15,6 +16,16 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
+
+/// An error the game told, if any: a script's, or another line of that level in the log.
+fn game_error(runtime: &Runtime) -> Option<String> {
+    let script = runtime.script_errors().next();
+    script.map(|(_, text, _)| text.to_owned()).or_else(|| {
+        let mut logs = runtime.logs.iter();
+        let line = logs.find(|line| line.level == LogLevel::Error)?;
+        Some(line.text.clone())
+    })
+}
 
 #[derive(Default)]
 struct Report {
@@ -226,13 +237,8 @@ impl NativePlayerQa {
                         self.player.error, self.player.diagnostics
                     ));
                 }
-                if self.player.runtime.as_ref().is_some_and(|runtime| {
-                    runtime
-                        .logs
-                        .iter()
-                        .any(|line| line.text.contains("Comportamento interrompido"))
-                }) {
-                    return Err("Runtime interrompeu um comportamento".into());
+                if let Some(error) = self.player.runtime.as_ref().and_then(game_error) {
+                    return Err(format!("O jogo teve um erro: {error}"));
                 }
                 self.report.lock().unwrap().done = true;
                 return Ok(true);

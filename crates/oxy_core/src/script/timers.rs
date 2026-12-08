@@ -6,10 +6,10 @@
 //! to keep and is refused. Only on the object running, and only the values attributes hold
 //! (and nil) as data. The queue has room for so many calls and so much text (see
 //! `TimerRoom`): a timer past it is a limit, which stops the script on its object.
-//! `self:after(seconds, Module.f, ...)` calls `Module.f(self, ...)` once, as Esperar sem bloquear
-//! waits; `self:sequence(interval, Module.f, items)` calls it with the k-th item (k-1) ×
-//! `interval` after it was asked, as `self:after` would: the first on the next step, the others
-//! on the grid of a graph's waits. The four answer the number `self:cancel` takes.
+//! `self:after(seconds, Module.f, ...)` calls `Module.f(self, ...)` once, at the first step that
+//! many seconds later, never in the step that asked; `self:sequence(interval, Module.f, items)`
+//! calls it with the k-th item (k-1) × `interval` after it was asked, as `self:after` would: the
+//! first on the next step. The four answer the number `self:cancel` takes.
 use super::ScriptArg;
 use super::handles::{self, MARK_OBJECT, MARK_SURFACE, decode};
 use super::host::{Limit, Shared, api, stack};

@@ -60,13 +60,6 @@ impl Value {
             None
         }
     }
-    pub fn boolean(&self) -> Option<bool> {
-        if let Self::Bool(v) = self {
-            Some(*v)
-        } else {
-            None
-        }
-    }
     pub fn object(&self) -> Option<&str> {
         if let Self::Object(Some(v)) = self {
             Some(v)
@@ -928,9 +921,8 @@ impl Project {
         self.scenes.iter_mut().find(|s| s.id == id)
     }
     /// The scene `text` names, as agents give it: its ID or, when no scene has that ID, its
-    /// name in any case, when no other scene has it. `what` is who gave it ("scene", "O
-    /// parâmetro scene do nó action.scene"…): the refusal says what it received and lists the
-    /// scenes.
+    /// name in any case, when no other scene has it. `what` is who gave it ("scene",
+    /// "start_scene"…): the refusal says what it received and lists the scenes.
     pub fn find_scene(&self, text: &str, what: &str) -> Result<&Scene, String> {
         if let Some(scene) = self.scene(text) {
             return Ok(scene);
@@ -1393,9 +1385,8 @@ pub fn validate_project(project: &Project) -> Result<(), String> {
     Ok(())
 }
 /// Checks the pieces of the model `asset` against `project`: what a scene's objects must be
-/// (as in a 3D scene), the surfaces they name, and the scenes, sounds and variables their logic
-/// names. A model without pieces passes. Opening a project of the tree layout makes a model that
-/// fails it unavailable, and the project opens all the same.
+/// (as in a 3D scene) and the surfaces they name. A model without pieces passes. Opening a project
+/// of the tree layout makes a model that fails it unavailable, and the project opens all the same.
 pub fn validate_model(project: &Project, asset: &Asset) -> Result<(), String> {
     let Some(model) = &asset.model else {
         return Ok(());

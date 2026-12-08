@@ -5,8 +5,18 @@
     "events": [],
     "final_scene": "8bbb5f1b-6c4a-42c2-957f-2eb3ac72b082",
     "logs": [
-      {"script":{"line":10,"path":"Carta/carta.luau"},"text":"Carta · clique gasta energia · Energia insuficiente; o custo e o dano são atributos editáveis da carta.","time":0.8167},
-      {"script":{"line":10,"path":"Carta/carta.luau"},"text":"Carta · clique gasta energia · Energia insuficiente; o custo e o dano são atributos editáveis da carta.","time":1.0167}
+      {
+        "object": {"id":"00e5e6c0-2e96-4d42-a4b6-2f3e6bdeb249","name":"Carta · clique gasta energia"},
+        "script": {"line":10,"path":"Carta/carta.luau"},
+        "text": "Carta · clique gasta energia · Energia insuficiente; o custo e o dano são atributos editáveis da carta.",
+        "time": 0.8167
+      },
+      {
+        "object": {"id":"00e5e6c0-2e96-4d42-a4b6-2f3e6bdeb249","name":"Carta · clique gasta energia"},
+        "script": {"line":10,"path":"Carta/carta.luau"},
+        "text": "Carta · clique gasta energia · Energia insuficiente; o custo e o dano são atributos editáveis da carta.",
+        "time": 1.0167
+      }
     ],
     "paused": false,
     "scene_changes": [],
@@ -410,8 +420,13 @@
     ],
     "final_scene": "d6f66a12-2202-445b-96ae-06a2b6d421e9",
     "logs": [
-      {"script":{"line":15,"path":"Sala 2D/porta.luau"},"text":"Porta · abre com a chave · A porta precisa da chave amarela.","time":0.2},
-      {"script":{"line":8,"path":"Sala 2D/coletavel.luau"},"text":"Coletável · habilita Chave · Chave coletada: pressione E para abrir a porta.","time":0.9333}
+      {"object":{"id":"afb6005d-a777-47f8-b849-9e5d2c194b42","name":"Porta · abre com a chave"},"script":{"line":15,"path":"Sala 2D/porta.luau"},"text":"Porta · abre com a chave · A porta precisa da chave amarela.","time":0.2},
+      {
+        "object": {"id":"2e54117c-4945-4c1e-94fc-f96d28cd67b6","name":"Coletável · habilita Chave"},
+        "script": {"line":8,"path":"Sala 2D/coletavel.luau"},
+        "text": "Coletável · habilita Chave · Chave coletada: pressione E para abrir a porta.",
+        "time": 0.9333
+      }
     ],
     "paused": false,
     "scene_changes": [],

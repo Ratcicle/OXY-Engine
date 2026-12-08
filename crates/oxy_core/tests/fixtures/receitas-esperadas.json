@@ -4,8 +4,8 @@
     "events": [],
     "final_scene": "4e823456-f60f-4ce0-bd83-af8f5fd6ddc3",
     "logs": [
-      {"script":{"line":8,"path":"mensagem.luau"},"text":"Objeto responsável · Minha primeira ação funciona!","time":0.2},
-      {"script":{"line":8,"path":"mensagem.luau"},"text":"Objeto responsável · Minha primeira ação funciona!","time":0.8}
+      {"object":{"id":"bfe812bc-e825-4059-8596-bbf09a74b519","name":"Objeto responsável"},"script":{"line":8,"path":"mensagem.luau"},"text":"Objeto responsável · Minha primeira ação funciona!","time":0.2},
+      {"object":{"id":"bfe812bc-e825-4059-8596-bbf09a74b519","name":"Objeto responsável"},"script":{"line":8,"path":"mensagem.luau"},"text":"Objeto responsável · Minha primeira ação funciona!","time":0.8}
     ],
     "paused": false,
     "scene_changes": [],
@@ -51,7 +51,7 @@
     "cursor_free": true,
     "events": [{"kind":"area_enter","object":{"id":"02000000-0000-4000-8000-0000000000d2","name":"Personagem"},"other":{"id":"02000000-0000-4000-8000-0000000000d4","name":"Área da porta"},"time":0.6667}],
     "final_scene": "02000000-0000-4000-8000-0000000000c9",
-    "logs": [{"script":{"line":12,"path":"area_da_porta.luau"},"text":"Área da porta · A porta exige uma chave no objeto que entrou.","time":0.6667}],
+    "logs": [{"object":{"id":"02000000-0000-4000-8000-0000000000d4","name":"Área da porta"},"script":{"line":12,"path":"area_da_porta.luau"},"text":"Área da porta · A porta exige uma chave no objeto que entrou.","time":0.6667}],
     "paused": false,
     "scene_changes": [],
     "seconds": 2.5,
@@ -81,7 +81,7 @@
     "cursor_free": true,
     "events": [],
     "final_scene": "02000000-0000-4000-8000-00000000012d",
-    "logs": [{"script":{"line":10,"path":"carta.luau"},"text":"Carta Raio · Energia insuficiente: a carta não alterou energia nem vida.","time":1.0167}],
+    "logs": [{"object":{"id":"02000000-0000-4000-8000-000000000138","name":"Carta Raio"},"script":{"line":10,"path":"carta.luau"},"text":"Carta Raio · Energia insuficiente: a carta não alterou energia nem vida.","time":1.0167}],
     "paused": false,
     "scene_changes": [],
     "seconds": 1.5,
@@ -447,7 +447,7 @@
       {"kind":"area_exit","object":{"id":"02000000-0000-4000-8000-0000000002c8","name":"Personagem"},"other":{"id":"02000000-0000-4000-8000-0000000002c6","name":"Chegada"},"time":1.6667}
     ],
     "final_scene": "02000000-0000-4000-8000-0000000002bd",
-    "logs": [{"script":{"line":28,"path":"chegada.luau"},"text":"Chegada · Recorde mantido, nada foi salvo. Seu tempo: 00:01.35","time":1.35}],
+    "logs": [{"object":{"id":"02000000-0000-4000-8000-0000000002c6","name":"Chegada"},"script":{"line":28,"path":"chegada.luau"},"text":"Chegada · Recorde mantido, nada foi salvo. Seu tempo: 00:01.35","time":1.35}],
     "paused": false,
     "save": {"Melhor tempo · Fase 1":{"Number":0.5}},
     "scene_changes": [],
