@@ -12,7 +12,7 @@ jobs:
   windows:
     name: Windows · Rust 1.92.0
     runs-on: windows-2022
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       CARGO_TERM_COLOR: always
       # Luau is C++ with exceptions and cc passes no /EH flag to MSVC by itself; cc writes each
