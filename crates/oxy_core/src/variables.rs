@@ -1,11 +1,7 @@
 //! Game variables: values declared for the whole project that logic reads and changes while
-//! the game runs, kept across scene changes. Each has a stable ID, which logic nodes store,
-//! and a name people and agents use; its initial value gives its type.
-use crate::{
-    document::{Id, Project, Value, new_id},
-    graph::{self, Reference},
-    input_actions::{Use, every_entity},
-};
+//! the game runs, kept across scene changes. Each has a stable ID, which the saved progress
+//! keeps, and a name people, scripts and agents use; its initial value gives its type.
+use crate::document::{Id, Project, Value, new_id};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -82,9 +78,22 @@ pub fn type_name(value: &Value) -> &'static str {
     }
 }
 
+/// The type of `value` as people read it: "Número", "Texto"…
+pub fn type_label(value: &Value) -> &'static str {
+    match value {
+        Value::Number(_) => "Número",
+        Value::Text(_) => "Texto",
+        Value::Bool(_) => "Booleano",
+        Value::Object(_) => "Objeto",
+        Value::Vector2(_) => "Vetor2",
+        Value::Vector3(_) => "Vetor3",
+        Value::Surface(_) => "Superfície física",
+    }
+}
+
 /// The type of `value` in a sentence: "número", "texto"…
 pub fn kind(value: &Value) -> String {
-    graph::value_type(value).label().to_lowercase()
+    type_label(value).to_lowercase()
 }
 
 /// How reports name a value of a variable: its name, or "name · key" for a key's value.
@@ -311,38 +320,8 @@ pub fn update(
     Ok(())
 }
 
-/// The logic nodes that name the variable `id`, in scenes and models, in each object's order.
-pub fn uses(project: &Project, id: &str) -> Vec<Use> {
-    let mut found = Vec::new();
-    for (scope, entity) in every_entity(project) {
-        for node in &entity.graph.nodes {
-            if graph::node_references(node).any(|(param, reference, _)| {
-                reference == Reference::Variable && node.text(param.id) == id
-            }) {
-                found.push(Use::new(scope, entity, &node.operation));
-            }
-        }
-    }
-    found
-}
-pub fn references(project: &Project, id: &str) -> Vec<String> {
-    uses(project, id)
-        .into_iter()
-        .map(|found| {
-            let label = graph::definition(&found.role).map_or(found.role.as_str(), |d| d.label);
-            format!("{} → {} → nó {label}", found.scope, found.name)
-        })
-        .collect()
-}
 pub fn remove(project: &mut Project, id: &str) -> Result<(), String> {
-    let name = get_mut(project, id)?.name.clone();
-    let uses = references(project, id);
-    if !uses.is_empty() {
-        return Err(format!(
-            "Altere estes nós antes de excluir a variável do jogo {name}:\n{}",
-            uses.join("\n")
-        ));
-    }
+    get_mut(project, id)?;
     project.variables.retain(|v| v.id != id);
     Ok(())
 }

@@ -119,8 +119,8 @@ return M
     let e = failed(call(&mut rt, "missing"));
     assert_eq!(
         e.message,
-        "o atributo Nada não existe neste objeto; declare-o em Modulo.attributes (anexar o \
-         script de novo cria o que falta) ou crie-o no objeto"
+        "o atributo Nada não existe neste objeto; declare-o em Modulo.attributes e anexe o \
+         script de novo depois do teste, o que cria os que faltam, ou crie-o no objeto"
     );
     let e = failed(call(&mut rt, "typo"));
     assert!(
@@ -177,7 +177,7 @@ return M
         e.message,
         "position recebe um vetor, como vector.create(0, 1, 0), não número"
     );
-    // A 3D character moves by itself: the same refusal as Mover / girar / escalar objeto.
+    // A 3D character moves by itself.
     let e = failed(call(&mut rt, &runner_id, "lift"));
     assert!(e.message.starts_with("Corredor é um personagem 3D"), "{e}");
     assert_eq!(call(&mut rt, &runner_id, "read"), ScriptCall::Done);
@@ -401,7 +401,7 @@ function Checkpoint.on_area_enter(self: Object, other: Object)
     if other.attr["Checkpoint atual"] < order then
         other.attr["Ponto de retorno"] = self.world_position - FEET
         other.attr["Checkpoint atual"] = order
-        if other.attr["Jogador local"] then     -- audience só separa os jogadores na 0.8
+        if other.attr["Jogador local"] then     -- audience só separa os jogadores em rede
             audio.play("Checkpoint", { volume = 0.9, audience = other })
         end
     end
@@ -470,7 +470,7 @@ fn the_parkour_checkpoint_and_countdown_run_as_the_design_writes_them() {
         .attributes
         .insert("Ponto de retorno".into(), Value::Vector3([0.; 3]));
     // A copy of the player takes the checkpoint too, without its sound: audience changes
-    // nothing before 0.8, so the character's own attribute tells who plays.
+    // nothing until there is networking, so the character's own attribute tells who plays.
     let mut copy = runner.clone();
     copy.id = new_id();
     copy.name = "Cópia".into();

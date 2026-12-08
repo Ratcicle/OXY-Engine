@@ -9,6 +9,7 @@ mod display;
 pub mod game_ui;
 pub mod input;
 pub mod labels;
+mod marked_area;
 pub mod mesh;
 pub mod mesh_selection;
 pub mod offscreen;
@@ -18,6 +19,7 @@ pub use camera::{CameraState, CameraView};
 pub use display::{DISPLAY_MODES, Display, DisplayMode, Ghost, ReferencePlane, seen_side};
 pub use game_ui::GameUi;
 pub use game_ui::pick_ui;
+pub use marked_area::MarkedArea;
 #[cfg(test)]
 mod gpu_test;
 
@@ -86,6 +88,8 @@ struct Draw {
 pub struct RendererStats {
     pub visible_objects: u64,
     pub draw_calls: u64,
+    /// Those of them that darkened a piece past the area marked on its texture.
+    pub marked_draws: u64,
     pub vertices: u64,
     pub triangles: u64,
     pub meshes: usize,
@@ -150,6 +154,7 @@ pub struct Renderer {
     pipeline_lines_tested: wgpu::RenderPipeline,
     uniform: wgpu::Buffer,
     last_view: [f32; 16],
+    uniform_layout: wgpu::BindGroupLayout,
     uniform_group: wgpu::BindGroup,
     geometry: GeometryCache,
     instances: DynamicBuffer,
@@ -189,6 +194,11 @@ pub struct Renderer {
     /// and taken away around the same render: a result still being drawn over a reference
     /// picture lets the picture show through it, in Sólido too.
     pub see_through: Vec<Id>,
+    /// The area marked on the texture of a piece, set and taken away around the same render:
+    /// where that texture shows, the piece is darker past the area.
+    pub marked_area: Option<MarkedArea>,
+    /// Made by the first frame with an area.
+    area_pass: Option<marked_area::AreaPass>,
     reference_images: HashMap<u64, TextureEntry>,
     edges: EdgeCache,
     /// For the pipelines only an editor view asks for, made when one first does.
@@ -265,7 +275,8 @@ impl Renderer {
             source: wgpu::ShaderSource::Wgsl(include_str!("shader.wgsl").into()),
         });
         let make = |depth, shape| {
-            make_pipeline(device, &layout, &shader, depth, shape, Default::default())
+            let bias = Default::default();
+            make_pipeline(device, &layout, &shader, &shader, depth, shape, bias)
         };
         let pipeline_3d = make(DepthUse::Written, Shape::Pieces);
         let pipeline_2d = make(DepthUse::Ignored, Shape::Pieces);
@@ -290,6 +301,7 @@ impl Renderer {
             pipeline_lines_tested,
             uniform,
             last_view: Mat4::IDENTITY.to_cols_array(),
+            uniform_layout,
             uniform_group,
             geometry: GeometryCache::default(),
             instances: DynamicBuffer::new(device, "OXY object instance stream"),
@@ -316,6 +328,8 @@ impl Renderer {
             reference: None,
             ghosts: Vec::new(),
             see_through: Vec::new(),
+            marked_area: None,
+            area_pass: None,
             reference_images: HashMap::new(),
             edges: EdgeCache::default(),
             pipeline_layout: layout,
@@ -364,6 +378,12 @@ impl Renderer {
         }
         self.overrides.clear();
         released
+    }
+
+    /// The pixels last sent for the texture `id` in place of its file's, until a save lets go
+    /// of them.
+    pub fn texture_override(&self, id: &str) -> Option<&[u8]> {
+        self.overrides.get(id).map(|entry| &entry.pixels[..])
     }
 
     /// CPU RGBA allocations retained for unsaved painting, excluding GPU resources.
@@ -531,11 +551,13 @@ impl Renderer {
         let reference = self.reference.take();
         let ghosts = std::mem::take(&mut self.ghosts);
         let see_through = std::mem::take(&mut self.see_through);
+        let marked_area = self.marked_area.take();
         let result = self.render(rs, project, scene, root, camera, size, None, false);
         self.display = display;
         self.reference = reference;
         self.ghosts = ghosts;
         self.see_through = see_through;
+        self.marked_area = marked_area;
         self.show_grid = grid;
         self.debug_colliders = debug;
         std::mem::swap(&mut self.target, &mut target);
@@ -592,6 +614,8 @@ impl Renderer {
         let display = self.display;
         let mut instances = Vec::new();
         let mut draws = Vec::new();
+        // The instance of the piece with an area marked on the texture it shows.
+        let mut marked = None;
         let mut edge_draws = Vec::new();
         let entities = prepare_scene(scene, camera);
         self.last_entity_count = entities.len();
@@ -624,6 +648,13 @@ impl Renderer {
                 color[3] = color[3].min(entity.material.color[3]);
             }
             let instance = instances.len() as u32;
+            let area = self.marked_area.as_ref();
+            if let Some(area) = area.filter(|area| area.piece == entity.id)
+                && entity.material.texture.is_some()
+                && display.textured()
+            {
+                marked = Some((instance, area.pixels));
+            }
             instances.push(InstanceData {
                 world: world.to_cols_array_2d(),
                 normal: world.inverse().transpose().to_cols_array_2d(),
@@ -707,6 +738,18 @@ impl Renderer {
             && display.fills()
             && display.shows_edges()
             && self.display_pipelines.is_some();
+        // As the pipelines of the faces below have it, for the one of the marked piece.
+        let (depth, bias) = if scene.kind != SceneKind::ThreeD {
+            (DepthUse::Ignored, Default::default())
+        } else if self.last_faces_under_edges {
+            (DepthUse::Written, display::FACES_UNDER_EDGES)
+        } else {
+            (DepthUse::Written, Default::default())
+        };
+        if let Some((_, pixels)) = marked {
+            self.prepare_area(rs, pixels, depth, bias);
+        }
+        self.stats.marked_draws = u64::from(marked.is_some());
         // The picture leads the buffer of the grid: both are drawn behind the pieces.
         let mut grid = Vec::new();
         if let Some((vertices, _)) = &reference {
@@ -814,12 +857,18 @@ impl Renderer {
             }
             pass.set_vertex_buffer(1, self.instances.buffer.slice(..));
             if display.fills() {
-                pass.set_pipeline(match &self.display_pipelines {
+                let faces = match &self.display_pipelines {
                     _ if scene.kind != SceneKind::ThreeD => &self.pipeline_2d,
                     Some(pipelines) if display.shows_edges() => pipelines.faces_under_edges(),
                     _ => &self.pipeline_3d,
-                });
+                };
+                pass.set_pipeline(faces);
                 for draw in &draws {
+                    let area = self.area_pass.as_ref();
+                    let area = area.filter(|_| marked.is_some_and(|m| m.0 == draw.instance));
+                    if let Some(area) = area {
+                        area.begin(&mut pass, depth, bias);
+                    }
                     pass.set_vertex_buffer(0, draw.mesh.vertices.slice(..));
                     pass.set_index_buffer(draw.mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
                     pass.set_bind_group(1, &draw.texture, &[]);
@@ -831,6 +880,9 @@ impl Renderer {
                         0,
                         draw.instance..draw.instance + 1,
                     );
+                    if area.is_some() {
+                        pass.set_pipeline(faces);
+                    }
                 }
             }
             if !edge_draws.is_empty()
@@ -1035,7 +1087,8 @@ impl Renderer {
                     }
                 }
                 if active && let Some(center) = collider_debug::project(camera, rect, position) {
-                    painter.text(
+                    collider_debug::label(
+                        &painter,
                         center,
                         egui::Align2::LEFT_BOTTOM,
                         format!(
@@ -1050,7 +1103,7 @@ impl Renderer {
                             },
                             if config.enabled { "" } else { " · desativado" }
                         ),
-                        egui::FontId::proportional(12.),
+                        12.,
                         color,
                     );
                 }
@@ -1107,6 +1160,7 @@ fn make_pipeline(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
     shader: &wgpu::ShaderModule,
+    fragment: &wgpu::ShaderModule,
     depth: DepthUse,
     shape: Shape,
     bias: wgpu::DepthBiasState,
@@ -1169,7 +1223,7 @@ fn make_pipeline(
         }),
         multisample: Default::default(),
         fragment: Some(wgpu::FragmentState {
-            module: shader,
+            module: fragment,
             entry_point: Some("fs_main"),
             compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState {
@@ -1540,52 +1594,39 @@ fn grid_lines(
     let step = 10f32.powf((span / 40.).log10().ceil()).max(0.1);
     let center = (camera.target / step).round() * step;
     let extent = step * 40.;
+    // The grid lies along X and the Y of a 2D scene or the Z of the ground.
+    let (up, middle) = if kind == SceneKind::TwoD {
+        (Vec3::Y, center.y)
+    } else {
+        (Vec3::Z, center.z)
+    };
     for index in -40..=40 {
         let offset = index as f32 * step;
-        if kind == SceneKind::TwoD {
-            line(
-                vertices,
-                Vec3::new(center.x + offset, center.y - extent, 0.),
-                Vec3::new(center.x + offset, center.y + extent, 0.),
-                color,
-            );
-            line(
-                vertices,
-                Vec3::new(center.x - extent, center.y + offset, 0.),
-                Vec3::new(center.x + extent, center.y + offset, 0.),
-                color,
-            );
-        } else {
-            line(
-                vertices,
-                Vec3::new(center.x + offset, 0., center.z - extent),
-                Vec3::new(center.x + offset, 0., center.z + extent),
-                color,
-            );
-            line(
-                vertices,
-                Vec3::new(center.x - extent, 0., center.z + offset),
-                Vec3::new(center.x + extent, 0., center.z + offset),
-                color,
-            );
+        // The line at 0 is the axis: one of the grid over it would hide its colour.
+        let (x, along) = (center.x + offset, middle + offset);
+        if x.abs() > step * 0.5 {
+            let x = Vec3::X * x;
+            let ends = [middle - extent, middle + extent].map(|end| x + up * end);
+            line(vertices, ends[0], ends[1], color);
+        }
+        if along.abs() > step * 0.5 {
+            let along = up * along;
+            let ends = [center.x - extent, center.x + extent].map(|end| Vec3::X * end + along);
+            line(vertices, ends[0], ends[1], color);
         }
     }
+    // Along the grid, which follows the view.
     line(
         vertices,
-        Vec3::NEG_X * extent,
-        Vec3::X * extent,
-        [0.48, 0.22, 0.24, 1.],
+        Vec3::X * (center.x - extent),
+        Vec3::X * (center.x + extent),
+        AXIS_LINES[0],
     );
-    let axis = if kind == SceneKind::TwoD {
-        Vec3::Y
-    } else {
-        Vec3::Z
-    };
     line(
         vertices,
-        -axis * extent,
-        axis * extent,
-        [0.24, 0.38, 0.48, 1.],
+        up * (middle - extent),
+        up * (middle + extent),
+        AXIS_LINES[2],
     );
 }
 /// Without perspective a ground plane seen from the front is a line, so the grid lies in the
@@ -1875,6 +1916,36 @@ mod tests {
         let mut vertices = Vec::new();
         grid_lines(&mut vertices, camera, camera.kind, SIZE, None);
         vertices
+    }
+
+    /// Nothing else of the grid lies on the axes, whose colours would come and go, and they
+    /// reach as far as the grid wherever the view is.
+    #[test]
+    fn the_axes_are_the_only_lines_at_zero() {
+        for (kind, up) in [(SceneKind::TwoD, 1), (SceneKind::ThreeD, 2)] {
+            let mut camera = CameraState::for_scene(&Scene::new("Grade", kind));
+            for target in [Vec3::ZERO, Vec3::new(37.3, -12.1, 8.6)] {
+                camera.target = target;
+                let vertices = grid_of(&camera);
+                let ends = |axis: usize| {
+                    vertices
+                        .iter()
+                        .fold([f32::MAX, f32::MIN], |[low, high], v| {
+                            [low.min(v.position[axis]), high.max(v.position[axis])]
+                        })
+                };
+                for (along, across, color) in [(0, up, AXIS_LINES[0]), (up, 0, AXIS_LINES[2])] {
+                    let mut at_zero = vertices
+                        .chunks_exact(2)
+                        .filter(|l| l.iter().all(|v| v.position[across].abs() < 1e-4));
+                    let axis = at_zero.next().expect("the axis");
+                    assert!(at_zero.next().is_none(), "{kind:?} {target}");
+                    assert_eq!(axis[0].color, color);
+                    let reach = [axis[0].position[along], axis[1].position[along]];
+                    assert_eq!(reach, ends(along), "{kind:?} {target}");
+                }
+            }
+        }
     }
 
     #[test]

@@ -263,7 +263,9 @@ impl TextureCache {
             .get(id)
             .map(|entry| Arc::as_ptr(&entry.image) as usize)
     }
-    pub(crate) fn shared(&self, id: &str) -> Option<Arc<PaintImage>> {
+    /// The pixels of `id` as they are now, held without a copy: a later change of them in the
+    /// cache makes another image, at another address.
+    pub fn shared(&self, id: &str) -> Option<Arc<PaintImage>> {
         self.entries.get(id).map(|entry| entry.image.clone())
     }
     pub(crate) fn seed(&self, id: &str) -> Option<Arc<PaintImage>> {

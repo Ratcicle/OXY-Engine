@@ -1,11 +1,10 @@
 //! The Luau host seen from outside the crate: scripts read from the project's folder run on the
-//! objects that attach them, beside their graph, a project whose objects attach no script runs
-//! without a VM and reaches the same state with or without sources, and an error of the engine's
-//! functions crosses Luau's C++ to the script and back. The MSVC package workflow runs these in
-//! release, with the static C runtime its ZIP is built with.
+//! objects that attach them, a project whose objects attach no script runs without a VM and
+//! reaches the same state with or without sources, and an error of the engine's functions crosses
+//! Luau's C++ to the script and back. The MSVC package workflow runs these in release, with the
+//! static C runtime its ZIP is built with.
 use oxy_core::{
     document::*,
-    graph::{Edge, Node},
     persistence,
     runtime::{FIXED_DT, InputFrame, Runtime, RuntimeOptions, ScriptLocation},
     script::{ScriptCall, ScriptErrorKind, ScriptRef, ScriptSources},
@@ -25,39 +24,6 @@ fn write(root: &Path, path: &str, text: &str) {
     std::fs::write(file, text).unwrap();
 }
 
-/// An object whose graph adds one to its `Passos` at each step.
-fn counter(name: &str) -> Entity {
-    let mut e = Entity::new(name, None);
-    e.attributes.insert("Passos".into(), Value::Number(0.));
-    let mut node = |operation: &str, params: &[(&str, &str)]| {
-        let mut node = Node::new(operation, [0.; 2]);
-        for (key, value) in params {
-            node.params
-                .insert((*key).into(), Value::Text((*value).into()));
-        }
-        let id = node.id.clone();
-        e.graph.nodes.push(node);
-        id
-    };
-    let step = node("event.step", &[]);
-    let read = node("attribute.get", &[("attribute", "Passos")]);
-    let add = node("math.binary", &[("operator", "+")]);
-    let set = node("attribute.set", &[("attribute", "Passos")]);
-    for (from, from_port, to, to_port) in [
-        (&step, "exec", &set, "exec"),
-        (&read, "value", &add, "a"),
-        (&add, "value", &set, "value"),
-    ] {
-        e.graph.edges.push(Edge {
-            from_node: from.clone(),
-            from_port: from_port.into(),
-            to_node: to.clone(),
-            to_port: to_port.into(),
-        });
-    }
-    e
-}
-
 fn run(project: &Project, scripts: ScriptSources) -> Runtime {
     let options = RuntimeOptions {
         scripts: Arc::new(scripts),
@@ -67,7 +33,7 @@ fn run(project: &Project, scripts: ScriptSources) -> Runtime {
 }
 
 #[test]
-fn scripts_from_the_project_folder_run_beside_the_graph() {
+fn scripts_from_the_project_folder_run_on_the_objects_that_attach_them() {
     let root = folder();
     write(
         &root,
@@ -80,11 +46,20 @@ fn scripts_from_the_project_folder_run_beside_the_graph() {
         "scripts/dados/valores.luau",
         "return { passo = 10 }\n",
     );
+    write(
+        &root,
+        "Comum/passos.luau",
+        "local M = {}\nfunction M.on_step(self) self.attr.Passos += 1 end\nreturn M\n",
+    );
     let sources = persistence::load_scripts(&root).unwrap();
     std::fs::remove_dir_all(&root).unwrap();
     let mut project = Project::new("Porta");
-    let mut door = counter("Porta");
-    door.scripts = vec![ScriptRef::new("scripts/porta.luau")];
+    let mut door = Entity::new("Porta", None);
+    door.attributes.insert("Passos".into(), Value::Number(0.));
+    door.scripts = vec![
+        ScriptRef::new("Comum/passos.luau"),
+        ScriptRef::new("scripts/porta.luau"),
+    ];
     let id = door.id.clone();
     project.scenes[0].entities.push(door);
     let mut rt = run(&project, sources);
@@ -110,7 +85,7 @@ fn scripts_from_the_project_folder_run_beside_the_graph() {
         })
     );
     assert_eq!(rt.script_errors().count(), 0);
-    // The graph goes on after the script.
+    // The other script goes on after the call.
     rt.advance(FIXED_DT, &InputFrame::default());
     assert_eq!(
         rt.scene().entity(&id).unwrap().attributes["Passos"],
@@ -120,14 +95,20 @@ fn scripts_from_the_project_folder_run_beside_the_graph() {
 
 #[test]
 fn a_project_without_scripts_runs_without_a_vm_and_reaches_the_same_state() {
-    let mut project = Project::new("Contador");
-    project.scenes[0].entities.push(counter("Contador"));
+    let mut project = Project::new("Queda");
+    project.scenes[0].kind = SceneKind::TwoD;
+    let mut faller = Entity::new("Móvel", Some(Primitive::Rectangle));
+    faller.controller = Some(Controller::default());
+    faller.collider = Some(Collider::default());
+    let id = faller.id.clone();
+    project.scenes[0].entities.push(faller);
     let hash = |scripts: ScriptSources| {
         let mut rt = run(&project, scripts);
         for _ in 0..30 {
             rt.advance(FIXED_DT, &InputFrame::default());
         }
         assert!(!rt.has_script_host());
+        assert!(rt.scene().entity(&id).unwrap().transform.position[1] < -1.);
         rt.state_hash()
     };
     assert_eq!(

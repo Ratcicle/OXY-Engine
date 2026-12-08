@@ -19,31 +19,42 @@ impl Editor {
             ui.colored_label(crate::theme::ERROR, "Não foi possível abrir a textura.");
             return;
         }
-        if self
-            .asset_ui
-            .thumbnail
-            .as_ref()
-            .is_none_or(|(key, _)| key != id)
-            && let Some(image) = self.state.images.get(id)
-        {
-            let color = egui::ColorImage::from_rgba_unmultiplied(
-                [image.width as usize, image.height as usize],
-                &image.pixels,
-            );
-            let texture =
-                ui.ctx()
-                    .load_texture("Miniatura da textura", color, egui::TextureOptions::NEAREST);
-            self.asset_ui.thumbnail = Some((id.into(), texture));
-        }
-        if let Some((_, texture)) = &self.asset_ui.thumbnail {
+        if let Some(texture) = self.image_thumbnail(ui.ctx(), id) {
             ui.add(
-                egui::Image::from_texture(texture)
+                egui::Image::from_texture(&texture)
                     .max_size(Vec2::splat(size))
                     .corner_radius(4),
             );
         }
     }
+    /// The thumbnail of the image `id`, made from its pixels the first time and kept until
+    /// they change; none when the image cannot be read (the Console says why once).
+    pub(crate) fn image_thumbnail(
+        &mut self,
+        ctx: &egui::Context,
+        id: &str,
+    ) -> Option<egui::TextureHandle> {
+        self.asset_ui
+            .thumbnails
+            .begin_pass(ctx.cumulative_pass_nr());
+        if let Some(kept) = self.asset_ui.thumbnails.get(id) {
+            return kept.cloned();
+        }
+        let texture = self.state.images.ensure(id).ok().and_then(|()| {
+            self.state.images.get(id).map(|image| {
+                ctx.load_texture(
+                    "Miniatura da textura",
+                    super::library::grid::thumbnail_pixels(image),
+                    egui::TextureOptions::NEAREST,
+                )
+            })
+        });
+        self.asset_ui.thumbnails.keep(id, texture.clone());
+        texture
+    }
     pub(crate) fn copy_texture_asset(&mut self, id: &str) -> Result<Id, String> {
+        // The copy is of what the person sees.
+        self.land_paint_piece();
         if !self.ensure_texture(id) {
             return Err("Não foi possível copiar os pixels.".into());
         }
@@ -109,9 +120,9 @@ impl Editor {
                     next=Some(updated);
                     if !interface && let Some(updated)=self.scene().entity(&entity.id) { entity.dimensions=updated.dimensions; }
             }
-            if ui.button("Remover textura").on_hover_text("Remove somente o vínculo deste objeto. O recurso continua na biblioteca.").clicked() { next=None; }
+            if ui.button("Remover textura").on_hover_text("Remove somente o vínculo deste objeto. O recurso continua na biblioteca.").clicked() { self.land_paint_piece(); next=None; self.drop_paint_area(); }
             if editing::asset_references(&self.state.project,&id).len()>1 && ui.button("Criar cópia independente").clicked() {
-                match self.copy_texture_asset(&id) { Ok(copy)=>next=Some(copy),Err(e)=>self.log(e) }
+                match self.copy_texture_asset(&id) { Ok(copy)=>{ next=Some(copy); self.drop_paint_area(); },Err(e)=>self.log(e) }
             }
             if ui.button("Localizar na biblioteca").clicked() {
                 // The Library opens the folder of the image and selects its row.

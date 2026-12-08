@@ -14,7 +14,6 @@ enum Step {
     Check(&'static str),
     Block(&'static str),
     Clear,
-    Resize,
     Scale,
     Idle,
 }
@@ -57,8 +56,6 @@ struct Qa {
     idle: Option<(Instant, bool, usize)>,
     /// Repaint causes of the first spontaneous frame, for a readable failure.
     causes: String,
-    /// Physical size requested by Step::Resize, and when to give up waiting for it.
-    resize: Option<(Vec2, Instant)>,
     uploads: Option<u64>,
 }
 fn key(k: Key, pressed: bool) -> Event {
@@ -318,7 +315,6 @@ impl Qa {
                         self.editor.start();
                         self.game_block = true;
                     }
-                    "logic" => self.editor.tab = Tab::Logic,
                     "capture" => self.editor.play.capture = true,
                     "focus" => self.focused = false,
                     "outside" => self
@@ -361,15 +357,6 @@ impl Qa {
                 });
                 self.events
                     .push_back(vec![self.button(false), key(Key::W, false)]);
-            }
-            Step::Resize => {
-                let size = Vec2::new(920., 600.) / ctx.pixels_per_point();
-                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
-                self.resize = Some((
-                    Vec2::new(920., 600.),
-                    Instant::now() + Duration::from_secs(10),
-                ));
-                self.wait = 3;
             }
             Step::Scale => {
                 self.editor.scale = 1.2;
@@ -449,9 +436,8 @@ impl App for Qa {
                 self.fail(ctx, e.to_string());
                 return;
             }
-            if name == "small-120-percent.png" && (pixels.width() != 920 || pixels.height() != 600)
-            {
-                self.fail(ctx, "Captura pequena não é 920×600".into());
+            if name == "120-percent.png" && (ctx.zoom_factor() - 1.2).abs() > 0.001 {
+                self.fail(ctx, "A captura não é da interface a 120%".into());
                 return;
             }
             self.report.lock().unwrap().shots.push(name);
@@ -498,22 +484,6 @@ impl App for Qa {
                 return;
             }
         }
-        if let Some((target, deadline)) = self.resize {
-            let size = ctx.content_rect().size() * ctx.pixels_per_point();
-            if (size - target).abs().max_elem() <= 1.5 {
-                self.resize = None;
-                self.wait = self.wait.max(10);
-            } else if Instant::now() > deadline {
-                self.fail(
-                    ctx,
-                    format!("A janela não chegou a 920 × 600 (está em {size:?})"),
-                );
-                return;
-            } else {
-                ctx.request_repaint();
-                return;
-            }
-        }
         if self.probe.is_none() && self.events.is_empty() && !self.pending_shot {
             if self.wait > 0 {
                 self.wait -= 1;
@@ -529,7 +499,7 @@ impl App for Qa {
 }
 
 #[test]
-#[ignore = "Real Windows WGPU editor navigation, focus, document isolation and portable viewport sizes"]
+#[ignore = "Real Windows WGPU editor navigation, focus, document isolation and the interface at 120%"]
 fn native_navigation_v033() {
     use winit::platform::windows::EventLoopBuilderExtWindows;
     let output = oxy_core::qa::output_dir("v0.3.3/navigation");
@@ -608,7 +578,7 @@ fn native_navigation_v033() {
                 }]),
                 Step::Check("zoom"),
             ]);
-            for label in ["modal", "text", "game", "logic", "capture", "model", "menu"] {
+            for label in ["modal", "text", "game", "capture", "model", "menu"] {
                 steps.extend([Step::Block(label), Step::Check("blocked"), Step::Clear]);
             }
             for label in ["focus", "outside", "tab"] {
@@ -621,9 +591,8 @@ fn native_navigation_v033() {
             }
             steps.extend([
                 Step::Scale,
-                Step::Resize,
-                Step::Run("small", Modifiers::NONE, Vec2::new(-15., -10.)),
-                Step::Shot("small-120-percent.png"),
+                Step::Run("120-percent", Modifiers::NONE, Vec2::new(-15., -10.)),
+                Step::Shot("120-percent.png"),
                 Step::Clear,
                 Step::Check("cache"),
                 Step::Check("undo"),
@@ -650,7 +619,6 @@ fn native_navigation_v033() {
                 menu: false,
                 idle: None,
                 causes: String::new(),
-                resize: None,
                 uploads: None,
             }))
         }),

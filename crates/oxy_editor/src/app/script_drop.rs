@@ -40,14 +40,43 @@ pub(crate) enum Plan {
     Told(String),
 }
 
+/// Whether attaching the script `path` to `e` changes it: `e` lacks the script, or has it and
+/// lacks an attribute of `declared`, the names the script declares, which attaching it again
+/// creates (see `oxy_core::script::give_declared`).
+pub(crate) fn attach_changes(e: &Entity, path: &str, declared: &[String]) -> bool {
+    !e.scripts.iter().any(|s| s.path == path)
+        || declared.iter().any(|name| !e.attributes.contains_key(name))
+}
+
+/// The objects of `selection` in `scene` that attaching the script `path` changes (see
+/// [`attach_changes`]): what the Library's Anexar and a drop on the Properties attach to.
+pub(crate) fn attach_targets(
+    scene: &Scene,
+    selection: &[Id],
+    path: &str,
+    declared: &[String],
+) -> Vec<Id> {
+    selection
+        .iter()
+        .filter(|id| {
+            scene
+                .entity(id)
+                .is_some_and(|e| attach_changes(e, path, declared))
+        })
+        .cloned()
+        .collect()
+}
+
 /// What dropping the script `path` on `target` does in `scene`, with `selection` selected; none
 /// where the target takes no script (the Library, the Properties with nothing selected, an
-/// object that is gone). `blocked` is why the scene cannot be edited now, if so.
+/// object that is gone). `declared` are the attributes the script declares: an object that has
+/// it is left out unless it lacks some of them (see [`attach_changes`]). `blocked` is why the
+/// scene cannot be edited now, if so.
 pub(crate) fn plan(
     scene: &Scene,
     selection: &[Id],
     target: &Target,
-    path: &str,
+    (path, declared): (&str, &[String]),
     blocked: Option<&str>,
 ) -> Option<Plan> {
     let objects: Vec<&Entity> = match target {
@@ -62,11 +91,14 @@ pub(crate) fn plan(
         return Some(Plan::Told(why.to_owned()));
     }
     let script = file_name(path);
-    let to: Vec<Id> = objects
-        .iter()
-        .filter(|e| !e.scripts.iter().any(|s| s.path == path))
-        .map(|e| e.id.clone())
-        .collect();
+    let to: Vec<Id> = match target {
+        Target::Properties => attach_targets(scene, selection, path, declared),
+        _ => objects
+            .iter()
+            .filter(|e| attach_changes(e, path, declared))
+            .map(|e| e.id.clone())
+            .collect(),
+    };
     Some(match (objects.as_slice(), to.is_empty()) {
         ([one], true) => Plan::Told(format!("{script} já está anexado a {}.", one.name)),
         (_, true) => Plan::Told(format!(
@@ -585,7 +617,7 @@ impl Editor {
                 self.scene(),
                 &self.selection.ids,
                 target,
-                &dragged.path,
+                (&dragged.path, self.script_status.declared(&dragged.path)),
                 self.drop_blocked(),
             ) {
                 Some(Plan::Attach { name, .. }) => Some(name),
@@ -609,7 +641,14 @@ impl Editor {
     /// says why in the notices. Answers whether it attached.
     fn drop_script(&mut self, path: &str, target: &Target) -> bool {
         let blocked = self.drop_blocked();
-        match plan(self.scene(), &self.selection.ids, target, path, blocked) {
+        let declared = self.script_status.declared(path);
+        match plan(
+            self.scene(),
+            &self.selection.ids,
+            target,
+            (path, declared),
+            blocked,
+        ) {
             Some(Plan::Attach { to, .. }) => {
                 if let Target::Object(id) = target
                     && !self.selection.ids.contains(id)
@@ -639,7 +678,7 @@ impl Editor {
         // Properties that show no object, or an object that is gone: nothing to attach to, so
         // nothing is copied either.
         let nowhere = target != Target::Library
-            && plan(self.scene(), &self.selection.ids, &target, "", None).is_none();
+            && plan(self.scene(), &self.selection.ids, &target, ("", &[]), None).is_none();
         if nowhere {
             return;
         }
@@ -971,7 +1010,7 @@ mod tests {
     #[test]
     fn a_drop_on_an_object_attaches_to_it_unless_it_has_the_script() {
         let (scene, [floor, door, _]) = scene();
-        let on = |id: &Id| plan(&scene, &[], &Target::Object(id.clone()), COUNT, None);
+        let on = |id: &Id| plan(&scene, &[], &Target::Object(id.clone()), (COUNT, &[]), None);
         assert_eq!(on(&floor), attach(&[&floor], "Chão"));
         assert_eq!(on(&door), told("contagem.luau já está anexado a Porta."));
         // Another script goes to the door too, whatever is selected.
@@ -979,19 +1018,23 @@ mod tests {
             &scene,
             std::slice::from_ref(&floor),
             &Target::Object(door.clone()),
-            "Pista/porta.luau",
+            ("Pista/porta.luau", &[]),
             None,
         );
         assert_eq!(other, attach(&[&door], "Porta"));
         // An object that is gone takes nothing, and neither does the Library.
         assert_eq!(on(&"sumiu".to_owned()), None);
-        assert_eq!(plan(&scene, &[], &Target::Library, COUNT, None), None);
+        assert_eq!(
+            plan(&scene, &[], &Target::Library, (COUNT, &[]), None),
+            None
+        );
     }
 
     #[test]
     fn a_drop_on_the_properties_attaches_to_the_selected_objects_that_lack_the_script() {
         let (scene, [floor, door, light]) = scene();
-        let on = |selection: &[Id]| plan(&scene, selection, &Target::Properties, COUNT, None);
+        let on =
+            |selection: &[Id]| plan(&scene, selection, &Target::Properties, (COUNT, &[]), None);
         // Nothing selected: the panel shows the project, which attaches nothing.
         assert_eq!(on(&[]), None);
         assert_eq!(on(std::slice::from_ref(&floor)), attach(&[&floor], "Chão"));
@@ -1007,7 +1050,7 @@ mod tests {
             entity.scripts = vec![ScriptRef::new(COUNT)];
         }
         assert_eq!(
-            plan(&every, &all, &Target::Properties, COUNT, None),
+            plan(&every, &all, &Target::Properties, (COUNT, &[]), None),
             told("contagem.luau já está anexado aos objetos selecionados.")
         );
     }
@@ -1019,13 +1062,13 @@ mod tests {
         for target in [Target::Object(floor.clone()), Target::Properties] {
             let selection = std::slice::from_ref(&floor);
             assert_eq!(
-                plan(&scene, selection, &target, COUNT, Some(why)),
+                plan(&scene, selection, &target, (COUNT, &[]), Some(why)),
                 told(why)
             );
         }
         // Where there is nothing to attach to, there is nothing to tell either.
         assert_eq!(
-            plan(&scene, &[], &Target::Properties, COUNT, Some(why)),
+            plan(&scene, &[], &Target::Properties, (COUNT, &[]), Some(why)),
             None
         );
     }
@@ -1068,7 +1111,7 @@ mod tests {
             &project.scenes[0],
             &selection,
             &Target::Properties,
-            COUNT,
+            (COUNT, &[]),
             None,
         ) else {
             panic!("the drop attaches");
@@ -1094,6 +1137,111 @@ mod tests {
         history.undo(&mut project, &mut images).unwrap();
         assert_eq!(project, before);
         assert_eq!(history.undo_label(), None);
+    }
+
+    /// An object that has the script and lacks attributes it declares is not refused: the drop
+    /// and the Library's Anexar (same rule, `attach_changes`) attach it again, which creates
+    /// what is missing in one undo step and leaves its scripts as they were.
+    #[test]
+    fn a_drop_on_an_object_that_has_the_script_creates_the_attributes_it_lacks() {
+        let declared = ["Total".to_owned()];
+        let (mut scene, [floor, door, light]) = scene();
+        let on = |scene: &Scene, selection: &[Id], target: &Target| {
+            plan(scene, selection, target, (COUNT, &declared), None)
+        };
+        let door_target = Target::Object(door.clone());
+        assert_eq!(on(&scene, &[], &door_target), attach(&[&door], "Porta"));
+        let all = [floor.clone(), door.clone(), light.clone()];
+        assert_eq!(
+            on(&scene, &all, &Target::Properties),
+            attach(&[&floor, &door, &light], "3 objetos")
+        );
+        let lacking = scene.entity(&door).unwrap().clone();
+        assert!(attach_changes(&lacking, COUNT, &declared));
+        assert!(!attach_changes(&lacking, COUNT, &[]));
+        // With the attribute, of any type, there is nothing to create: told as before.
+        let e = scene.entity_mut(&door).unwrap();
+        e.attributes
+            .insert("Total".into(), Value::Text("três".into()));
+        assert_eq!(
+            on(&scene, &[], &door_target),
+            told("contagem.luau já está anexado a Porta.")
+        );
+        attaching_again_fills();
+    }
+
+    /// The Library's Anexar attaches to the selected objects that lack the script and to those
+    /// that have it and lack an attribute it declares; one that has it all is left out.
+    #[test]
+    fn the_librarys_anexar_takes_an_object_that_has_the_script_and_lacks_attributes() {
+        let declared = ["Total".to_owned()];
+        let (mut scene, [floor, door, light]) = scene();
+        let selection = [floor.clone(), door.clone(), light.clone()];
+        assert_eq!(
+            attach_targets(&scene, &selection, COUNT, &declared),
+            [floor.clone(), door.clone(), light.clone()]
+        );
+        // Without declared attributes, the door has nothing to gain.
+        assert_eq!(
+            attach_targets(&scene, &selection, COUNT, &[]),
+            [floor.clone(), light.clone()]
+        );
+        scene
+            .entity_mut(&door)
+            .unwrap()
+            .attributes
+            .insert("Total".into(), Value::Number(0.));
+        assert_eq!(
+            attach_targets(&scene, &selection, COUNT, &declared),
+            [floor.clone(), light.clone()]
+        );
+        // Only the door selected, now complete: nothing to attach (Anexar warns).
+        assert!(attach_targets(&scene, std::slice::from_ref(&door), COUNT, &declared).is_empty());
+        // An object that is gone is left out.
+        assert!(attach_targets(&scene, &["sumiu".to_owned()], COUNT, &declared).is_empty());
+    }
+
+    /// Attaching `COUNT` again to `door`, which has it after another script, creates the
+    /// attribute it lacks, keeps the order of its scripts and is one undo step.
+    fn attaching_again_fills() {
+        let mut project = Project::new("Soltar");
+        let (mut scene, [floor, door, _]) = scene();
+        let (floor, door) = (&floor, &door);
+        let id = scene.id.clone();
+        let e = scene.entity_mut(door).unwrap();
+        e.scripts = vec![ScriptRef::new("Pista/porta.luau"), ScriptRef::new(COUNT)];
+        e.attributes.insert("Aberta".into(), Value::Bool(true));
+        project.scenes = vec![scene];
+        project.start_scene = id.clone();
+        let sources = ScriptSources::from_texts([
+            (
+                COUNT,
+                "local M = {}\nM.attributes = { Total = 3, Aberta = false }\nreturn M\n",
+            ),
+            ("Pista/porta.luau", "local M = {}\nreturn M\n"),
+        ]);
+        let before = project.clone();
+        let mut images = TextureCache::default();
+        let mut history = CommandHistory::new();
+        history.begin(ATTACH, &project, &images);
+        let commands = attach_commands(COUNT, std::slice::from_ref(door));
+        oxy_core::command::apply_with_scripts(&mut project, &id, &commands, &sources).unwrap();
+        history.commit(&project, &mut images).unwrap();
+        let e = project.scenes[0].entity(door).unwrap();
+        assert_eq!(
+            e.scripts,
+            [ScriptRef::new("Pista/porta.luau"), ScriptRef::new(COUNT)]
+        );
+        assert_eq!(e.attributes.get("Total"), Some(&Value::Number(3.)));
+        // One it had keeps its value.
+        assert_eq!(e.attributes.get("Aberta"), Some(&Value::Bool(true)));
+        assert_eq!(
+            project.scenes[0].entity(floor),
+            before.scenes[0].entity(floor)
+        );
+        assert_eq!(history.undo_label(), Some("Anexar script"));
+        history.undo(&mut project, &mut images).unwrap();
+        assert_eq!(project, before);
     }
 
     /// A project's folder with `Pista/contagem.luau`, and a folder outside it with `girar.luau`,

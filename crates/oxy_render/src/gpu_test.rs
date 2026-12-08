@@ -2,6 +2,7 @@
 use super::*;
 mod components;
 mod display;
+mod marked_area;
 use std::{sync::Arc, time::Duration};
 
 use crate::offscreen::block_on;

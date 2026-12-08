@@ -1,19 +1,15 @@
 //! The objects, the scene, the transform, the math and the attributes of the scripts' API
 //! (design §5.4, stage 4): each function on a small project, its errors named as the person
-//! reads them, copies and removals that replay alike, and the parkour's countdown hiding its
-//! panel by itself, without the graph of 3 nodes the vertical slice still needed.
+//! reads them, and copies and removals that replay alike.
 use oxy_core::{
     character::CharacterConfig,
-    command::{self, Command, ParamValue},
+    command::{self, Command},
     document::*,
-    graph::{Edge, Node},
     headless::{self, SimulationRequest},
-    persistence,
     physics3d::{Collider3d, CollisionShape},
     runtime::{FIXED_DT, InputFrame, ObjectComponent, Runtime, RuntimeOptions},
     script::{ScriptCall, ScriptError, ScriptRef, ScriptSources},
     surface::{SurfaceMaterial, SurfacePreset},
-    variables,
 };
 use serde_json::json;
 use std::sync::Arc;
@@ -168,69 +164,6 @@ return M
         let e = failed(call(&mut rt, &id, function));
         assert!(e.message.starts_with(message), "{function}: {e}");
     }
-}
-
-/// `event.scene_start → control.wait(seconds) → attribute.set(Marca = "grafo")` on `e`.
-fn mark_later(e: &mut Entity, seconds: f64) {
-    let start = Node::new("event.scene_start", [0.; 2]);
-    let mut wait = Node::new("control.wait", [0.; 2]);
-    wait.params.insert("seconds".into(), Value::Number(seconds));
-    let mut set = Node::new("attribute.set", [0.; 2]);
-    set.params
-        .insert("attribute".into(), Value::Text("Marca".into()));
-    set.params
-        .insert("value".into(), Value::Text("grafo".into()));
-    for (from, to) in [(&start, &wait), (&wait, &set)] {
-        e.graph.edges.push(Edge {
-            from_node: from.id.clone(),
-            from_port: "exec".into(),
-            to_node: to.id.clone(),
-            to_port: "exec".into(),
-        });
-    }
-    e.graph.nodes = vec![start, wait, set];
-}
-
-#[test]
-fn logic_enabled_switches_the_graph_and_the_scripts_go_on() {
-    let mut stopped = object("Parado");
-    mark_later(&mut stopped, 0.5);
-    let mut running = object("Ligado");
-    mark_later(&mut running, 0.5);
-    for e in [&mut stopped, &mut running] {
-        e.attributes
-            .insert("Marca".into(), Value::Text(String::new()));
-        e.attributes.insert("Passos".into(), Value::Number(0.));
-    }
-    let (stopped_id, running_id) = (stopped.id.clone(), running.id.clone());
-    let mut project = Project::new("Lógica");
-    project.scenes[0].entities.extend([stopped, running]);
-    let source = r#"local M = {}
-function M.on_start(self)
-    if self.name == "Parado" then
-        self.logic_enabled = false
-    end
-    self.attr.Resultado = tostring(self.logic_enabled)
-end
-function M.on_step(self) self.attr.Passos += 1 end
-return M
-"#;
-    let mut rt = run(&project, &[(PATH, source)]);
-    assert_eq!(result(&rt, &stopped_id), "false");
-    assert_eq!(result(&rt, &running_id), "true");
-    assert!(!rt.logic_enabled(&stopped_id));
-    step(&mut rt, 60);
-    // The graph's wait went with it; the script hears every step.
-    assert_eq!(
-        attribute(&rt, &stopped_id, "Marca"),
-        Value::Text(String::new())
-    );
-    assert_eq!(
-        attribute(&rt, &running_id, "Marca"),
-        Value::Text("grafo".into())
-    );
-    assert_eq!(attribute(&rt, &stopped_id, "Passos"), Value::Number(60.));
-    assert!(errors(&rt).is_empty(), "{:?}", rt.logs);
 }
 
 #[test]
@@ -426,80 +359,58 @@ return M
     );
 }
 
-/// `from.from_port → to.to_port` in `e`'s graph.
-fn wire(e: &mut Entity, from: &Node, from_port: &str, to: &Node, to_port: &str) {
-    e.graph.edges.push(Edge {
-        from_node: from.id.clone(),
-        from_port: from_port.into(),
-        to_node: to.id.clone(),
-        to_port: to_port.into(),
-    });
-}
-
 #[test]
-fn first_hit_shares_the_graphs_hits_and_its_events_activation() {
-    // The area's graph damages whoever enters, once per activation, and turns the area off;
-    // its script asks first_hit in the same event, after the graph.
+fn first_hit_counts_in_the_events_activation_even_when_the_area_went_off() {
     let mut area = object("Área");
     area.collider = Some(Collider {
         is_trigger: true,
         ..Default::default()
     });
-    let enter = Node::new("event.area_enter", [0.; 2]);
-    let damage = Node::new("action.damage", [0.; 2]);
-    let mut off = Node::new("action.component", [0.; 2]);
-    off.params
-        .insert("component".into(), Value::Text("collider".into()));
-    off.params.insert("enabled".into(), Value::Bool(false));
-    wire(&mut area, &enter, "exec", &damage, "exec");
-    wire(&mut area, &enter, "context", &damage, "target");
-    wire(&mut area, &damage, "exec", &off, "exec");
-    area.graph.nodes = vec![enter, damage, off];
-    let mut target = Entity::new("Alvo", None);
-    target.collider = Some(Collider::default());
-    target.attributes.insert("Vida".into(), Value::Number(100.));
-    let witness = Entity::new("Testemunha", None);
-    let (area_id, target_id) = (area.id.clone(), target.id.clone());
-    let mut project = Project::new("Acertos juntos");
-    project.scenes[0].entities.extend([area, target, witness]);
+    area.attributes.insert("Espera".into(), Value::Bool(false));
+    let mut visitor = Entity::new("Caixa", None);
+    visitor.collider = Some(Collider::default());
+    let (area_id, visitor_id) = (area.id.clone(), visitor.id.clone());
+    let mut project = Project::new("Armadilha de um uso");
+    project.scenes[0].entities.extend([area, visitor]);
+    // A trap of one use: it goes off first and asks later.
     let source = r#"local M = {}
-function M.on_area_enter(self, other)
-    local testemunha = scene.get("Testemunha")
-    self.attr.Resultado ..= tostring(self:first_hit(other)) .. tostring(self:first_hit(testemunha))
-        .. tostring(self:first_hit(testemunha)) .. " "
+local function off_and_hit(self, label, other)
+    self.collider.enabled = false
+    local first, second = self:first_hit(other), self:first_hit(other)
+    self.attr.Resultado ..= label .. " " .. tostring(first) .. " " .. tostring(second) .. "; "
 end
-function M.later(self, other) self.attr.Resultado ..= tostring(self:first_hit(other)) .. " " end
+function M.on_area_enter(self, other)
+    if not self.attr.Espera then off_and_hit(self, "entrou", other) end
+end
+function M.on_area_exit(self, other) off_and_hit(self, "saiu", other) end
+function M.later(self, other) self.attr.Resultado ..= tostring(self:first_hit(other)) .. "; " end
 return M
 "#;
     let mut rt = run(&project, &[(PATH, source)]);
-    step(&mut rt, 2);
-    // The graph hit the target first; the area went off, and the script still counts in the
-    // event's activation.
-    assert_eq!(result(&rt, &area_id), "falsetruefalse ");
-    assert_eq!(attribute(&rt, &target_id, "Vida"), Value::Number(90.));
-    let area_on = |rt: &Runtime| {
-        rt.scene()
-            .entity(&area_id)
-            .and_then(|e| e.collider.as_ref())
-            .is_some_and(|c| c.enabled)
-    };
-    assert!(!area_on(&rt));
-    // Out of the event, an area that is off hits nothing.
-    let other = [Value::Object(Some(target_id.clone()))];
-    assert_eq!(
-        rt.call_script(&area_id, PATH, "later", &other),
-        ScriptCall::Done
-    );
-    assert_eq!(result(&rt, &area_id), "falsetruefalse false ");
-    // Back on, a new activation: the graph hits again first, the witness is new to it.
-    rt.set_component_enabled(&area_id, ObjectComponent::Collider, true)
+    let other = [Value::Object(Some(visitor_id.clone()))];
+    let mut expected = String::new();
+    for _ in 0..2 {
+        step(&mut rt, 2);
+        expected += "entrou true false; ";
+        assert_eq!(result(&rt, &area_id), expected);
+        // Out of the event, an area that is off hits nothing.
+        let later = rt.call_script(&area_id, PATH, "later", &other);
+        assert_eq!(later, ScriptCall::Done);
+        expected += "false; ";
+        assert_eq!(result(&rt, &area_id), expected);
+        // Back on, a new activation.
+        rt.set_component_enabled(&area_id, ObjectComponent::Collider, true)
+            .unwrap();
+    }
+    // The same for who leaves without having been hit in that activation.
+    rt.set_attribute(&area_id, "Espera", Value::Bool(true))
         .unwrap();
     step(&mut rt, 2);
-    assert_eq!(
-        result(&rt, &area_id),
-        "falsetruefalse false falsetruefalse "
-    );
-    assert_eq!(attribute(&rt, &target_id, "Vida"), Value::Number(80.));
+    assert_eq!(result(&rt, &area_id), expected);
+    let visitor = rt.scene_mut().entity_mut(&visitor_id).unwrap();
+    visitor.transform.position[0] = 10.;
+    step(&mut rt, 2);
+    assert_eq!(result(&rt, &area_id), expected + "saiu true false; ");
     assert!(errors(&rt).is_empty(), "{:?}", rt.logs);
 }
 
@@ -715,7 +626,7 @@ return M
         e.message,
         "orientation recebe um quatérnio, como quat.from_euler(0, 90, 0), não vetor"
     );
-    // A 3D character turns by its own yaw, as the node refuses.
+    // A 3D character turns by its own yaw.
     let e = failed(call(&mut rt, &runner_id, "turn"));
     assert!(e.message.starts_with("Corredor é um personagem 3D"), "{e}");
 }
@@ -999,6 +910,25 @@ return M
     assert!(errors(&rt).is_empty(), "{:?}", rt.logs);
 }
 
+/// A script that came to declare an attribute after it was attached: the object lacks it, and
+/// the error says how to create it, not to declare it.
+#[test]
+fn an_error_about_nil_says_how_to_create_a_declared_attribute() {
+    let coin = object("Moeda");
+    let id = coin.id.clone();
+    let mut project = Project::new("Nil");
+    project.scenes[0].entities.push(coin);
+    let source = "local M = {}\nM.attributes = { Giro = 90 }\n\
+                  function M.turn(self) return self.attr.Giro + 1 end\nreturn M\n";
+    let mut rt = run(&project, &[(PATH, source)]);
+    assert_eq!(
+        failed(call(&mut rt, &id, "turn")).message,
+        "tentou fazer uma conta (add) com um valor nil e um número (esta linha leu \
+         Moeda.attr.Giro, que Moeda não tem, embora um script do objeto o declare: crie-o com \
+         Criar atributos que faltam, no cartão Scripts, ou com o create_missing_attributes do MCP)"
+    );
+}
+
 #[test]
 fn an_error_about_nil_names_the_attribute_the_call_read_as_nil() {
     let mut door = object("Porta");
@@ -1115,7 +1045,7 @@ return M
         ("scripts/bala.luau", bullet),
     ]));
     let request: SimulationRequest = serde_json::from_value(json!({
-        "seconds": 3, "check_replay": true, "actions": "none", "ui": false
+        "seconds": 3, "check_replay": true, "ui": false
     }))
     .unwrap();
     let simulate = || headless::run_with_scripts(&project, scripts.clone(), &request).unwrap();
@@ -1134,137 +1064,54 @@ return M
     assert!(bullets > 0 && bullets < 8, "{bullets}");
 }
 
-/// The countdown of the parkour in Luau, hiding the panel of the countdown with `obj.visible`
-/// through an Objeto attribute (design §5.8): the graph of 3 nodes the vertical slice kept for
-/// it is no longer needed.
-const COUNTDOWN: &str = r#"--!strict
-local Contagem = {}
-Contagem.attributes = { Aviso = "", Painel = param.object() }
-
-function Contagem.on_start(self: Object)
-    vars.set("Largada liberada", false)
-    Contagem.show(self, 3)
-    self:sequence(1, Contagem.show, { 3, 2, 1, 0 })
-end
-
-function Contagem.show(self: Object, n: number)
-    vars.set("Contagem da largada", n)
-    if n > 0 then
-        self.attr.Aviso = tostring(n)
-    else
-        self.attr.Aviso = "Já!"
-        vars.set("Largada liberada", true)
-        self:after(1, Contagem.hide)
-    end
-end
-
-function Contagem.hide(self: Object)
-    local painel = self.attr.Painel
-    if painel then
-        painel.visible = false
-    end
-    self.attr.Aviso = ""
-end
-
-return Contagem
-"#;
-
 #[test]
-fn the_parkour_countdown_hides_its_panel_by_itself_step_for_step_with_the_graph() {
-    let graph = persistence::load_project(&crate::parkour_example::fixture()).unwrap();
-    let pista = graph
-        .scenes
-        .iter()
-        .find(|s| s.name == "Pista")
-        .unwrap()
-        .id
-        .clone();
-    let find = |project: &Project, name: &str| {
-        project
-            .scene(&pista)
-            .unwrap()
-            .entities
-            .iter()
-            .find(|e| e.name == name)
-            .unwrap()
-            .id
-            .clone()
-    };
-    let (control, panel) = (
-        find(&graph, "Controle da corrida"),
-        find(&graph, "Contagem"),
+fn a_model_whose_script_is_missing_is_refused_by_name_when_a_script_places_it() {
+    // No object of the scene came from Bala, so the run goes on without its script (see
+    // persistence::load_scripts_to_run); placing it is what fails.
+    let (project, id) = models_project();
+    let source = r#"local M = {}
+function M.fire(self)
+    local bala = scene.spawn_model("Bala")
+    self.attr.Resultado = bala.name
+end
+return M
+"#;
+    let mut rt = run(&project, &[(PATH, source)]);
+    let objects = rt.scene().entities.len();
+    let e = failed(call(&mut rt, &id, "fire"));
+    assert_eq!(
+        e.message,
+        "O modelo \"Bala\" não pode ser colocado: a peça Bala anexa um script que falta (o \
+         script scripts/bala.luau não existe na pasta do projeto); restaure o arquivo ou remova \
+         o script do modelo"
     );
-    // The fixture: the graph of the countdown goes, the script comes, attached as an agent
-    // attaches it, and its panel is picked.
-    let mut scripted = graph.clone();
-    scripted
-        .scene_mut(&pista)
-        .unwrap()
-        .entity_mut(&control)
-        .unwrap()
-        .graph = Default::default();
-    let files = [("scripts/contagem.luau", COUNTDOWN)];
-    let sources = ScriptSources::from_texts(files);
-    command::apply_with_scripts(
-        &mut scripted,
-        &pista,
-        &[
-            Command::AttachScript {
-                scene: None,
-                entity: control.clone(),
-                path: "scripts/contagem.luau".into(),
-                index: None,
-            },
-            Command::SetAttribute {
-                scene: None,
-                entity: control.clone(),
-                name: "Painel".into(),
-                value: Some(ParamValue::Tagged(Value::Object(Some(panel.clone())))),
-            },
-        ],
-        &sources,
+    assert_eq!((e.path.as_str(), e.line), (PATH, 3));
+    // Nothing was placed, and the run told the error once, at the line that placed it.
+    step(&mut rt, 2);
+    assert_eq!(rt.scene().entities.len(), objects);
+    assert_eq!(result(&rt, &id), "");
+    // A run whose test calls it through the engine, as oxy_simulate does, names it too.
+    let mut run_project = project.clone();
+    run_project.scenes[0].entity_mut(&id).unwrap().scripts =
+        vec![ScriptRef::new("scripts/lança.luau")];
+    let start = r#"local M = {}
+function M.on_start(self) scene.spawn_model("Bala") end
+return M
+"#;
+    let (report, _) = headless::run_with_scripts(
+        &run_project,
+        Arc::new(ScriptSources::from_texts([("scripts/lança.luau", start)])),
+        &serde_json::from_value::<SimulationRequest>(json!({"seconds": 0.1})).unwrap(),
     )
     .unwrap();
-    let start = |project: &Project, files: &[(&str, &str)]| {
-        let options = RuntimeOptions {
-            scripts: Arc::new(ScriptSources::from_texts(files.iter().copied())),
-            ..Default::default()
-        };
-        Runtime::with_options(project, &pista, options).unwrap()
-    };
-    let mut by_graph = start(&graph, &[]);
-    let mut by_script = start(&scripted, &files);
-    let start_var = variables::find_named(&graph, "Largada liberada")
-        .unwrap()
-        .unwrap();
-    let count_var = variables::find_named(&graph, "Contagem da largada")
-        .unwrap()
-        .unwrap();
-    // Each step: the panel shown or not, the text of the countdown and the variables the
-    // player reads.
-    let seen = |rt: &Runtime| {
-        (
-            rt.scene().entity(&panel).unwrap().visible,
-            attribute(rt, &control, "Aviso"),
-            rt.variable(&start_var, "").cloned(),
-            rt.variable(&count_var, "").cloned(),
-        )
-    };
-    let mut hidden_at = None;
-    for n in 0..=300 {
-        if n > 0 {
-            step(&mut by_graph, 1);
-            step(&mut by_script, 1);
-        }
-        assert_eq!(seen(&by_script), seen(&by_graph), "passo {n}");
-        if hidden_at.is_none() && !seen(&by_script).0 {
-            hidden_at = Some(n);
-        }
-    }
-    assert_eq!(hidden_at, Some(240));
-    assert!(errors(&by_script).is_empty(), "{:?}", by_script.logs);
-    // The sounds the player plays from the variables come out alike.
-    let sounds =
-        |rt: &Runtime| -> Vec<String> { rt.sounds.iter().map(|s| s.asset.clone()).collect() };
-    assert_eq!(sounds(&by_script), sounds(&by_graph));
+    let told = serde_json::to_value(&report.script_errors).unwrap();
+    assert_eq!(told[0]["path"], "scripts/lança.luau", "{told}");
+    assert_eq!(told[0]["line"], 2, "{told}");
+    assert!(
+        told[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("O modelo \"Bala\" não pode ser colocado"),
+        "{told}"
+    );
 }

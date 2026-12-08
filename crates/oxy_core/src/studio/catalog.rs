@@ -4,8 +4,8 @@
 use crate::{
     animation,
     command::KeyInterpolation,
-    geometry::{atlas, bevel, curve as curves, cuts, primitives, proportional},
-    painting::{palette, resize},
+    geometry::{atlas, bevel, curve as curves, cuts, primitives, proportional, uv as unfold},
+    painting::{self, palette, resize},
     studio::{curve, keys, mesh, paint, read, select, texture, uv},
 };
 use serde::de::DeserializeOwned;
@@ -91,6 +91,12 @@ pub fn section() -> Json {
             "directions": ["normal", "x", "y", "z", "[x, y, z]"],
             "about": ["selection", "pivot", "origin", "[x, y, z]"],
             "mirror_about": ["pivot", "origin", "a number on the axis"],
+            "mirror_weld": "without weld the halves are welded only when the mesh stays on one \
+                side of the plane; when it has vertices on both sides (a new shape is centred on \
+                its pivot) the copy comes as a separate shell and the notes say so. weld: true \
+                on a mesh that crosses the plane is refused: give about as the coordinate of \
+                the border where the halves meet, cut the mesh there and delete one side, or \
+                pass weld: false",
             "proportional_radius": [proportional::MIN_RADIUS, proportional::MAX_RADIUS],
             "falloffs": variants::<mesh::FalloffName>(),
             "shading": variants::<mesh::ShadingName>(),
@@ -126,6 +132,43 @@ pub fn section() -> Json {
             "mirror_axes": variants::<uv::UvAxis>(),
             "size_without_texture": mesh::PLAIN_ATLAS,
             "live_side_max": uv::LIVE_MAX_SIDE,
+            "live_side_max_applies_to": ["auto", "unwrap", "separate_overlaps"],
+            "carry_paint": "pixels the faces leave turn transparent, and later new faces may \
+                land there (a note says so): false on a texture of one colour",
+            "unwrap": {
+                "angle_degrees": [0., unfold::MAX_UNFOLD_ANGLE],
+                "angle_default": unfold::UNFOLD_ANGLE,
+                "angle_zero": "only neighbours on one plane (bending under 1 degree) join",
+                "density": "as auto: pixels per unit of the mesh, before its scale; without \
+                    it the density of the faces left out, else one that fits, up to a tenth \
+                    below the largest (a refusal of one too big gives the largest)",
+                "joins": "a neighbour joins its island turned about the shared edge when it \
+                    bends there by angle or less, runs that edge the other way (not mirrored), \
+                    lies on no face of the island and closes no seam; every face stays flat at \
+                    its real size; a folded face is an island of its own, laid as auto lays it",
+                "order": "an island starts at its first face in mesh order; the least bend \
+                    joins first, then the earlier face and edge; the island then stands as its \
+                    largest face does under auto (sides on pixel rows): the same piece always \
+                    gives the same UVs",
+                "angle_advice": "36 joins anything turned with 10 or more sides and keeps 45° \
+                    chamfers cut; 8 sides (the default Cylinder and lathe) need 45; curved two \
+                    ways (balls, curved lathes): 20 gives compact patches, more gives one \
+                    sprawling island at a lower density",
+                "painted": "to keep the paint its size, pass the density the faces have now \
+                    (oxy_studio uv texel_density): it may still shift half a pixel, and faces \
+                    joined in one island share border pixels, where different colours bleed \
+                    (cut there: seams, keep_seams); without it the islands are resized to fit \
+                    and the paint is resampled; that density is the median of the faces, so a \
+                    face at another density now (see each island's texel_density) is still \
+                    resized and its paint resampled",
+                "seams": "an edge select (mode edge, loop, ring, vertex_pairs, {from: N} of a \
+                    command that left edges): those edges never join; seams between no two of \
+                    the faces change nothing, and a note says so",
+                "keep_seams": "true: the edges where the faces' UVs part now stay cut too (the \
+                    seams oxy_studio uv lists); a note says when that leaves nothing to join",
+                "notes": "the islands and the density used, as \"O desdobrar deu N ilhas, a D \
+                    pixels por unidade da peça\" (decimal comma)",
+            },
         },
         "texture": {
             "types": variants::<texture::TextureEdit>(),
@@ -138,6 +181,8 @@ pub fn section() -> Json {
                 "update_entity.patch.material.texture",
                 "update_entity.patch.ui.texture",
                 "paint.texture",
+                "paint copy.source",
+                "paint stroke.source.texture",
                 "oxy_studio.texture"
             ],
             "resize_side": [1, resize::MAX_SIDE],
@@ -150,6 +195,8 @@ pub fn section() -> Json {
             "steps_max": paint::MAX_STEPS,
             "points_max": paint::MAX_POINTS,
             "brush_radius": range(&paint::RADIUS),
+            "brush_edges": "round, on a pixel: a whole radius leaves one-pixel tips on straight \
+                strokes; a half one (2.5, 5.5) is clean",
             "brush_shapes": variants::<paint::ShapeName>(),
             "opacity": [0, 1],
             "softness": [0, 1],
@@ -158,7 +205,34 @@ pub fn section() -> Json {
             "tolerance": [0, u8::MAX],
             "colors": ["#RRGGBB", "#RRGGBBAA"],
             "whole_pixels": paint::WHOLE_PIXELS,
+            "boxes": ["{min: [x, y], max: [x, y]}: two corner pixels, both included, any order \
+                (within, copy.from; rect and ellipse take them as from and to)",
+                "{face: N}: the smallest box holding every pixel face N shows (with entity)"],
+            "outside_image": "a pixel or corner off the image is refused, and so is a copy \
+                pasted past its edge",
+            "within": "command field beside only_faces: only the box's pixels change (with \
+                both, those of both); with entity or texture",
+            "shape_outline": "outline?: N px inward (1 or more); none fills; thicker than half \
+                the box fills",
+            "gradient_colors": "colors: [at from, at to]; either may be transparent \
+                (#RRGGBB00), which leaves what is there: a gradient never erases",
+            "gradient_area": ["face: N", "select (faces)", "piece: true",
+                "none: the whole image", "always inside within and only_faces"],
+            "gradient_ends": "from and to (pixel centres), or neither: across the box of the \
+                pixels it paints, in direction",
+            "gradient_directions": variants::<paint::Direction>(),
+            "gradient_bands": [2, painting::gradient::MAX_BANDS],
+            "copy_flips": variants::<paint::FlipName>(),
+            "copy_turns": [0, 3],
+            "copy_order": "taken from source (default: the painted texture), cut (same texture \
+                only), flip, turns clockwise, pasted with its top-left pixel at to",
+            "copy_modes": variants::<paint::CopyMode>(),
+            "stroke_source": "{at: [x, y], texture?}: the pixel the first point copies; the \
+                others copy the pixel as far from at, the source as the stroke began; no color \
+                nor erase; a transparent source pixel leaves what is there",
             "live_brush_pixels_max": paint::LIVE_MAX_WORK,
+            "live_work": "brush stamps, plus the box of each rect and ellipse, the image for a \
+                gradient and the box twice for a copy (three times with cut)",
         },
         "edit_keys": {
             "types": variants::<keys::KeyEdit>(),
@@ -181,6 +255,11 @@ pub fn section() -> Json {
             "top_max": read::MAX_TOP,
             "overlaps_max": read::MAX_OVERLAPS,
             "folded_faces_listed_max": read::MAX_FOLDED_LISTED,
+            "uv_seams": "seams_total always: the edges two faces read (every face without \
+                select) share where their UVs part; seams: true lists them in place of the \
+                islands or the corners, paged by offset and limit: seams [{edge, vertices, \
+                faces}], total, next_offset?; their ids go back to unwrap seams as {mode: edge, \
+                ids}",
             "palette_max": palette::MAX_COLORS,
         },
     })
@@ -260,28 +339,66 @@ mod tests {
         assert_eq!(studio["paint"]["brush_radius"], json!([0.5, 2048.0]));
         assert_eq!(studio["batch_commands_max"], json!(500));
         // The fields listed take whole pixels, a fraction refused; a stroke's points take one.
+        // Each is a field of a step (`kind.field`, nested ones with more dots) or of the paint
+        // command itself (`within.*`), so each is tried in a whole paint command.
         let brush = json!({"radius": 1});
-        let step = |field: &str, at: Json| -> Json {
-            let (kind, name) = field.split_once('.').unwrap();
-            let mut step = match kind {
-                "line" => json!({"type": "line", "from": [0, 0], "to": [1, 1], "brush": brush}),
+        let command = |field: &str, at: Json| -> Json {
+            let (kind, rest) = field.split_once('.').unwrap();
+            let step = match kind {
+                "line" | "within" => {
+                    json!({"type": "line", "from": [0, 0], "to": [1, 1], "brush": brush})
+                }
                 "fill" => json!({"type": "fill", "at": [0, 0], "color": "#000000"}),
-                _ => json!({"type": "pixels", "at": [[0, 0]], "color": "#000000"}),
+                "pixels" => json!({"type": "pixels", "at": [[0, 0]], "color": "#000000"}),
+                "rect" | "ellipse" => {
+                    json!({"type": kind, "from": [0, 0], "to": [1, 1], "color": "#000000"})
+                }
+                "gradient" => json!({"type": "gradient", "from": [0, 0], "to": [1, 1],
+                    "colors": ["#000000", "#FFFFFF"]}),
+                "copy" => json!({"type": "copy", "from": {"min": [0, 0], "max": [1, 1]},
+                    "to": [2, 2]}),
+                "stroke" => json!({"type": "stroke", "points": [[0.5, 1.25]], "brush": brush,
+                    "source": {"at": [0, 0]}}),
+                other => panic!("{other}"),
             };
-            step[name] = if kind == "pixels" { json!([at]) } else { at };
-            step
+            let mut command = json!({"op": "paint", "texture": "Pele",
+                "within": {"min": [0, 0], "max": [1, 1]}, "steps": [step]});
+            let pointer = match kind {
+                "within" => format!("/within/{rest}"),
+                "pixels" => "/steps/0/at/0".into(),
+                _ => format!("/steps/0/{}", rest.replace('.', "/")),
+            };
+            *command.pointer_mut(&pointer).expect(field) = at;
+            command
         };
         let listed = studio["paint"]["whole_pixels"].as_array().unwrap();
-        assert_eq!(listed.len(), 4);
+        assert_eq!(listed.len(), 16);
         for field in listed {
             let field = field.as_str().unwrap();
-            assert!(serde_json::from_value::<paint::PaintStep>(step(field, json!([0, 1]))).is_ok());
-            let error = serde_json::from_value::<paint::PaintStep>(step(field, json!([0.5, 1])))
-                .unwrap_err()
-                .to_string();
+            let whole = command(field, json!([0, 1]));
+            assert!(
+                serde_json::from_value::<crate::command::Command>(whole).is_ok(),
+                "{field}"
+            );
+            let error =
+                serde_json::from_value::<crate::command::Command>(command(field, json!([0.5, 1])))
+                    .unwrap_err()
+                    .to_string();
             assert!(error.contains("expected u32"), "{field}: {error}");
         }
         let stroke = json!({"type": "stroke", "points": [[0.5, 1.25]], "brush": brush});
         assert!(serde_json::from_value::<paint::PaintStep>(stroke).is_ok());
+        // The names the new steps list are the ones they take.
+        assert_eq!(
+            studio["paint"]["gradient_directions"],
+            json!(["down", "up", "right", "left"])
+        );
+        assert_eq!(studio["paint"]["copy_flips"], json!(["h", "v"]));
+        assert_eq!(studio["paint"]["copy_modes"], json!(["replace", "over"]));
+        assert_eq!(studio["paint"]["gradient_bands"], json!([2, 256]));
+        let types = studio["paint"]["types"].as_array().unwrap();
+        for kind in ["rect", "ellipse", "gradient", "copy"] {
+            assert!(types.contains(&json!(kind)), "{kind}");
+        }
     }
 }

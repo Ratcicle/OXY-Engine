@@ -557,10 +557,15 @@ pub(crate) fn snippet(ui: &mut egui::Ui, id: impl std::hash::Hash, text: &str, n
         .inner_margin(egui::Margin::symmetric(0, 6))
         .show(ui, |ui| {
             let width = (look.gutter + code.widest as f32 * glyph + 12.).max(ui.available_width());
+            let inside = ui.max_rect().x_range();
             egui::ScrollArea::horizontal()
                 .id_salt(id)
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
+                    // A scroll area shows a little past its edges: here, over the border.
+                    let clip = ui.clip_rect();
+                    let across = clip.x_range().intersection(inside);
+                    ui.set_clip_rect(Rect::from_x_y_ranges(across, clip.y_range()));
                     let (rect, _) =
                         ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
                     for index in 0..code.lines.len() {

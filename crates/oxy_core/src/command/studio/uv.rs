@@ -67,6 +67,29 @@ pub(super) fn uv_edit(
         }
         None => None,
     };
+    // The seams of an unwrap: an edge select on the same piece, `{"from": N}` included.
+    let seams = match edit {
+        UvEdit::Unwrap {
+            seams: Some(spec), ..
+        } => {
+            let chosen = spec
+                .resolve(&mesh, &Context::in_batch(&owner, entity, world, &earlier))
+                .map_err(|error| format!("uv_edit unwrap: seams: {error}"))?;
+            if chosen.mode != Mode::Edge {
+                return Err(format!(
+                    "uv_edit unwrap: seams são arestas, e esta seleção é de {}: use mode \
+                     \"edge\" (ou loop, ring, vertex_pairs, ou from de um comando que deixou \
+                     arestas)",
+                    match chosen.mode {
+                        Mode::Face => "faces",
+                        _ => "vértices",
+                    }
+                ));
+            }
+            chosen.ids
+        }
+        _ => Vec::new(),
+    };
     let faces: Vec<_> = match &selection {
         Some(selection) => selection.ids.clone(),
         None => mesh.data().faces.iter().map(|face| face.id).collect(),
@@ -85,7 +108,7 @@ pub(super) fn uv_edit(
             size[1]
         ));
     }
-    let edited = studio_uv::edit(&mesh, &faces, islands, edit, size, world)?;
+    let edited = studio_uv::edit(&mesh, &faces, islands, edit, size, world, &seams)?;
     let mut notes = edited.notes;
     let moved = !crate::geometry::uv::changed_faces(&mesh, &edited.mesh).is_empty();
     // An edit that moved no UV leaves the piece as it was, as the editor does: applying it

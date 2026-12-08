@@ -24,9 +24,20 @@ $binaryRoot = if ($BinaryDirectory) { [IO.Path]::GetFullPath($(if ([IO.Path]::Is
 $mcp = Join-Path $binaryRoot 'oxy-mcp.exe'
 if (!(Test-Path -LiteralPath $mcp -PathType Leaf)) { throw "Servidor MCP não encontrado: $mcp" }
 Copy-Item -LiteralPath $mcp -Destination (Join-Path $destinationPath 'oxy-mcp.exe') -Force
-$lab = Join-Path $destinationPath 'laboratorio-3d'
-New-Item -ItemType Directory -Path $lab -Force | Out-Null
-Copy-Item -LiteralPath (Join-Path $workspace 'examples/laboratorio-3d/project.oxy.json') -Destination $lab
+# luau-lsp, which the MCP server runs to check the scripts' types, goes next to oxy-mcp.exe, where
+# script_types.rs looks for it: fetched once into .tools with its SHA-256 checked (with or without
+# -SkipBuild; no network when it is there already). Its LEIA-ME and third-party notices go in
+# ferramentas, which only this package carries: an exported game takes the player alone (and the
+# texts of licenses), never luau-lsp.
+$fetched = @(& (Join-Path $PSScriptRoot 'fetch-luau-lsp.ps1'))
+if ($fetched.Count -ne 1 -or !(Test-Path -LiteralPath $fetched[0] -PathType Leaf)) { throw "A busca do luau-lsp não devolveu um executável: $($fetched -join ', ')" }
+$luauLsp = $fetched[0]
+Copy-Item -LiteralPath $luauLsp -Destination (Join-Path $destinationPath 'luau-lsp.exe') -Force
+$tools = Join-Path $destinationPath 'ferramentas'
+New-Item -ItemType Directory -Path $tools -Force | Out-Null
+Get-ChildItem -LiteralPath (Join-Path $workspace 'ferramentas') -File | ForEach-Object {
+    Copy-Item -LiteralPath $_.FullName -Destination $tools
+}
 # OXY Parkour, which the home screen opens as a copy: the project's folder as the Library sees
 # it (sounds, models and scripts in their folders), never what stays out of a project: entries
 # starting with a dot (OXY's own .oxy, with the agent's copies and the backups, .vscode,
@@ -61,12 +72,11 @@ Windows 10/11 x64 e um driver gráfico compatível com DirectX 12 ou Vulkan.
 Novo projeto: escolha a primeira cena 2D/3D e use Salvar para escolher sua pasta.
 Abrir projeto: escolha project.oxy.json de um projeto existente.
 Projetos recentes: lista local em %LOCALAPPDATA%\OXY Engine.
-Projeto de exemplo: sala 2D, oficina 3D e cartas; Salvar cria sua cópia.
-Laboratório 3D · movimento: pista editável; WASD, mouse, Espaço, Shift e C.
-V alterna primeira/terceira pessoa; Q muda ombro; R retorna ao checkpoint.
 OXY Parkour: jogo completo em primeira pessoa (menu, pista, pausa, recorde e música),
 aberto como cópia, em pastas (Pista, Menu e Comum) e com a lógica em scripts Luau;
 R volta ao checkpoint e Esc abre o menu de pausa do jogo.
+Projeto de exemplo: sala 2D, oficina 3D e carta, com a lógica em scripts Luau; Salvar
+cria sua cópia.
 Jogador e Câmera principal são objetos separados, ligados pelo Alvo da câmera.
 Personagem 3D > Corpo de movimento: escolha cápsula, caixa, esfera ou convexo.
 Deslocamento local alinha a colisão sem mover a raiz ou a aparência.
@@ -86,11 +96,10 @@ mostra o script, só para leitura, e um erro de script no Console abre a linha q
 falhou. Um script salvo durante o teste é recarregado sem parar o teste.
 Biblioteca: as pastas reais do projeto; renomear, mover e excluir ali mudam os
 arquivos no disco, e Ctrl+Z desfaz.
-Lógica: os nós continuam funcionando, com o selo Nós (legado); selecione um objeto,
-adicione nós pelo catálogo e ligue saídas a entradas.
-Guia (ou Ajuda > Guia, F1): aprenda a escrever scripts, consulte a API e os nós e abra
-cópias das receitas editáveis, três em script e catorze em nós, disponíveis offline
-dentro do executável.
+Projeto: Ações de entrada escolhe as teclas do jogo, e Variáveis do jogo guarda os
+valores que valem para o jogo inteiro e o progresso salvo.
+Guia (Ajuda > Guia, ou F1): aprenda a escrever scripts, consulte a API e abra cópias
+das sete receitas editáveis, disponíveis offline dentro do executável.
 Estúdio: em Modelagem, crie formas e edite faces/arestas/vértices; em Pintura e
 Animação, pinte e anime peças rígidas. Soltar a alça aplica a edição; Esc
 cancela o gesto inteiro. Última operação ajusta o mesmo comando. Shift+U cria
@@ -108,14 +117,20 @@ entram no histórico como "Agente: ..." e podem ser desfeitas com Ctrl+Z; quem s
 é você. Sem o editor aberto, o agente edita os arquivos do projeto e guarda o projeto
 como estava antes da primeira mudança de cada sessão em .oxy\agente. O agente também
 escreve, confere, anexa e testa scripts.
+O luau-lsp.exe (luau-lsp 1.70.1, licença MIT), ao lado do oxy-mcp.exe, confere os
+tipos dos scripts para o agente: o servidor MCP só roda o luau-lsp analyze, que não
+usa a rede, e o luau-lsp nunca vai num jogo exportado. Veja ferramentas\LEIA-ME.txt,
+com os avisos de terceiros.
 
 oxy_player.exe é o runtime separado de jogos exportados. Neste pacote,
 abre os dados de exemplo; os painéis de edição pertencem apenas ao editor.
-Projetos antigos (schema 1 a 5) são convertidos em memória, sem alterar o original
-ao abrir. O primeiro salvamento abre Organizar o projeto em pastas, que mostra o que
-vai para onde e guarda antes uma cópia completa do projeto em .oxy\backup.
-O schema 6 requer OXY Engine 0.7 ou mais recente: a 0.6.x e versões anteriores
-não abrem projetos salvos pela 0.7.
+Projetos antigos (schema 1 a 6) são convertidos em memória, sem alterar o original
+ao abrir, e o primeiro salvamento guarda antes os arquivos como estavam em .oxy\backup.
+Num projeto da 0.6 ou anterior, esse salvamento abre Organizar o projeto em pastas, que
+mostra o que vai para onde.
+Um projeto que usa nós não abre nesta versão e fica como está: use a OXY 0.7.2.
+O schema 7 requer OXY Engine 0.7.3 ou mais recente: a 0.7.2 e versões anteriores
+não abrem projetos salvos por ela.
 Sem instalador, atualização automática ou assinatura digital.
 "@
 [IO.File]::WriteAllText((Join-Path $destinationPath 'LEIA-ME.txt'), $instructions, [Text.Encoding]::UTF8)

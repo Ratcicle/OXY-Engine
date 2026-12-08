@@ -21,12 +21,20 @@ use std::{
 
 mod files;
 mod open;
+mod size;
 pub use files::departed;
-pub(crate) use open::name_of;
 pub use open::{
-    Adopted, AssetState, Checked, KnownFiles, OpenReport, adopt, check_assets, open_project,
-    relink_asset, relink_script, scan, shared_names,
+    Adopted, AssetState, Checked, KnownFiles, OpenReport, adopt, check_assets, missing_file,
+    open_project, relink_asset, relink_script, scan, shared_names,
 };
+pub(crate) use open::{identifiers, name_of};
+#[cfg(test)]
+pub(crate) use size::sizes_apart;
+pub use size::{
+    DOCUMENT_LIMIT, NEWS_STEP, SavedSizes, ToldSize, saved_size_warnings, saved_sizes,
+    size_is_news, size_text,
+};
+pub(crate) use size::{check_tree, export_refusal};
 
 /// Why a project, asset or save operation failed. Messages are shown to the user as-is.
 #[derive(Debug, thiserror::Error)]
@@ -40,6 +48,10 @@ pub enum PersistenceError {
     Open { path: PathBuf, source: io::Error },
     #[error("O documento excede o limite de leitura de 64 MB")]
     DocumentTooLarge,
+    /// A save that would write a project file or a model's file past what OXY reads (see
+    /// [`DOCUMENT_LIMIT`]); nothing was written.
+    #[error("{0}")]
+    TooLarge(String),
     #[error("{context}: {source}")]
     Io {
         context: &'static str,
@@ -82,7 +94,7 @@ pub enum PersistenceError {
     DestinationConflict(String),
     #[error("Não foi possível copiar {name}: {source}")]
     CopySource { name: String, source: io::Error },
-    #[error("Modelos são salvos pelo Estúdio; importe PNG ou WAV")]
+    #[error("Modelos vêm do Estúdio ou do oxy_import; aqui, importe PNG ou WAV")]
     ModelImport,
     #[error("Não foi possível ler origem {}: {source}", .path.display())]
     ReadSource { path: PathBuf, source: io::Error },
@@ -118,6 +130,10 @@ pub enum PersistenceError {
     ScriptTooLarge(String),
     #[error("O script {0} não é texto UTF-8")]
     ScriptNotText(String),
+    /// A script to change no longer holds the text a change was made from (see
+    /// [`replace_script`]).
+    #[error("O script {0} mudou desde a leitura; nada foi gravado: leia de novo")]
+    ScriptChanged(String),
     #[error("Falha ao ler o script {path}: {source}")]
     ScriptRead { path: String, source: io::Error },
     /// A copy would replace a different script where it goes.
@@ -175,6 +191,7 @@ fn load_project_with(path: &Path, lazy: bool) -> Result<(Project, Option<u32>), 
     } else {
         path.to_owned()
     };
+    refuse_nodes(&path)?;
     let bytes = read_document(&path)?;
     let (mut project, migrated) = crate::migration::read_report(&bytes)?;
     let root = path.parent().unwrap_or(Path::new("."));
@@ -207,13 +224,23 @@ fn load_project_with(path: &Path, lazy: bool) -> Result<(Project, Option<u32>), 
     }
     Ok((project, migrated))
 }
+/// Refuses the project at `path` (its folder or its project file) when it has the logic nodes of
+/// the formats before 7, with the nodes of its models' files counted too
+/// ([`crate::old_nodes::in_project`]). Nothing is written: it comes before the locks, the
+/// conversions and anything else that opening a project does.
+pub fn refuse_nodes(path: &Path) -> Result<(), PersistenceError> {
+    match crate::old_nodes::in_project(path) {
+        Some(found) => Err(MigrationError::Nodes(found).into()),
+        None => Ok(()),
+    }
+}
 /// The bytes of the project file `path`, up to 64 MB.
 fn read_document(path: &Path) -> Result<Vec<u8>, PersistenceError> {
     let meta = fs::metadata(path).map_err(|source| PersistenceError::Open {
         path: path.to_owned(),
         source,
     })?;
-    if meta.len() > 64 * 1024 * 1024 {
+    if meta.len() > DOCUMENT_LIMIT {
         return Err(PersistenceError::DocumentTooLarge);
     }
     fs::read(path).map_err(io_context("Falha ao ler projeto"))
@@ -228,7 +255,7 @@ pub fn read_game_settings(path: &Path) -> Option<(String, GameSettings)> {
     } else {
         path.to_owned()
     };
-    if fs::metadata(&path).ok()?.len() > 64 * 1024 * 1024 {
+    if fs::metadata(&path).ok()?.len() > DOCUMENT_LIMIT {
         return None;
     }
     let document: serde_json::Value = serde_json::from_slice(&fs::read(&path).ok()?).ok()?;
@@ -250,12 +277,23 @@ pub fn save_project(path: &Path, project: &Project) -> Result<(), PersistenceErr
 /// Saves `project` at `path` (its folder or its project file): the project file and, in the
 /// tree layout, the models' files that changed, with `known`, what OXY last read or wrote of
 /// them, kept up to date (see [`files`]). A file missing, unreadable or with an invalid path is
-/// no reason to refuse: opening tells it. Answers what the save tells besides (a model's file
-/// changed outside OXY kept before it was replaced, files sent to the project's trash).
+/// no reason to refuse: opening tells it. A project file or a model's file past what OXY reads
+/// ([`DOCUMENT_LIMIT`]) is: nothing is written then. Answers what the save tells besides (a
+/// model's file changed outside OXY kept before it was replaced, files sent to the project's
+/// trash, a file past half of the limit).
 pub fn save_project_with(
     path: &Path,
     project: &Project,
     known: &mut KnownFiles,
+) -> Result<Vec<String>, PersistenceError> {
+    save_project_within(path, project, known, DOCUMENT_LIMIT)
+}
+/// [`save_project_with`], the files limited to `limit` bytes each.
+fn save_project_within(
+    path: &Path,
+    project: &Project,
+    known: &mut KnownFiles,
+    limit: u64,
 ) -> Result<Vec<String>, PersistenceError> {
     validate_project(project).map_err(PersistenceError::InvalidProject)?;
     let path = if path.is_dir() {
@@ -264,16 +302,8 @@ pub fn save_project_with(
         path.to_owned()
     };
     let root = path.parent().unwrap_or(Path::new("."));
-    let plan = files::plan(&path, project, known, None)?;
+    let plan = files::plan(&path, project, known, None, limit)?;
     files::commit(root, Vec::new(), plan, known)
-}
-/// The copy of the project file at `path` a save keeps when it migrates the file (see
-/// [`crate::migration::backup`]), only created.
-fn schema_backup(path: &Path) -> Result<Vec<FileWrite>, PersistenceError> {
-    Ok(crate::migration::backup(path)?
-        .into_iter()
-        .map(|(target, bytes)| FileWrite::create(target, bytes))
-        .collect())
 }
 /// Writes `project` as a new project in `folder`, as the editor's first Salvar of a new project
 /// does (the project file alone, in the current format), where an agent may create one: a full
@@ -325,13 +355,15 @@ fn new_project_folder(folder: &Path, protected: &[PathBuf]) -> Result<PathBuf, P
         ));
     }
     let resolved = real(&folder);
-    if protected
+    if let Some(engine) = protected
         .iter()
-        .any(|engine| overlaps(&resolved, &real(engine)))
+        .find(|engine| overlaps(&resolved, &real(engine)))
     {
         return refuse(format!(
-            "A pasta do projeto ({}) não pode ficar dentro da pasta da OXY Engine nem contê-la; escolha outra pasta.",
-            folder.display()
+            "A pasta do projeto ({}) não pode ficar dentro da pasta da OXY Engine ({}) nem \
+             contê-la; escolha outra pasta.",
+            folder.display(),
+            fs_ops::shown(engine)
         ));
     }
     let project_file = |path: &Path| {
@@ -398,7 +430,7 @@ pub fn save_bundle(
     let root = path.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(root).map_err(io_context("Não foi possível criar pasta do projeto"))?;
     let mut known = KnownFiles::default();
-    let mut plan = files::plan(&path, project, &known, None)?;
+    let mut plan = files::plan(&path, project, &known, None, DOCUMENT_LIMIT)?;
     let mut writes = Vec::new();
     for asset in &project.assets {
         if let Some(image) = images.get(&asset.id) {
@@ -505,7 +537,7 @@ fn save_cached_bundle_from(
     };
     let root = path.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(root).map_err(io_context("Não foi possível criar pasta do projeto"))?;
-    let mut plan = files::plan(&path, project, known, source_root)?;
+    let mut plan = files::plan(&path, project, known, source_root, DOCUMENT_LIMIT)?;
     let mut writes = Vec::new();
     for asset in &project.assets {
         if asset.kind == AssetKind::Model {
@@ -654,7 +686,9 @@ pub fn import_asset_into(
         AssetKind::Texture => {
             PaintImage::from_png(&bytes).map_err(PersistenceError::Image)?;
         }
-        AssetKind::Audio => validate_wav(&bytes).map_err(PersistenceError::InvalidAudio)?,
+        AssetKind::Audio => {
+            validate_wav_to_import(&bytes).map_err(PersistenceError::InvalidAudio)?;
+        }
         AssetKind::Model => {}
     }
     let name = source
@@ -1008,6 +1042,39 @@ pub fn write_script(
     text: &str,
     backup: bool,
 ) -> Result<Option<String>, PersistenceError> {
+    write_script_over(root, path, text, backup, None)
+}
+
+/// [`write_script`] for a text made from `expected`, the bytes of the script `path` as they were
+/// read: refused with [`PersistenceError::ScriptChanged`] when the file no longer holds them, or
+/// went, so a change saved meanwhile (from VS Code, say) is never overwritten with a text made
+/// from the file before it. Answers the text the file had, which is `expected`.
+pub fn replace_script(
+    root: &Path,
+    path: &str,
+    text: &str,
+    backup: bool,
+    expected: &[u8],
+) -> Result<String, PersistenceError> {
+    let changed = || PersistenceError::ScriptChanged(path.to_owned());
+    match write_script_over(root, path, text, backup, Some(expected)) {
+        Ok(Some(previous)) => Ok(previous),
+        Ok(None) => Err(changed()),
+        // Changed or gone between this read and putting the new file in place.
+        Err(PersistenceError::TargetChanged(_) | PersistenceError::TargetExists(_)) => {
+            Err(changed())
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn write_script_over(
+    root: &Path,
+    path: &str,
+    text: &str,
+    backup: bool,
+    expected: Option<&[u8]>,
+) -> Result<Option<String>, PersistenceError> {
     if script::normalize_path(path).as_deref() != Ok(path) {
         return Err(PersistenceError::InvalidAssetPath(path.to_owned()));
     }
@@ -1031,6 +1098,11 @@ pub fn write_script(
             });
         }
     };
+    if let Some(expected) = expected
+        && previous.as_deref() != Some(expected)
+    {
+        return Err(PersistenceError::ScriptChanged(path.to_owned()));
+    }
     let mut writes = Vec::new();
     if let (true, Some(bytes)) = (backup, &previous) {
         writes.push(FileWrite::replace(
@@ -1172,8 +1244,9 @@ pub(crate) fn missing_fix(objects: usize) -> &'static str {
 /// Checks that every script an object attaches, in a scene or a model, is in the tree of the
 /// project at `root`: the first one missing is the error. Opening and saving do not ask for it
 /// (a script renamed or deleted outside OXY must not keep the project from opening or saving:
-/// they warn, see [`script_warnings`]); playing it in the editor and exporting it do. The files
-/// are looked for only when some object attaches a script.
+/// they warn, see [`script_warnings`]); exporting it does, and playing it does for the files a
+/// run needs (see [`load_scripts_to_run`]). The files are looked for only when some object
+/// attaches a script.
 pub fn validate_script_files(project: &Project, root: &Path) -> Result<(), PersistenceError> {
     match missing_scripts(project, root)?.into_iter().next() {
         Some(missing) => Err(PersistenceError::ScriptMissing {
@@ -1200,17 +1273,36 @@ pub fn missing_scripts(
 /// What opening or saving the project at `root` warns about its scripts, one line per file:
 /// every script its objects attach that the tree lacks, by its path and the names of the
 /// objects (see [`script::missing_by_file`]). The project opens and saves all the same;
-/// playing it in the editor and exporting it are refused until the file is back or no object
-/// attaches it.
+/// exporting it is refused until the file is back or no object attaches it, and so is playing
+/// it, unless only pieces of models no object of a scene came from attach the file.
 pub fn script_warnings(project: &Project, root: &Path) -> Vec<String> {
     match missing_scripts(project, root) {
-        Ok(missing) => missing_warnings(&missing),
+        Ok(missing) => missing_warnings(project, &missing),
         Err(error) => vec![format!("Não foi possível conferir os scripts: {error}")],
     }
 }
-/// The lines of [`script_warnings`] about `missing`.
-fn missing_warnings(missing: &[script::MissingScript]) -> Vec<String> {
-    script::missing_by_file(missing)
+/// The lines of [`script_warnings`] about `missing`, scripts the objects of `project` attach:
+/// first those a run needs, then those only pieces of models no object of a scene came from
+/// attach, which keep only the export from going (see [`missing_warnings_of`]).
+fn missing_warnings(project: &Project, missing: &[script::MissingScript]) -> Vec<String> {
+    missing_warnings_of(project, missing, missing)
+}
+/// The lines of [`script_warnings`] about `shown`, some of `all` the scripts missing from
+/// `project`: first the files a run needs, then those only pieces of models no object of a
+/// scene came from attach. A file goes in the second group only when no entry of `all` that
+/// stops a run (see [`script::MissingScript::stops_run`]) has its path: a file an object of a
+/// scene also lacks keeps the run from going, whoever else attaches it.
+fn missing_warnings_of(
+    project: &Project,
+    all: &[script::MissingScript],
+    shown: &[script::MissingScript],
+) -> Vec<String> {
+    let stopping = stopping_paths(project, all);
+    let (stops, unplaced): (Vec<_>, Vec<_>) = shown
+        .iter()
+        .cloned()
+        .partition(|missing| stopping.contains(missing.path.as_str()));
+    let mut lines: Vec<String> = script::missing_by_file(&stops)
         .into_iter()
         .map(|(line, objects)| {
             format!(
@@ -1218,7 +1310,48 @@ fn missing_warnings(missing: &[script::MissingScript]) -> Vec<String> {
                 missing_fix(objects)
             )
         })
+        .collect();
+    lines.extend(
+        script::missing_by_file(&unplaced)
+            .into_iter()
+            .map(|(line, objects)| format!("{line}; {}", unplaced_note(objects))),
+    );
+    lines
+}
+/// The paths of `missing` a run of `project` needs: those an entry that stops a run has (see
+/// [`script::MissingScript::stops_run`]).
+fn stopping_paths<'a>(project: &Project, missing: &'a [script::MissingScript]) -> HashSet<&'a str> {
+    let placed = script::placed_models(project);
+    missing
+        .iter()
+        .filter(|missing| missing.stops_run(&placed))
+        .map(|missing| missing.path.as_str())
         .collect()
+}
+/// What a script missing from pieces of a model no object of a scene came from says after the
+/// file, for a file `objects` pieces attach: jogar goes on, a script that places the model
+/// fails, and the export is refused.
+pub(crate) fn unplaced_note(objects: usize) -> String {
+    format!(
+        "nenhum objeto das cenas veio do modelo: jogar e simular seguem, e um script que o \
+         colocar para com erro; exportar fica recusado até que você {}",
+        missing_fix(objects)
+    )
+}
+/// What a run of `project`, saved in the folder `root`, warns of its scripts: the files that
+/// only pieces of models no object of a scene came from attach and the tree lacks, in the lines
+/// opening gives them (see [`script_warnings`]); a run goes on without them.
+pub fn unplaced_script_warnings(project: &Project, root: &Path) -> Vec<String> {
+    let Ok(missing) = missing_scripts(project, root) else {
+        return Vec::new();
+    };
+    let stopping = stopping_paths(project, &missing);
+    let unplaced: Vec<_> = missing
+        .iter()
+        .filter(|missing| !stopping.contains(missing.path.as_str()))
+        .cloned()
+        .collect();
+    missing_warnings_of(project, &missing, &unplaced)
 }
 /// The lines of [`script_warnings`] that an edit adds to the project it left, `after`: the
 /// scripts its objects attach that the tree at `root` lacks, but those `known` before the
@@ -1228,27 +1361,32 @@ pub fn added_script_warnings(
     after: &Project,
     root: &Path,
 ) -> Vec<String> {
-    let Ok(mut missing) = missing_scripts(after, root) else {
+    let Ok(missing) = missing_scripts(after, root) else {
         return Vec::new();
     };
-    missing.retain(|missing| {
-        !known
-            .iter()
-            .any(|old| old.object == missing.object && old.path == missing.path)
-    });
-    missing_warnings(&missing)
+    let added: Vec<_> = missing
+        .iter()
+        .filter(|missing| {
+            !known
+                .iter()
+                .any(|old| old.object == missing.object && old.path == missing.path)
+        })
+        .cloned()
+        .collect();
+    missing_warnings_of(after, &missing, &added)
 }
 /// The scripts of the project at `root` for a run that needs every one its objects attach, as
 /// the editor's test: the first file missing from the tree, or that cannot be read, refuses it,
-/// with the objects that attach it (see [`script::absent_by_file`]); a file nothing attaches
-/// that cannot be read does not. The message says what to do. Without attached scripts nothing
-/// is read: none would run.
+/// with the objects that attach it (see [`script::absent_to_run`]); a file nothing attaches
+/// that cannot be read does not, nor one only pieces of models no object of a scene came from
+/// attach (the run warns of it, see [`unplaced_script_warnings`]). The message says what to
+/// do. Without attached scripts nothing is read: none would run.
 pub fn load_scripts_to_run(project: &Project, root: &Path) -> Result<ScriptSources, String> {
     if !script::any_attached(project) {
         return Ok(ScriptSources::default());
     }
     let sources = load_scripts(root).map_err(|error| error.to_string())?;
-    match script::absent_by_file(project, &sources).into_iter().next() {
+    match script::absent_to_run(project, &sources).into_iter().next() {
         Some((line, objects)) => Err(format!("{line}; {}", missing_fix(objects))),
         None => Ok(sources),
     }
@@ -1355,7 +1493,7 @@ pub(crate) fn validate_asset_header(asset: &Asset, path: &Path) -> Result<(), Pe
             );
             let (width, height) = reader
                 .into_dimensions()
-                .map_err(|e| content(format!("PNG inválido: {e}")))?;
+                .map_err(|e| content(crate::painting::png_error(&e)))?;
             if width == 0
                 || height == 0
                 || width > 16384
@@ -1387,6 +1525,36 @@ pub(crate) fn validate_wav(bytes: &[u8]) -> Result<(), String> {
         return Err("WAV deve ser mono/estéreo com frequência válida".into());
     }
     Ok(())
+}
+/// [`validate_wav`] for a sound to import, which also refuses one longer than the player plays
+/// (see [`crate::audio::too_long`]): a project that has one opens all the same, and the
+/// validation warns of it (see [`sound_too_long`]).
+pub(crate) fn validate_wav_to_import(bytes: &[u8]) -> Result<(), String> {
+    validate_wav(bytes)?;
+    let reader = hound::WavReader::new(std::io::Cursor::new(bytes))
+        .map_err(|e| format!("WAV inválido: {e}"))?;
+    match crate::audio::too_long(reader.duration(), reader.spec().sample_rate) {
+        Some(why) => Err(format!(
+            "Este WAV não pode ser importado: {why}; corte-o ou divida-o em partes menores."
+        )),
+        None => Ok(()),
+    }
+}
+/// Why the sound `asset` of the project saved in the folder `root` does not play, its file
+/// being longer than the player plays: `o arquivo Sons/musica.wav dura …`. None for an image or
+/// a model, a sound that plays, or one whose file cannot be read (its problem is told apart,
+/// see [`asset_problem`]).
+pub fn sound_too_long(root: &Path, asset: &Asset) -> Option<String> {
+    if asset.kind != AssetKind::Audio {
+        return None;
+    }
+    let file = resolve_asset_path(root, &asset.path).ok()?;
+    let reader = hound::WavReader::open(file).ok()?;
+    let why = crate::audio::too_long(reader.duration(), reader.spec().sample_rate)?;
+    Some(format!(
+        "o arquivo {}: {why}; corte o som ou divida-o em partes menores",
+        asset.path
+    ))
 }
 /// Writes `bytes` at `path`, replacing the file there if any: for the project file and OXY's
 /// own files (see [`transaction_write`]).
@@ -2362,12 +2530,8 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
     #[test]
-    fn painted_model_animation_and_instanced_graph_survive_bundle() {
-        use crate::{
-            animation::{AnimationEvent, Clip, Interpolation, Keyframe},
-            document::Value,
-            graph::Node,
-        };
+    fn painted_model_and_its_animation_survive_bundle() {
+        use crate::animation::{AnimationEvent, Clip, Interpolation, Keyframe};
         let dir = temp();
         let mut project = Project::new("Fluxo integrado");
         let scene_id = project.scenes[0].id.clone();
@@ -2407,10 +2571,6 @@ mod tests {
             time: 0.4,
             name: "Impacto".into(),
         });
-        let mut play = Node::new("action.animation", [200., 100.]);
-        play.params
-            .insert("clip".into(), Value::Text(clip.id.clone()));
-        actor.graph.nodes.push(play);
         actor.clips.push(clip);
         let actor_id = actor.id.clone();
         project.scenes[0].entities = vec![actor, arm];
@@ -2428,7 +2588,6 @@ mod tests {
         let scene = restored.scene(&scene_id).unwrap();
         let root = scene.entity(&instance).unwrap();
         let clip = &root.clips[0];
-        assert_eq!(root.graph.nodes[0].text("clip"), clip.id);
         let child = scene.entity(&clip.tracks[0].target).unwrap();
         assert_eq!(child.parent.as_deref(), Some(instance.as_str()));
         assert_eq!(child.material.texture, Some(texture));
@@ -2446,6 +2605,57 @@ mod tests {
         );
         assert_eq!(restored, project);
         fs::remove_dir_all(dir).unwrap();
+    }
+    /// The save that converts a project of format 6 stopping, as in a crash, before any of the
+    /// files it puts in place: the project opens the same, and once a file it had is rewritten
+    /// its copy is there.
+    #[test]
+    fn a_first_save_to_the_current_format_that_stops_loses_nothing() {
+        use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/formato-6");
+        let model = "Sala/Porta.modelo.json";
+        let paths = [PROJECT_FILE, model, "Sala/Porta.wav", "Sala/porta.luau"];
+        // Two copies, the model's file and the project file.
+        for stop in 0..4 {
+            let dir = temp();
+            for path in paths {
+                safe_write(&dir.join(path), &fs::read(source.join(path)).unwrap()).unwrap();
+            }
+            let (project, report) = open_project(&dir).unwrap();
+            let file = dir.join(PROJECT_FILE);
+            let plan = files::plan(&file, &project, &report.known, None, DOCUMENT_LIMIT).unwrap();
+            let mut installed = 0;
+            let crashed = catch_unwind(AssertUnwindSafe(|| {
+                transaction_write_hooked(plan.into_writes(), |index| {
+                    installed = index;
+                    if index == stop {
+                        resume_unwind(Box::new(()));
+                    }
+                })
+            }));
+            assert!(crashed.is_err());
+            assert_eq!(installed, stop);
+            let copies: Vec<PathBuf> = fs::read_dir(dir.join(".oxy/backup"))
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .collect();
+            assert_eq!(copies.len(), 1);
+            for path in [PROJECT_FILE, model] {
+                let original = fs::read(source.join(path)).unwrap();
+                let now = fs::read(dir.join(path)).unwrap();
+                let copy = fs::read(copies[0].join(path)).ok();
+                assert!(
+                    now == original || copy.as_ref() == Some(&original),
+                    "{stop}: {path}"
+                );
+                assert_eq!(copy.is_some(), stop > usize::from(path == model), "{stop}");
+            }
+            assert_eq!(open_project(&dir).unwrap().0, project, "{stop}");
+            assert_eq!(load_project(&dir).unwrap(), project, "{stop}");
+            save_project(&dir, &project).unwrap();
+            assert_eq!(open_project(&dir).unwrap().1.migrated, None);
+            fs::remove_dir_all(dir).unwrap();
+        }
     }
     #[test]
     fn new_projects_go_only_to_new_or_empty_folders_and_leave_nothing_when_refused() {
@@ -2519,6 +2729,172 @@ mod tests {
             1,
             "the project file alone"
         );
+        fs::remove_dir_all(dir).unwrap();
+    }
+    /// Every file under `root` with its bytes, by path.
+    fn snapshot(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+        walk(root)
+            .into_iter()
+            .filter(|path| path.is_file())
+            .map(|path| {
+                let bytes = fs::read(&path).unwrap();
+                (path, bytes)
+            })
+            .collect()
+    }
+    #[test]
+    fn a_project_file_past_what_oxy_reads_is_not_saved_and_one_near_it_is_told() {
+        let dir = temp();
+        let path = dir.join(PROJECT_FILE);
+        let mut project = Project::new("Grande");
+        project.scenes[0].name = "Fase 1".into();
+        let mut known = KnownFiles::default();
+        assert!(
+            save_project_with(&path, &project, &mut known)
+                .unwrap()
+                .is_empty()
+        );
+        let before = snapshot(&dir);
+        let limit = before[&path].len() as u64 + 500;
+        for n in 0..40 {
+            project.scenes[0]
+                .entities
+                .push(Entity::new(format!("Bloco {n}"), Some(Primitive::Cube)));
+        }
+        let length = serde_json::to_vec_pretty(&project).unwrap().len() as u64;
+        assert!(length > limit);
+        let error = save_project_within(&path, &project, &mut known, limit).unwrap_err();
+        assert!(matches!(error, PersistenceError::TooLarge(_)), "{error}");
+        let text = error.to_string();
+        assert!(
+            text.starts_with(&format!(
+                "O arquivo do projeto ficaria com {}, acima do limite de {} que a OXY lê: nada \
+                 foi gravado",
+                size_text(length),
+                size_text(limit)
+            )),
+            "{text}"
+        );
+        assert!(text.contains("O que mais pesa: cena Fase 1 ("), "{text}");
+        assert!(!text.contains(&project.scenes[0].id), "{text}");
+        // Nothing was written: the old file is as it was, with no file next to it.
+        assert_eq!(snapshot(&dir), before);
+        // Under the limit and past half of it, the save goes through and says so.
+        let told = save_project_within(&path, &project, &mut known, length + 10).unwrap();
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(
+            told[0].starts_with(&format!(
+                "O arquivo do projeto ficou com {}, e a OXY lê até {}",
+                size_text(length),
+                size_text(length + 10)
+            )),
+            "{told:?}"
+        );
+        assert!(told[0].contains("O que mais pesa: cena Fase 1 ("));
+        assert_eq!(fs::read(&path).unwrap().len() as u64, length);
+        // Far from it, nothing is told; the size OXY reads is the one a save is held to.
+        assert!(
+            save_project_within(&path, &project, &mut known, length * 2 + 2)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(DOCUMENT_LIMIT, crate::model_file::MAX_BYTES);
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn a_model_file_past_what_oxy_reads_refuses_the_whole_save() {
+        let dir = temp();
+        let path = dir.join(PROJECT_FILE);
+        let mut project = Project::new("Árvore");
+        project.layout = Layout::Tree;
+        let scene = project.start_scene.clone();
+        let group = Entity::new("Torre", None);
+        let group_id = group.id.clone();
+        project.scenes[0].entities.push(group);
+        for n in 0..30 {
+            let mut block = Entity::new(format!("Bloco {n}"), Some(Primitive::Cube));
+            block.parent = Some(group_id.clone());
+            project.scenes[0].entities.push(block);
+        }
+        let model = project.save_model(&scene, &group_id, "Torre").unwrap();
+        // The scene keeps one small object: the pieces weigh in the model's file alone.
+        project.scenes[0].entities.clear();
+        project.scenes[0]
+            .entities
+            .push(Entity::new("Chão", Some(Primitive::Cube)));
+        let asset = project.asset(&model).unwrap().clone();
+        let pieces = asset.model.as_ref().unwrap();
+        let model_length = crate::model_file::to_bytes(&model, pieces).unwrap().len() as u64;
+        let mut manifest = project.clone();
+        for asset in &mut manifest.assets {
+            asset.model = None;
+        }
+        let manifest_length = serde_json::to_vec_pretty(&manifest).unwrap().len() as u64;
+        // Each file has its own limit: the model's file passes it though the project file,
+        // without the pieces, would not, and neither is written.
+        let limit = model_length - 1;
+        assert!(manifest_length < limit / 2, "{manifest_length} {limit}");
+        let mut known = KnownFiles::default();
+        let error = save_project_within(&path, &project, &mut known, limit).unwrap_err();
+        assert!(matches!(error, PersistenceError::TooLarge(_)), "{error}");
+        let text = error.to_string();
+        // One byte past the limit still reads above it.
+        let (size, most) = size::sizes_apart(model_length, limit);
+        assert_ne!(size, most);
+        assert!(
+            text.starts_with(&format!(
+                "O arquivo do modelo Torre ficaria com {size}, acima do limite de {most}"
+            )),
+            "{text}"
+        );
+        assert!(text.contains("O que mais pesa: peça "), "{text}");
+        assert!(!text.contains(&model), "{text}");
+        assert!(snapshot(&dir).is_empty(), "nothing was written");
+        // At the limit it is saved, told for being past half of it, and read again.
+        let told = save_project_within(&path, &project, &mut known, model_length).unwrap();
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(
+            told[0].starts_with("O arquivo do modelo Torre ficou com "),
+            "{told:?}"
+        );
+        assert_eq!(load_project(&path).unwrap(), project);
+        // What the last save left, as a live edit and oxy_project are told it.
+        let sizes = saved_sizes(&dir, &project).unwrap();
+        assert_eq!(sizes.project, manifest_length);
+        assert_eq!(sizes.models, [("Torre".to_owned(), model_length)]);
+        assert!(saved_size_warnings(&dir, &project).is_empty());
+        let near = sizes.warnings(model_length);
+        assert_eq!(near.len(), 1, "{near:?}");
+        assert!(near[0].contains("modelo Torre estava com") && near[0].contains("último salv"));
+        assert_eq!(saved_sizes(&dir.join("Outra"), &project), None);
+        // The editor is handed what was told of the size, apart.
+        let file = project.asset(&model).unwrap().path.clone();
+        assert_eq!(
+            known.take_told_sizes(),
+            [ToldSize {
+                file: file.clone(),
+                bytes: model_length,
+                line: told[0].clone(),
+            }]
+        );
+        // A file changed outside OXY is left as it is, and its size is not told as written.
+        let target = resolve_asset_path(&dir, &file).unwrap();
+        let mut outside = fs::read(&target).unwrap();
+        outside.extend_from_slice(b"\n");
+        fs::write(&target, &outside).unwrap();
+        let told = save_project_within(&path, &project, &mut known, model_length).unwrap();
+        assert!(
+            told.iter().any(|line| line.contains("mudou fora da OXY")),
+            "{told:?}"
+        );
+        assert!(
+            !told
+                .iter()
+                .any(|line| line.starts_with("O arquivo do modelo Torre ficou com")),
+            "{told:?}"
+        );
+        assert!(known.take_told_sizes().is_empty());
+        assert_eq!(fs::read(&target).unwrap(), outside);
         fs::remove_dir_all(dir).unwrap();
     }
     /// Every file and folder under `root`, relative to it.

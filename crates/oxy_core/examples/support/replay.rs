@@ -2,9 +2,9 @@ use super::movement;
 use oxy_core::{
     character::*,
     document::*,
-    graph::{Edge, Node},
     input_timeline::{InputChange, TimedInput},
-    runtime::{FIXED_DT, InputFrame, Runtime},
+    qa,
+    runtime::{FIXED_DT, InputFrame, LogLevel, Runtime},
 };
 use serde::Serialize;
 #[derive(Debug, Clone, Serialize)]
@@ -22,21 +22,14 @@ pub struct Replay {
     pub hz: usize,
     pub mode: String,
     pub samples: Vec<Sample>,
+    /// What the character's script heard, by step: its events and the teleport.
     pub events: Vec<(u64, String)>,
     pub apex_sampled_m: f32,
     pub peak_speed_sampled_mps: f32,
     pub retained_after_stop: [usize; 4],
 }
-fn connect(e: &mut Entity, a: &Node, output: &str, b: &Node, input: &str) {
-    e.graph.edges.push(Edge {
-        from_node: a.id.clone(),
-        from_port: output.into(),
-        to_node: b.id.clone(),
-        to_port: input.into(),
-    });
-}
 /// The course for `mode`: a movement fixture, or "turntable", the platforms course whose
-/// plank its logic turns 30° a second about its centre, where the character starts.
+/// plank a script turns 30° a second about its centre, where the character starts.
 pub fn project(mode: &str) -> Project {
     let turntable = mode == "turntable";
     let mut p = movement::fixture(1, if turntable { "platforms" } else { mode });
@@ -50,73 +43,65 @@ pub fn project(mode: &str) -> Project {
     let c = body.character3d.as_mut().unwrap();
     c.apply_profile(MovementProfile::ChainedJumps);
     c.jump_mode = JumpMode::Automatic;
-    for (i, kind) in ["jump", "land", "leave", "posture", "surface"]
-        .into_iter()
-        .enumerate()
-    {
-        body.attributes.insert(kind.into(), Value::Number(0.));
-        let mut event = Node::new("event.character", [0.; 2]);
-        event.id = movement::id(7000 + i * 2);
-        event.params.insert("kind".into(), Value::Text(kind.into()));
-        let mut set = Node::new("attribute.set", [0.; 2]);
-        set.id = movement::id(7001 + i * 2);
-        set.params
-            .insert("attribute".into(), Value::Text(kind.into()));
-        set.params.insert("value".into(), Value::Number(1.));
-        connect(body, &event, "exec", &set, "exec");
-        body.graph.nodes.extend([event, set]);
-    }
-    let mut event = Node::new("event.input", [0.; 2]);
-    event.id = movement::id(7100);
-    event
-        .params
-        .insert("action".into(), Value::Text("reiniciar".into()));
-    let mut teleport = Node::new("character.teleport", [0.; 2]);
-    teleport.id = movement::id(7101);
-    teleport.params.insert(
-        "position".into(),
-        Value::Vector3([
-            -0.8,
-            if mode == "platforms" || turntable {
-                0.52
-            } else {
-                0.02
-            },
-            0.,
-        ]),
+    let height = if mode == "platforms" || turntable {
+        0.52
+    } else {
+        0.02
+    };
+    qa::luau(
+        body,
+        &format!(
+            r#"local M = {{}}
+function M.on_character(self, event)
+    if event.kind ~= "side" then
+        print(event.kind)
+    end
+end
+function M.on_input(self, action, phase)
+    if action == "reiniciar" and phase == "pressed" then
+        if self.character:teleport(vector.create(-0.8, {height}, 0), {{ look = vector.zero }}) then
+            print("teleport")
+        end
+    end
+end
+return M
+"#
+        ),
     );
-    teleport
-        .params
-        .insert("restore_look".into(), Value::Bool(true));
-    teleport
-        .params
-        .insert("look".into(), Value::Vector2([0., 0.]));
-    connect(body, &event, "exec", &teleport, "exec");
-    body.graph.nodes.extend([event, teleport]);
     if turntable {
         let plank = p.scenes[0].entity_mut(&movement::id(2000)).unwrap();
         let platform = plank.platform.as_mut().unwrap();
         platform.mode = oxy_core::surface::PlatformMode::Animation;
-        let mut step = Node::new("event.step", [0.; 2]);
-        step.id = movement::id(7200);
-        let mut turn = Node::new("transform.write", [0.; 2]);
-        turn.id = movement::id(7201);
-        turn.params
-            .insert("channel".into(), Value::Text("rotation".into()));
-        turn.params.insert("mode".into(), Value::Text("add".into()));
-        turn.params
-            .insert("value".into(), Value::Vector3([0., 0.5, 0.]));
-        connect(plank, &step, "exec", &turn, "exec");
-        plank.graph.nodes.extend([step, turn]);
+        qa::on(
+            plank,
+            "on_step",
+            "self.rotation += vector.create(0, 0.5, 0)",
+        );
     }
     validate_project(&p).unwrap();
     p
+}
+/// What the scripts printed since the last call, by step; no other line is expected.
+pub fn events(rt: &mut Runtime) -> Vec<(u64, String)> {
+    rt.logs
+        .drain(..)
+        .map(|line| {
+            assert!(
+                line.script.is_some() && line.level == LogLevel::Log,
+                "{line:?}"
+            );
+            (
+                (line.time / f64::from(FIXED_DT)).round() as u64,
+                line.text.rsplit(' ').next().unwrap().to_owned(),
+            )
+        })
+        .collect()
 }
 pub fn run(hz: usize, mode: &str) -> Replay {
     let p = project(mode);
     let original = p.clone();
     let id = movement::id(0);
-    let mut rt = Runtime::new(&p, &p.start_scene).unwrap();
+    let mut rt = qa::runtime(&p);
     let mut inputs = vec![
         (0.21, InputChange::Movement([0., 1.])),
         (0.5, InputChange::Press("correr".into())),
@@ -157,12 +142,7 @@ pub fn run(hz: usize, mode: &str) -> Replay {
     };
     for frame in 1..=hz * 12 {
         rt.advance(1. / hz as f32, &InputFrame::default());
-        for trace in rt.traces.drain(..) {
-            out.events.push((
-                (trace.time / f64::from(FIXED_DT)).round() as u64,
-                trace.node,
-            ));
-        }
+        out.events.extend(events(&mut rt));
         let s = rt.character_state(&id).unwrap();
         out.apex_sampled_m = out.apex_sampled_m.max(s.position.y);
         out.peak_speed_sampled_mps = out
@@ -180,7 +160,6 @@ pub fn run(hz: usize, mode: &str) -> Replay {
             });
         }
     }
-    assert!(rt.logs.is_empty(), "{mode}/{hz}: {:?}", rt.logs);
     assert!((rt.time - 12.).abs() < 1e-5);
     assert_eq!(p, original, "Play changed authoring data");
     rt.stop();

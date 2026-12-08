@@ -41,8 +41,8 @@ pub enum JumpMode {
     Manual,
     Automatic,
 }
-/// Ready-made movement values; see [`CharacterConfig::apply_profile`]. In JSON (commands and
-/// the `character.profile` node) they are `direct`, `parkour` and `chained`.
+/// Ready-made movement values; see [`CharacterConfig::apply_profile`]. In JSON (commands) they
+/// are `direct`, `parkour` and `chained`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MovementProfile {
@@ -67,9 +67,6 @@ impl MovementProfile {
             Self::Parkour => "Ágil com embalo",
             Self::ChainedJumps => "Saltos encadeados",
         }
-    }
-    pub fn from_id(id: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|profile| profile.id() == id)
     }
 }
 /// What [`CharacterConfig::apply_profile`] writes, by the names of the character's fields.
@@ -511,7 +508,7 @@ pub const MAX_TELEPORT_SEARCH: f32 = 2.;
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TeleportOptions {
     pub keep_velocity: bool,
-    /// Optional world yaw in radians. Graph/UI adapters expose degrees.
+    /// Optional world yaw in radians; scripts give degrees.
     pub yaw: Option<f32>,
     /// Optional world yaw/pitch in radians, restoring the player's view.
     pub look: Option<[f32; 2]>,

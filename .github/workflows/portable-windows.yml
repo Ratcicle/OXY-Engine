@@ -42,12 +42,34 @@ jobs:
       - name: Luau compilado com /EHsc
         shell: pwsh
         run: ./scripts/check-luau-ehsc.ps1 -BuildDirectory target/x86_64-pc-windows-msvc/release/build
+      # luau-lsp 1.70.1, checked against its pinned SHA-256, before the tests (the type-check
+      # tests run where OXY_LUAU_LSP names it); the package takes the same file without the network
+      # and test-portable.ps1 requires it next to oxy-mcp.exe, importing only Windows DLLs. The
+      # fetch script pins luau-lsp's version and SHA-256, so its own hash keys the cache; a file
+      # restored from the cache is checked against the pinned SHA-256 all the same.
+      - name: Cache do luau-lsp
+        uses: actions/cache@v6
+        with:
+          path: .tools/luau-lsp-*
+          key: luau-lsp-${{ hashFiles('scripts/fetch-luau-lsp.ps1') }}
+      - name: Buscar luau-lsp
+        shell: pwsh
+        run: |
+          $exe = ./scripts/fetch-luau-lsp.ps1
+          # It starts on the runner (only Windows DLLs) before any test depends on it.
+          $version = & $exe --version
+          if ($LASTEXITCODE -ne 0) { throw "luau-lsp --version terminou com o código $LASTEXITCODE." }
+          Write-Host "luau-lsp $version em $exe"
+          "OXY_LUAU_LSP=$exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       # The ZIP's build is the only one with Luau's C++ in release with the static runtime (-MT):
       # ci.yml builds dev with -MD. The script tests of oxy_core run on it, among them the
       # engine's errors (Rust) crossing Luau's C++ exceptions to a script's pcall and back, the
-      # host's panic barrier and the parkour in Luau played against the 0.6 graph.
+      # host's panic barrier and the parkour in Luau played to the finish line.
       - name: Testar scripts em release
-        run: 'cargo test -p oxy_core --release --locked --target x86_64-pc-windows-msvc --lib --test integration -- script parkour_ab::'
+        run: 'cargo test -p oxy_core --release --locked --target x86_64-pc-windows-msvc --lib --test integration -- script parkour_luau::'
+      # The long versions of tests that every run has shorter, on the build of the step above.
+      - name: Testes pesados em release
+        run: 'cargo test -p oxy_core --release --locked --target x86_64-pc-windows-msvc --lib --test integration -- --ignored heavy_'
       - name: Testar
         run: cargo test --workspace --locked --target x86_64-pc-windows-msvc
       - name: Gerar ZIP e checksum

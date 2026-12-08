@@ -1,13 +1,14 @@
 //! The VM scripts run in (design §3.10): one set of globals for every script, read-only behind
 //! a proxy whose `__index` refuses unknown names at the line that reads them and whose
-//! `__newindex` refuses globals with a hint, and says when a name kept for 0.8 (`players`)
-//! comes; frozen metatables; no clock, disk, `buffer`, `integer`, debug library, global draws or
-//! addresses in text. `error` and `assert` stay Luau's.
+//! `__newindex` refuses globals with a hint, and says what a name kept for the network
+//! (`players`) comes with; frozen metatables; no clock, disk, `buffer`, `integer`, debug library,
+//! global draws or addresses in text. `error` and `assert` stay Luau's.
 use super::errors::closest;
 use super::handles;
-use super::host::{Extra, Shared, api, locate, located};
+use super::host::{Extra, Shared, api, locate, located, stack};
 use super::{PROJECT_ALIAS, ScriptSources, load, registry};
 use crate::names;
+use crate::runtime::LogLevel;
 use mlua::chunk::Compiler;
 use mlua::{
     Function, Lua, LuaOptions, LuaString, MultiValue, StdLib, Table, Value as LuaValue, VmState,
@@ -102,7 +103,7 @@ pub(crate) fn create(shared: &Rc<Shared>, extra: Extra) -> mlua::Result<(Lua, Ta
         None => Ok(VmState::Continue),
         Some(limit) => {
             if !s.has_overrun() {
-                s.overran(limit, locate(lua));
+                s.overran_at(limit, stack(lua));
             }
             Err(mlua::Error::runtime(limit.message(&s.limits.get())))
         }
@@ -152,14 +153,19 @@ fn install_proxy(lua: &Lua, base: &Table) -> mlua::Result<()> {
         })?
     };
     let write = lua.create_function(|lua, (_, key, _): (LuaValue, LuaValue, LuaValue)| {
-        Err::<(), _>(located(
-            lua,
+        let name = key.to_string().unwrap_or_default();
+        let message = if registry::callback(&name).is_some() {
             format!(
-                "variáveis globais não existem nos scripts ({}); use local, self.state ou um \
-                 atributo",
-                key.to_string().unwrap_or_default()
-            ),
-        ))
+                "{name} é uma função do módulo: escreva function Modulo.{name}(self) na tabela \
+                 que o script devolve (local Modulo = {{}} … return Modulo)"
+            )
+        } else {
+            format!(
+                "variáveis globais não existem nos scripts ({name}); use local, self.state ou um \
+                 atributo"
+            )
+        };
+        Err::<(), _>(located(lua, message))
     })?;
     let meta = lua.create_table()?;
     meta.raw_set("__index", read)?;
@@ -184,9 +190,9 @@ fn install_proxy(lua: &Lua, base: &Table) -> mlua::Result<()> {
     }
 }
 
-/// Why scripts have no global `name`: a name of Lua scripts lack on purpose, a name of 0.8, or
-/// an unknown one, with the nearest of `names` (the globals scripts have). The lint of names
-/// says the same of a global a script imports.
+/// Why scripts have no global `name`: a name of Lua scripts lack on purpose, a name kept for
+/// the network, or an unknown one, with the nearest of `names` (the globals scripts have). The
+/// lint of names says the same of a global a script imports.
 pub(crate) fn unknown_global<'a>(name: &str, names: impl IntoIterator<Item = &'a str>) -> String {
     if ABSENT.contains(&name) {
         return format!("{name} não existe nos scripts");
@@ -228,17 +234,19 @@ fn logger(
         }
         let at = locate(lua);
         api(lua, &s, name, |runtime| {
-            let object = s
-                .caller()
-                .and_then(|id| runtime.entity(&id).map(|e| e.name.clone()))
+            let caller = s.caller();
+            let object = caller
+                .as_deref()
+                .and_then(|id| runtime.entity(id).map(|e| e.name.clone()))
                 .unwrap_or_default();
             let text = parts.join(" ");
-            let text = if warning {
-                format!("{object} · aviso: {text}")
+            // The text still says it is a warning, as the Console and the player show it.
+            let (text, level) = if warning {
+                (format!("{object} · aviso: {text}"), LogLevel::Warn)
             } else {
-                format!("{object} · {text}")
+                (format!("{object} · {text}"), LogLevel::Log)
             };
-            runtime.log_at(text, at);
+            runtime.script_line(level, text, caller.as_deref(), at);
             Ok(())
         })
     })

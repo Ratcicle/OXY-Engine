@@ -15,7 +15,8 @@ use std::time::Duration;
 /// file is warned about. Calibrated in release on the development PC (stage 2 of 0.7,
 /// `scripts_bench`): 0.05–0.08 µs an entry, so this many cost ~50–80 µs a step, about all the
 /// 50 µs the parkour's 8 runners may spend in scripts, while a list of 100 records of 3 fields
-/// touched every step (1002 entries, ~55 µs), which the 0.8 budget still takes, is not warned.
+/// touched every step (1002 entries, ~55 µs), which the network's budget still takes, is not
+/// warned.
 pub const SCRIPT_ENTRIES_WARNING: u64 = 1024;
 
 /// What a script file cost in the run, for the tools: the wall time of the steps it ran in,
@@ -92,6 +93,12 @@ impl ScriptCosts {
         file.step_time += time;
         file.step_entries += entries;
         file.ran = true;
+    }
+
+    /// The files `renewed` start counting again: a reload runs their new text, and an agent
+    /// trying a fix reads what it costs, not the old text's worst step.
+    fn forget(&mut self, renewed: &BTreeSet<String>) {
+        self.0.retain(|path, _| !renewed.contains(&**path));
     }
 
     /// A step ended: the files that ran in it count it.
@@ -246,17 +253,14 @@ impl Runtime {
                 self.ready.push_back(Task {
                     due: self.game_time(),
                     owner: to.clone(),
-                    target: TaskTarget::Script(ScriptTask {
+                    script: ScriptTask {
                         script,
                         function: Cow::Borrowed(Callback::Message.name()),
                         args,
                         timer: None,
-                    }),
+                    },
                     context: Context {
-                        owner: to.clone(),
-                        other: Some(from.clone()),
                         activation: 0,
-                        outputs: scripts::no_outputs(),
                         hits: None,
                         trajectory: None,
                     },
@@ -477,9 +481,18 @@ impl Runtime {
             .collect();
         self.disabled_scripts
             .retain(|(_, path)| !renewed.contains(path));
+        // What they cost is counted from the new text on.
+        self.script_costs.forget(&renewed);
         self.run
             .script_errors
             .retain(|(_, place), _| !renewed.iter().any(|path| place.is_in(path)));
+        // A stack through a renewed script names lines of its old text: the next one of that
+        // error, which may stay counted, keeps its new stack.
+        self.run.script_error_details.retain(|(_, place), detail| {
+            !renewed
+                .iter()
+                .any(|path| place.is_in(path) || detail.goes_through(path))
+        });
         // What each attached script hears, as the new VM loaded it.
         self.script_callbacks = self
             .script_callbacks
@@ -492,7 +505,7 @@ impl Runtime {
                 )
             })
             .collect();
-        self.event_operations.take();
+        self.event_catalog.take();
         self.scripts = Some(host);
         self.script_sources = Arc::new(running);
         Ok(report)
@@ -545,7 +558,7 @@ impl Runtime {
         };
         Some(format!(
             "{path} declara agora {}, que {who} {lack}: ler dá nil até você parar o teste e \
-             anexar o script de novo, o que cria os atributos que faltam",
+             criar o que falta (Criar atributos que faltam, nas Propriedades)",
             and(&names)
         ))
     }
@@ -598,11 +611,13 @@ impl Runtime {
     /// Counts a call of `path` in the step's cost.
     pub(super) fn count_script_cost(&mut self, path: &Arc<str>, time: Duration, entries: u64) {
         self.script_costs.add(path, time, entries);
+        self.step_timing.add(super::Phase::Scripts, time);
     }
 
     /// What each script file cost in the run so far, by path: the steps it ran in, how long
-    /// they took and the table entries it converted. Wall time is measured, never part of the
-    /// state.
+    /// they took and the table entries it converted, counted again from zero when a reload
+    /// renews the file (its text, or that of a module it requires, changed). Wall time is
+    /// measured, never part of the state.
     pub fn script_costs(&self) -> Vec<ScriptCost> {
         self.script_costs.summary()
     }

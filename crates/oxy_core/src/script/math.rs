@@ -1,5 +1,5 @@
-//! The math the API adds to Luau's (design §5.4): `vmath`, what the vector nodes did beyond
-//! Luau's own `vector` library (a normalization that gives zero for a zero vector, the distance,
+//! The math the API adds to Luau's (design §5.4): `vmath`, what Luau's own `vector`
+//! library lacks (a normalization that gives zero for a zero vector, the distance,
 //! the vector on the ground) and the horizontal turn that points somewhere; and `quat`,
 //! quaternions in the axes and degrees of the editor.
 //!

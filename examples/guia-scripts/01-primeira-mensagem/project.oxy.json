@@ -1,0 +1,81 @@
+{
+  "schema_version": 7,
+  "layout": "Tree",
+  "id": "00b22e36-5347-4a00-b00c-9c6aa9ab896b",
+  "name": "Guia de scripts · Primeira mensagem",
+  "start_scene": "4e823456-f60f-4ce0-bd83-af8f5fd6ddc3",
+  "scenes": [
+    {
+      "id": "4e823456-f60f-4ce0-bd83-af8f5fd6ddc3",
+      "name": "Cena 2D",
+      "kind": "TwoD",
+      "entities": [
+        {
+          "id": "bfe812bc-e825-4059-8596-bbf09a74b519",
+          "name": "Objeto responsável",
+          "parent": null,
+          "transform": {
+            "position": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "rotation": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "scale": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "pivot": [
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "primitive": "Rectangle",
+          "dimensions": [
+            2.0,
+            1.0,
+            1.0
+          ],
+          "segments": 24,
+          "material": {
+            "color": [
+              0.45,
+              0.7,
+              0.8,
+              1.0
+            ],
+            "texture": null,
+            "nearest": true
+          },
+          "visible": true,
+          "layer": 0,
+          "attributes": {},
+          "collider": null,
+          "controller": null,
+          "camera": null,
+          "ui": null,
+          "scripts": [
+            {
+              "path": "mensagem.luau"
+            }
+          ],
+          "clips": [],
+          "model_source": null
+        }
+      ]
+    }
+  ],
+  "assets": [],
+  "input_bindings": {
+    "aa93589e-96fd-4472-a624-f0489d382c8a": "K"
+  },
+  "input_labels": {
+    "aa93589e-96fd-4472-a624-f0489d382c8a": "Mostrar mensagem"
+  }
+}

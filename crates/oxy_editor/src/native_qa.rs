@@ -25,9 +25,9 @@ mod painting;
 mod pause;
 mod physics;
 mod portable;
-mod recipes;
 mod scripts;
 mod spatial;
+mod suite;
 mod ux;
 mod variables;
 use egui::{Color32, Event, Key, Modifiers, PointerButton, Pos2, Rect, Vec2};
@@ -38,6 +38,14 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
+
+/// The letter of a clipboard shortcut: C, X or V.
+#[derive(Clone, Copy)]
+enum ClipKey {
+    Copy,
+    Cut,
+    Paste,
+}
 
 #[derive(Clone)]
 enum Action {
@@ -77,6 +85,12 @@ enum Action {
     /// The control registered for QA under this label, whatever text is painted with the same
     /// words elsewhere.
     ClickControl(&'static str),
+    /// The control registered for QA under this label, clicked this far across its width (0
+    /// is its left, 1 its right), at its middle height: a slider set by a click.
+    ClickAt(&'static str, f32),
+    /// The control registered for QA under this label, clicked this many times with these
+    /// keys held: a Ctrl+click, or a double click.
+    ClickControlWith(&'static str, Modifiers, usize),
     WorldClick([f32; 3]),
     ComponentBox,
     Hold(Key, usize),
@@ -90,13 +104,10 @@ enum Action {
     /// it shows keeps it within its heights.
     DockHeight(f32),
     Card,
-    Resize(Vec2),
+    /// Physical pixels of the inside of the window.
     ResizePhysical(Vec2),
     Screenshot(&'static str),
     Check(&'static str),
-    DragNode(&'static str),
-    SelectNode(&'static str),
-    ConnectPorts,
     Paint,
     PaintFace {
         new: bool,
@@ -111,6 +122,13 @@ enum Action {
     /// A drag on the texture of the Pintura and UV tabs between two points of the image, as
     /// fractions of its sides. For the image fitted to its panel.
     ImageDrag([f32; 2], [f32; 2]),
+    /// ImageDrag that keeps holding the button, and these modifiers with it, until `Release`.
+    ImageHold([f32; 2], [f32; 2], Modifiers),
+    /// A click in the middle of the selected piece in the 3D view, with these modifiers held.
+    PieceClick(Modifiers),
+    /// A drag from the middle of the selected piece, this many points of the screen, that keeps
+    /// holding the button until `Release`.
+    PieceHold([f32; 2]),
     /// A drag that starts on the control registered for QA under this label and goes this much
     /// of the sides of the texture's image: a handle of the UV box pulled by so many pixels.
     ControlDrag(&'static str, [f32; 2]),
@@ -137,7 +155,7 @@ enum Action {
     /// Presses on the control registered for QA as the first label and moves to the second,
     /// holding the button: the next actions see the drag over its target.
     DragHold(&'static str, &'static str),
-    /// Releases the button held by DragHold where the pointer is.
+    /// Releases the button held by DragHold or ImageHold where the pointer is.
     Release,
     /// DragHold from the control registered for QA as the label to where this point of the
     /// world shows in the scene view.
@@ -149,10 +167,10 @@ enum Action {
     HoverFileWorld(&'static str, [f32; 3]),
     /// The file hovering is dropped where the pointer is.
     DropFile,
-    /// Ctrl+C (Copy) or Ctrl+V (Paste), with Shift held for the pose: the events egui-winit
-    /// makes of those keys, which never arrive as key presses.
+    /// Ctrl+C, Ctrl+X or Ctrl+V, with Shift held for the pose: the events egui-winit makes of
+    /// those keys, which never arrive as key presses.
     Clipboard {
-        paste: bool,
+        clip: ClipKey,
         shift: bool,
     },
     /// A drag on the timeline from the lane registered for QA as the first label, at this
@@ -202,16 +220,16 @@ struct TextTarget {
     rect: Rect,
     /// Painted below the open modal's layer: egui sends it no clicks.
     behind_modal: bool,
+    /// Cut short with an ellipsis where its room ended.
+    elided: bool,
 }
 #[derive(Default)]
 struct Surface {
     direct_handle: Option<Pos2>,
     texts: Vec<TextTarget>,
-    canvas: Option<Rect>,
     png: Option<Rect>,
     native_viewport: Option<Rect>,
     pixels_per_point: f32,
-    ports: Vec<Pos2>,
     /// Content of the open modal dialog: egui sends clicks only there and to its popups.
     modal: Option<Rect>,
     gizmo_x: Option<Pos2>,
@@ -225,21 +243,9 @@ struct Surface {
     screen: Option<Rect>,
 }
 
-/// The middle of the text `label` names on `surface` (only on the logic canvas with
-/// `only_canvas`; `logic` when the Lógica tab shows). An open modal receives the clicks, so its
-/// controls win over the same text behind it, whatever its geometry. Logic nodes repeat
-/// parameter values that the inspector edits: a control outside the graph wins over the same
-/// text drawn on the canvas. Then the highest one wins.
-fn pick_text(surface: &Surface, label: &str, only_canvas: bool, logic: bool) -> Option<Pos2> {
-    let in_canvas = |target: &TextTarget| {
-        surface
-            .canvas
-            .is_some_and(|canvas| canvas.contains(target.rect.center()))
-    };
-    // The modal's own controls are never the graph's, even drawn over it.
-    let on_canvas = |target: &TextTarget| {
-        logic && (surface.modal.is_none() || target.behind_modal) && in_canvas(target)
-    };
+/// The middle of the text `label` names on `surface`. An open modal receives the clicks, so its
+/// controls win over the same text behind it, whatever its geometry; then the highest one wins.
+fn pick_text(surface: &Surface, label: &str) -> Option<Pos2> {
     surface
         .texts
         .iter()
@@ -252,10 +258,9 @@ fn pick_text(surface: &Surface, label: &str, only_canvas: bool, logic: bool) -> 
                     .or_else(|| text.strip_suffix(" · 3D"))
                     == Some(label)
         })
-        .filter(|target| !only_canvas || in_canvas(target))
         .min_by(|a, b| {
-            (a.behind_modal, !only_canvas && on_canvas(a))
-                .cmp(&(b.behind_modal, !only_canvas && on_canvas(b)))
+            a.behind_modal
+                .cmp(&b.behind_modal)
                 .then(a.rect.top().total_cmp(&b.rect.top()))
         })
         .map(|target| target.rect.center())
@@ -320,6 +325,8 @@ struct NativeQa {
     unfocused: bool,
     /// Whether the editor was last told its window has the focus (egui's WindowFocused).
     told_focused: bool,
+    /// The modifiers a held drag keeps down in the frames with no input of their own.
+    held_modifiers: Modifiers,
     /// The game time when the flow took the focus away.
     focus_time: Option<f64>,
     /// The folder of the project the flow checks, kept once the editor leaves it.
@@ -369,31 +376,19 @@ impl NativeQa {
             Action::Check("gizmo_moved"),
             Action::Key(Key::Z, true),
             Action::Check("gizmo_undo"),
-            Action::Click("Lógica"),
-            Action::Screenshot("graph-empty.png"),
-            Action::Click("Ao iniciar cena"),
-            Action::Click("Buscar nó…"),
-            Action::Text("Mensagem"),
-            Action::Click("Mensagem de diagnóstico"),
-            Action::DragNode("Mensagem de diagnóstico"),
-            Action::ConnectPorts,
-            Action::Check("graph_connected"),
-            Action::Click("Validar"),
-            Action::Screenshot("graph.png"),
-            Action::Key(Key::Delete, false),
-            Action::Check("node_deleted"),
-            Action::Key(Key::Z, true),
-            Action::Check("node_undo"),
-            Action::Click("Cena"),
             Action::Check("play_baseline"),
             Action::Click("Jogar"),
             Action::Check("playing"),
             Action::Hold(Key::D, 24),
             Action::Check("game_moved"),
             Action::Screenshot("game.png"),
-            Action::Click("Lógica"),
+            // A dialog of the Projeto menu pauses the test and gives the input back.
+            Action::Click("Projeto"),
+            Action::Click("Variáveis do jogo…"),
+            Action::Wait(4),
             Action::Check("left_game_paused"),
-            Action::Click("Cena"),
+            Action::Click("Fechar variáveis do jogo"),
+            Action::Wait(4),
             Action::Check("return_still_paused"),
             Action::Click("Retomar"),
             Action::Check("playing"),
@@ -401,9 +396,6 @@ impl NativeQa {
             Action::Check("escape_paused"),
             Action::Click("Parar"),
             Action::Check("stop_isolated"),
-            Action::Resize(Vec2::new(920., 600.)),
-            Action::Screenshot("editor-small.png"),
-            Action::Resize(Vec2::new(1440., 900.)),
             Action::Click("A · Sala de plataforma 2D"),
             Action::Click("B · Oficina 3D e golpe articulado"),
             Action::Check("scene_3d"),
@@ -427,8 +419,6 @@ impl NativeQa {
             Action::Key(Key::Y, true),
             Action::Check("paint_redo"),
             Action::Key(Key::S, true),
-            // The first save of the old example organizes it in folders, as the person chooses.
-            Action::Click("Organizar e salvar"),
             Action::Check("saved_roundtrip"),
             Action::Check("texture_controls_baseline"),
             Action::OptionalClick("Pintar"),
@@ -460,18 +450,14 @@ impl NativeQa {
             Action::Wait(16),
             Action::Check("animation_preview"),
             Action::Screenshot("animation.png"),
-            Action::Resize(Vec2::new(920., 600.)),
             Action::OptionalClick("Ferramentas"),
             Action::OptionalClick("Pintar"),
             Action::Click("Visualização"),
             Action::Click("Enquadrar seleção"),
-            Action::Screenshot("animation-small.png"),
-            Action::Check("animation_small_layout"),
             Action::Click("+ Quadro-chave"),
             Action::Check("key_created"),
             Action::Key(Key::Z, true),
             Action::Check("animation_preview"),
-            Action::Resize(Vec2::new(1440., 900.)),
             Action::Click("Modelo"),
             Action::Click("Pose-base"),
             Action::Key(Key::Escape, false),
@@ -612,18 +598,11 @@ impl NativeQa {
             Action::Check("clip_duplicated"),
             Action::Key(Key::S, true),
             Action::Check("saved_roundtrip"),
-            Action::Click("Cena"),
-            Action::Click("Nova cena"),
-            Action::Click("B · Oficina 3D e golpe articulado"),
-            Action::SelectEntity("Boneco · modelo por peças"),
-            Action::Click("Estúdio"),
-            Action::Click("Animação"),
-            Action::Check("clip_reference_baseline"),
             Action::Context("Animação em edição"),
             Action::Click("Excluir animação"),
-            Action::Check("clip_reference_blocked"),
-            Action::Screenshot("animation-reference.png"),
-            Action::Click("Entendi"),
+            Action::Check("clip_deleted"),
+            Action::Key(Key::Z, true),
+            Action::Check("clip_duplicated"),
             Action::Click("Cena"),
             Action::Idle,
         ]);
@@ -664,6 +643,7 @@ impl NativeQa {
             cursor_captured: false,
             unfocused: false,
             told_focused: true,
+            held_modifiers: Modifiers::NONE,
             focus_time: None,
             qa_root: None,
             fold_before: None,
@@ -743,19 +723,9 @@ impl NativeQa {
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
-    fn find(&self, label: &str, canvas: bool) -> Option<Pos2> {
-        pick_text(
-            &self.surface,
-            label,
-            canvas,
-            self.editor.tab == crate::app::Tab::Logic,
-        )
-        .or_else(|| {
-            (!canvas)
-                .then(|| self.editor.qa_icon_rect(label))
-                .flatten()
-                .map(|r| r.center())
-        })
+    fn find(&self, label: &str) -> Option<Pos2> {
+        pick_text(&self.surface, label)
+            .or_else(|| self.editor.qa_icon_rect(label).map(|r| r.center()))
     }
 
     fn click(&mut self, position: Pos2) {
@@ -873,9 +843,6 @@ impl NativeQa {
         if label.starts_with("pec_") {
             return self.check_pieces(label);
         }
-        if label.starts_with("r6_") {
-            return self.check_recipes(label);
-        }
         if label.starts_with("m5_") {
             return self.check_cuts(label);
         }
@@ -906,7 +873,7 @@ impl NativeQa {
         if label.starts_with("lib8") {
             return self.check_library_dialogs(label);
         }
-        if label.starts_with("lib7_") {
+        if label.starts_with("lib7_") || label.starts_with("lib12_") {
             return self.check_library(label);
         }
         if label.starts_with("sc7_") {
@@ -943,6 +910,23 @@ impl NativeQa {
                         "Comando ausente na tela inicial",
                     )?;
                 }
+                // The parkour comes first among the examples, the only two. In a narrow window
+                // two cards share a line.
+                let at = |label: &str| {
+                    self.surface
+                        .texts
+                        .iter()
+                        .find(|t| t.text == label)
+                        .map(|t| t.rect)
+                };
+                let parkour = at("OXY Parkour").ok_or("OXY Parkour ausente na tela inicial")?;
+                let sample =
+                    at("Projeto de exemplo").ok_or("Projeto de exemplo ausente na tela inicial")?;
+                ensure(
+                    parkour.top() < sample.top()
+                        || (parkour.top() == sample.top() && parkour.left() < sample.left()),
+                    "OXY Parkour não é o primeiro exemplo da tela inicial",
+                )?;
                 Ok(())
             }
             "home_new" => {
@@ -1063,31 +1047,6 @@ impl NativeQa {
                 )?;
                 Ok(())
             }
-            "animation_small_layout" => {
-                let viewport = self
-                    .surface
-                    .native_viewport
-                    .ok_or("Viewport nativo da animação não encontrado")?;
-                self.report.lock().unwrap().steps.push(format!(
-                    "Animação 920×600: viewport {:.0}×{:.0} pontos",
-                    viewport.width(),
-                    viewport.height()
-                ));
-                ensure(
-                    viewport.width() >= 160. && viewport.height() >= 90.,
-                    &format!(
-                        "Viewport pequeno demais para editar: {:.0}×{:.0}",
-                        viewport.width(),
-                        viewport.height()
-                    ),
-                )?;
-                ensure(
-                    self.find("Linha do tempo", false).is_some()
-                        && self.find("+ Quadro-chave", false).is_some()
-                        && self.find("Cursor", false).is_some(),
-                    "Linha do tempo, cursor e criação de quadro devem permanecer acessíveis em 920×600",
-                )
-            }
             "rename_saved_inline" => {
                 let id = self
                     .editor
@@ -1198,7 +1157,6 @@ impl NativeQa {
                 ensure(
                     self.find(
                         "Este recurso ainda está em uso. Remova os vínculos antes de excluí-lo.",
-                        false,
                     )
                     .is_some(),
                     "Biblioteca deve explicar bloqueio e listar os vínculos",
@@ -1559,18 +1517,17 @@ impl NativeQa {
                     "Duplicar animação deve preservar quadros/eventos em novo ID",
                 )
             }
-            "clip_reference_baseline" => {
-                self.base = Some(self.editor.state.clone());
-                Ok(())
-            }
-            "clip_reference_blocked" => {
+            "clip_deleted" => {
+                let owner = self
+                    .editor
+                    .studio
+                    .owner
+                    .as_deref()
+                    .and_then(|id| self.editor.scene().entity(id))
+                    .ok_or("Modelo ausente")?;
                 ensure(
-                    self.base.as_ref() == Some(&self.editor.state),
-                    "Excluir animação referenciada não pode alterar projeto",
-                )?;
-                ensure(
-                    self.find("Animação em uso", false).is_some(),
-                    "A exclusão bloqueada deve explicar as referências ao usuário",
+                    owner.clips.len() == 2,
+                    "Excluir animação deveria tirar só a animação escolhida",
                 )
             }
             "created" => {
@@ -1580,28 +1537,6 @@ impl NativeQa {
                 )?;
                 self.created = self.editor.selected.clone();
                 ensure(self.created.is_some(), "Objeto criado não selecionado")
-            }
-            "graph_connected" | "node_undo" => {
-                let entity = self
-                    .editor
-                    .scene()
-                    .entity(self.created.as_deref().ok_or("Objeto de QA ausente")?)
-                    .ok_or("Objeto removido")?;
-                ensure(
-                    entity.graph.nodes.len() == 2 && entity.graph.edges.len() == 1,
-                    "Conexão normal de portas deve produzir 2 nós / 1 aresta",
-                )
-            }
-            "node_deleted" => {
-                let entity = self
-                    .editor
-                    .scene()
-                    .entity(self.created.as_deref().ok_or("Objeto de QA ausente")?)
-                    .ok_or("Delete excluiu o objeto inteiro")?;
-                ensure(
-                    entity.graph.nodes.len() == 1 && entity.graph.edges.is_empty(),
-                    "Delete deve excluir só o nó selecionado",
-                )
             }
             "play_baseline" | "gizmo_baseline" | "animation_baseline" => {
                 self.base = Some(self.editor.state.clone());
@@ -1721,7 +1656,7 @@ impl NativeQa {
                 )
             }
             "playing" => ensure(
-                self.editor.showing_game()
+                self.editor.playing()
                     && self.editor.play.capture
                     && self
                         .editor
@@ -1890,35 +1825,21 @@ impl NativeQa {
                     "A ação do modelo revelado não ficou inteira entre as linhas",
                 )
             }
-            "old_layout_notice_gone" => {
-                // What the first save of a project of the old layout does went away by itself,
-                // as the timed notices do, uncovering the end of the dock; the Library's banner
-                // and the Console still say it.
-                let shows =
-                    |start: &str| self.surface.texts.iter().any(|t| t.text.starts_with(start));
+            "old_layout_notice_goes" => {
+                // Saving asks what to do with the extra file: the notice only tells, and the
+                // banner of the Library goes on saying it.
+                let told = oxy_core::conversion::OLD_LAYOUT;
                 ensure(
-                    !shows("Este projeto está no formato antigo da OXY"),
-                    "O aviso do formato antigo continua na tela",
-                )?;
-                ensure(
-                    shows("Salve o projeto para organizar em pastas"),
-                    "A Biblioteca não mostra a faixa do formato antigo",
-                )?;
-                ensure(
-                    self.editor.console.messages.iter().any(|m| {
-                        m.starts_with("Este projeto está no formato antigo da OXY. Ao salvar")
+                    self.editor.console.messages.iter().any(|text| {
+                        text.starts_with(told) && text.contains("a OXY pergunta se o inclui")
                     }),
-                    "O Console não guardou o aviso do formato antigo",
+                    "O aviso do formato antigo não disse o que salvar pergunta",
+                )?;
+                ensure(
+                    !self.surface.texts.iter().any(|t| t.text.starts_with(told)),
+                    "O aviso do formato antigo não sumiu sozinho",
                 )
             }
-            "old_layout_notice_stays" => ensure(
-                // Why the project stays in the old layout waits to be dismissed.
-                self.surface.texts.iter().any(|t| {
-                    t.text
-                        .starts_with("Este projeto está no formato antigo da OXY e continua nele")
-                }),
-                "O aviso de que o projeto continua no formato antigo sumiu sozinho",
-            ),
             _ => self.check_spatial(label),
         }
     }
@@ -1995,7 +1916,7 @@ impl NativeQa {
                     .editor
                     .qa_icon_rect(to)
                     .map(|rect| rect.center())
-                    .or_else(|| self.find(to, false))
+                    .or_else(|| self.find(to))
                     .ok_or_else(|| format!("Destino do arrasto ausente: {to}"))?;
                 self.drag_hold(source, target);
                 description = format!("Arrastar e segurar: {from} → {to}");
@@ -2015,7 +1936,7 @@ impl NativeQa {
                     .editor
                     .qa_icon_rect(to)
                     .map(|rect| rect.center())
-                    .or_else(|| self.find(to, false))
+                    .or_else(|| self.find(to))
                     .ok_or_else(|| format!("Destino do arquivo ausente: {to}"))?;
                 self.hover_file(file, target)?;
                 description = format!("Arquivo de fora sobre a janela: {file} → {to}");
@@ -2033,7 +1954,7 @@ impl NativeQa {
                 self.dropped_file = Some(file);
                 description = "Soltar o arquivo de fora".into();
             }
-            Action::Clipboard { paste, shift } => {
+            Action::Clipboard { clip, shift } => {
                 let modifiers = Modifiers {
                     ctrl: true,
                     command: true,
@@ -2041,27 +1962,28 @@ impl NativeQa {
                     ..Modifiers::NONE
                 };
                 // The release of the letter carries the keys held, as winit tells egui; it
-                // presses nothing.
-                let key = if paste { Key::V } else { Key::C };
-                let event = if paste {
-                    Event::Paste("Quadros da OXY Engine".into())
-                } else {
-                    Event::Copy
+                // presses nothing. The second one lets the letter go, for the next press.
+                let (key, event, name) = match clip {
+                    ClipKey::Copy => (Key::C, Event::Copy, "Copiar"),
+                    ClipKey::Cut => (Key::X, Event::Cut, "Cortar"),
+                    // The editor reads none of the text: any one tells it to paste.
+                    ClipKey::Paste => {
+                        let text = "Quadros da OXY Engine".into();
+                        (Key::V, Event::Paste(text), "Colar")
+                    }
                 };
-                self.events.push_back(vec![
-                    Event::Key {
-                        key,
-                        physical_key: Some(key),
-                        pressed: false,
-                        repeat: false,
-                        modifiers,
-                    },
-                    event,
-                ]);
+                let release = Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed: false,
+                    repeat: false,
+                    modifiers,
+                };
+                self.events.push_back(vec![release.clone(), event]);
+                self.events.push_back(vec![release]);
                 self.events.push_back(vec![]);
                 description = format!(
-                    "{} {}pela área de transferência",
-                    if paste { "Colar" } else { "Copiar" },
+                    "{name} {}pela área de transferência",
                     if shift { "a pose " } else { "" }
                 );
             }
@@ -2209,7 +2131,7 @@ impl NativeQa {
                     pos: at,
                     button: PointerButton::Primary,
                     pressed: false,
-                    modifiers: Modifiers::NONE,
+                    modifiers: std::mem::take(&mut self.held_modifiers),
                 }]);
                 description = "Soltar o arrasto".into();
             }
@@ -2318,7 +2240,7 @@ impl NativeQa {
                 let point = if matches!(action, Action::ContextEntity(_)) {
                     self.entity_position(label)
                 } else {
-                    self.find(label, false)
+                    self.find(label)
                 }
                 .ok_or_else(|| format!("Alvo de menu de contexto ausente: {label}"))?;
                 self.click_with(point, PointerButton::Secondary, Modifiers::NONE);
@@ -2330,14 +2252,14 @@ impl NativeQa {
                     .ok_or_else(|| format!("Origem de DnD ausente: {from}"))?;
                 let target = self
                     .entity_position(to)
-                    .or_else(|| self.find(to, false))
+                    .or_else(|| self.find(to))
                     .ok_or_else(|| format!("Destino de DnD ausente: {to}"))?;
                 self.drag(source, target);
                 description = format!("Arrastar hierarquia: {from} → {to}");
             }
             Action::EditValue(label, value) => {
                 let anchor = self
-                    .find(label, false)
+                    .find(label)
                     .ok_or_else(|| format!("Rótulo do campo ausente: {label}"))?;
                 let point = self
                     .surface
@@ -2366,7 +2288,7 @@ impl NativeQa {
             }
             Action::Scroll(label, delta) | Action::ScrollAt(label, delta) => {
                 let anchor = self
-                    .find(label, false)
+                    .find(label)
                     .ok_or_else(|| format!("Área para rolagem não encontrada: {label}"))?;
                 self.events.push_back(vec![Event::PointerMoved(
                     anchor
@@ -2397,8 +2319,7 @@ impl NativeQa {
                     .project
                     .asset(id)
                     .ok_or("Recurso selecionado ausente")?;
-                self.find("Biblioteca", false)
-                    .ok_or("Biblioteca não visível")?;
+                self.find("Biblioteca").ok_or("Biblioteca não visível")?;
                 let row = self
                     .editor
                     .qa_icon_rect(&format!("Recurso: {}", asset.name))
@@ -2408,7 +2329,7 @@ impl NativeQa {
                 description = "Abrir o menu da linha da própria textura na Biblioteca".into();
             }
             Action::Click(label) | Action::OptionalClick(label) => {
-                let Some(position) = self.find(label, false) else {
+                let Some(position) = self.find(label) else {
                     if matches!(action, Action::OptionalClick(_)) {
                         self.actions.pop_front();
                         return Ok(false);
@@ -2528,11 +2449,6 @@ impl NativeQa {
                 self.click(position);
                 description = "Clique real no botão da carta".into();
             }
-            Action::Resize(size) => {
-                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
-                self.wait = 20;
-                description = format!("Redimensionar: {size:?}");
-            }
             Action::Screenshot(name) => {
                 let (_, start) = self.shot_wait.get_or_insert((name, Instant::now()));
                 if start.elapsed() < Duration::from_millis(180) {
@@ -2615,31 +2531,6 @@ impl NativeQa {
                 }
                 description = "Arrasto real pela alça da operação, sem confirmação extra".into();
             }
-            Action::SelectNode(label) => {
-                let point = self.find(label, true).ok_or("Nó não visível no grafo")?;
-                self.click(point);
-                description = format!("Selecionar nó: {label}");
-            }
-            Action::DragNode(label) => {
-                let from = self
-                    .find(label, true)
-                    .ok_or("Título do nó não está visível no canvas")?;
-                self.drag(from, from + Vec2::new(200., 140.));
-                description = "Arrastar nó pelo título".into();
-            }
-            Action::ConnectPorts => {
-                let mut ports = self.surface.ports.clone();
-                ports.sort_by(|a, b| a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x)));
-                if ports.len() != 3 {
-                    return Err(format!(
-                        "Esperadas 3 portas de execução visíveis; encontradas {}",
-                        ports.len()
-                    ));
-                }
-                self.click(ports[0]);
-                self.click(ports[1]);
-                description = "Conectar saída e entrada pelas portas visuais".into();
-            }
             Action::PaintFace { new, image } => {
                 let (old_face, new_face) = self.paint_faces.ok_or("Faces de teste ausentes")?;
                 let mesh = self.editor.model_source()?;
@@ -2710,6 +2601,29 @@ impl NativeQa {
                 let at = |uv: [f32; 2]| rect.min + Vec2::from(uv) * rect.size();
                 self.drag(at(from), at(to));
                 description = format!("Arrasto na imagem da textura de {from:?} até {to:?}");
+            }
+            Action::ImageHold(from, to, modifiers) => {
+                let rect = self.surface.png.ok_or("Imagem da textura não encontrada")?;
+                let at = |uv: [f32; 2]| rect.min + Vec2::from(uv) * rect.size();
+                self.drag(at(from), at(to));
+                // Without the release, which comes with `Release`.
+                self.events.pop_back();
+                self.held_modifiers = modifiers;
+                description = format!(
+                    "Arrasto segurado na imagem da textura de {from:?} até {to:?}, com {modifiers:?}"
+                );
+            }
+            Action::PieceClick(modifiers) => {
+                let at = self.component_point([0.; 3])?;
+                self.click_with(at, PointerButton::Primary, modifiers);
+                description = format!("Clique no meio da peça, com {modifiers:?}");
+            }
+            Action::PieceHold(by) => {
+                let at = self.component_point([0.; 3])?;
+                self.drag(at, at + Vec2::from(by));
+                // Without the release, which comes with `Release`.
+                self.events.pop_back();
+                description = format!("Arrasto segurado na peça por {by:?} pontos");
             }
             Action::ControlDrag(label, by) => {
                 let rect = self.surface.png.ok_or("Imagem da textura não encontrada")?;
@@ -2799,6 +2713,26 @@ impl NativeQa {
                     .center();
                 self.click(position);
                 description = format!("Clique no controle {label} em {position:?}");
+            }
+            Action::ClickAt(label, across) => {
+                let rect = self
+                    .editor
+                    .qa_icon_rect(label)
+                    .ok_or_else(|| format!("Controle registrado não encontrado: {label}"))?;
+                let position = egui::pos2(rect.left() + across * rect.width(), rect.center().y);
+                self.click(position);
+                description = format!("Clique no controle {label} a {across} da largura");
+            }
+            Action::ClickControlWith(label, modifiers, clicks) => {
+                let position = self
+                    .editor
+                    .qa_icon_rect(label)
+                    .ok_or_else(|| format!("Controle registrado não encontrado: {label}"))?
+                    .center();
+                for _ in 0..clicks {
+                    self.click_with(position, PointerButton::Primary, modifiers);
+                }
+                description = format!("{clicks} clique(s) no controle {label} com {modifiers:?}");
             }
             Action::WorldClick(world) => {
                 let rect = self.surface.native_viewport.ok_or("Viewport ausente")?;
@@ -2906,7 +2840,7 @@ impl eframe::App for NativeQa {
                     None
                 }
             })
-            .unwrap_or_default();
+            .unwrap_or(self.held_modifiers);
         input.events.extend(scripted);
         // As winit tells a change of focus: egui lets go of the keys it held.
         if self.told_focused == self.unfocused {
@@ -2971,39 +2905,17 @@ impl eframe::App for NativeQa {
                 pixels.height(),
                 ctx.pixels_per_point()
             ));
-            let layout_name = name.strip_prefix("names-").unwrap_or(&name);
-            let expected_layout =
-                if layout_name.ends_with("-model.png") || layout_name.ends_with("-paint.png") {
-                    if layout_name.starts_with("1440-") {
-                        Some((1440, 900))
-                    } else if layout_name.starts_with("920-") {
-                        Some((920, 600))
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                };
-            if let Some((width, height)) = expected_layout
-                && (pixels.width() != width || pixels.height() != height)
-            {
+            let size = Vec2::new(pixels.width() as f32, pixels.height() as f32);
+            // The layout matrix: the whole Full HD window, whatever the scale of the interface.
+            if name.starts_with("1920-") && !nearly(size, layout::FULL_HD) {
                 self.fail(
                     ctx,
                     format!(
-                        "Captura {name}: janela {} × {}, esperada {width} × {height}",
+                        "Captura {name}: janela {} × {}, esperada {} × {}",
                         pixels.width(),
-                        pixels.height()
-                    ),
-                );
-                return;
-            }
-            if name == "920-scale160.png" && (pixels.width() != 920 || pixels.height() != 600) {
-                self.fail(
-                    ctx,
-                    format!(
-                        "Janela física incorreta: {} × {}",
-                        pixels.width(),
-                        pixels.height()
+                        pixels.height(),
+                        layout::FULL_HD.x,
+                        layout::FULL_HD.y
                     ),
                 );
                 return;
@@ -3095,7 +3007,14 @@ impl eframe::App for NativeQa {
         }
         if let Some((target, deadline)) = self.resize {
             let size = ctx.content_rect().size() * ctx.pixels_per_point();
-            if (size - target).abs().max_elem() <= 1.5 {
+            // A window as large as the screen may come out a little smaller: in the end it does.
+            if (size - target).abs().max_elem() <= 1.5
+                || (Instant::now() > deadline && nearly(size, target))
+            {
+                self.report.lock().unwrap().steps.push(format!(
+                    "Janela em {:.0} × {:.0} pixels físicos",
+                    size.x, size.y
+                ));
                 self.resize = None;
                 self.wait = self.wait.max(10);
             } else if Instant::now() > deadline {
@@ -3130,6 +3049,30 @@ impl eframe::App for NativeQa {
         if self.idle.is_none() {
             ctx.request_repaint();
         }
+    }
+}
+
+/// Whether a window of `size` stands for one of `target`: at most a twentieth smaller, and never
+/// larger.
+fn nearly(size: Vec2, target: Vec2) -> bool {
+    let fits = |size: f32, target: f32| (0.95 * target..=target + 1.5).contains(&size);
+    fits(size.x, target.x) && fits(size.y, target.y)
+}
+
+#[test]
+fn a_window_stands_for_one_a_little_larger_and_never_for_a_smaller_one() {
+    let target = layout::FULL_HD;
+    for size in [target, target + Vec2::splat(1.), target * 0.96] {
+        assert!(nearly(size, target), "{size:?}");
+    }
+    for size in [
+        Vec2::new(2560., 1369.),
+        Vec2::new(target.x + 2., target.y),
+        Vec2::new(target.x, target.y + 2.),
+        Vec2::new(target.x * 0.94, target.y),
+        Vec2::new(target.x, target.y * 0.94),
+    ] {
+        assert!(!nearly(size, target), "{size:?}");
     }
 }
 
@@ -3175,6 +3118,7 @@ fn capture_surface(ctx: &egui::Context) -> Surface {
                         text: text.galley.text().to_owned(),
                         rect,
                         behind_modal: surface.modal.is_some() && !in_modal,
+                        elided: text.galley.elided,
                     });
                 }
             }
@@ -3182,11 +3126,6 @@ fn capture_surface(ctx: &egui::Context) -> Surface {
                 for shape in shapes {
                     inspect(shape, clip, in_modal, surface);
                 }
-            }
-            // The logic canvas is behind any modal: a dialog's own frames of that fill (the
-            // segmented controls') are not it.
-            egui::Shape::Rect(rect) if rect.fill == crate::theme::BG_BASE && !in_modal => {
-                surface.canvas = Some(rect.rect.intersect(clip))
             }
             egui::Shape::Rect(rect)
                 if rect.fill == crate::theme::AXIS_X && (rect.rect.width() - 9.).abs() < 0.1 =>
@@ -3208,14 +3147,6 @@ fn capture_surface(ctx: &egui::Context) -> Surface {
                 if circle.fill == Color32::WHITE && (circle.radius - 6.).abs() < 0.1 =>
             {
                 surface.gizmo_uniform = Some(circle.center);
-            }
-            // Execution ports of logic nodes are white arrows.
-            egui::Shape::Path(path) if path.fill == Color32::WHITE && path.points.len() == 3 => {
-                let sum = path
-                    .points
-                    .iter()
-                    .fold(Vec2::ZERO, |sum, p| sum + p.to_vec2());
-                surface.ports.push((sum / 3.).to_pos2());
             }
             egui::Shape::Circle(circle)
                 if circle.fill == crate::theme::AXIS_Z && (circle.radius - 6.).abs() < 0.1 =>
@@ -3258,10 +3189,13 @@ fn capture_surface(ctx: &egui::Context) -> Surface {
     for shape in front_shapes {
         inspect(&shape.shape, shape.clip_rect, true, &mut surface);
     }
-    if let Some(canvas) = surface.canvas {
-        surface.ports.retain(|point| canvas.contains(*point));
-    }
     surface
+}
+
+/// A project saved by OXY 0.1: three scenes, images, a sound and a model in the old layout, and
+/// no logic. A flow that changes it copies it first.
+fn old_project() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../oxy_core/tests/fixtures/formato-1")
 }
 
 #[expect(
@@ -3339,7 +3273,7 @@ fn native_editor_workflow() {
             .as_deref()
             .unwrap_or("Janela fechada antes do fim")
     );
-    assert_eq!(report.screenshots.len(), 14);
+    assert_eq!(report.screenshots.len(), 9);
 }
 
 #[cfg(test)]
@@ -3351,12 +3285,12 @@ mod pick_tests {
             text: text.into(),
             rect: Rect::from_min_max(min.into(), max.into()),
             behind_modal,
+            elided: false,
         }
     }
 
-    /// Preferências do editor over the Lógica at 920 × 600 and 80%: the logic toolbar's zoom
-    /// reads 100% under the dialog, inside its rectangle, and the dialog's Escala chip sits in a
-    /// frame painted as the canvas is; the chip is what a click on 100% means.
+    /// Preferências do editor at 920 × 600 and 80%, over a view that shows 100% too: the
+    /// dialog's Escala chip is what a click on 100% means, though the other text is higher.
     #[test]
     fn the_modal_s_control_wins_over_the_same_text_under_it() {
         let surface = Surface {
@@ -3365,41 +3299,21 @@ mod pick_tests {
                 text("100%", [730., 128.4], [755., 138.4], false),
                 text("Restaurar 100%", [660., 855.9], [755., 865.9], false),
             ],
-            canvas: Some(Rect::from_min_max([0., 40.].into(), [1150., 750.].into())),
             modal: Some(Rect::from_min_max([330., 57.].into(), [820., 693.].into())),
             ..Default::default()
         };
-        assert_eq!(
-            pick_text(&surface, "100%", false, true),
-            Some(Pos2::new(742.5, 133.4))
-        );
+        assert_eq!(pick_text(&surface, "100%"), Some(Pos2::new(742.5, 133.4)));
     }
 
-    /// Without a modal, a control outside the graph wins over the same text on the canvas, and
-    /// then the highest one.
     #[test]
-    fn without_a_modal_the_graph_loses_then_the_highest_wins() {
+    fn without_a_modal_the_highest_text_wins() {
         let surface = Surface {
             texts: vec![
-                text("Andar", [100., 50.], [140., 60.], false),
-                text("Andar", [1200., 300.], [1240., 310.], false),
                 text("Andar", [1200., 400.], [1240., 410.], false),
+                text("Andar", [100., 50.], [140., 60.], false),
             ],
-            canvas: Some(Rect::from_min_max([0., 40.].into(), [1100., 800.].into())),
             ..Default::default()
         };
-        assert_eq!(
-            pick_text(&surface, "Andar", false, true),
-            Some(Pos2::new(1220., 305.))
-        );
-        assert_eq!(
-            pick_text(&surface, "Andar", true, true),
-            Some(Pos2::new(120., 55.))
-        );
-        // Off the Lógica, the canvas is no reason to lose.
-        assert_eq!(
-            pick_text(&surface, "Andar", false, false),
-            Some(Pos2::new(120., 55.))
-        );
+        assert_eq!(pick_text(&surface, "Andar"), Some(Pos2::new(120., 55.)));
     }
 }

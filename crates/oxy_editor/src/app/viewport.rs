@@ -182,11 +182,12 @@ impl Editor {
         self.renderer.show_grid = self.grid_shown();
         self.renderer.hide_selection_behind = self.studio_box_is_solid();
         // Only around this render: previews, tests and captures keep the scene's background,
-        // draw the pieces as the game does and show no reference picture.
+        // draw the pieces as the game does and show no reference picture nor area.
         self.renderer
             .set_background_override(self.studio_backdrop());
         self.renderer.display = self.studio_display();
         self.renderer.reference = self.studio_reference();
+        self.renderer.marked_area = self.area_on_piece();
         let animating = self.tab == Tab::Studio && self.studio.tab == StudioTab::Animation;
         if animating {
             self.renderer.ghosts = self.animation_ghosts();
@@ -210,6 +211,7 @@ impl Editor {
         self.renderer.hide_selection_behind = false;
         self.renderer.display = Default::default();
         self.renderer.reference = None;
+        self.renderer.marked_area = None;
         self.renderer.ghosts.clear();
         self.renderer.see_through.clear();
         ui.painter().image(
@@ -251,7 +253,10 @@ impl Editor {
                 StudioTab::Model => self.model_status(),
                 StudioTab::Uv => self.uv_status(),
                 StudioTab::Paint => {
-                    let (dot, title, hint) = self.paint_status();
+                    let fits = |title: &str, hint: &str| {
+                        crate::widgets::viewport_chip_fits(ui, rect, title, hint)
+                    };
+                    let (dot, title, hint) = self.paint_status(fits);
                     (dot, title, hint.into())
                 }
                 StudioTab::Animation => {
@@ -328,7 +333,7 @@ impl Editor {
             if self.uv_lights_faces() {
                 self.draw_paint_faces(ui, rect, scene);
             }
-            if response.clicked() && !egui::Popup::is_any_open(ui.ctx()) {
+            if response.clicked() && !self.uv_click_closed_menu() {
                 match pick.as_ref() {
                     Some(hit) if self.selected.as_ref() == Some(&hit.entity) => {
                         self.uv_piece_click(hit.face, hit.uv, ui.input(|i| i.modifiers));
@@ -341,10 +346,29 @@ impl Editor {
         } else if painting {
             self.draw_paint_faces(ui, rect, scene);
             // A press that closes an open menu must not paint under it.
-            if ui.input(|i| i.pointer.primary_pressed()) && response.hovered() {
+            if response.hovered()
+                && let Some((at, modifiers)) = crate::studio::press_event(ui)
+            {
                 self.studio.stroke_blocked = egui::Popup::is_any_open(ui.ctx());
                 // Alt picks a colour and Shift draws a line, for the whole gesture.
-                self.studio.begin_gesture(ui.input(|i| i.modifiers), false);
+                self.studio.begin_gesture(modifiers, false);
+                if !self.studio.stroke_blocked && self.studio.marks_origin(modifiers) {
+                    // With the Carimbo, Ctrl marks where to copy from. The button still held
+                    // does nothing more, on the piece or off it.
+                    self.studio.stroke_blocked = true;
+                    let hit = Some(at)
+                        .filter(|at| !self.components_active() && self.viewport_free_at(rect, *at))
+                        .and_then(|at| {
+                            let at = [at.x - rect.min.x, at.y - rect.min.y];
+                            oxy_render::pick(scene, &self.camera, size, at)
+                        })
+                        .filter(|hit| self.selected.as_ref() == Some(&hit.entity));
+                    if let Some(hit) = hit {
+                        self.mark_stamp_on_piece(&hit);
+                        // The texture panel is already drawn.
+                        ui.ctx().request_repaint();
+                    }
+                }
             }
             if (response.dragged_by(egui::PointerButton::Primary) || response.clicked())
                 && !self.studio.stroke_blocked

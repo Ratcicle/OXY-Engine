@@ -4,13 +4,6 @@ impl NativeQa {
     pub(super) fn check_variables(&mut self, label: &str) -> Result<(), String> {
         let project = &self.editor.state.project;
         let variable = project.variables.iter().find(|v| v.name == "Melhor tempo");
-        let node = project
-            .scenes
-            .iter()
-            .flat_map(|scene| &scene.entities)
-            .flat_map(|entity| &entity.graph.nodes)
-            .find(|node| node.operation == "variable.set")
-            .ok_or("Nó Alterar variável do jogo ausente")?;
         let visible = |text: &str| self.surface.texts.iter().any(|t| t.text == text);
         let undo = self.editor.qa_undo_label();
         match label {
@@ -27,8 +20,9 @@ impl NativeQa {
                         "Desfazer nomeia {undo:?}, não Criar variável do jogo"
                     ));
                 }
-                if !visible("não usada") {
-                    return Err("Usada por não diz que a variável nova não é usada".into());
+                // The script of Placar names it since before it was there.
+                if !visible("placar.luau") {
+                    return Err("Usada por não mostra o script que usa a variável".into());
                 }
             }
             "var_persistent" => {
@@ -44,29 +38,14 @@ impl NativeQa {
                     return Err("Salva entre partidas não mostra Sim".into());
                 }
             }
-            "var_picked" => {
-                let variable = variable.ok_or("Variável sumiu")?;
-                if node.params.get("variable") != Some(&Value::Text(variable.id.clone())) {
-                    return Err("O seletor não guardou a variável pelo identificador".into());
-                }
-                if node.params.get("value") != Some(&Value::Number(0.)) {
-                    return Err("Novo valor não segue o tipo da variável".into());
-                }
-                if !visible("Melhor tempo · Número") || !visible("Melhor tempo") {
-                    return Err("Seletor ou corpo do nó não mostram o nome da variável".into());
-                }
-            }
-            "var_delete_refused" => {
+            "var_delete_asked" => {
                 if variable.is_none() {
-                    return Err("A variável em uso foi excluída".into());
+                    return Err("A variável em uso foi excluída sem perguntar".into());
                 }
-                if !visible("Altere estes nós antes de excluir a variável:")
-                    || !visible("Variáveis → Placar → Alterar variável do jogo")
+                if !visible("Excluir a variável Melhor tempo? Estes scripts a usam:")
+                    || !visible("placar.luau, linha 5")
                 {
-                    return Err("A exclusão não listou o nó que usa a variável".into());
-                }
-                if !visible("Variáveis → Placar") {
-                    return Err("Usada por não nomeia a cena e o objeto".into());
+                    return Err("A exclusão não listou o script que usa a variável".into());
                 }
             }
             "var_second" => {
@@ -74,6 +53,9 @@ impl NativeQa {
                     || !project.variables.iter().any(|v| v.name == "Mortes")
                 {
                     return Err("Enter no nome não criou a segunda variável".into());
+                }
+                if !visible("não usada") {
+                    return Err("Usada por não diz que a variável nova não é usada".into());
                 }
                 if undo != Some("Criar variável do jogo") {
                     return Err(format!(
@@ -93,7 +75,7 @@ impl NativeQa {
                 }
             }
             "var_unused" => {
-                if !visible("Excluir a variável Quedas? Nenhum nó a usa.") {
+                if !visible("Excluir a variável Quedas? Nenhum script a usa.") {
                     return Err("A exclusão de uma variável sem uso não pediu confirmação".into());
                 }
             }
@@ -108,12 +90,11 @@ impl NativeQa {
                 }
             }
             "var_kept" => {
-                let variable = variable.ok_or("A variável em uso foi excluída")?;
+                if variable.is_none() {
+                    return Err("Cancelar a exclusão excluiu a variável".into());
+                }
                 if self.surface.modal.is_some() {
                     return Err("Fechar não fechou Variáveis do jogo".into());
-                }
-                if node.params.get("variable") != Some(&Value::Text(variable.id.clone())) {
-                    return Err("Cancelar a exclusão mudou o nó".into());
                 }
             }
             "var_test_progress" => {
@@ -132,9 +113,12 @@ impl NativeQa {
                     .iter()
                     .filter(|m| m.starts_with("Teste: progresso salvo"))
                     .count();
-                if lines != 2 {
+                // Both tests write the initial value again: a write that changes nothing has
+                // no line (L13; `test_progress`'s tests cover the lines a change gets).
+                if lines != 0 {
                     return Err(format!(
-                        "O Console tem {lines} linhas de progresso salvo, não uma por teste"
+                        "O Console tem {lines} linhas de progresso salvo; gravar o valor que já \
+                         estava não tem linha"
                     ));
                 }
                 if visible(
@@ -160,11 +144,22 @@ impl NativeQa {
         Ok(())
     }
 }
+/// On Placar: saves Melhor tempo at its initial value as the scene starts.
+const SCORE: &str = r#"--!strict
+local Placar = {}
+
+function Placar.on_start(_self: Object)
+    vars.set("Melhor tempo", 0)
+    save.write()
+end
+
+return Placar
+"#;
+
 #[test]
-#[ignore = "Real native WGPU game variables dialog and picker; RawInput only"]
+#[ignore = "Real native WGPU game variables dialog; RawInput only"]
 #[cfg(target_os = "windows")]
 fn native_game_variables_workflow() {
-    use oxy_core::command;
     use winit::platform::windows::EventLoopBuilderExtWindows;
     let output = oxy_core::qa::output_dir("v0.6/variables");
     std::fs::create_dir_all(&output).unwrap();
@@ -173,20 +168,11 @@ fn native_game_variables_workflow() {
     let path = root.join("project.oxy.json");
     let mut project = oxy_core::editing::blank_project("Variáveis", SceneKind::TwoD).unwrap();
     project.scenes[0].name = "Variáveis".into();
-    let scene = project.start_scene.clone();
-    let commands = command::parse(&serde_json::json!([
-        {"op": "create_entity", "kind": {"type": "group"}, "name": "Placar"},
-        {"op": "add_node", "entity": "$0", "operation": "event.scene_start",
-         "position": [40, 60]},
-        {"op": "add_node", "entity": "$0", "operation": "variable.set", "position": [320, 60]},
-        {"op": "connect", "entity": "$0", "from_node": "$1", "from_port": "exec",
-         "to_node": "$2", "to_port": "exec"},
-        {"op": "add_node", "entity": "$0", "operation": "save.write", "position": [600, 60]},
-        {"op": "connect", "entity": "$0", "from_node": "$2", "from_port": "exec",
-         "to_node": "$4", "to_port": "exec"},
-    ]))
-    .unwrap();
-    command::apply(&mut project, &scene, &commands).unwrap();
+    project.layout = oxy_core::document::Layout::Tree;
+    std::fs::write(root.join("placar.luau"), SCORE).unwrap();
+    let mut score = oxy_core::document::Entity::new("Placar", None);
+    score.scripts = vec![oxy_core::script::ScriptRef::new("placar.luau")];
+    project.scenes[0].entities.push(score);
     oxy_core::persistence::save_project(&path, &project).unwrap();
     let report = Arc::new(Mutex::new(Report::default()));
     let shared = report.clone();
@@ -208,9 +194,8 @@ fn native_game_variables_workflow() {
         Box::new(move |cc| {
             let mut qa = NativeQa::new(cc, path, artifacts, shared);
             qa.actions = VecDeque::from([
-                Action::Click("Lógica"),
-                Action::SelectEntity("Placar"),
-                Action::Click("Variáveis do jogo"),
+                Action::Click("Projeto"),
+                Action::Click("Variáveis do jogo…"),
                 Action::Wait(4),
                 Action::Screenshot("variables-empty.png"),
                 Action::Click("Nome da nova variável"),
@@ -220,19 +205,11 @@ fn native_game_variables_workflow() {
                 Action::Click("Salva entre partidas: Melhor tempo"),
                 Action::Check("var_persistent"),
                 Action::Screenshot("variables.png"),
-                Action::Click("Fechar variáveis do jogo"),
-                Action::SelectNode("Alterar variável do jogo"),
-                Action::Click("Escolha…"),
-                Action::Click("Melhor tempo · Número"),
-                Action::Wait(4),
-                Action::Check("var_picked"),
-                Action::Screenshot("variable-picker.png"),
-                Action::Click("Variáveis do jogo"),
                 Action::Click("Excluir variável Melhor tempo"),
                 Action::Wait(4),
-                Action::Check("var_delete_refused"),
-                Action::Screenshot("variable-delete-refused.png"),
-                Action::Click("Cancelar exclusão"),
+                Action::Check("var_delete_asked"),
+                Action::Screenshot("variable-delete-used.png"),
+                Action::Click("Cancelar"),
                 Action::Click("Nome da nova variável"),
                 Action::Text("Mortes"),
                 Action::Key(Key::Enter, false),
@@ -251,14 +228,16 @@ fn native_game_variables_workflow() {
                 Action::Click("Fechar variáveis do jogo"),
                 Action::Wait(4),
                 Action::Check("var_kept"),
-                // Each test saves Melhor tempo; Parar and Jogar keep the test progress.
+                // Each test saves Melhor tempo at its initial value; Parar and Jogar keep the
+                // test progress.
                 Action::Click("Jogar"),
                 Action::Wait(10),
                 Action::Click("Parar"),
                 Action::Click("Jogar"),
                 Action::Wait(10),
                 Action::Click("Parar"),
-                Action::Click("Variáveis do jogo"),
+                Action::Click("Projeto"),
+                Action::Click("Variáveis do jogo…"),
                 Action::Wait(4),
                 Action::Check("var_test_progress"),
                 Action::Click("Apagar progresso do teste"),
@@ -280,5 +259,5 @@ fn native_game_variables_workflow() {
     );
     std::fs::write(output.join("native-variables.txt"), &text).unwrap();
     assert!(report.done && report.error.is_none(), "{text}");
-    assert_eq!(report.screenshots.len(), 5, "{text}");
+    assert_eq!(report.screenshots.len(), 4, "{text}");
 }

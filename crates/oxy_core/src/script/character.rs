@@ -1,8 +1,8 @@
 //! The 3D character's commands for scripts (design §5.4): the methods of `obj.character`, which
-//! do what the nodes of Personagem 3D do through the same operations of the `Runtime`, with the
-//! names a script gives (`"crouch"`, `"agile"`, `"speed"`) checked before them, so a wrong one
-//! is refused with the names there are. Its state reads through `views`. A teleport that finds
-//! no room is no error: it returns false and why, as Teleportar com segurança tells it.
+//! act through the operations of the `Runtime`, with the names a script gives (`"crouch"`,
+//! `"agile"`, `"speed"`) checked before them, so a wrong one is refused with the names there are.
+//! Its state reads through `views`. A teleport that finds no room is no error: it returns false
+//! and why.
 use super::api::{finite, flag, option_name, text};
 use super::errors::closest;
 use super::handles::In;
@@ -17,8 +17,7 @@ use glam::Vec2;
 use mlua::{Function, Lua, Table, Value as LuaValue};
 use std::rc::Rc;
 
-/// The values of the motor `set_param` and `get_param` name, as Alterar parâmetro do personagem
-/// lists them.
+/// The values of the motor `set_param` and `get_param` name.
 pub(crate) const PARAMETERS: [&str; 20] = [
     "speed",
     "sprint_speed",
@@ -42,7 +41,7 @@ pub(crate) const PARAMETERS: [&str; 20] = [
     "angular_speed",
 ];
 
-/// The options `set_option` names, as Alterar opção do personagem lists them.
+/// The options `set_option` names.
 pub(crate) const OPTIONS: [&str; 5] = [
     "automatic_input",
     "slide_enabled",
@@ -51,14 +50,14 @@ pub(crate) const OPTIONS: [&str; 5] = [
     "face_look",
 ];
 
-/// The postures `set_posture` names, as the node `character.posture` lists them.
+/// The postures `set_posture` names.
 pub(crate) const POSTURES: [&str; 3] = ["sprint", "crouch", "slide"];
 
-/// The channels `block` and `block_reasons` name, as the node `character.block` lists them.
+/// The channels `block` and `block_reasons` name.
 pub(crate) const CHANNELS: [&str; 2] = ["movement", "look"];
 
-/// The profiles `apply_profile` names, as the node `character.profile` lists them, and
-/// `"agile"`, the generic name of `"parkour"` (design §5.1), which projects keep.
+/// The profiles `apply_profile` names: `"agile"` is the generic name of `"parkour"` (design §5.1),
+/// which projects keep.
 pub(crate) const PROFILES: [&str; 4] = ["direct", "agile", "chained", "parkour"];
 
 /// The character before `:`.

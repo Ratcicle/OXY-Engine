@@ -3,6 +3,11 @@ use super::*;
 use oxy_core::geometry::proportional::{Falloff, MAX_RADIUS, MIN_RADIUS, Reach};
 use oxy_render::collider_debug::project;
 
+/// Asks for the larger copy of the texture an operation needs.
+const LAST_OPERATION: &str = "Última operação · ";
+const ALLOW_EXPANSION: &str =
+    "Autorize a cópia ampliada da textura nas propriedades ou pressione Esc.";
+
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(super) enum Direction {
     #[default]
@@ -93,6 +98,10 @@ impl Preview {
                     .to_owned()
             })
         })
+    }
+    /// The texture has no room for the new faces, and the person did not allow a larger copy.
+    fn waits_for_space(&self) -> bool {
+        self.needs_space && !self.allow_expansion
     }
     pub(super) fn neutral(&self) -> bool {
         match self.operation {
@@ -286,8 +295,8 @@ impl Editor {
         let Some(p) = self.modeling.preview.as_ref() else {
             return;
         };
-        if p.needs_space && !p.allow_expansion {
-            self.warn("Autorize a cópia ampliada da textura nas propriedades ou pressione Esc.");
+        if p.waits_for_space() {
+            self.warn(ALLOW_EXPANSION);
             return;
         }
         // A refused Arredondar stays open on its refusal, which the card shows: no notice, and
@@ -297,7 +306,8 @@ impl Editor {
         }
         let p = self.modeling.preview.as_ref().unwrap();
         if let Some(reason) = p.blocked() {
-            self.warn(reason);
+            self.warn(reason.clone());
+            self.modeling.refusal_told = Some(reason);
             return;
         }
         // A proportional Transform released on an error keeps its last valid values.
@@ -374,16 +384,40 @@ impl Editor {
                 .scene()
                 .entity(&entity)
                 .and_then(|e| e.mesh.as_ref())
-                .map_or(0, EditableMesh::revision);
+                .map(EditableMesh::revision);
             self.modeling.note = Some(Note {
                 text,
-                entity,
+                entity: Some(entity),
                 revision,
                 selection: self.modeling.selection.clone(),
             });
         }
     }
+    /// Takes off the screen the refusal told of a card once it is not what holds the card: the
+    /// values changed, or the operation ended.
+    fn follow_refusal_told(&mut self) {
+        let now = self.modeling.preview.as_ref().and_then(Preview::blocked);
+        if let Some(told) = self
+            .modeling
+            .refusal_told
+            .take_if(|told| now.as_ref() != Some(told))
+        {
+            self.retire_notices(&told);
+        }
+    }
     pub(in crate::app) fn mesh_preview_panel(&mut self, ui: &mut egui::Ui) {
+        if self.modeling.refusal_told.is_some() {
+            self.follow_refusal_told();
+        }
+        if !self
+            .modeling
+            .preview
+            .as_ref()
+            .is_some_and(Preview::waits_for_space)
+        {
+            // The copy was allowed, is not needed any more, or the operation ended.
+            self.retire_notices(ALLOW_EXPANSION);
+        }
         self.validate_last_mesh_operation();
         let armed = self.modeling.preview.is_some();
         let candidate = if let Some(p) = self.modeling.preview.as_ref() {
@@ -394,17 +428,17 @@ impl Editor {
             return;
         };
         // Only the small controls are copied during drawing. The immutable mesh,
-        // original entity/graph and selected component IDs remain borrowed.
+        // original entity and selected component IDs remain borrowed.
         let mut controls = Controls::from(candidate);
         let before = controls.reach();
         let mut edit = Edit::default();
-        let (title, trailing) = if armed {
-            (candidate.title().to_owned(), "Em prévia")
+        let (title, trailing): (egui::WidgetText, _) = if armed {
+            (candidate.title().into(), "Em prévia")
         } else {
-            (format!("Última operação · {}", candidate.title()), "")
+            (small_title(LAST_OPERATION, candidate.title()).into(), "")
         };
         let mut action = None;
-        crate::widgets::panel_card(ui, candidate.icon(), &title, trailing, armed, |ui| {
+        crate::widgets::panel_card(ui, candidate.icon(), title, trailing, armed, |ui| {
             if armed && !candidate.started && !candidate.waits_for_apply() {
                 crate::widgets::hint(ui, "Arraste a alça na cena ou informe um valor.");
             } else if !armed {
@@ -425,8 +459,11 @@ impl Editor {
                     ui,
                     "A ampliação preserva a pintura e cria uma textura independente para esta peça.",
                 );
-                let response =
-                    ui.checkbox(&mut controls.allow_expansion, "Criar cópia ampliada (2×)");
+                let response = crate::studio::check(
+                    ui,
+                    &mut controls.allow_expansion,
+                    "Criar cópia ampliada (2×)",
+                );
                 if response.changed() {
                     edit.changed = true;
                     edit.ended = true;
@@ -761,7 +798,7 @@ struct Edit {
     /// "Selecionar a curva toda" was clicked.
     whole_curve: bool,
 }
-/// UI values have no mesh, pixels, graph, component arrays or gesture ownership. The edição
+/// UI values have no mesh, pixels, component arrays or gesture ownership. The edição
 /// proporcional is kept flat, so the whole stays within 32 bytes: a nested `Reach` would bring
 /// its own padding.
 #[derive(Clone, Copy, PartialEq)]
@@ -814,8 +851,18 @@ impl Controls {
         p.per_face = self.per_face;
         p.direction = self.direction;
         p.allow_expansion = self.allow_expansion;
+        // Espelhar geometria: a weld still as the card gives it for the axis follows a new
+        // axis, so choosing an axis never brings the refusal of a weld nobody asked for.
+        let follows = p.operation == Operation::Mirror
+            && self.axis != p.axis
+            && self.weld == p.weld
+            && p.weld == super::welds_by_default(&p.source, &p.original, p.axis);
+        p.weld = if follows {
+            super::welds_by_default(&p.source, &p.original, self.axis)
+        } else {
+            self.weld
+        };
         p.axis = self.axis;
-        p.weld = self.weld;
         // Only a Transform takes it, and its weights are computed again only on a change.
         p.set_proportional(self.prop_on, self.reach());
     }
@@ -1447,49 +1494,46 @@ fn step_rows(ui: &mut egui::Ui, p: &Preview, edit: &mut Edit) {
         edit.whole_curve = true;
     }
 }
+/// The title of a card with what it is ("Última operação · ") small before its name: the
+/// longest name fits the panel as it opens.
+pub(super) fn small_title(what: &str, name: &str) -> egui::text::LayoutJob {
+    use crate::theme;
+    let mut title = egui::text::LayoutJob::default();
+    for (text, font, color) in [
+        (what, egui::FontId::proportional(11.5), theme::TEXT_MUTED),
+        (name, theme::medium(12.5), theme::TEXT),
+    ] {
+        let mut format = egui::TextFormat::simple(font, color);
+        format.valign = egui::Align::Center;
+        title.append(text, 0., format);
+    }
+    title
+}
 /// Aplicar and Cancelar of a card in preview: Some(true) to apply, Some(false) to cancel.
 fn footer(ui: &mut egui::Ui, p: &Preview) -> Option<bool> {
-    let mut action = None;
     ui.add_space(4.);
     ui.separator();
-    let row = egui::vec2(ui.available_width(), crate::theme::CONTROL_HEIGHT + 4.);
-    ui.allocate_ui_with_layout(
-        row,
-        egui::Layout::right_to_left(egui::Align::Center),
-        |ui| {
-            let blocked = p.blocked().is_some();
-            if ui
-                .add_enabled(
-                    p.started && !blocked,
-                    egui::Button::new(egui::RichText::new("Aplicar").color(egui::Color32::WHITE))
-                        .fill(crate::theme::ACCENT)
-                        .shortcut_text(
-                            egui::RichText::new("Enter")
-                                .color(egui::Color32::from_rgb(214, 228, 245)),
-                        ),
-                )
-                .on_hover_text("Aplica a operação com os valores atuais.")
-                .on_disabled_hover_text(if !blocked {
-                    "Arraste a alça ou informe um valor primeiro."
-                } else if p.operation == Operation::Bevel {
-                    "Ajuste a largura até a prévia ser aceita, ou cancele."
-                } else {
-                    "Ajuste os valores até a prévia ser aceita, ou cancele."
-                })
-                .clicked()
-            {
-                action = Some(true);
-            }
-            if ui
-                .add(egui::Button::new("Cancelar").shortcut_text("Esc"))
-                .on_hover_text("Descarta a prévia; a peça volta ao estado anterior.")
-                .clicked()
-            {
-                action = Some(false);
-            }
-        },
-    );
-    action
+    let blocked = p.blocked().is_some();
+    let space = !blocked && p.waits_for_space();
+    let ready = p.started && !blocked && !space;
+    let [apply, cancel] = crate::widgets::apply_cancel(ui, ready, 0., |_| {});
+    let apply = apply
+        .on_hover_text("Aplica a operação com os valores atuais.")
+        .on_disabled_hover_text(if space {
+            "Marque Criar cópia ampliada (2×) ou cancele."
+        } else if !blocked {
+            "Arraste a alça ou informe um valor primeiro."
+        } else if p.operation == Operation::Bevel {
+            "Ajuste a largura até a prévia ser aceita, ou cancele."
+        } else {
+            "Ajuste os valores até a prévia ser aceita, ou cancele."
+        });
+    let cancel = cancel.on_hover_text("Descarta a prévia; a peça volta ao estado anterior.");
+    if apply.clicked() {
+        Some(true)
+    } else {
+        cancel.clicked().then_some(false)
+    }
 }
 /// Which vertices a weld by distance looks at, as the card says it.
 fn merge_reach(selection: &Components) -> &'static str {
@@ -2159,7 +2203,14 @@ mod tests {
     fn the_mirror_card_changes_axis_and_weld_with_one_click_each() {
         let ctx = egui::Context::default();
         crate::theme::apply(&ctx);
-        let p = card_of(Operation::Mirror, whole());
+        // The cube is centred on its pivot, across the plane: the card opens with the weld off.
+        let mut p = card_of(Operation::Mirror, whole());
+        let mut controls = Controls::from(&p);
+        card(&ctx, &p, &mut controls, vec![]);
+        let (_, output) = card(&ctx, &p, &mut controls, vec![]);
+        assert!(painted(&output).iter().any(|(text, _)| text == "Desligado"));
+        // As it opens on a piece on one side of the plane.
+        p.weld = true;
         let mut controls = Controls::from(&p);
         card(&ctx, &p, &mut controls, vec![]);
         let (edit, output) = card(&ctx, &p, &mut controls, vec![]);
@@ -2196,6 +2247,48 @@ mod tests {
         let mut applied = p.clone();
         controls.apply(&mut applied);
         assert!(applied.axis == mirror::Axis::Y && !applied.weld);
+    }
+
+    /// Choosing an axis never brings the refusal of a weld nobody asked for: a weld still as
+    /// the card gave it follows the new axis, and one the person chose stays as chosen.
+    #[test]
+    fn the_mirror_weld_follows_the_axis_until_the_person_chooses_it() {
+        // Half a model along Y: the pivot on the border where the halves meet, the piece
+        // across the planes of X and Z.
+        let mut p = card_of(Operation::Mirror, whole());
+        p.original.transform.pivot = [0., -0.5, 0.];
+        let choose = |p: &mut Preview, axis: mirror::Axis, weld: Option<bool>| {
+            let mut controls = Controls::from(&*p);
+            controls.axis = axis;
+            controls.weld = weld.unwrap_or(controls.weld);
+            controls.apply(p);
+            p.weld
+        };
+        // What the preview asks of the core, as `reshape` does.
+        let mirrored = |p: &Preview| {
+            let pivot = p.original.transform.pivot[p.axis as usize];
+            oxy_core::studio::mesh::mirror_about(&p.source, p.axis, p.weld, pivot)
+        };
+        // As the card opens on X, across the piece.
+        assert!(!p.weld);
+        assert!(choose(&mut p, mirror::Axis::Y, None));
+        assert!(mirrored(&p).is_ok());
+        assert!(!choose(&mut p, mirror::Axis::Z, None));
+        assert!(mirrored(&p).is_ok());
+        // Asked for across the piece, the weld stays on other axes too, and is refused there
+        // with what to do.
+        assert!(choose(&mut p, mirror::Axis::Z, Some(true)));
+        assert!(choose(&mut p, mirror::Axis::X, None));
+        let refused = mirrored(&p).err().unwrap();
+        assert!(refused.contains("desligue a solda"), "{refused}");
+        assert!(choose(&mut p, mirror::Axis::Y, None));
+        // Turned off where it would hold, it stays off.
+        assert!(!choose(&mut p, mirror::Axis::Y, Some(false)));
+        assert!(!choose(&mut p, mirror::Axis::X, None));
+        // The other cards never read it.
+        let mut thick = card_of(Operation::Solidify, whole());
+        thick.weld = false;
+        assert!(!choose(&mut thick, mirror::Axis::Y, None));
     }
 
     #[test]
@@ -2401,5 +2494,88 @@ mod tests {
             !shown.iter().any(|t| t == "Raio" || t == "Forma"),
             "{shown:?}"
         );
+    }
+
+    /// The title of the last operation is whole in the Properties as they open, whatever the
+    /// operation.
+    #[test]
+    fn the_titles_of_the_cards_are_whole() {
+        for (what, name, trailing) in [
+            (LAST_OPERATION, "Mover componentes", ""),
+            (LAST_OPERATION, "Escalar componentes", ""),
+            (LAST_OPERATION, "Espelhar geometria", ""),
+            (LAST_OPERATION, "Mesclar por distância", ""),
+            ("Nova forma · ", "Cubo chanfrado", "Em prévia"),
+            ("Ajustar forma · ", "Cubo chanfrado", "Em prévia"),
+        ] {
+            let ctx = egui::Context::default();
+            crate::theme::apply(&ctx);
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1920., 1001.),
+                )),
+                ..Default::default()
+            };
+            let output = ctx.run(input, |ctx| {
+                crate::widgets::properties_panel(ctx, |ui| {
+                    let icon = crate::icons::Icon::Extrude;
+                    let title = small_title(what, name);
+                    crate::widgets::panel_card(ui, icon, title, trailing, false, |_| {});
+                });
+            });
+            let whole = format!("{what}{name}");
+            let shown = output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) if text.galley.text() == whole => Some(text),
+                    _ => None,
+                });
+            let galley = &shown.expect(name).galley;
+            assert!(!galley.elided, "{name}: {:?}", galley.size());
+        }
+    }
+
+    /// Aplicar waits for the larger copy of the texture to be allowed.
+    #[test]
+    fn aplicar_waits_for_the_larger_copy() {
+        let mut p = preview();
+        p.started = true;
+        p.needs_space = true;
+        for allowed in [false, true] {
+            p.allow_expansion = allowed;
+            let ctx = egui::Context::default();
+            crate::theme::apply(&ctx);
+            let mut asked = None;
+            let mut frame = |events: Vec<egui::Event>| {
+                let input = egui::RawInput {
+                    events,
+                    ..Default::default()
+                };
+                ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        ui.set_max_width(256.);
+                        asked = asked.or(footer(ui, &p));
+                    });
+                })
+            };
+            let output = frame(vec![]);
+            let texts = painted(&output);
+            let (_, at) = texts
+                .iter()
+                .find(|(t, _)| t.starts_with("Aplicar"))
+                .unwrap();
+            let button = |pressed| egui::Event::PointerButton {
+                pos: *at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(vec![egui::Event::PointerMoved(*at)]);
+            frame(vec![button(true)]);
+            frame(vec![button(false)]);
+            assert_eq!(asked, allowed.then_some(true));
+        }
     }
 }

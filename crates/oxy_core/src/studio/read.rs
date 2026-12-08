@@ -47,7 +47,7 @@ pub const OPTIONS: [(&str, &[&str]); 5] = [
         "components",
         &["select", "space", "data", "offset", "limit"],
     ),
-    ("uv", &["select", "offset", "limit"]),
+    ("uv", &["select", "seams", "offset", "limit"]),
     (
         "texture",
         &[
@@ -109,6 +109,8 @@ pub struct Query {
     pub top: usize,
     pub palette: Option<usize>,
     pub faces: bool,
+    /// uv: the seams listed, paged, in place of the islands or the corners.
+    pub seams: bool,
     pub clip: Option<String>,
     pub times: Vec<f32>,
     pub targets: Vec<String>,
@@ -267,6 +269,7 @@ impl Query {
             top,
             palette,
             faces: arg(args, "faces")?.unwrap_or(false),
+            seams: arg(args, "seams")?.unwrap_or(false),
             clip: text("clip")?,
             times,
             targets: arg(args, "targets")?.unwrap_or_default(),
@@ -709,7 +712,9 @@ fn image_areas(mesh: &EditableMesh, size: [u32; 2]) -> Vec<f64> {
 }
 
 /// `what: "uv"`: the islands (or, with `select`, the corners of those faces), the faces that
-/// lie on one another and the texel density, in pixels of the texture.
+/// lie on one another and the texel density, in pixels of the texture. `seams_total` counts the
+/// edges two of those faces (every face without `select`) share where their UVs part; with
+/// `seams`, they are what the page lists, in place of the islands or the corners.
 fn uv_read(
     project: &Project,
     images: &TextureCache,
@@ -752,8 +757,48 @@ fn uv_read(
     overlapping.truncate(MAX_OVERLAPS);
     answer.insert("overlapping_faces".into(), json!(overlapping));
     answer.insert("islands_total".into(), json!(islands.len()));
+    let selection = match &query.select {
+        Some(spec) => {
+            let selection = spec.resolve(&mesh, &Context::new(&entity.name, world))?;
+            if selection.mode != Mode::Face {
+                return Err(format!(
+                    "select do uv precisa ser de faces; veio de {}",
+                    match selection.mode {
+                        Mode::Edge => "arestas",
+                        _ => "vértices",
+                    }
+                ));
+            }
+            Some(selection)
+        }
+        None => None,
+    };
+    // The seams: edges two of the faces read share, where their UVs part.
+    let seams = uv::seams(
+        &mesh,
+        selection.as_ref().map_or(&all, |selection| &selection.ids),
+    );
+    answer.insert("seams_total".into(), json!(seams.len()));
+    if query.seams {
+        let prepared = mesh.prepared();
+        let data = mesh.data();
+        let kept = page(seams, query, &mut answer);
+        let items: Vec<Json> = kept
+            .iter()
+            .map(|edge| {
+                let place = prepared.edges[edge];
+                let faces: Vec<ComponentId> = prepared.incident_faces[place]
+                    .iter()
+                    .map(|(face, _)| data.faces[*face].id)
+                    .collect();
+                json!({"edge": edge, "vertices": data.edges[place].vertices, "faces": faces})
+            })
+            .collect();
+        answer.insert("seams".into(), Json::Array(items));
+        return Ok(Json::Object(answer));
+    }
     let scale = |point: glam::Vec2| [point.x * size[0] as f32, point.y * size[1] as f32];
-    let Some(spec) = &query.select else {
+    let Some(selection) = selection else {
         let areas = image_areas(&mesh, size);
         let mut listed = Map::new();
         let kept = page(islands, query, &mut listed);
@@ -774,16 +819,6 @@ fn uv_read(
         answer.insert("islands".into(), Json::Array(items));
         return Ok(Json::Object(answer));
     };
-    let selection = spec.resolve(&mesh, &Context::new(&entity.name, world))?;
-    if selection.mode != Mode::Face {
-        return Err(format!(
-            "select do uv precisa ser de faces; veio de {}",
-            match selection.mode {
-                Mode::Edge => "arestas",
-                _ => "vértices",
-            }
-        ));
-    }
     let island_of: HashMap<ComponentId, usize> = islands
         .iter()
         .enumerate()
@@ -1006,7 +1041,7 @@ fn clip(scene: &Scene, owner: &Entity, query: &Query) -> Result<Json, String> {
     answer.insert(
         "clip".into(),
         json!({"id": clip.id, "name": clip.name, "duration": clip.duration,
-               "looping": clip.looping}),
+               "looping": clip.looping, "play_on_start": clip.play_on_start}),
     );
     let name = |id: &str| scene.entity(id).map(|e| e.name.clone());
     let keys: Vec<Json> = clip

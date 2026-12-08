@@ -15,21 +15,19 @@ const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const INSTRUCTIONS: &str = "OXY Engine is a desktop game editor (Rust). A project has scenes (2D \
 or 3D); a scene is a flat list of objects with parent links; objects have a transform, an optional \
 shape, material, attributes, components (colliders, character, platform, camera control, 2D \
-movement), a logic graph of nodes and animation clips. Start with oxy_status, then oxy_project and \
+movement), scripts and animation clips. Start with oxy_status, then oxy_project and \
 oxy_scene; when the person wants a new game, oxy_new_project creates its project (on files) in the \
 folder they name. Game logic is Luau scripts: .luau files in any folder of the project folder \
 (folders starting with '.' are outside), named by their path from it (Pista/porta.luau); read \
 the API you need in oxy_catalog (api) first, write and check them with oxy_scripts (or your file \
 tools), require modules with require(\"@project/Folder/name\"), attach them with oxy_apply \
 attach_script and test with oxy_simulate (script_errors, check_vm_reset); their errors come as \
-<path>.luau:LINE, and oxy_scripts vscode sets VS Code up for the person. The logic node graph is \
-legacy (frozen since 0.7) and still runs: oxy_catalog nodes lists its nodes; clear_logic takes an \
-object's graph off once a script does its work. Reads are compact JSON with floats rounded \
+<path>.luau:LINE, and oxy_scripts vscode sets VS Code up for the person. Reads are compact JSON with floats rounded \
 to 4 decimals (4 significant digits below 1; under 0.00001 they read 0): long lists come in pages \
-(limit, offset, next_offset), oxy_entity summarizes logic and geometry unless asked in full, and \
+(limit, offset, next_offset), oxy_entity summarizes geometry unless asked in full, and \
 world positions and boxes (oxy_scene fields, oxy_entity) measure distances across parent groups; \
 oxy_studio reads meshes, their components, UVs, texture pixels and animation keys exactly. Edit the project only through oxy_apply (atomic batches, validated with the editor's own rules) \
-and oxy_import (PNG and WAV files the person points you to). In a project in folders (oxy_project \
+and oxy_import (PNG and WAV files, or another project's .modelo.json, the person points you to). In a project in folders (oxy_project \
 layout: tree) the project folder is the Library: .png, .wav, <Name>.modelo.json and .luau files in \
 any folder, named after their files (unique per kind); oxy_project lists folders and scripts, and \
 with folder what one holds. Move, rename and delete files and folders with oxy_apply (create_folder, \
@@ -262,12 +260,12 @@ mod tests {
         );
         let entity = echo(
             "oxy_entity",
-            json!({"ids": ["a", "b"], "fields": ["world"], "graph": "full"}),
+            json!({"ids": ["a", "b"], "fields": ["world"], "geometry": "full"}),
         );
         assert_eq!(entity["method"], "entity");
         assert_eq!(
             entity["params"],
-            json!({"ids": ["a", "b"], "fields": ["world"], "graph": "full"})
+            json!({"ids": ["a", "b"], "fields": ["world"], "geometry": "full"})
         );
         let found = echo("oxy_find", json!({"text": "porta", "offset": 2}));
         assert_eq!(found["params"], json!({"text": "porta", "offset": 2}));
@@ -294,12 +292,13 @@ mod tests {
         // argument does not.
         let console = echo(
             "oxy_console",
-            json!({"since": 7, "origin": ["jogo", "logica"]}),
+            json!({"since": 7, "origin": ["jogo", "agente"]}),
         );
         assert_eq!(console["method"], "console");
         assert_eq!(
             console["params"],
-            json!({"since": 7, "origin": ["jogo", "logica"], "limit": null})
+            json!({"since": 7, "origin": ["jogo", "agente"], "limit": null, "level": null,
+                   "script": null})
         );
         let image = std::env::temp_dir().join("placa.png").display().to_string();
         let import = echo(
@@ -357,6 +356,20 @@ mod tests {
                 &json!({"action": "write", "path": "scripts/porta.luau", "text": "return {}\n"})
             )
         );
+        // An edit too, checked first and sent as it came.
+        let edits = json!([{"old": "return {}", "new": "return { a = 1 }"}]);
+        let edited = echo(
+            "oxy_scripts",
+            json!({"project": "C:/ao-vivo/project.oxy.json", "action": "edit",
+                   "path": "scripts/porta.luau", "edits": edits}),
+        );
+        assert_eq!(
+            (&edited["method"], &edited["params"]),
+            (
+                &json!("scripts"),
+                &json!({"action": "edit", "path": "scripts/porta.luau", "edits": edits})
+            )
+        );
         // Renaming reaches it too, which runs it as its commands on its project's folder.
         let renamed = echo(
             "oxy_scripts",
@@ -412,6 +425,7 @@ mod tests {
         for args in [
             json!({"action": "apagar"}),
             json!({"action": "write", "path": "../fora.luau", "text": ""}),
+            json!({"action": "edit", "path": "a.luau", "edits": [{"old": "x", "new": "x"}]}),
         ] {
             assert!(tools.call("oxy_scripts", &args).is_err(), "{args}");
         }
@@ -449,8 +463,8 @@ mod tests {
         );
         assert_eq!(
             methods.iter().filter(|m| *m == "scripts").count(),
-            2,
-            "{methods:?}"
+            3,
+            "write, edit and rename; the refused ones never reach the editor: {methods:?}"
         );
         assert_eq!(
             methods.iter().filter(|m| *m == "studio").count(),
@@ -473,6 +487,8 @@ mod tests {
         let file = dir.join(persistence::PROJECT_FILE);
         let project = editing::blank_project("Arquivo", SceneKind::ThreeD).unwrap();
         persistence::save_project(&file, &project).unwrap();
+        let script = "return { on_start = function() print('pelo MCP') end }\n";
+        std::fs::write(dir.join("caixa.luau"), script).unwrap();
         let mut tools = tools::Tools::default();
         let project_arg = dir.display().to_string();
         let applied = tools
@@ -480,11 +496,7 @@ mod tests {
                 "oxy_apply",
                 &json!({"project": project_arg, "commands": [
                     {"op": "create_entity", "kind": {"type": "shape", "shape": "Cube"}, "name": "Caixa"},
-                    {"op": "add_node", "entity": "$0", "operation": "event.scene_start"},
-                    {"op": "add_node", "entity": "$0", "operation": "debug.message",
-                     "params": {"message": {"Text": "pelo MCP"}}},
-                    {"op": "connect", "entity": "$0", "from_node": "$1", "from_port": "exec",
-                     "to_node": "$2", "to_port": "exec"},
+                    {"op": "attach_script", "entity": "$0", "path": "caixa.luau"},
                 ]}),
             )
             .unwrap();
@@ -546,8 +558,8 @@ mod tests {
             std::fs::read(dir.join(".oxy/agente/project.oxy.json.bak")).unwrap(),
             original
         );
-        // Organized in folders on the way, the project as it was is in the full copy, and no
-        // backup of the format is left beside it.
+        // Organized in folders on the way, the project as it was is in the full copy, and only
+        // there.
         assert_eq!(saved["layout"], "Tree");
         let copy = std::fs::read_dir(dir.join(".oxy/backup"))
             .unwrap()
@@ -558,14 +570,8 @@ mod tests {
             std::fs::read(copy.join(persistence::PROJECT_FILE)).unwrap(),
             original
         );
-        let names: Vec<String> = std::fs::read_dir(&dir)
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        assert!(
-            names.iter().all(|name| !name.contains(".schema-")),
-            "{names:?}"
-        );
+        let kept = std::fs::read_dir(dir.join(".oxy/backup")).unwrap().count();
+        assert_eq!(kept, 1);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -579,14 +585,7 @@ mod tests {
             .find(|t| t["name"] == "oxy_simulate")
             .cloned()
             .unwrap();
-        for option in [
-            "setup",
-            "spawn",
-            "until",
-            "actions",
-            "actions_filter",
-            "watch",
-        ] {
+        for option in ["setup", "spawn", "until", "watch"] {
             assert!(
                 simulate["inputSchema"]["properties"].get(option).is_some(),
                 "{option}"
@@ -618,6 +617,9 @@ mod tests {
         let project = editing::blank_project("Simulação", SceneKind::ThreeD).unwrap();
         persistence::save_project(&file, &project).unwrap();
         let saved = std::fs::read(&file).unwrap();
+        let script = "local M = {}\nfunction M.ready()\n    print('pronto')\nend\n\
+                      function M.on_start(self)\n    self:after(0.25, M.ready)\nend\nreturn M\n";
+        std::fs::write(dir.join("espera.luau"), script).unwrap();
         let mut tools = tools::Tools::default();
         let project_arg = dir.display().to_string();
         let output = tools
@@ -627,15 +629,7 @@ mod tests {
                     "setup": [
                         {"op": "create_entity", "kind": {"type": "shape", "shape": "Cube"},
                          "name": "Teste"},
-                        {"op": "add_node", "entity": "$0", "operation": "event.scene_start"},
-                        {"op": "add_node", "entity": "$0", "operation": "control.wait",
-                         "params": {"seconds": {"Number": 0.25}}},
-                        {"op": "add_node", "entity": "$0", "operation": "debug.message",
-                         "params": {"message": {"Text": "pronto"}}},
-                        {"op": "connect", "entity": "$0", "from_node": "$1", "from_port": "exec",
-                         "to_node": "$2", "to_port": "exec"},
-                        {"op": "connect", "entity": "$0", "from_node": "$2", "from_port": "exec",
-                         "to_node": "$3", "to_port": "exec"},
+                        {"op": "attach_script", "entity": "$0", "path": "espera.luau"},
                     ],
                     "spawn": {"entity": "$0", "position": [1.0, 2.0, 3.0]},
                     "watch": [{"id": "$0", "fields": ["position"]}],
@@ -645,9 +639,9 @@ mod tests {
         let report: Json = serde_json::from_str(&output.text).unwrap();
         assert_eq!(report["stopped_at"]["reason"], "log_contains", "{report}");
         assert!((report["stopped_at"]["time"].as_f64().unwrap() - 0.25).abs() < 0.05);
-        assert_eq!(report["logs"][0]["text"], "pronto");
-        assert_eq!(report["logs"][0]["object"]["name"], "Teste");
-        assert_eq!(report["setup"].as_array().unwrap().len(), 6);
+        assert_eq!(report["logs"][0]["text"], "Teste · pronto");
+        assert_eq!(report["logs"][0]["script"]["path"], "espera.luau");
+        assert_eq!(report["setup"].as_array().unwrap().len(), 2);
         let position = &report["watched"][0]["samples"][0]["position"];
         for (axis, expected) in [1.0, 2.0, 3.0].into_iter().enumerate() {
             assert!(
@@ -655,10 +649,6 @@ mod tests {
                 "{position}"
             );
         }
-        assert!(
-            report["actions"][0]["count"].is_number(),
-            "summary by default"
-        );
         assert_eq!(
             std::fs::read(&file).unwrap(),
             saved,
@@ -666,8 +656,8 @@ mod tests {
         );
         assert_eq!(
             std::fs::read_dir(&dir).unwrap().count(),
-            1,
-            "no backup either"
+            2,
+            "the project and the script: no backup either"
         );
         for (args, expected) in [
             (
@@ -679,7 +669,6 @@ mod tests {
                 "Objetos observados inválidos",
             ),
             (json!({"until": {"cena": true}}), "until"),
-            (json!({"actions": "tudo"}), "Modo de ações inválido"),
             (json!({"spawn": {"entity": "x"}}), "spawn inválido"),
         ] {
             let mut args = args;

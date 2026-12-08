@@ -3,7 +3,7 @@ use super::*;
 #[path = "../../../oxy_core/examples/support/pause_menu.rs"]
 mod pause_menu;
 
-/// The line the Console gets when Sair do jogo ends the test.
+/// The line the Console gets when `game.quit` ends the test.
 const QUIT_LINE: &str = "O jogo pediu para sair; o teste foi encerrado.";
 
 impl NativeQa {
@@ -48,7 +48,7 @@ impl NativeQa {
         let fired = runtime.map_or(0, |rt| {
             rt.logs
                 .iter()
-                .filter(|l| l.text.ends_with("] disparo"))
+                .filter(|l| l.text == "Disparo · disparo")
                 .count()
         });
         let state = format!(
@@ -64,7 +64,7 @@ impl NativeQa {
         };
         match label {
             "pause_playing" => ensure(
-                self.editor.showing_game()
+                self.editor.playing()
                     && runtime.is_some_and(|rt| rt.has_pause_menu())
                     && capture
                     && !paused
@@ -203,7 +203,7 @@ fn native_game_pause_workflow() {
     let folder = std::env::temp_dir().join(format!("oxy-editor-pause-{}", new_id()));
     std::fs::create_dir_all(&output).unwrap();
     let path = folder.join("project.oxy.json");
-    oxy_core::persistence::save_project(&path, &pause_menu::fixture()).unwrap();
+    pause_menu::save(&folder, &pause_menu::fixture());
     let report = Arc::new(Mutex::new(Report::default()));
     let shared = report.clone();
     let artifacts = output.clone();

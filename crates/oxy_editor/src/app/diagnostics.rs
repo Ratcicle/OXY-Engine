@@ -28,21 +28,17 @@ impl Editor {
             .play
             .runtime
             .as_ref()
-            .filter(|_| self.showing_game())
+            .filter(|_| self.playing())
             .map_or(self.scene(), |r| r.scene());
         let count = scene.entities.len();
         let view = oxy_core::scene_view::SceneView::new(scene);
         let visible = scene.entities.iter().filter(|e| view.visible(e)).count();
-        let nodes = scene
-            .entities
-            .iter()
-            .map(|e| e.graph.nodes.len())
-            .sum::<usize>();
         let retained = self
             .play
             .runtime
             .as_ref()
             .map_or([0; 4], |r| r.retained_counts());
+        let [hits, active_areas, ..] = retained;
         let counters = oxy_core::metrics::take();
         let (component_queries, component_cpu_bytes) = self.component_selection_stats();
         let mb = |bytes: f64| format!("{:.2} MiB", bytes / 1_048_576.);
@@ -142,25 +138,12 @@ impl Editor {
                 ],
             ),
             (
-                "LÓGICA E JOGO",
-                vec![
-                    (
-                        "Nós",
-                        format!(
-                            "{nodes} · {} tarefas pendentes",
-                            self.play.runtime.as_ref().map_or(0, |r| r.pending_tasks())
-                        ),
-                        "",
-                    ),
-                    (
-                        "Áreas",
-                        format!(
-                            "{} acertos · {} ativas · {} prontas · {} em espera",
-                            retained[0], retained[1], retained[2], retained[3]
-                        ),
-                        "Acertos vivos e áreas ativas, prontas e em espera.",
-                    ),
-                ],
+                "JOGO",
+                vec![(
+                    "Áreas",
+                    format!("{hits} acertos · {active_areas} ativas"),
+                    "Acertos vivos e áreas ativas.",
+                )],
             ),
         ];
         if oxy_core::metrics::ENABLED {
@@ -215,11 +198,8 @@ impl Editor {
                 (
                     "Índices",
                     format!(
-                        "{} construídos · {} candidatos · {} sobreposições · {} ações",
-                        counters.index_builds,
-                        counters.candidates,
-                        counters.overlaps,
-                        counters.actions
+                        "{} construídos · {} candidatos · {} sobreposições",
+                        counters.index_builds, counters.candidates, counters.overlaps
                     ),
                     "",
                 ),

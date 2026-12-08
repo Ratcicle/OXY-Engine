@@ -485,7 +485,7 @@ fn a_reload_warns_of_attributes_a_new_text_declares_that_objects_lack() {
         report.warnings,
         [
             "scripts/vida.luau declara agora Escudo e Nome, que Porta e Porta 2 não têm: ler dá nil \
-          até você parar o teste e anexar o script de novo, o que cria os atributos que faltam"
+          até você parar o teste e criar o que falta (Criar atributos que faltam, nas Propriedades)"
         ]
     );
     // The reload wrote nothing in the game's log nor changed its state.
@@ -495,6 +495,21 @@ fn a_reload_warns_of_attributes_a_new_text_declares_that_objects_lack() {
     let report = rt.reload_scripts(Arc::new(ScriptSources::from_texts([(PATH, &*third)])));
     assert_eq!(report.reloaded, [PATH]);
     assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    // One object alone.
+    project.scenes[0].entities.retain(|e| e.name != "Porta 2");
+    let options = RuntimeOptions {
+        scripts: Arc::new(ScriptSources::from_texts([(PATH, first)])),
+        ..Default::default()
+    };
+    let mut rt = Runtime::with_options(&project, &project.start_scene, options).unwrap();
+    let report = rt.reload_scripts(Arc::new(ScriptSources::from_texts([(PATH, &*second)])));
+    assert_eq!(
+        report.warnings,
+        [
+            "scripts/vida.luau declara agora Escudo e Nome, que Porta não tem: ler dá nil até \
+             você parar o teste e criar o que falta (Criar atributos que faltam, nas Propriedades)"
+        ]
+    );
 }
 
 #[test]
@@ -768,6 +783,96 @@ fn luau_lsp_reads_the_types_without_false_errors_and_catches_wrong_names() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// Loops over lists of objects, which `Object`'s generic timers made both solvers refuse
+/// (`Object` is not `Object`, the type gate of 0.7.3), and the character's event read by its new
+/// names and by those of 0.7.2.
+const LOOPS: &str = r#"--!strict
+local Loops = {}
+
+function Loops.on_start(self: Object)
+    for _, o in scene.with_attribute("Checkpoint atual") do
+        if o:has_attribute("Checkpoint atual") then
+            print(o.name)
+        end
+    end
+    for _, f in self:children() do
+        f:send("ligar", 1)
+        f:after(1, Loops.ping, 2)
+    end
+end
+
+function Loops.ping(self: Object, n: number)
+    print(self.name, n)
+end
+
+function Loops.on_character(self: Object, event: CharacterEvent)
+    if event.kind == "side" and event.contact_point and event.contact_normal then
+        print(event.contact_point == event.point, event.contact_normal == event.normal)
+    end
+    print(event.own_velocity, event.relative, event.horizontal_velocity, event.horizontal)
+    print(event.support_point, event.point, event.support_normal, event.normal, event.impact)
+    if event.contact then
+        print(event.contact.name)
+    end
+end
+
+return Loops
+"#;
+
+/// A typed script: its timers still have their data checked.
+const TYPED_TIMERS: &str = r#"--!strict
+local M = {}
+M.attributes = { Vida = 3 }
+M.state = { vezes = 0 }
+type Self = ScriptObject<typeof(M.attributes), typeof(M.state)>
+
+function M.com_numero(self: Self, n: number)
+    print(n + self.attr.Vida)
+end
+
+function M.on_start(self: Self)
+    self:after(1, M.com_numero, 3)
+    self:after(1, M.com_numero, "x")
+end
+
+return M
+"#;
+
+#[test]
+fn luau_lsp_reads_loops_over_objects_and_the_character_event_in_both_solvers() {
+    // Optional, as the test above.
+    let Some(lsp) = std::env::var_os("OXY_LUAU_LSP").map(PathBuf::from) else {
+        return;
+    };
+    let root = folder(&[
+        ("scripts/lacos.luau", LOOPS),
+        (
+            "scripts/lacos_soltos.luau",
+            &LOOPS.replace("--!strict\n", ""),
+        ),
+        (
+            "scripts/evento_errado.luau",
+            &LOOPS.replace("event.support_point,", "event.suport_point,"),
+        ),
+        ("scripts/temporizador.luau", TYPED_TIMERS),
+    ]);
+    script_files::setup_vscode(&root).unwrap();
+    for new_solver in [false, true] {
+        let good = ["scripts/lacos.luau", "scripts/lacos_soltos.luau"];
+        let (clean, said) = analyze(&lsp, &root, &good, new_solver);
+        assert!(
+            clean && diagnostics(&said).is_empty(),
+            "solver novo {new_solver}: {said}"
+        );
+        let (clean, said) = analyze(&lsp, &root, &["scripts/evento_errado.luau"], new_solver);
+        assert!(!clean && said.contains("suport_point"), "{said}");
+        let (clean, said) = analyze(&lsp, &root, &["scripts/temporizador.luau"], new_solver);
+        assert!(!clean && said.contains("temporizador.luau:13"), "{said}");
+        assert!(!said.contains("temporizador.luau:12"), "{said}");
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn luau_lsp_resolves_the_requires_the_engine_takes_with_the_luaurc_oxy_writes() {
     // Optional, as the test above: the parity of `require` in the host's tests, on disk.
@@ -814,7 +919,8 @@ fn luau_lsp_reads_every_example_typed_objects_and_the_module_in_both_solvers() {
     let Some(lsp) = std::env::var_os("OXY_LUAU_LSP").map(PathBuf::from) else {
         return;
     };
-    // The names of 0.8 are not in the types: their examples only show the error of using them.
+    // The names kept for the network are not in the types: their examples only show the error
+    // of using them.
     let examples: Vec<(String, String)> = registry::API
         .iter()
         .enumerate()
@@ -928,6 +1034,36 @@ fn luau_lsp_reads_every_example_typed_objects_and_the_module_in_both_solvers() {
         }
         let (clean, said) = analyze_with(&lsp, &root, &["modulo/errado.luau"], new_solver, false);
         assert!(!clean && said.contains("Key 'paly' not found"), "{said}");
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn luau_lsp_reads_the_scripts_of_the_guide_recipes_without_errors_in_both_solvers() {
+    // Optional, as the test above: the recipes in script the Guide shows and opens.
+    let Some(lsp) = std::env::var_os("OXY_LUAU_LSP").map(PathBuf::from) else {
+        return;
+    };
+    let files: Vec<(String, &str)> = oxy_core::guide_recipes::script_recipes()
+        .iter()
+        .flat_map(|recipe| {
+            recipe
+                .scripts
+                .iter()
+                .map(|(path, text)| (format!("{}/{path}", recipe.key), *text))
+        })
+        .collect();
+    assert!(files.len() >= 7, "{files:?}");
+    let borrowed: Vec<(&str, &str)> = files.iter().map(|(p, t)| (p.as_str(), *t)).collect();
+    let root = folder(&borrowed);
+    script_files::setup_vscode(&root).unwrap();
+    let paths: Vec<&str> = files.iter().map(|(path, _)| path.as_str()).collect();
+    for new_solver in [false, true] {
+        let (clean, said) = analyze(&lsp, &root, &paths, new_solver);
+        assert!(
+            clean && diagnostics(&said).is_empty(),
+            "solver novo {new_solver}: {said}"
+        );
     }
     std::fs::remove_dir_all(root).unwrap();
 }

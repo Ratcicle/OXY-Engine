@@ -351,3 +351,92 @@ fn fit_collider_shapes_spheres_capsules_and_the_piece_s_own_geometry() {
         assert_eq!(project, before);
     }
 }
+
+#[test]
+fn flat_shapes_get_a_thin_collider_and_a_stretched_sphere_is_noted() {
+    use oxy_core::{command, editing};
+    use serde_json::{Value as Json, json};
+    let mut project = editing::blank_project("Planos", SceneKind::ThreeD).unwrap();
+    let scene = project.start_scene.clone();
+    let run = |project: &mut Project, value: Json| {
+        command::apply_and_report(project, &scene, &command::parse(&value).unwrap())
+    };
+    let report = run(
+        &mut project,
+        json!([
+            {"op": "create_entity", "kind": {"type": "shape", "shape": "Plane"}, "name": "Chão"},
+            {"op": "update_entity", "entity": "$0", "patch": {"dimensions": [4.0, 1.0, 4.0]}},
+            {"op": "add_component", "entity": "$0", "component": "collider3d"},
+            {"op": "create_entity", "kind": {"type": "shape", "shape": "Disc"}, "name": "Linha"},
+            {"op": "add_component", "entity": "$3", "component": "sensor3d"},
+            {"op": "create_entity", "kind": {"type": "shape", "shape": "Disc"}, "name": "Tampa"},
+            {"op": "add_component", "entity": "$5", "component": "collider3d"},
+            {"op": "fit_collider", "entity": "$5", "shape": "auto"},
+        ]),
+    )
+    .unwrap();
+    let id = |index: &str| {
+        report["created"][index][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let collider = |project: &Project, id: &str| {
+        let e = project.scene(&scene).unwrap().entity(id).unwrap();
+        e.physics3d.clone().unwrap()
+    };
+    // The floor's box is a plate at the plane's height, where what stands on it stands.
+    let floor = collider(&project, &id("0"));
+    assert_eq!(
+        floor.shape,
+        CollisionShape::Box {
+            size: [4., 0.001, 4.]
+        }
+    );
+    assert_eq!(floor.center, [0.; 3]);
+    // A sensor's area keeps the height of the dimensions.
+    assert_eq!(
+        collider(&project, &id("3")).shape,
+        CollisionShape::Box { size: [1.; 3] }
+    );
+    // The notes, the fitted disc's left out.
+    assert_eq!(
+        report["warnings"],
+        json!([
+            "Comando 2 (add_component, o 3º do lote): Chão é um Plano, uma forma plana: o \
+             colisor 3D nasceu como uma placa de 1 mm na altura da forma, onde o que pisa nele \
+             fica; para uma placa mais grossa, mude physics3d.shape com update_entity",
+            "Comando 4 (add_component, o 5º do lote): Linha é um Disco, uma forma plana: a área \
+             do sensor tem a altura das dimensões (1 m), metade acima e metade abaixo da forma",
+        ]),
+        "{report}"
+    );
+    // A sphere around a stretched shape is noted; around a round one it is not.
+    let report = run(
+        &mut project,
+        json!([
+            {"op": "create_entity", "kind": {"type": "shape", "shape": "Sphere"}, "name": "Ovo"},
+            {"op": "update_entity", "entity": "$0", "patch": {"dimensions": [1.0, 1.5, 1.0]}},
+            {"op": "add_component", "entity": "$0", "component": "collider3d"},
+            {"op": "fit_collider", "entity": "$0", "shape": "sphere"},
+            {"op": "create_entity", "kind": {"type": "shape", "shape": "Sphere"}, "name": "Bola"},
+            {"op": "add_component", "entity": "$4", "component": "collider3d"},
+            {"op": "fit_collider", "entity": "$4", "shape": "sphere"},
+        ]),
+    )
+    .unwrap();
+    let egg = report["created"]["0"][0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        collider(&project, &egg).shape,
+        CollisionShape::Sphere { radius: 0.75 }
+    );
+    assert_eq!(
+        report["warnings"],
+        json!([
+            "Comando 3 (fit_collider, o 4º do lote): Ovo: a esfera tem raio igual à maior \
+             meia-medida da forma (0.75 m) e passa além dela nos lados menores (meias-medidas \
+             0.5 × 0.75 × 0.5 m); shape auto ou convex seguem a forma",
+        ]),
+        "{report}"
+    );
+}

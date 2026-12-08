@@ -821,15 +821,10 @@ fn unir_refuses_what_a_mesh_cannot_carry_and_says_what_to_do() {
 
     // Each thing the piece that leaves has, by its name.
     type Give = fn(&mut Entity);
-    let cases: [(&str, Give); 10] = [
+    let cases: [(&str, Give); 9] = [
         ("scripts anexados", |e| {
             e.scripts
                 .push(oxy_core::script::ScriptRef::new("porta.luau"))
-        }),
-        ("nós de lógica", |e| {
-            e.graph
-                .nodes
-                .push(oxy_core::graph::Node::new("event.start", [0., 0.]))
         }),
         ("animações", |e| e.clips.push(Clip::new("Abrir"))),
         ("atributos", |e| {
@@ -950,16 +945,6 @@ fn unir_refuses_what_a_mesh_cannot_carry_and_says_what_to_do() {
         "{bound}"
     );
     world.entity_mut(&owner).ui = None;
-    let mut node = oxy_core::graph::Node::new("action.destroy", [0., 0.]);
-    node.params
-        .insert("target".into(), Value::Object(Some(piece.clone())));
-    world.entity_mut(&owner).graph.nodes.push(node);
-    let logic = world.refused(&[&base, &piece]);
-    assert!(
-        logic.contains("um nó da lógica de Dono aponta para Peça"),
-        "{logic}"
-    );
-    world.entity_mut(&owner).graph.nodes.clear();
     // With nothing left pointing at it, it goes in.
     world.join(&[&base, &piece]).unwrap();
 

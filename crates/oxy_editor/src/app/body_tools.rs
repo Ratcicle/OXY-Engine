@@ -112,7 +112,7 @@ impl Editor {
         };
         let editable = !self.navigation.active
             && !self.play.capture
-            && !crate::graph_ui::text_input_active(ui.ctx())
+            && !oxy_render::input::text_input_active(ui.ctx())
             && !egui::Popup::is_any_open(ui.ctx())
             && self.pending_preferences.is_none()
             && self.pending.is_none()
@@ -160,11 +160,12 @@ impl Editor {
             }
         }
         painter.circle_stroke(origin, 6., egui::Stroke::new(2., Color32::WHITE));
-        painter.text(
+        oxy_render::collider_debug::label(
+            &painter,
             origin + Vec2::new(12., 20.),
             egui::Align2::LEFT_TOP,
-            "Posição do corpo · Esc cancela/sai",
-            egui::FontId::proportional(12.),
+            "Posição do corpo · Esc cancela/sai".into(),
+            12.,
             Color32::WHITE,
         );
         if self.body_tools.drag.is_none()

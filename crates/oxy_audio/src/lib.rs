@@ -130,7 +130,7 @@ impl Mixer {
         self.sync(root, runtime.project(), runtime.audio(), pause);
     }
 
-    /// Plays `request` once, as Reproduzir WAV does; past 64 at once, the oldest stops.
+    /// Plays `request` once (`audio.play`); past 64 at once, the oldest stops.
     pub fn play_once(&mut self, root: &Path, project: &Project, request: &SoundRequest) {
         self.advance_silent();
         if let Some(clip) = self.asset_clip(root, project, &request.asset) {
@@ -434,8 +434,8 @@ fn lock(mix: &Mutex<Mix>) -> MutexGuard<'_, Mix> {
 pub(crate) mod tests {
     use super::*;
     use oxy_core::{
-        document::{Asset, AssetKind, Entity, Value, new_id},
-        graph::{Edge, Node},
+        document::{Asset, AssetKind, Entity, new_id},
+        qa,
         runtime::{FIXED_DT, InputFrame},
     };
 
@@ -490,18 +490,7 @@ pub(crate) mod tests {
             model: None,
         });
         let mut entity = Entity::new("Alto-falante", None);
-        let start = Node::new("event.scene_start", [0.; 2]);
-        let mut sound = Node::new("action.sound", [200., 0.]);
-        sound
-            .params
-            .insert("asset".into(), Value::Text(asset.clone()));
-        entity.graph.edges.push(Edge {
-            from_node: start.id.clone(),
-            from_port: "exec".into(),
-            to_node: sound.id.clone(),
-            to_port: "exec".into(),
-        });
-        entity.graph.nodes.extend([start, sound]);
+        qa::on(&mut entity, "on_start", "audio.play('Bip')");
         project.scenes[0].entities.push(entity);
         (project, asset)
     }
@@ -623,7 +612,7 @@ pub(crate) mod tests {
     fn update_plays_what_the_game_asked_and_follows_its_pauses() {
         let folder = Folder::new("pausas");
         let (project, asset) = beep_project(&folder.0);
-        let mut runtime = Runtime::new(&project, &project.start_scene).unwrap();
+        let mut runtime = qa::runtime(&project);
         assert_eq!(runtime.sounds.len(), 1);
         let mut mixer = Mixer::silent();
         mixer.update(&mut runtime, &folder.0);
@@ -723,36 +712,16 @@ pub(crate) mod tests {
     /// A project whose scene plays Bip as its music and as an effect loop, with the music at
     /// half the volume.
     fn looping_project(folder: &Path) -> Project {
-        let (mut project, asset) = beep_project(folder);
-        let graph = &mut project.scenes[0].entities[0].graph;
-        let start = graph.nodes[0].id.clone();
-        graph.nodes.truncate(1);
-        graph.edges.clear();
-        let mut previous = start;
-        for (operation, params) in [
-            ("action.sound_loop", vec![("channel", "music")]),
-            ("action.sound_loop", vec![("channel", "effects")]),
-            ("action.volume", vec![("channel", "music")]),
-        ] {
-            let mut node = Node::new(operation, [0.; 2]);
-            for (key, value) in params {
-                node.params.insert(key.into(), Value::Text(value.into()));
-            }
-            if operation == "action.volume" {
-                node.params.insert("volume".into(), Value::Number(0.5));
-            } else {
-                node.params
-                    .insert("asset".into(), Value::Text(asset.clone()));
-            }
-            graph.edges.push(Edge {
-                from_node: previous,
-                from_port: "exec".into(),
-                to_node: node.id.clone(),
-                to_port: "exec".into(),
-            });
-            previous = node.id.clone();
-            graph.nodes.push(node);
-        }
+        let (mut project, _) = beep_project(folder);
+        let speaker = &mut project.scenes[0].entities[0];
+        speaker.scripts.clear();
+        qa::on(
+            speaker,
+            "on_start",
+            "audio.loop('Bip')
+            audio.loop('Bip', { channel = 'effects' })
+            audio.set_volume('music', 0.5)",
+        );
         project
     }
 
@@ -760,7 +729,7 @@ pub(crate) mod tests {
     fn update_keeps_the_music_through_scene_changes_and_the_game_pause() {
         let folder = Folder::new("musica");
         let project = looping_project(&folder.0);
-        let mut runtime = Runtime::new(&project, &project.start_scene).unwrap();
+        let mut runtime = qa::runtime(&project);
         let mut mixer = Mixer::silent();
         mixer.update(&mut runtime, &folder.0);
         let voices = |mixer: &Mixer| -> Vec<(Channel, u64, bool, bool)> {

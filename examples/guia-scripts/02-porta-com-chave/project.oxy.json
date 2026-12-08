@@ -1,5 +1,5 @@
 {
-  "schema_version": 6,
+  "schema_version": 7,
   "layout": "Tree",
   "id": "02000000-0000-4000-8000-0000000000c8",
   "name": "Guia de scripts · Porta com chave",
@@ -89,10 +89,6 @@
           },
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
@@ -159,10 +155,6 @@
           "controller": null,
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
@@ -229,10 +221,6 @@
           "controller": null,
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "scripts": [
             {
               "path": "area_da_porta.luau"
@@ -304,10 +292,6 @@
           "controller": null,
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
@@ -382,10 +366,6 @@
             "binding_object": "02000000-0000-4000-8000-0000000000d2",
             "binding_attribute": "Chave",
             "max_value": 100.0
-          },
-          "graph": {
-            "nodes": [],
-            "edges": []
           },
           "clips": [],
           "model_source": null

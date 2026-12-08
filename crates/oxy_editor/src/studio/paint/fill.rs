@@ -1,6 +1,6 @@
 //! The lock to the selected faces: the pixels painting may change, kept from frame to frame.
 //! Preencher and the mask of the faces are the core's ([`oxy_core::studio::paint`]).
-pub(crate) use oxy_core::studio::paint::{Fill, faces_mask};
+pub(crate) use oxy_core::studio::paint::{Fill, faces_mask, spare_other_pieces};
 use oxy_core::{
     document::{Entity, Id, Primitive},
     geometry::{ComponentId, EditableMesh, primitives::Parameters},

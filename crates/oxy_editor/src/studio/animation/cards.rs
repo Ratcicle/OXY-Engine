@@ -9,12 +9,9 @@ use crate::{
 };
 use egui::{Rect, Sense, Vec2};
 use oxy_core::{
-    animation::{Clip, Interpolation, keys::KeySelection},
+    animation::{Clip, keys::KeySelection},
     document::Transform,
 };
-
-/// What Suave costs, under its segment.
-pub(crate) const SMOOTH_NOTE: &str = "Projetos com Suave não abrem na 0.7.0.";
 
 /// The name being typed in the card of event `index` of `clip`, and the event's name as the
 /// card last saw or wrote it.
@@ -75,6 +72,9 @@ impl Editor {
             self.animation_properties(ui, &mut clip);
             self.animation_clip_card(ui, &mut clip);
             if clip != old {
+                // The card changed the clip itself: a recording gesture still held by a field
+                // would write its own start over the change.
+                self.studio.animation.record = None;
                 self.store_animation(clip);
             }
         });
@@ -150,8 +150,10 @@ impl Editor {
             .map(|(_, key)| key.time)
             .collect();
         let free = self.studio.animation.drafts.is_empty();
+        let mirrors = self.key_card_mirrors(time);
         let key = &mut clip.tracks[track].keyframes[index];
         let mut queued = None;
+        let mut posed = None;
         widgets::panel_card(
             ui,
             Icon::Keyframe,
@@ -188,7 +190,12 @@ impl Editor {
                     self.studio.animation.selection = KeySelection::key(&target, key.time);
                     self.studio.animation.time = key.time;
                 }
+                let before = key.transform.clone();
                 edit_pose(ui, &mut key.transform);
+                if mirrors && key.transform != before {
+                    // The gesture writes it, with the partner's: not this copy of the clip.
+                    posed = Some(std::mem::replace(&mut key.transform, before));
+                }
                 interpolation_row(
                     ui,
                     "Linear interpola até o quadro seguinte; Manter segura esta pose até ele; \
@@ -197,9 +204,6 @@ impl Editor {
                     &mut key.interpolation,
                     &INTERPOLATIONS,
                 );
-                if key.interpolation == Interpolation::Smooth {
-                    widgets::hint(ui, SMOOTH_NOTE);
-                }
                 ui.add_space(2.);
                 ui.horizontal(|ui| {
                     let width =
@@ -240,6 +244,10 @@ impl Editor {
                 }
             },
         );
+        if let Some(posed) = posed {
+            let key = clip.tracks[track].keyframes[index].transform.clone();
+            self.pose_animation_key(&target, &key, posed);
+        }
         if let Some(op) = queued {
             self.studio.animation.queued.push(op);
         }
@@ -252,16 +260,14 @@ impl Editor {
         selection: &KeySelection,
         count: usize,
     ) {
-        let span = selection
-            .span(clip)
-            .map_or_else(String::new, |(a, b)| format!("{a:.2} – {b:.2} s"));
+        let span = selection.span(clip).map_or_else(String::new, span_text);
         let menu = self.menu_state(clip);
         let free = !menu.drafts;
         let mut queued = None;
         widgets::panel_card(
             ui,
             Icon::Keyframe,
-            &format!("{count} quadros"),
+            format!("{count} quadros"),
             &span,
             true,
             |ui| {
@@ -284,9 +290,6 @@ impl Editor {
                             ui,
                             "Os quadros selecionados vão ao próximo de jeitos diferentes.",
                         );
-                    }
-                    if menu.interpolation == Some(Interpolation::Smooth) {
-                        widgets::hint(ui, SMOOTH_NOTE);
                     }
                 }
                 ui.add_space(2.);
@@ -337,23 +340,17 @@ impl Editor {
                 index,
                 &event.name,
             );
-            widgets::property_row(
-                ui,
-                "Nome",
-                "Nome lido pelo nó Marcador de animação.",
-                |ui| {
-                    let buffer = self.studio.animation.event_name.as_mut().unwrap();
-                    ui.add(
-                        egui::TextEdit::singleline(&mut buffer.text)
-                            .desired_width(ui.available_width()),
-                    );
-                    if buffer.apply(&mut event.name) {
-                        // The selection follows the marker by its name.
-                        self.studio.animation.selection =
-                            KeySelection::event(event.time, &event.name);
-                    }
-                },
-            );
+            widgets::property_row(ui, "Nome", "Nome que on_marker recebe nos scripts.", |ui| {
+                let buffer = self.studio.animation.event_name.as_mut().unwrap();
+                ui.add(
+                    egui::TextEdit::singleline(&mut buffer.text)
+                        .desired_width(ui.available_width()),
+                );
+                if buffer.apply(&mut event.name) {
+                    // The selection follows the marker by its name.
+                    self.studio.animation.selection = KeySelection::event(event.time, &event.name);
+                }
+            });
             if self
                 .studio
                 .animation
@@ -383,8 +380,8 @@ impl Editor {
             }
             widgets::hint(
                 ui,
-                "O jogo emite este evento ao passar pelo instante. Use Marcador de animação na \
-                 Lógica para reagir a ele.",
+                "O jogo emite este evento ao passar pelo instante. Um script reage a ele em \
+                 on_marker.",
             );
             ui.horizontal(|ui| {
                 let width = ((ui.available_width() - ui.spacing().item_spacing.x) / 2.).max(40.);
@@ -457,7 +454,7 @@ impl Editor {
             self.studio.animation.queued.push(op);
         }
     }
-    /// Name, length and repetition of the chosen animation.
+    /// Name, length, repetition and Tocar ao iniciar of the chosen animation.
     fn animation_clip_card(&mut self, ui: &mut egui::Ui, clip: &mut Clip) {
         let end = clip
             .tracks
@@ -537,7 +534,24 @@ impl Editor {
                     "Para no último instante."
                 },
             );
+            widgets::toggle_row(
+                ui,
+                "Tocar ao iniciar",
+                "O objeto toca uma animação por vez: ligar aqui desliga nas outras animações dele.",
+                &mut clip.play_on_start,
+            );
+            widgets::hint(ui, "Começa sozinha quando a cena abre.");
         });
+    }
+}
+
+/// "0.50 – 1.00 s", or "0.50 s" when both ends read the same.
+fn span_text((from, to): (f32, f32)) -> String {
+    let [from, to] = [from, to].map(|time| format!("{time:.2}"));
+    if from == to {
+        format!("{to} s")
+    } else {
+        format!("{from} – {to} s")
     }
 }
 
@@ -662,6 +676,7 @@ mod tests {
     #[test]
     fn the_properties_panel_keeps_its_width_whatever_card_it_shows() {
         use super::*;
+        use oxy_core::animation::Interpolation;
         // A pose with a rotation of three decimals, the widest values of the captures.
         let pose = Transform {
             position: [-0.8, 1., 0.],
@@ -674,7 +689,6 @@ mod tests {
                 edit_pose(ui, &mut pose.clone());
                 let mut chosen = Interpolation::Smooth;
                 interpolation_row(ui, "", true, &mut chosen, &INTERPOLATIONS);
-                widgets::hint(ui, SMOOTH_NOTE);
             });
         };
         let keys = |ui: &mut egui::Ui| {
@@ -688,7 +702,6 @@ mod tests {
                     let mut chosen = Some(Interpolation::Smooth);
                     let items = INTERPOLATIONS.map(|(value, name)| (Some(value), name));
                     interpolation_row(ui, "", false, &mut chosen, &items);
-                    widgets::hint(ui, SMOOTH_NOTE);
                 },
             );
         };
@@ -748,5 +761,12 @@ mod tests {
         // Another event starts over.
         EventName::follow(&mut buffer, "clip", 1, "Passo");
         assert_eq!(buffer.as_ref().unwrap().text, "Passo");
+    }
+
+    #[test]
+    fn a_span_of_one_instant_reads_as_one() {
+        assert_eq!(super::span_text((0.5, 1.)), "0.50 – 1.00 s");
+        assert_eq!(super::span_text((0.3, 0.3)), "0.30 s");
+        assert_eq!(super::span_text((0.3, 0.301)), "0.30 s");
     }
 }

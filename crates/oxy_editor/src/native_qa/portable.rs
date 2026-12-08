@@ -37,7 +37,7 @@ fn native_portable_home_workflow() {
         viewport: egui::ViewportBuilder::default()
             .with_title("OXY Engine — QA portátil")
             .with_icon(oxy_render::branding::oxy_icon())
-            .with_inner_size([920., 600.])
+            .with_inner_size([1440., 900.])
             .with_active(false),
         event_loop_builder: Some(Box::new(|builder| {
             builder.with_any_thread(true);
@@ -50,7 +50,7 @@ fn native_portable_home_workflow() {
         Box::new(move |cc| {
             let mut qa = NativeQa::new(
                 cc,
-                workspace.join("examples/validacao/project.oxy.json"),
+                old_project().join("project.oxy.json"),
                 artifacts,
                 shared,
             );

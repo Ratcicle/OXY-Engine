@@ -3,6 +3,7 @@ use oxy_core::{
     character::*,
     document::*,
     physics3d::*,
+    qa,
     runtime::{FIXED_DT, InputFrame, Runtime},
     surface::*,
 };
@@ -268,25 +269,13 @@ fn flying_project() -> Project {
     p
 }
 #[test]
-fn thin_sensor_crossing_emits_enter_then_exit_and_routes_both_nodes() {
-    use oxy_core::graph::{Edge, Node};
+fn a_thin_sensor_crossing_emits_enter_then_exit_and_scripts_hear_both() {
     let mut p = flying_project();
     let mut area = sensor("thin", [1., 3., 0.], [0.02, 4., 2.]);
-    for (operation, message) in [("event.area_enter", "ENTROU"), ("event.area_exit", "SAIU")] {
-        let event = Node::new(operation, [0.; 2]);
-        let mut log = Node::new("debug.message", [200., 0.]);
-        log.params
-            .insert("message".into(), Value::Text(message.into()));
-        area.graph.edges.push(Edge {
-            from_node: event.id.clone(),
-            from_port: "exec".into(),
-            to_node: log.id.clone(),
-            to_port: "exec".into(),
-        });
-        area.graph.nodes.extend([event, log]);
-    }
+    qa::on(&mut area, "on_area_enter", "print(\"ENTROU\")");
+    qa::on(&mut area, "on_area_exit", "print(\"SAIU\")");
     p.scenes[0].entities.push(area);
-    let mut rt = runtime(&p);
+    let mut rt = qa::runtime(&p);
     rt.set_character_velocity(BODY, Vec3::X * 120.).unwrap();
     rt.advance(FIXED_DT, &InputFrame::default());
     assert!((rt.character_state(BODY).unwrap().position.x - 2.).abs() < 0.001);
@@ -338,42 +327,37 @@ fn sensor_uses_resolved_slide_path_and_never_the_desired_line_through_wall() {
 }
 
 #[test]
-fn sensor_activation_survives_waits_but_ended_history_and_removed_handles_do_not_accumulate() {
-    use oxy_core::graph::{Edge, Node};
+fn a_timer_hits_no_one_again_and_ended_activations_and_removed_handles_do_not_accumulate() {
     let mut p = flying_project();
     p.scenes[0]
         .entity_mut(BODY)
         .unwrap()
         .attributes
         .insert("Vida".into(), Value::Number(100.));
+    // Whoever enters is hit once per activation, and a timer asks again 0.1 s later.
     let mut area = sensor("damage_area", [1., 3., 0.], [0.02, 4., 2.]);
-    let event = Node::new("event.area_enter", [0.; 2]);
-    let mut damage = Node::new("action.damage", [200., 0.]);
-    damage
-        .params
-        .insert("attribute".into(), Value::Text("Vida".into()));
-    damage.params.insert("amount".into(), Value::Number(1.));
-    let mut wait = Node::new("control.wait", [400., 0.]);
-    wait.params.insert("seconds".into(), Value::Number(0.1));
-    let mut again = damage.clone();
-    again.id = new_id();
-    for (from, output, to, input) in [
-        (&event, "exec", &damage, "exec"),
-        (&damage, "exec", &wait, "exec"),
-        (&wait, "exec", &again, "exec"),
-        (&event, "context", &damage, "target"),
-        (&event, "context", &again, "target"),
-    ] {
-        area.graph.edges.push(Edge {
-            from_node: from.id.clone(),
-            from_port: output.into(),
-            to_node: to.id.clone(),
-            to_port: input.into(),
-        });
-    }
-    area.graph.nodes = vec![event, damage, wait, again];
+    area.attributes.insert("Esperas".into(), Value::Number(0.));
+    qa::luau(
+        &mut area,
+        r#"local M = {}
+local function acertar(self, other)
+    if self:first_hit(other) then
+        other.attr.Vida -= 1
+    end
+end
+function M.on_area_enter(self, other)
+    acertar(self, other)
+    self:after(0.1, M.de_novo, other)
+end
+function M.de_novo(self, other)
+    self.attr.Esperas += 1
+    acertar(self, other)
+end
+return M
+"#,
+    );
     p.scenes[0].entities.push(area);
-    let mut rt = runtime(&p);
+    let mut rt = qa::runtime(&p);
     rt.set_character_velocity(BODY, Vec3::X * 120.).unwrap();
     rt.advance(FIXED_DT, &InputFrame::default());
     rt.set_character_velocity(BODY, -Vec3::X * 120.).unwrap();
@@ -393,6 +377,11 @@ fn sensor_activation_survives_waits_but_ended_history_and_removed_handles_do_not
     for _ in 0..12 {
         rt.advance(FIXED_DT, &InputFrame::default());
     }
+    // The timers of both crossings ran.
+    assert_eq!(
+        rt.scene().entity("damage_area").unwrap().attributes["Esperas"],
+        Value::Number(2.)
+    );
     assert_eq!(
         rt.scene().entity(BODY).unwrap().attributes["Vida"],
         Value::Number(99.)
@@ -425,7 +414,6 @@ fn sensor_activation_survives_waits_but_ended_history_and_removed_handles_do_not
 
 #[test]
 fn an_area_turned_off_and_on_within_a_step_is_entered_afresh_in_a_new_activation() {
-    use oxy_core::graph::{Edge, Node};
     let mut p = flying_project();
     p.input_bindings.insert("alternar".into(), "T".into());
     p.scenes[0]
@@ -435,35 +423,18 @@ fn an_area_turned_off_and_on_within_a_step_is_entered_afresh_in_a_new_activation
         .insert("Vida".into(), Value::Number(100.));
     // One hit per activation of the area; "alternar" turns it off and back on at once.
     let mut area = sensor("occupied", [0., 3., 0.], [2., 4., 2.]);
-    let enter = Node::new("event.area_enter", [0.; 2]);
-    let mut damage = Node::new("action.damage", [200., 0.]);
-    damage
-        .params
-        .insert("attribute".into(), Value::Text("Vida".into()));
-    damage.params.insert("amount".into(), Value::Number(1.));
-    let mut toggle = Node::new("event.input", [0., 200.]);
-    toggle
-        .params
-        .insert("action".into(), Value::Text("alternar".into()));
-    let mut off = Node::new("action.component", [200., 200.]);
-    off.params.insert("enabled".into(), Value::Bool(false));
-    let on = Node::new("action.component", [400., 200.]);
-    for (from, output, to, input) in [
-        (&enter, "exec", &damage, "exec"),
-        (&enter, "context", &damage, "target"),
-        (&toggle, "exec", &off, "exec"),
-        (&off, "exec", &on, "exec"),
-    ] {
-        area.graph.edges.push(Edge {
-            from_node: from.id.clone(),
-            from_port: output.into(),
-            to_node: to.id.clone(),
-            to_port: input.into(),
-        });
-    }
-    area.graph.nodes = vec![enter, damage, toggle, off, on];
+    qa::on(
+        &mut area,
+        "on_area_enter",
+        "if self:first_hit(other) then other.attr.Vida -= 1 end",
+    );
+    qa::on(
+        &mut area,
+        "on_input",
+        "self.collider.enabled = false\nself.collider.enabled = true",
+    );
     p.scenes[0].entities.push(area);
-    let mut rt = runtime(&p);
+    let mut rt = qa::runtime(&p);
     let life = |rt: &Runtime| rt.scene().entity(BODY).unwrap().attributes["Vida"].clone();
     rt.advance(FIXED_DT, &InputFrame::default());
     assert_eq!(rt.sensor_events().len(), 1, "{:?}", rt.sensor_events());
@@ -494,8 +465,7 @@ fn an_area_turned_off_and_on_within_a_step_is_entered_afresh_in_a_new_activation
 }
 
 #[test]
-fn exit_node_also_works_for_legacy_2d_without_creating_3d_world() {
-    use oxy_core::graph::{Edge, Node};
+fn an_exit_is_also_heard_in_2d_without_creating_a_3d_world() {
     let mut p = Project::new("Área 2D");
     let mut area = Entity::new("Área", None);
     area.id = "area".into();
@@ -503,23 +473,12 @@ fn exit_node_also_works_for_legacy_2d_without_creating_3d_world() {
         is_trigger: true,
         ..Default::default()
     });
-    let event = Node::new("event.area_exit", [0.; 2]);
-    let mut message = Node::new("debug.message", [200., 0.]);
-    message
-        .params
-        .insert("message".into(), Value::Text("Saiu no 2D".into()));
-    area.graph.edges.push(Edge {
-        from_node: event.id.clone(),
-        from_port: "exec".into(),
-        to_node: message.id.clone(),
-        to_port: "exec".into(),
-    });
-    area.graph.nodes = vec![event, message];
+    qa::on(&mut area, "on_area_exit", "print(\"Saiu no 2D\")");
     let mut body = Entity::new("Objeto", None);
     body.id = BODY.into();
     body.collider = Some(Collider::default());
     p.scenes[0].entities = vec![area, body];
-    let mut rt = runtime(&p);
+    let mut rt = qa::runtime(&p);
     rt.advance(FIXED_DT, &InputFrame::default());
     rt.scene_mut().entity_mut(BODY).unwrap().transform.position[0] = 10.;
     rt.advance(FIXED_DT, &InputFrame::default());

@@ -1,6 +1,8 @@
 //! The project's script files as the tools reach them (oxy_scripts, on files and, live, through
-//! the editor's channel): listed with who runs them, read with line numbers, checked as loading
-//! checks them, written all-or-nothing with the copy an agent keeps of a file it changes, renamed,
+//! the editor's channel): listed with who runs them, read with line numbers (all or a range),
+//! checked as loading checks them, written all-or-nothing (whole, or edited in place from the
+//! bytes read, refused when the file changed since) with the copy an agent keeps of a file it
+//! changes, renamed,
 //! moved and deleted through the project's commands (see [`Request::commands`]: the objects and
 //! the `require` follow, and live it is an undo step), and the files VS Code with
 //! the luau-lsp extension reads (design §6.2): the API's types in [`TYPES_PATH`], `.luaurc` with
@@ -19,14 +21,14 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// What oxy_scripts does.
-pub const ACTIONS: [&str; 7] = [
-    "list", "read", "write", "check", "rename", "delete", "vscode",
+pub const ACTIONS: [&str; 8] = [
+    "list", "read", "write", "edit", "check", "rename", "delete", "vscode",
 ];
 
 /// Where the API's types go, from the project's folder.
 pub const TYPES_PATH: &str = ".oxy/tipos/oxy.d.luau";
 const LUAURC: &str = ".luaurc";
-const LUAURC_TEXT: &str = "{\n    \"languageMode\": \"nonstrict\",\n    \"aliases\": {\n        \
+pub(crate) const LUAURC_TEXT: &str = "{\n    \"languageMode\": \"nonstrict\",\n    \"aliases\": {\n        \
                            \"project\": \"./\"\n    }\n}\n";
 /// The `.luaurc` OXY wrote before scripts had the project's alias: OXY's, so written anew.
 const LUAURC_BEFORE: &str = "{\n    \"languageMode\": \"nonstrict\"\n}\n";
@@ -57,12 +59,21 @@ const LISTED: usize = 20;
 /// An oxy_scripts request, its paths written as [`script::normalize_path`] writes them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
+    /// The script, or only its lines `first..=last` (from 1; `last` past the end reads to it).
     Read {
         path: String,
+        lines: Option<(usize, usize)>,
     },
     Write {
         path: String,
         text: String,
+    },
+    /// The script changed in place: `edits` applied in order to the text read from the disk,
+    /// all or none, then saved as [`Request::Write`] saves, only while the file still holds the
+    /// bytes the edits were made from.
+    Edit {
+        path: String,
+        edits: Vec<TextEdit>,
     },
     /// One script, a text as that script without saving it, or every script of the tree.
     Check {
@@ -108,12 +119,37 @@ impl Request {
             })
         };
         match action {
-            "read" => Ok(Self::Read { path: needed()? }),
+            "read" => {
+                let path = needed()?;
+                let lines = match &args["lines"] {
+                    Json::Null => None,
+                    range => Some(line_range(range)?),
+                };
+                Ok(Self::Read { path, lines })
+            }
             "write" => {
                 let path = needed()?;
                 let text = text("text")?
                     .ok_or("action write precisa de text, o texto inteiro do arquivo")?;
                 Ok(Self::Write { path, text })
+            }
+            "edit" => {
+                let path = needed()?;
+                let items = match &args["edits"] {
+                    Json::Array(items) if !items.is_empty() => items,
+                    _ => {
+                        return Err("action edit precisa de edits, uma lista de {old, new, \
+                                    replace_all?}: old, o trecho como o arquivo o tem, e new, o \
+                                    que fica no lugar"
+                            .into());
+                    }
+                };
+                let edits = items
+                    .iter()
+                    .enumerate()
+                    .map(|(index, item)| TextEdit::parse(index, item))
+                    .collect::<Result<_, _>>()?;
+                Ok(Self::Edit { path, edits })
             }
             "check" => {
                 let (path, text) = (path()?, text("text")?);
@@ -200,6 +236,96 @@ impl Request {
         };
         report[key] = json!(value);
     }
+
+    /// The script the request writes on the disk (write and edit): what the editor tells in
+    /// its Console, refusals too, and what waits for the project's lock on files.
+    pub fn written(&self) -> Option<&str> {
+        match self {
+            Self::Write { path, .. } | Self::Edit { path, .. } => Some(path),
+            _ => None,
+        }
+    }
+}
+
+/// One change of [`Request::Edit`]: `old`, a piece of the text, becomes `new`; `old` must be
+/// there exactly once, or `replace_all` changes every place it is. Line breaks in both may be
+/// written as `\n` or `\r\n`: `old` matches either, and `new` takes the file's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextEdit {
+    pub old: String,
+    pub new: String,
+    pub replace_all: bool,
+}
+
+impl TextEdit {
+    /// The edit `index` of the tool's `edits`, checked before the file is read.
+    fn parse(index: usize, item: &Json) -> Result<Self, String> {
+        let text = |key: &str| match &item[key] {
+            Json::String(text) => Ok(text.clone()),
+            _ => Err(format!("edits[{index}]: {key} precisa ser um texto")),
+        };
+        if !item.is_object() {
+            return Err(format!(
+                "edits[{index}] precisa ser {{old, new, replace_all?}}"
+            ));
+        }
+        let (old, new) = (text("old")?, text("new")?);
+        let replace_all = match &item["replace_all"] {
+            Json::Null => false,
+            Json::Bool(all) => *all,
+            _ => {
+                return Err(format!(
+                    "edits[{index}]: replace_all precisa ser true ou false"
+                ));
+            }
+        };
+        if old.is_empty() {
+            return Err(format!(
+                "edits[{index}]: old está vazio; dê o trecho do arquivo que muda (para escrever \
+                 o arquivo inteiro, use write)"
+            ));
+        }
+        if unix_breaks(&old) == unix_breaks(&new) {
+            return Err(format!(
+                "edits[{index}]: old e new são iguais; essa edição não muda nada"
+            ));
+        }
+        Ok(Self {
+            old,
+            new,
+            replace_all,
+        })
+    }
+}
+
+/// `text` with every `\r\n` written as `\n`.
+fn unix_breaks(text: &str) -> String {
+    text.replace("\r\n", "\n")
+}
+
+/// The range of lines of read's `lines`: `[first, last]`, from 1.
+fn line_range(value: &Json) -> Result<(usize, usize), String> {
+    let bad =
+        || "lines precisa ser [primeira, última], números de linha a partir de 1, como [10, 40]";
+    let number = |value: &Json| {
+        value
+            .as_u64()
+            .filter(|&line| line >= 1)
+            .and_then(|line| usize::try_from(line).ok())
+    };
+    let (first, last) = match value.as_array().map(Vec::as_slice) {
+        Some([first, last]) => (
+            number(first).ok_or_else(bad)?,
+            number(last).ok_or_else(bad)?,
+        ),
+        _ => return Err(bad().into()),
+    };
+    if first > last {
+        return Err(format!(
+            "lines: a primeira linha ({first}) vem depois da última ({last})"
+        ));
+    }
+    Ok((first, last))
 }
 
 /// The folder and the name of the path `path`.
@@ -317,9 +443,12 @@ pub fn answer(
         Request::Rename { .. } | Request::Delete { .. } => {
             Err("rename e delete vão pelos comandos do projeto (Request::commands)".into())
         }
-        Request::Read { path } => read(root, &on_disk(path)).map(quiet),
+        Request::Read { path, lines } => read(root, &on_disk(path), *lines).map(quiet),
         Request::Write { path, text } => {
-            write(root, project, &on_disk(path), text, &attached, kept)
+            write(root, project, &on_disk(path), text, None, &attached, kept)
+        }
+        Request::Edit { path, edits } => {
+            edit(root, project, &on_disk(path), edits, &attached, kept)
         }
         Request::Check { path, text } => {
             let path = path.as_deref().map(on_disk);
@@ -335,17 +464,227 @@ pub fn answer(
     }
 }
 
-/// The text of a script, each line after its number and a tab.
-fn read(root: &Path, path: &str) -> Result<Json, String> {
+/// The text of a script, or its lines `first..=last` (`range`, with `last` past the end read to
+/// it), each line after its number in the file and a tab; `lines` is how many the file has.
+fn read(root: &Path, path: &str, range: Option<(usize, usize)>) -> Result<Json, String> {
     let text = persistence::read_script(root, path)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| missing(root, path))?;
-    let numbered: Vec<String> = text
-        .lines()
+    let all: Vec<&str> = text.lines().collect();
+    let total = all.len();
+    let (first, last) = match range {
+        None => (1, total),
+        Some((first, last)) if first > total => {
+            return Err(format!(
+                "lines [{first}, {last}] fica fora de {path}, que tem {total} {}",
+                if total == 1 { "linha" } else { "linhas" }
+            ));
+        }
+        Some((first, last)) => (first, last.min(total)),
+    };
+    let numbered: Vec<String> = all[first - 1..last]
+        .iter()
         .enumerate()
-        .map(|(i, line)| format!("{}\t{line}", i + 1))
+        .map(|(i, line)| format!("{}\t{line}", first + i))
         .collect();
-    Ok(json!({"path": path, "lines": numbered.len(), "text": numbered.join("\n")}))
+    let mut answer = json!({"path": path, "lines": total, "text": numbered.join("\n")});
+    if range.is_some() {
+        answer["range"] = json!([first, last]);
+    }
+    Ok(answer)
+}
+
+/// Changes the script `path` in place with `edits` (see [`Request::Edit`]) and saves it as
+/// [`write`] does, while the file still holds the bytes the edits were made from; answers what
+/// write answers, with `replaced` (how many places each edit changed) and `changed` (the first
+/// and last line of the new text that differ from the old; the last is the first minus one when
+/// lines were only taken away).
+fn edit(
+    root: &Path,
+    project: Option<&Project>,
+    path: &str,
+    edits: &[TextEdit],
+    attached: &BTreeSet<String>,
+    kept: &mut HashSet<PathBuf>,
+) -> Result<Answer, String> {
+    let original = match persistence::read_script(root, path) {
+        Ok(Some(text)) => text,
+        Ok(None) => {
+            return Err(format!(
+                "{}; o edit só muda um arquivo que existe: crie-o com write",
+                missing(root, path)
+            ));
+        }
+        Err(PersistenceError::ScriptNotText(_)) => {
+            return Err(format!(
+                "O script {path} não é texto UTF-8, e o edit só muda texto: grave o arquivo \
+                 inteiro com write"
+            ));
+        }
+        Err(error) => return Err(error.to_string()),
+    };
+    let (text, replaced) = apply_edits(path, &original, edits)?;
+    if text == original {
+        return Err(format!(
+            "as edições deixam {path} como estava; nada foi gravado"
+        ));
+    }
+    let mut answer = write(
+        root,
+        project,
+        path,
+        &text,
+        Some(original.as_bytes()),
+        attached,
+        kept,
+    )?;
+    answer.json["replaced"] = json!(replaced);
+    answer.json["changed"] = json!(changed_range(&original, &text));
+    Ok(answer)
+}
+
+/// `text` with `edits` applied in order, each to what the ones before it left, and how many
+/// places each changed; refused, naming the edit, when an `old` is not there or is there more
+/// than once without `replace_all`. Line breaks match either way, and the text's own (the most
+/// common one, `\n` on a tie) goes into every `new`.
+pub fn apply_edits(
+    path: &str,
+    text: &str,
+    edits: &[TextEdit],
+) -> Result<(String, Vec<usize>), String> {
+    let crlf = text.matches("\r\n").count();
+    let windows = crlf > text.matches('\n').count() - crlf;
+    let mut text = text.to_owned();
+    let mut replaced = Vec::with_capacity(edits.len());
+    for (index, edit) in edits.iter().enumerate() {
+        let found = find_all(&text, &unix_breaks(&edit.old));
+        match found.len() {
+            0 => return Err(not_found(index, path, &edit.old)),
+            n if n > 1 && !edit.replace_all => {
+                let lines = found_lines(&text, &found);
+                let of = match index {
+                    0 => "",
+                    _ => " do texto que as edições anteriores deixaram",
+                };
+                return Err(format!(
+                    "edits[{index}]: old foi achado {n} vezes em {path} ({lines}{of}); inclua \
+                     mais linhas em volta para achar um só, ou use replace_all: true para trocar \
+                     todos"
+                ));
+            }
+            _ => {}
+        }
+        let new = match windows {
+            true => unix_breaks(&edit.new).replace('\n', "\r\n"),
+            false => unix_breaks(&edit.new),
+        };
+        let mut changed = String::with_capacity(text.len() + new.len() * found.len());
+        let mut from = 0;
+        for place in &found {
+            changed.push_str(&text[from..place.start]);
+            changed.push_str(&new);
+            from = place.end;
+        }
+        changed.push_str(&text[from..]);
+        replaced.push(found.len());
+        text = changed;
+    }
+    Ok((text, replaced))
+}
+
+/// The places of `old`, its line breaks written as `\n`, in `text`, whose breaks may be `\r\n`
+/// (a `\n` of `old` takes a `\r\n` whole): byte ranges of `text`, in order, none overlapping.
+fn find_all(text: &str, old: &str) -> Vec<std::ops::Range<usize>> {
+    // `text` with its `\r\n` as `\n`, and where each of those `\n` is in it.
+    let mut flat = String::with_capacity(text.len());
+    let mut joined = Vec::new();
+    for (i, part) in text.split("\r\n").enumerate() {
+        if i > 0 {
+            joined.push(flat.len());
+            flat.push('\n');
+        }
+        flat.push_str(part);
+    }
+    // A place in `flat` is that place in `text` after the `\r` dropped before it.
+    let at = |place: usize| place + joined.partition_point(|&j| j < place);
+    flat.match_indices(old)
+        .map(|(start, piece)| at(start)..at(start + piece.len()))
+        .collect()
+}
+
+/// The lines of `text` where the places `found` start, each once, as "linhas 31, 41 e 59".
+fn found_lines(text: &str, found: &[std::ops::Range<usize>]) -> String {
+    const LISTED: usize = 10;
+    let mut lines: Vec<usize> = Vec::new();
+    let (mut line, mut from) = (1, 0);
+    for place in found {
+        line += text[from..place.start].matches('\n').count();
+        from = place.start;
+        if lines.last() != Some(&line) {
+            lines.push(line);
+        }
+    }
+    let mut names: Vec<String> = lines.iter().take(LISTED).map(usize::to_string).collect();
+    if lines.len() > LISTED {
+        names.push(format!("mais {}", lines.len() - LISTED));
+    }
+    match names.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("linhas {} e {last}", rest.join(", ")),
+        _ => format!("linha {}", names.concat()),
+    }
+}
+
+/// Why the edit `index` found no `old` in `path`, with a hint when `old` starts with the number
+/// read puts before each line.
+fn not_found(index: usize, path: &str, old: &str) -> String {
+    let mut message = format!("edits[{index}]: old não foi achado em {path}");
+    if index > 0 {
+        message.push_str(" (no texto que as edições anteriores deixaram)");
+    }
+    let start = old.trim_start_matches([' ', '\t']);
+    let digits = start.len() - start.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let numbered = digits > 0 && {
+        let after = &start[digits..];
+        after.starts_with('\t') || after.starts_with(": ") || after.starts_with(":\t")
+    };
+    message.push_str(if numbered {
+        "; parece que old começa com o número da linha do read: tire o número de cada linha"
+    } else {
+        "; leia o arquivo de novo e copie o trecho como ele está (espaços e tabulações contam)"
+    });
+    message
+}
+
+/// The first and last line of `new` that differ from `old`, from 1 (the last is the first
+/// minus one when lines were only taken away). When only line breaks changed (a final `\n`
+/// added or taken away, or a line's `\r\n` in a mixed file), the lines whose break changed.
+fn changed_range(old: &str, new: &str) -> [usize; 2] {
+    let (lines_old, lines_new): (Vec<&str>, Vec<&str>) =
+        (old.lines().collect(), new.lines().collect());
+    if lines_old != lines_new {
+        return differing(&lines_old, &lines_new);
+    }
+    // Same lines, other breaks: compare them with their breaks, the same number of pieces.
+    let (old, new): (Vec<&str>, Vec<&str>) = (
+        old.split_inclusive('\n').collect(),
+        new.split_inclusive('\n').collect(),
+    );
+    differing(&old, &new)
+}
+
+/// The first and last item of `new` that differ from `old`, from 1, past what both start and
+/// end with.
+fn differing(old: &[&str], new: &[&str]) -> [usize; 2] {
+    let same_start = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let room = old.len().min(new.len()) - same_start;
+    let same_end = old
+        .iter()
+        .rev()
+        .zip(new.iter().rev())
+        .take(room)
+        .take_while(|(a, b)| a == b)
+        .count();
+    [same_start + 1, new.len() - same_end]
 }
 
 /// Why `path` cannot be read: the tree lacks it or cannot read it; with the script it likely
@@ -435,6 +774,8 @@ fn check(
     errors.extend(told.0);
     let mut warnings = warnings(&sources, &reports, project);
     warnings.extend(told.1);
+    // Types are luau-lsp's, which only the MCP's process runs: it puts its check in place of
+    // types_unavailable, on files and live (see `script_types`); the editor never runs it.
     let mut answer = json!({
         "ok": errors.is_empty(),
         "checked": paths,
@@ -461,12 +802,14 @@ fn check(
 /// under `.oxy/agente` (see [`persistence::script_backup_path`]: out of the tree, so never a
 /// script) in the same transaction, and again if that copy was deleted; a file the session
 /// created keeps none. The first write of a project without this engine's types or the
-/// project's alias in `.luaurc` sets VS Code up too.
+/// project's alias in `.luaurc` sets VS Code up too. With `expected`, the bytes `text` was made
+/// from (see [`edit`]), the file is replaced only while it still holds them.
 fn write(
     root: &Path,
     project: Option<&Project>,
     path: &str,
     text: &str,
+    expected: Option<&[u8]>,
     attached: &BTreeSet<String>,
     kept: &mut HashSet<PathBuf>,
 ) -> Result<Answer, String> {
@@ -489,8 +832,11 @@ fn write(
     let created = kept.contains(&file_key);
     let copied = kept.contains(&backup_key) && backup_key.is_file();
     let backup = !created && !copied;
-    let previous =
-        persistence::write_script(root, path, text, backup).map_err(|e| e.to_string())?;
+    let previous = match expected {
+        None => persistence::write_script(root, path, text, backup),
+        Some(expected) => persistence::replace_script(root, path, text, backup, expected).map(Some),
+    }
+    .map_err(|e| e.to_string())?;
     match &previous {
         Some(_) if backup => kept.insert(backup_key.clone()),
         None => kept.insert(file_key),
@@ -542,7 +888,9 @@ fn write(
 
 /// What the check warns of in the scripts of `reports`, script by script: what loading found
 /// (see [`script::check_loading`]), then the lint of the names they give, against `project` when
-/// there is one (see [`script::lint`]).
+/// there is one (see [`script::lint`]); then, with `project`, the attributes those that load
+/// declare that the objects attaching them lack or have with another type (see
+/// [`script::attribute_gaps`]).
 fn warnings(
     sources: &script::ScriptSources,
     reports: &[script::ScriptReport],
@@ -556,13 +904,25 @@ fn warnings(
             .map(|report| report.path.as_str()),
         project,
     );
-    reports
+    let mut warnings: Vec<String> = reports
         .iter()
         .flat_map(|report| {
             let named = linted.iter().filter(|w| w.path == report.path);
             report.warnings.iter().chain(named).map(ToString::to_string)
         })
-        .collect()
+        .collect();
+    // The attributes these scripts declare that objects attaching them lack, or have with
+    // another type.
+    if let Some(project) = project {
+        let checked: BTreeSet<&str> = reports
+            .iter()
+            .filter(|report| report.error.is_none())
+            .map(|report| report.path.as_str())
+            .collect();
+        let gaps = script::attribute_gaps(project, sources, |path| checked.contains(path));
+        warnings.extend(script::gap_warnings(&gaps));
+    }
+    warnings
 }
 
 /// The file `path` of the project's folder as answers show it, with one kind of slash.
@@ -1079,7 +1439,8 @@ mod tests {
         assert_eq!(
             parse(json!({"action": "read", "path": r"scripts\porta.luau"})),
             Ok(Request::Read {
-                path: "scripts/porta.luau".into()
+                path: "scripts/porta.luau".into(),
+                lines: None
             })
         );
         assert_eq!(
@@ -1227,6 +1588,153 @@ mod tests {
             let error = parse(args.clone()).unwrap_err();
             assert!(error.contains(refused), "{args}: {error}");
         }
+    }
+
+    #[test]
+    fn edits_and_line_ranges_are_checked_before_the_file_is_read() {
+        let parse = |args: Json| Request::parse(&args);
+        assert_eq!(
+            parse(json!({"action": "read", "path": "a.luau", "lines": [3, 9]})),
+            Ok(Request::Read {
+                path: "a.luau".into(),
+                lines: Some((3, 9))
+            })
+        );
+        let edit = parse(json!({"action": "edit", "path": r"Pista\a.luau", "edits": [
+            {"old": "x = 1", "new": "x = 2"},
+            {"old": "y", "new": "", "replace_all": true},
+        ]}))
+        .unwrap();
+        assert_eq!(
+            edit,
+            Request::Edit {
+                path: "Pista/a.luau".into(),
+                edits: vec![
+                    TextEdit {
+                        old: "x = 1".into(),
+                        new: "x = 2".into(),
+                        replace_all: false
+                    },
+                    TextEdit {
+                        old: "y".into(),
+                        new: String::new(),
+                        replace_all: true
+                    },
+                ]
+            }
+        );
+        assert_eq!(edit.written(), Some("Pista/a.luau"));
+        let write = parse(json!({"action": "write", "path": "a.luau", "text": ""})).unwrap();
+        assert_eq!(write.written(), Some("a.luau"));
+        for args in [
+            json!({"action": "read", "path": "a.luau"}),
+            json!({"action": "vscode"}),
+        ] {
+            assert_eq!(parse(args).unwrap().written(), None);
+        }
+        for (args, refused) in [
+            (
+                json!({"action": "edit", "path": "a.luau"}),
+                "action edit precisa de edits, uma lista de {old, new, replace_all?}",
+            ),
+            (
+                json!({"action": "edit", "path": "a.luau", "edits": []}),
+                "precisa de edits",
+            ),
+            (
+                json!({"action": "edit", "edits": [{"old": "a", "new": "b"}]}),
+                "action edit precisa de path",
+            ),
+            (
+                json!({"action": "edit", "path": "a.luau", "edits": ["a"]}),
+                "edits[0] precisa ser {old, new, replace_all?}",
+            ),
+            (
+                json!({"action": "edit", "path": "a.luau",
+                       "edits": [{"old": "a", "new": "b"}, {"old": "a"}]}),
+                "edits[1]: new precisa ser um texto",
+            ),
+            (
+                json!({"action": "edit", "path": "a.luau", "edits": [{"old": "", "new": "b"}]}),
+                "edits[0]: old está vazio",
+            ),
+            (
+                json!({"action": "edit", "path": "a.luau",
+                       "edits": [{"old": "a\r\nb", "new": "a\nb"}]}),
+                "edits[0]: old e new são iguais",
+            ),
+            (
+                json!({"action": "edit", "path": "a.luau",
+                       "edits": [{"old": "a", "new": "b", "replace_all": "sim"}]}),
+                "edits[0]: replace_all precisa ser true ou false",
+            ),
+            (
+                json!({"action": "read", "path": "a.luau", "lines": [0, 4]}),
+                "lines precisa ser [primeira, última]",
+            ),
+            (
+                json!({"action": "read", "path": "a.luau", "lines": [4]}),
+                "lines precisa ser [primeira, última]",
+            ),
+            (
+                json!({"action": "read", "path": "a.luau", "lines": [9, 4]}),
+                "a primeira linha (9) vem depois da última (4)",
+            ),
+        ] {
+            let error = parse(args.clone()).unwrap_err();
+            assert!(error.contains(refused), "{args}: {error}");
+        }
+    }
+
+    #[test]
+    fn edits_match_either_line_break_and_keep_the_files_own() {
+        let one = |old: &str, new: &str| TextEdit {
+            old: old.into(),
+            new: new.into(),
+            replace_all: false,
+        };
+        // A CRLF file stays CRLF, inside new text too; old written with \n matches it.
+        let crlf = "local M = {}\r\nfunction M.a()\r\n    x = 1\r\nend\r\nreturn M\r\n";
+        let (text, replaced) = apply_edits(
+            "a.luau",
+            crlf,
+            &[one(
+                "function M.a()\n    x = 1\n",
+                "function M.a()\n    x = 2\n    y = 3\n",
+            )],
+        )
+        .unwrap();
+        assert_eq!(
+            text,
+            "local M = {}\r\nfunction M.a()\r\n    x = 2\r\n    y = 3\r\nend\r\nreturn M\r\n"
+        );
+        assert_eq!(replaced, [1]);
+        // A match never starts between a \r and its \n.
+        let (text, _) = apply_edits("a.luau", "a\r\nb\r\n", &[one("\nb", "\nc")]).unwrap();
+        assert_eq!(text, "a\r\nc\r\n");
+        // An LF file stays LF, even when new comes with \r\n.
+        let (text, _) = apply_edits("a.luau", "a\nb\nc\n", &[one("b\nc", "x\r\ny\r\nz")]).unwrap();
+        assert_eq!(text, "a\nx\ny\nz\n");
+        assert_eq!(changed_range("a\nb\nc\n", &text), [2, 4]);
+        assert_eq!(changed_range("a\nb\nc\nd\n", "a\nd\n"), [2, 1]);
+        assert_eq!(changed_range("a\nb\n", "a\nc\n"), [2, 2]);
+        assert_eq!(changed_range("a\nb", "a"), [2, 1]);
+        // Only a break changed: the lines whose break it was.
+        assert_eq!(changed_range("a\nb", "a\nb\n"), [2, 2]);
+        assert_eq!(changed_range("a\nb\n", "a\nb"), [2, 2]);
+        assert_eq!(changed_range("a\r\nb\nc\n", "a\nb\nc\n"), [1, 1]);
+        let before = "local M = {}\nreturn M";
+        let (text, _) = apply_edits("a.luau", before, &[one("return M", "return M\n")]).unwrap();
+        assert_eq!(text, "local M = {}\nreturn M\n");
+        assert_eq!(changed_range(before, &text), [2, 2]);
+        // Mixed files: new text takes the most common break, a tie goes to \n, and untouched
+        // lines keep theirs.
+        let (text, _) = apply_edits("a.luau", "a\r\nb\nc\nd\n", &[one("c", "x\ny")]).unwrap();
+        assert_eq!(text, "a\r\nb\nx\ny\nd\n");
+        let (text, _) = apply_edits("a.luau", "a\r\nb\r\nc\n", &[one("c", "x\ny")]).unwrap();
+        assert_eq!(text, "a\r\nb\r\nx\r\ny\n");
+        let (text, _) = apply_edits("a.luau", "a\r\nb\n", &[one("b", "x\ny")]).unwrap();
+        assert_eq!(text, "a\r\nx\ny\n");
     }
 
     #[test]

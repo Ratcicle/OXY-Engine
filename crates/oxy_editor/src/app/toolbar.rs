@@ -9,17 +9,47 @@ use egui::{Align, Layout, RichText, UiBuilder};
 const FOCUS_PAUSE: &str = "Pausado porque a OXY perdeu o foco. Para seguir jogando enquanto usa \
     outra janela, ligue em Preferências do editor › Teste.";
 
-const MODES: [(Tab, &str); 3] = [
-    (Tab::Scene, "Cena"),
-    (Tab::Studio, "Estúdio"),
-    (Tab::Logic, "Lógica"),
-];
+const MODES: [(Tab, &str); 2] = [(Tab::Scene, "Cena"), (Tab::Studio, "Estúdio")];
+
+/// The texts of the save status beside its dot.
+const SAVE_STATUSES: [&str; 3] = ["Não salvo", "Sem arquivo", "Salvo"];
+
+/// The least room worth giving the project's name: under it only the ellipsis would show.
+const NAME_ROOM: f32 = 24.;
+
+/// What the left side of the top bar shows after the Projeto menu, in the room it has before
+/// the mode switch in the middle.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct LeftFit {
+    /// The room for the project's name, cut short to it; none when it has to give way.
+    name: Option<f32>,
+    /// Whether the save status is written beside its dot. Without room for it the dot alone
+    /// tells it, with the text in its tooltip, as in the compact layout.
+    status_label: bool,
+}
+
+/// What fits in `available` points after the Projeto menu: undo, redo and the dot of the save
+/// status always stay; the name is cut short first and then goes; the text of the status goes
+/// last. `status` is the width of the text shown now and `widest` that of the widest one, so
+/// the text does not come and go as the project is edited and saved; `spacing` is the gap
+/// between two items.
+fn left_fit(available: f32, status: f32, widest: f32, spacing: f32) -> LeftFit {
+    // The gap, undo, redo and the dot, with the two gaps between them.
+    let fixed = 4. + 28. + 28. + 14. + 2. * spacing;
+    let status_label = available >= fixed + spacing + widest;
+    // The name's own gap, and one to spare before the mode switch.
+    let name = available - fixed - spacing - status - 2. * spacing;
+    LeftFit {
+        name: (status_label && name >= NAME_ROOM).then_some(name),
+        status_label,
+    }
+}
 
 impl Editor {
     pub(crate) fn compact_layout(ctx: &egui::Context) -> bool {
         ctx.content_rect().width() < 800. || ctx.content_rect().height() < 490.
     }
-    /// Changes the work mode. Logic pauses a running test; the Studio waits for Stop.
+    /// Changes the work mode. The Studio waits for Parar.
     pub(crate) fn switch_tab(&mut self, tab: Tab) {
         if tab == self.tab {
             return;
@@ -27,9 +57,6 @@ impl Editor {
         if self.playing() && tab == Tab::Studio {
             self.warn("Pare o teste para editar no Estúdio.");
             return;
-        }
-        if self.playing() && tab == Tab::Logic {
-            self.pause();
         }
         self.set_tab(tab);
         self.cancel_camera_drag();
@@ -89,6 +116,15 @@ impl Editor {
                 self.open_export();
             }
             ui.separator();
+            if ui.button("Ações de entrada…").clicked() {
+                self.open_input_actions();
+                ui.close();
+            }
+            if ui.button("Variáveis do jogo…").clicked() {
+                self.open_variables();
+                ui.close();
+            }
+            ui.separator();
             if ui.button("Importar PNG…").clicked() {
                 self.import(AssetKind::Texture);
                 ui.close();
@@ -108,11 +144,11 @@ impl Editor {
     }
     fn save_status(&self) -> (&'static str, Color32) {
         if self.dirty() {
-            ("Não salvo", theme::WARNING)
+            (SAVE_STATUSES[0], theme::WARNING)
         } else if self.path.is_none() {
-            ("Sem arquivo", theme::TEXT_MUTED)
+            (SAVE_STATUSES[1], theme::TEXT_MUTED)
         } else {
-            ("Salvo", theme::SUCCESS)
+            (SAVE_STATUSES[2], theme::SUCCESS)
         }
     }
     fn toolbar_left(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, compact: bool) {
@@ -128,22 +164,34 @@ impl Editor {
         ui.label(RichText::new("OXY").strong().size(14.));
         ui.add_space(6.);
         self.project_menu(ui, ctx);
-        if !compact {
-            // The name gives way first: what follows it (undo, redo and the save status) keeps
-            // its room before the mode switch in the middle.
-            let spacing = ui.spacing().item_spacing.x;
+        // The name gives way first: what follows it (undo, redo and the save status) keeps its
+        // room before the mode switch in the middle. Where even the text of the status would
+        // slide under the switch, its dot alone stays.
+        let fit = if compact {
+            LeftFit {
+                name: None,
+                status_label: false,
+            }
+        } else {
+            let width = |text: &str| {
+                ui.painter()
+                    .layout_no_wrap(
+                        text.to_owned(),
+                        egui::FontId::proportional(12.),
+                        Color32::WHITE,
+                    )
+                    .size()
+                    .x
+            };
             let (status, _) = self.save_status();
-            let status_width = ui
-                .painter()
-                .layout_no_wrap(
-                    status.to_owned(),
-                    egui::FontId::proportional(12.),
-                    Color32::WHITE,
-                )
-                .size()
-                .x;
-            let after = 4. + 28. + 28. + 14. + status_width + 5. * spacing;
-            let room = (ui.max_rect().right() - ui.cursor().left() - after).max(0.);
+            left_fit(
+                ui.max_rect().right() - ui.cursor().left(),
+                width(status),
+                SAVE_STATUSES.into_iter().map(width).fold(0., f32::max),
+                ui.spacing().item_spacing.x,
+            )
+        };
+        if let Some(room) = fit.name {
             ui.scope(|ui| {
                 ui.set_max_width(room);
                 ui.add(
@@ -155,7 +203,8 @@ impl Editor {
             });
         }
         ui.add_space(4.);
-        ui.add_enabled_ui(self.history.can_undo(), |ui| {
+        let undoes = self.history.can_undo() || self.paint_piece_floats();
+        ui.add_enabled_ui(undoes, |ui| {
             if icons::small(ui, Icon::Undo, "Desfazer", 28.).clicked() {
                 self.undo(false);
             }
@@ -171,11 +220,11 @@ impl Editor {
         response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), status)
         });
-        if compact {
-            response.on_hover_text(format!("{status} · Salvar: Ctrl+S"));
-        } else {
+        if fit.status_label {
             ui.label(RichText::new(status).size(12.).color(color))
                 .on_hover_text("Salvar: Ctrl+S");
+        } else {
+            response.on_hover_text(format!("{status} · Salvar: Ctrl+S"));
         }
         if compact {
             ui.add_space(6.);
@@ -436,9 +485,9 @@ impl Editor {
                 let scene = self.scene();
                 left.add(
                     egui::Label::new(muted(format!(
-                        "{} · {} objetos",
+                        "{} · {}",
                         scene.name,
-                        scene.entities.len()
+                        library::model::count(scene.entities.len(), "objeto", "objetos")
                     )))
                     .truncate(),
                 );
@@ -449,7 +498,11 @@ impl Editor {
                     .map(|e| e.name.clone())
                 {
                     left.add_space(8.);
-                    left.add(egui::Label::new(muted(format!("Selecionado: {name}"))).truncate());
+                    let text = match self.selection.ids.len() {
+                        0 | 1 => format!("Selecionado: {name}"),
+                        n => format!("{n} objetos selecionados"),
+                    };
+                    left.add(egui::Label::new(muted(text)).truncate());
                 }
                 if let Some(place) = self.library_status() {
                     left.add_space(8.);
@@ -457,5 +510,124 @@ impl Editor {
                 }
                 ui.advance_cursor_after_rect(rect);
             });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SPACING: f32 = 8.;
+    /// Undo, redo and the dot of the save status, with the gap before them.
+    const FIXED: f32 = 4. + 28. + 28. + 14.;
+
+    #[test]
+    fn the_name_gives_way_first_and_the_status_text_last() {
+        let (status, widest) = (50., 62.);
+        // Room to spare: the name takes what the rest leaves, as before.
+        assert_eq!(
+            left_fit(400., status, widest, SPACING),
+            LeftFit {
+                name: Some(400. - FIXED - status - 5. * SPACING),
+                status_label: true,
+            }
+        );
+        // Less room cuts the name shorter, down to a few letters; then it goes.
+        let least = FIXED + status + 5. * SPACING + NAME_ROOM;
+        assert_eq!(
+            left_fit(least, status, widest, SPACING).name,
+            Some(NAME_ROOM)
+        );
+        assert_eq!(
+            left_fit(least - 1., status, widest, SPACING),
+            LeftFit {
+                name: None,
+                status_label: true,
+            }
+        );
+        // The text of the status stays while the widest of them fits after the dot, whichever
+        // is shown: it does not come and go as the project is edited and saved.
+        let last = FIXED + 3. * SPACING + widest;
+        for shown in [30., status, widest] {
+            assert!(left_fit(last, shown, widest, SPACING).status_label);
+            // Short of that the dot alone tells it, and the name is long gone.
+            assert_eq!(
+                left_fit(last - 0.5, shown, widest, SPACING),
+                LeftFit {
+                    name: None,
+                    status_label: false,
+                }
+            );
+        }
+        assert!(!left_fit(0., status, widest, SPACING).status_label);
+    }
+
+    /// The items after the Projeto menu, laid out by egui as `toolbar_left` lays them out with
+    /// what `left_fit` answers, end inside the room they were given at every width: the text
+    /// of the save status never slides under the mode switch.
+    #[test]
+    fn what_fits_ends_inside_its_room() {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        // How often the dot was alone, with its text, and with the text and the name.
+        let mut seen = [0; 3];
+        let mut past = Vec::new();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let spacing = ui.spacing().item_spacing.x;
+                let width = |ui: &egui::Ui, text: &str| {
+                    ui.painter()
+                        .layout_no_wrap(
+                            text.to_owned(),
+                            egui::FontId::proportional(12.),
+                            Color32::WHITE,
+                        )
+                        .size()
+                        .x
+                };
+                let widest = SAVE_STATUSES
+                    .into_iter()
+                    .map(|text| width(ui, text))
+                    .fold(0., f32::max);
+                for status in SAVE_STATUSES {
+                    // From the dot alone to the whole name.
+                    for available in (FIXED + 2. * spacing).ceil() as usize..=420 {
+                        let available = available as f32;
+                        let fit = left_fit(available, width(ui, status), widest, spacing);
+                        let rect = Rect::from_min_size(
+                            egui::pos2(10., 10.),
+                            Vec2::new(available, theme::TOPBAR_HEIGHT),
+                        );
+                        let mut left = ui.new_child(
+                            UiBuilder::new()
+                                .max_rect(rect)
+                                .layout(Layout::left_to_right(Align::Center)),
+                        );
+                        if let Some(room) = fit.name {
+                            left.scope(|ui| {
+                                ui.set_max_width(room);
+                                ui.add(
+                                    egui::Label::new("Um projeto de nome bem comprido").truncate(),
+                                );
+                            });
+                        }
+                        left.add_space(4.);
+                        for size in [28., 28., 14.] {
+                            left.allocate_exact_size(Vec2::splat(size), Sense::hover());
+                        }
+                        if fit.status_label {
+                            left.label(RichText::new(status).size(12.));
+                        }
+                        seen[usize::from(fit.status_label) + usize::from(fit.name.is_some())] += 1;
+                        let end = left.min_rect().right();
+                        if end > rect.right() + 0.01 {
+                            past.push((status, available, end - rect.right()));
+                        }
+                    }
+                }
+            });
+        });
+        assert!(past.is_empty(), "{past:?}");
+        assert!(seen.iter().all(|&count| count > 0), "{seen:?}");
     }
 }

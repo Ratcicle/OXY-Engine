@@ -2,6 +2,8 @@ use super::*;
 use oxy_core::{character::CameraMode, document::Value};
 #[path = "../../../oxy_core/examples/support/movement.rs"]
 mod scale_fixture;
+#[path = "../../../oxy_core/examples/support/movement_track.rs"]
+pub(super) mod track;
 impl NativeQa {
     pub(super) fn check_movement_lab(&mut self, label: &str) -> Result<(), String> {
         let count = self.editor.state.project.scenes[0]
@@ -32,7 +34,7 @@ impl NativeQa {
                     .unwrap()
                     .transform
                     .position
-                    == [0., 0.02, 4.]
+                    == track::START
             {
                 Ok(())
             } else {
@@ -172,17 +174,16 @@ fn native_movement_lab_v030() {
     let output = std::env::var_os("OXY_MOVEMENT_QA_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| oxy_core::qa::output_dir("v0.3.0/m6"));
-    let path = output.join("project/project.oxy.json");
-    oxy_core::persistence::save_project(
-        &path,
-        &oxy_core::guide_recipes::movement_laboratory().unwrap(),
-    )
-    .unwrap();
+    // A run of before left the project organized there, with files this one does not name.
+    let root = output.join("project");
+    let _ = std::fs::remove_dir_all(&root);
+    track::save(&root, &track::fixture());
+    let path = root.join("project.oxy.json");
     let report = Arc::new(Mutex::new(Report::default()));
     let shared = report.clone();
     let artifacts = output.clone();
     eframe::run_native(
-        "OXY Engine — laboratório 0.3.0",
+        "OXY Engine — pista de movimento",
         eframe::NativeOptions {
             persist_window: false,
             renderer: eframe::Renderer::Wgpu,
@@ -212,9 +213,6 @@ fn native_movement_lab_v030() {
                 Action::ReopenProject,
                 Action::Scroll("HIERARQUIA", 10000.),
                 Action::SelectEntity("Jogador"),
-                Action::Click("Lógica"),
-                Action::Screenshot("movement-graph.png"),
-                Action::Click("Cena"),
                 Action::Click("Jogar"),
                 Action::Wait(20),
                 Action::Check("lab3d_running"),
@@ -227,14 +225,14 @@ fn native_movement_lab_v030() {
                 Action::Wait(15),
                 Action::Check("lab3d_terrace"),
                 Action::Screenshot("terrace-checkpoint.png"),
-                Action::Key(Key::I, false),
+                // Away from the checkpoint, and back to it with R.
+                Action::HoldSeconds(Key::D, 0.5),
                 Action::Wait(10),
                 Action::Key(Key::R, false),
                 Action::Wait(8),
                 Action::Check("lab3d_reset"),
-                Action::Resize(Vec2::new(920., 600.)),
                 Action::InterfaceScale(1.2),
-                Action::Screenshot("small-runtime.png"),
+                Action::Screenshot("runtime-120-percent.png"),
                 Action::Key(Key::Escape, false),
                 Action::Click("Cena"),
                 Action::Check("lab3d_paused"),

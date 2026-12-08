@@ -354,6 +354,8 @@ impl Editor {
         if !self.ensure_texture(&id) {
             return;
         }
+        // The size is changed of the image the person sees.
+        self.land_paint_piece();
         if let Some(image) = self.state.images.get(&id) {
             self.studio.resize = Some(ResizeDialog::new(id, [image.width, image.height]));
         }
@@ -434,6 +436,7 @@ impl Editor {
             Ok(converted) => {
                 // The last stroke was on an image of another size.
                 self.studio.forget_stroke();
+                self.studio.stamp.forget(&id);
                 self.refresh_texture(&id);
                 if let Some(note) = converted_note(&converted) {
                     self.log(note);

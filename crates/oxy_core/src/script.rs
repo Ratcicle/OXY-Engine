@@ -30,8 +30,8 @@
 //!   own `error` and `assert`;
 //! - `require(path)` of `sandbox`, a frozen module of the project: `./` and `../` from the
 //!   script's folder, `@project/` from the project's;
-//! - the names of 0.8 (`players`, `game.online`, `on_request`…), kept: using one is an error
-//!   that says it comes in 0.8.
+//! - the names kept for the network (`players`, `game.online`, `on_request`…): using one is
+//!   an error that says it comes with networking and several players.
 //!
 //! The tools check the names a script gives with literal texts without running it (`names`,
 //! design §6.4): those of the API against the globals scripts have, and those of the project
@@ -102,7 +102,7 @@ mod task_tests;
 pub(crate) mod timers;
 mod views;
 
-pub use errors::{ScriptError, ScriptErrorKind};
+pub use errors::{ScriptError, ScriptErrorKind, StackFrame};
 pub(crate) use errors::{by_closeness, closest};
 pub(crate) use handles::collision;
 pub use host::ScriptCall;
@@ -118,8 +118,8 @@ pub use registry::NameKind;
 pub(crate) use timers::{Repeat, ScriptTask, Share, Timer, TimerRoom, TimerStep};
 
 /// The fixed names a module's table gives the functions that hear events (design §3.6). The
-/// runtime calls them in tasks, on the object's turn in scene order, after its graph and in the
-/// order of its list of scripts.
+/// runtime calls them in tasks, on the object's turn in scene order, in the order of its
+/// list of scripts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Callback {
     /// The scene starts, or a copy that attaches the script appears.
@@ -164,24 +164,6 @@ impl Callback {
             Self::Message => "on_message",
         }
     }
-
-    /// The graph's event for the same happening, by which the runtime knows what its scene
-    /// hears (whether Esc pauses the game, whether exits are worked out); none for messages,
-    /// which the graph never hears.
-    pub(crate) fn event(self) -> Option<&'static str> {
-        Some(match self {
-            Self::Start => "event.scene_start",
-            Self::Step => "event.step",
-            Self::Input => "event.input",
-            Self::Click => "event.click",
-            Self::AreaEnter => "event.area_enter",
-            Self::AreaExit => "event.area_exit",
-            Self::Marker => "event.animation",
-            Self::Character => "event.character",
-            Self::Pause => "event.pause",
-            Self::Message => return None,
-        })
-    }
 }
 
 /// The callbacks a module defines.
@@ -194,6 +176,10 @@ impl Callbacks {
     }
     pub(crate) fn contains(self, callback: Callback) -> bool {
         self.0 & (1 << callback as u16) != 0
+    }
+    /// These and those of `other`.
+    pub(crate) fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
     }
     pub(crate) fn is_empty(self) -> bool {
         self.0 == 0
@@ -329,7 +315,7 @@ pub fn attached_paths(project: &Project) -> BTreeSet<String> {
 }
 
 /// A function of the module `path`, defined at `line`, named like a callback that is none
-/// (`near` the one it likely means), or like one the engine calls from 0.8: it never runs by
+/// (`near` the one it likely means), or like one kept for the network: it never runs by
 /// itself.
 pub(crate) fn unknown_callback(
     path: &str,
@@ -671,6 +657,30 @@ pub struct MissingScript {
     /// The object as messages name it: a model's piece after its model.
     pub name: String,
     pub path: String,
+    /// The model the object is a piece of; None for an object of a scene.
+    pub model: Option<Id>,
+}
+
+impl MissingScript {
+    /// Whether a run of the project needs the file: an object of a scene attaches it, or a
+    /// piece of a model some object of a scene came from (`placed`, see [`placed_models`]). A
+    /// model none came from reaches a run only through a script that places it by name
+    /// (`scene.spawn_model`), which then fails naming it; the export still needs the file.
+    pub fn stops_run(&self, placed: &HashSet<&str>) -> bool {
+        self.model
+            .as_deref()
+            .is_none_or(|model| placed.contains(model))
+    }
+}
+
+/// The models some object of a scene of `project` came from, by ID (its `model_source`).
+pub fn placed_models(project: &Project) -> HashSet<&str> {
+    project
+        .scenes
+        .iter()
+        .flat_map(|scene| &scene.entities)
+        .filter_map(|e| e.model_source.as_deref())
+        .collect()
 }
 
 impl std::fmt::Display for MissingScript {
@@ -687,12 +697,21 @@ impl std::fmt::Display for MissingScript {
 /// The scripts the objects of `project` attach, in scenes and models, that `exists` does not
 /// find, in the order of the scenes, the models and their objects.
 pub fn missing(project: &Project, exists: impl Fn(&str) -> bool) -> Vec<MissingScript> {
-    every_entity(project)
-        .flat_map(|(holder, e)| {
-            let name = if holder.model {
-                format!("Modelo {holder}, {}", e.name)
-            } else {
-                e.name.clone()
+    let scenes = project
+        .scenes
+        .iter()
+        .map(|scene| (None, scene.entities.as_slice()));
+    let models = project
+        .assets
+        .iter()
+        .filter_map(|asset| Some((Some(asset), asset.model.as_deref()?)));
+    scenes
+        .chain(models)
+        .flat_map(|(model, entities)| entities.iter().map(move |e| (model, e)))
+        .flat_map(|(model, e)| {
+            let name = match model {
+                Some(model) => format!("Modelo {}, {}", model.name, e.name),
+                None => e.name.clone(),
             };
             let exists = &exists;
             e.scripts
@@ -702,6 +721,7 @@ pub fn missing(project: &Project, exists: impl Fn(&str) -> bool) -> Vec<MissingS
                     object: e.id.clone(),
                     name: name.clone(),
                     path: s.path.clone(),
+                    model: model.map(|model| model.id.clone()),
                 })
         })
         .collect()
@@ -726,12 +746,46 @@ pub fn missing_by_file(missing: &[MissingScript]) -> Vec<(String, usize)> {
 /// into, with why (`Porta: o script Pista/porta.luau tem mais de 1 MB`; see
 /// [`ScriptSources::why_none`]).
 pub fn absent_by_file(project: &Project, sources: &ScriptSources) -> Vec<(String, usize)> {
-    let lacking = missing(project, |path| {
+    absent_where(project, sources, |_| true)
+}
+
+/// [`absent_by_file`] for a run: the files objects of the scenes, or pieces of the models they
+/// came from, attach. Those only pieces of models no object of a scene came from attach are
+/// left out (see [`MissingScript::stops_run`]): a script that places such a model fails.
+pub fn absent_to_run(project: &Project, sources: &ScriptSources) -> Vec<(String, usize)> {
+    let placed = placed_models(project);
+    absent_where(project, sources, |m| m.stops_run(&placed))
+}
+
+/// The rest of [`absent_by_file`], which a run goes on without: the files only pieces of
+/// models no object of a scene came from attach (see [`MissingScript::stops_run`]). A file an
+/// object of a scene, or a piece of a model one came from, also attaches is left out, whoever
+/// else attaches it: [`absent_to_run`] tells it.
+pub fn absent_unplaced(project: &Project, sources: &ScriptSources) -> Vec<(String, usize)> {
+    let placed = placed_models(project);
+    let absent = missing(project, |path| sources.get(path).is_some());
+    let stopping: HashSet<&str> = absent
+        .iter()
+        .filter(|missing| missing.stops_run(&placed))
+        .map(|missing| missing.path.as_str())
+        .collect();
+    absent_where(project, sources, |m| !stopping.contains(m.path.as_str()))
+}
+
+/// [`absent_by_file`] of the objects `keep` keeps.
+fn absent_where(
+    project: &Project,
+    sources: &ScriptSources,
+    keep: impl Fn(&MissingScript) -> bool,
+) -> Vec<(String, usize)> {
+    let mut lacking = missing(project, |path| {
         sources.get(path).is_some() || sources.why_none(path).is_some()
     });
-    let unreadable = missing(project, |path| {
+    let mut unreadable = missing(project, |path| {
         sources.get(path).is_some() || sources.why_none(path).is_none()
     });
+    lacking.retain(&keep);
+    unreadable.retain(&keep);
     let mut lines = missing_by_file(&lacking);
     lines.extend(by_file(&unreadable, |path| {
         format!(
@@ -861,6 +915,220 @@ pub fn declared_attributes<'a>(
             (path, declared)
         })
         .collect()
+}
+
+/// What [`declared_attributes`] reads of the scripts `paths`, by path, for those whose
+/// declaration can be read; the others are left out (their check tells why).
+pub fn declarations<'a>(
+    sources: &ScriptSources,
+    surfaces: &[SurfaceMaterial],
+    paths: impl IntoIterator<Item = &'a str>,
+) -> BTreeMap<String, Declared> {
+    declared_attributes(sources, surfaces, paths)
+        .into_iter()
+        .filter_map(|(path, declared)| Some((path.to_owned(), declared.ok()?)))
+        .collect()
+}
+
+/// Gives `e` the attributes of `declared` it lacks, with their defaults, in the order of
+/// `declared`; one it has keeps its value, whatever its type. Answers the names created. The one
+/// rule attach_script and create_missing_attributes create attributes by.
+pub fn give_declared(e: &mut Entity, declared: &Declared) -> Vec<String> {
+    let mut created = Vec::new();
+    for (name, default) in declared {
+        if !e.attributes.contains_key(name) {
+            e.attributes.insert(name.clone(), default.clone());
+            created.push(name.clone());
+        }
+    }
+    created
+}
+
+/// What one script an object attaches declares that the object lacks, or has with another
+/// type (see [`object_gaps`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScriptGap {
+    pub path: String,
+    /// The attributes the script declares that the object lacks, with their defaults, in the
+    /// order of the declaration (by name). One an earlier script of the object also declares
+    /// is told there.
+    pub missing: Vec<(String, Value)>,
+    /// The attributes the object has with another type than the script declares: the name,
+    /// the object's type and the declared one, as messages name types.
+    pub conflicts: Vec<(String, &'static str, &'static str)>,
+}
+
+/// What the scripts `e` attaches, in their order, declare that it lacks or has with another
+/// type, by `declarations` (see [`declarations`]); scripts whose declaration is not there, and
+/// those with nothing to tell, are left out.
+pub fn object_gaps(e: &Entity, declarations: &BTreeMap<String, Declared>) -> Vec<ScriptGap> {
+    let same = |a: &Value, b: &Value| std::mem::discriminant(a) == std::mem::discriminant(b);
+    let mut told: BTreeSet<&str> = BTreeSet::new();
+    let mut gaps = Vec::new();
+    for script in &e.scripts {
+        let Some(declared) = declarations.get(&script.path) else {
+            continue;
+        };
+        let mut gap = ScriptGap {
+            path: script.path.clone(),
+            missing: Vec::new(),
+            conflicts: Vec::new(),
+        };
+        for (name, default) in declared {
+            match e.attributes.get(name) {
+                Some(held) if !same(held, default) => {
+                    gap.conflicts
+                        .push((name.clone(), value_kind(held), value_kind(default)));
+                }
+                Some(_) => {}
+                None if told.insert(name) => gap.missing.push((name.clone(), default.clone())),
+                None => {}
+            }
+        }
+        if !gap.missing.is_empty() || !gap.conflicts.is_empty() {
+            gaps.push(gap);
+        }
+    }
+    gaps
+}
+
+/// An object of a scene or a piece of a model whose scripts declare attributes it lacks or has
+/// with another type (see [`attribute_gaps`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AttributeGap {
+    /// The object's ID, which tells two objects of one name apart; never shown.
+    pub object: Id,
+    /// The scene it is in; None for a piece of a model.
+    pub scene: Option<Id>,
+    /// The object as messages name it: a model's piece after its model.
+    pub name: String,
+    pub gap: ScriptGap,
+}
+
+/// What the scripts `wanted` keeps of those the objects of `project` attach, in scenes and
+/// models, declare that the objects lack or have with another type, as `sources` has them: one
+/// entry per object and script, in the order of the scenes, the models, their objects and each
+/// object's scripts. A script that does not load or whose declaration cannot be read is left
+/// out: its check tells why.
+pub fn attribute_gaps(
+    project: &Project,
+    sources: &ScriptSources,
+    wanted: impl Fn(&str) -> bool,
+) -> Vec<AttributeGap> {
+    let paths: BTreeSet<&str> = every_entity(project)
+        .flat_map(|(_, e)| e.scripts.iter().map(|s| s.path.as_str()))
+        .filter(|path| wanted(path) && sources.get(path).is_some())
+        .collect();
+    if paths.is_empty() {
+        return Vec::new();
+    }
+    let declarations = declarations(sources, &project.surfaces, paths.iter().copied());
+    let scenes = project
+        .scenes
+        .iter()
+        .map(|scene| (Some(&scene.id), None, scene.entities.as_slice()));
+    let models = project
+        .assets
+        .iter()
+        .filter_map(|asset| Some((None, Some(asset.name.as_str()), asset.model.as_deref()?)));
+    let mut found = Vec::new();
+    for (scene, model, entities) in scenes.chain(models) {
+        for e in entities {
+            for gap in object_gaps(e, &declarations) {
+                if !wanted(&gap.path) {
+                    continue;
+                }
+                found.push(AttributeGap {
+                    object: e.id.clone(),
+                    scene: scene.cloned(),
+                    name: match model {
+                        Some(model) => format!("Modelo {model}, {}", e.name),
+                        None => e.name.clone(),
+                    },
+                    gap,
+                });
+            }
+        }
+    }
+    found
+}
+
+/// `items` in a sentence: `a`, `a e b`, `a, b e c`.
+fn listed(items: &[&str]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => (*one).to_owned(),
+        [first @ .., last] => format!("{} e {last}", first.join(", ")),
+    }
+}
+
+/// What `gaps` warns of, for agents: one line per script and set of missing attributes, with
+/// the objects that lack them (the first few by name, then how many more), the line for pieces
+/// of models apart, since create_missing_attributes only creates on objects of scenes; then
+/// one line per object and script whose attributes have another type than declared.
+pub fn gap_warnings(gaps: &[AttributeGap]) -> Vec<String> {
+    /// A script, the names it declares that objects lack and whether they are pieces of models.
+    type Lack<'a> = (&'a str, Vec<&'a str>, bool);
+    // Each lack with the objects that have it, in the order they first come.
+    let mut lacking: Vec<(Lack, Vec<&str>)> = Vec::new();
+    for found in gaps.iter().filter(|found| !found.gap.missing.is_empty()) {
+        let key = (
+            found.gap.path.as_str(),
+            found
+                .gap
+                .missing
+                .iter()
+                .map(|(name, _)| name.as_str())
+                .collect(),
+            found.scene.is_none(),
+        );
+        match lacking.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, objects)) => objects.push(&found.name),
+            None => lacking.push((key, vec![&found.name])),
+        }
+    }
+    let mut lines: Vec<String> = lacking
+        .into_iter()
+        .map(|((path, names, model), objects)| {
+            let first = || objects[..OBJECTS_LISTED].join(", ");
+            let who = match objects.len().saturating_sub(OBJECTS_LISTED) {
+                0 => listed(&objects),
+                1 => format!("{} e mais 1 objeto", first()),
+                more => format!("{} e mais {more} objetos", first()),
+            };
+            let lack = if objects.len() == 1 {
+                "não tem"
+            } else {
+                "não têm"
+            };
+            let (what, them, create) = match names.len() {
+                1 => ("o atributo", "o cria", "crie-o"),
+                _ => ("os atributos", "os cria", "crie-os"),
+            };
+            let fix = if model {
+                format!(
+                    "peças de modelo mudam pelo modelo: {create} numa cópia colocada \
+                     (create_missing_attributes) e salve com save_model replace"
+                )
+            } else {
+                format!("create_missing_attributes do oxy_apply {them} com o padrão")
+            };
+            format!(
+                "{who} {lack} {what} {}, que {path} declara (ler dá nil); {fix}",
+                listed(&names)
+            )
+        })
+        .collect();
+    for found in gaps {
+        for (name, held, declared) in &found.gap.conflicts {
+            lines.push(format!(
+                "{}: o atributo {name} é {held}, mas {} o declara como {declared}; nada o \
+                 troca sozinho: mude o valor (set_attribute) ou a declaração",
+                found.name, found.gap.path
+            ));
+        }
+    }
+    lines
 }
 
 /// What a script defines and declares, read by loading it as the runtime does.
@@ -1394,6 +1662,7 @@ mod tests {
             object: new_id(),
             name: name.into(),
             path: path.into(),
+            model: None,
         };
         let mut missing = vec![
             found("Porta", "scripts/porta.luau"),

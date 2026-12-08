@@ -185,6 +185,12 @@ impl Converted {
         self.summary.iter().chain(&self.notes).chain(&self.warnings)
     }
 
+    /// How many of the first [`Self::lines`] are the note of the conversion (the summary and
+    /// the notes on the names); the warnings come after them.
+    pub fn note_lines(&self) -> usize {
+        self.summary.iter().count() + self.notes.len()
+    }
+
     /// What an agent's answer says of it.
     pub fn json(&self) -> Json {
         let mut answer = json!({
@@ -210,8 +216,9 @@ pub enum ConversionError {
     /// It stopped and undid what it had done: nothing changed.
     #[error("{0}")]
     Failed(String),
-    /// It stopped, and undoing failed too: its journal stays, and the next opening of the
-    /// project finishes or undoes it. Nothing else should write the project meanwhile.
+    /// Nothing else should write the project as it is on the disk: the conversion stopped and
+    /// undoing failed too, so its journal stays and the next opening of the project finishes or
+    /// undoes it; or nothing was written, since the project file there is not one to write over.
     #[error("{0}")]
     Kept(String),
     /// Nothing was written: another conversion of the project is at work, and saving it now in
@@ -599,21 +606,30 @@ fn refuse_others(others: &[String], including: &[String]) -> Result<(), String> 
     if others.is_empty() {
         return Ok(());
     }
-    let shown: Vec<&str> = others.iter().take(3).map(|path| path.as_str()).collect();
+    Err(format!(
+        "a pasta do projeto tem {}; a OXY só organiza em pastas um projeto que está numa pasta só \
+         dele: mova {} para fora dela, ou o projeto para uma pasta nova",
+        unused(&others),
+        if others.len() == 1 {
+            "esse arquivo"
+        } else {
+            "esses arquivos"
+        }
+    ))
+}
+
+/// The files of a project's folder that the project does not name, counted and listed.
+fn unused<T: AsRef<str>>(others: &[T]) -> String {
+    let shown: Vec<&str> = others.iter().take(3).map(AsRef::as_ref).collect();
     let more = match others.len() - shown.len() {
         0 => String::new(),
         n => format!(" e mais {n}"),
     };
-    Err(format!(
-        "a pasta do projeto tem {} que ele não usa ({}{more}); a OXY só organiza em pastas um \
-         projeto que está numa pasta só dele: mova esses arquivos para fora dela, ou o \
-         projeto para uma pasta nova",
-        match others.len() {
-            1 => "1 imagem, som ou modelo".to_owned(),
-            n => format!("{n} imagens, sons ou modelos"),
-        },
-        shown.join(", ")
-    ))
+    let count = match others.len() {
+        1 => "1 imagem, som ou modelo".to_owned(),
+        n => format!("{n} imagens, sons ou modelos"),
+    };
+    format!("{count} que ele não usa ({}{more})", shown.join(", "))
 }
 
 /// [`plan`] without refusing the images, sounds and models of the project's folder that the
@@ -664,6 +680,9 @@ pub fn plan_all(root: &Path, project: &Project, painted: &HashSet<Id>) -> Result
     Ok(plan)
 }
 
+/// How what the editor tells of a project of the old layout starts ([`preview`]).
+pub const OLD_LAYOUT: &str = "Este projeto está no formato antigo da OXY";
+
 /// What the editor tells when it opens a project of the old layout ([`preview`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Preview {
@@ -680,9 +699,23 @@ pub fn preview(path: &Path, project: &Project) -> Preview {
     let root = file.parent().unwrap_or(Path::new("."));
     let planned = match other_name(&file) {
         Some(why) => Err(why),
-        None => plan(root, project, &HashSet::new()),
+        None => plan_all(root, project, &HashSet::new()),
     };
     match planned {
+        // The person's save asks what to do with them ([`plan_all`]).
+        Ok(plan) if !plan.others.is_empty() => Preview {
+            text: format!(
+                "{OLD_LAYOUT}. A pasta tem {}: ao salvar, a OXY pergunta se {} ou se organiza o \
+                 projeto numa pasta nova.",
+                unused(&plan.others),
+                if plan.others.len() == 1 {
+                    "o inclui"
+                } else {
+                    "os inclui"
+                }
+            ),
+            informational: true,
+        },
         Ok(plan) => {
             let parts = plan.parts();
             let what = if parts.is_empty() {
@@ -692,18 +725,15 @@ pub fn preview(path: &Path, project: &Project) -> Preview {
             };
             Preview {
                 text: format!(
-                    "Este projeto está no formato antigo da OXY. Ao salvar, a OXY o organiza em \
-                     pastas{what}, cada arquivo com o nome que aparece na Biblioteca, e antes \
-                     guarda uma cópia completa dele em .oxy/backup/. Os objetos, os scripts e os \
-                     nós continuam funcionando."
+                    "{OLD_LAYOUT}. Ao salvar, a OXY o organiza em pastas{what}, cada arquivo com o nome que aparece na Biblioteca, e antes \
+                     guarda uma cópia completa dele em .oxy/backup/. Os objetos e os scripts \
+                     continuam funcionando."
                 ),
                 informational: true,
             }
         }
         Err(why) => Preview {
-            text: format!(
-                "Este projeto está no formato antigo da OXY e continua nele ao salvar: {why}."
-            ),
+            text: format!("{OLD_LAYOUT} e continua nele ao salvar: {why}."),
             informational: false,
         },
     }
@@ -721,9 +751,9 @@ fn manifest(project: &Project) -> Result<Vec<u8>, serde_json::Error> {
     serde_json::to_vec_pretty(&manifest)
 }
 
-/// The first of `BACKUP-<date>`, `BACKUP-<date>-2`… that the project at `root` lacks, `date`
+/// The first of `<folder>-<date>`, `<folder>-<date>-2`… that the project at `root` lacks, `date`
 /// as `AAAAMMDD-HHMMSS` in UTC.
-fn free_backup(root: &Path, now: SystemTime) -> String {
+pub(crate) fn dated(root: &Path, folder: &str, now: SystemTime) -> String {
     let date: String = fs_ops::utc(now)
         .chars()
         .filter_map(|c| match c {
@@ -735,9 +765,9 @@ fn free_backup(root: &Path, now: SystemTime) -> String {
     (1..)
         .map(|n: usize| {
             if n == 1 {
-                format!("{BACKUP}-{date}")
+                format!("{folder}-{date}")
             } else {
-                format!("{BACKUP}-{date}-{n}")
+                format!("{folder}-{date}-{n}")
             }
         })
         .find(|backup| fs::symlink_metadata(root.join(backup)).is_err())
@@ -927,11 +957,24 @@ fn organize(
                 .into(),
         ));
     }
+    // Nor over a file no save may write over, as one that got nodes in an older OXY since this
+    // one opened the project: saving in the old layout would be refused too.
+    crate::migration::older_format(&source).map_err(|error| Kept(error.to_string()))?;
     let source_format = source_json.and_then(|value| value["schema_version"].as_u64());
     let plan = plan_all(&root, project, painted).map_err(Refused)?;
     refuse_others(&plan.others, including).map_err(Refused)?;
     validate_project(&plan.project).map_err(Failed)?;
     let manifest = manifest(&plan.project).map_err(|e| Failed(e.to_string()))?;
+    // A file OXY would not read again is not written, as in any other save.
+    let sizes = persistence::check_tree(
+        &plan.project,
+        manifest.len() as u64,
+        plan.models
+            .iter()
+            .map(|model| (model.id.as_str(), model.bytes.len() as u64)),
+        persistence::DOCUMENT_LIMIT,
+    )
+    .map_err(Failed)?;
     let moved: Vec<Moved> = plan
         .moved
         .iter()
@@ -987,7 +1030,7 @@ fn organize(
         }
     }
     let parts = plan.parts();
-    let backup = free_backup(&root, SystemTime::now());
+    let backup = dated(&root, BACKUP, SystemTime::now());
     let summary = summary(who, &parts, &backup, source_format);
     if who == Who::Agent {
         let lines: Vec<&String> = std::iter::once(&summary).chain(&plan.notes).collect();
@@ -1076,7 +1119,7 @@ fn organize(
     if let Err(error) = written {
         return Err(undone(&journal, error.to_string()));
     }
-    let mut warnings = Vec::new();
+    let mut warnings: Vec<String> = sizes.iter().map(|size| size.line.clone()).collect();
     journal.phase = Phase::Limpeza;
     let cleaned =
         write_journal(&root, &journal, false).and_then(|()| finish(&root, &journal, hook));
@@ -1092,6 +1135,7 @@ fn organize(
         known.note(model.id.clone(), model.path.clone(), model.bytes.clone());
     }
     known.saved(&manifest);
+    known.set_told_sizes(sizes);
     crate::journal::forget(&root);
     if let Some(images) = images {
         images.configure(&root, &plan.project);
@@ -1110,6 +1154,16 @@ fn organize(
     })
 }
 
+/// What to say after the copy of a project of format `format`: the older OXY it still opens in,
+/// when there is one.
+pub fn still_opens(format: Option<u64>) -> &'static str {
+    match format {
+        Some(0..=5) => ", que ainda abre na OXY 0.6",
+        Some(6) => ", que ainda abre na OXY 0.7.2",
+        _ => "",
+    }
+}
+
 /// The line on a conversion by `who` that put `parts` in their folders and the copy of the
 /// project, of format `format`, in `backup`.
 fn summary(who: Who, parts: &[String], backup: &str, format: Option<u64>) -> String {
@@ -1122,11 +1176,7 @@ fn summary(who: Who, parts: &[String], backup: &str, format: Option<u64>) -> Str
     } else {
         format!(": {}", parts.join(", "))
     };
-    let opens = if format.is_some_and(|format| format <= 5) {
-        ", que ainda abre na OXY 0.6"
-    } else {
-        ""
-    };
+    let opens = still_opens(format);
     format!("{done}{what}. Cópia do projeto como estava em {backup}/{opens}.")
 }
 

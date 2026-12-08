@@ -1,4 +1,4 @@
-//! Shared commands for native input, nodes and future scripting. Values live
+//! The commands scripts give a character, beside the native input. Values live
 //! only in the isolated runtime; none of these commands edit project assets.
 use super::*;
 impl Runtime {

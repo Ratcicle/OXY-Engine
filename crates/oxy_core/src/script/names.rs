@@ -32,7 +32,7 @@ const OTHER_LINES: usize = 5;
 /// What a copy made during the game adds to the name of its root (`obj:clone`).
 const COPY: &str = " (cópia)";
 
-/// Texts a parameter takes that its type leaves out: the node's old name of a profile (design
+/// Texts a parameter takes that its type leaves out: the name projects keep of a profile (design
 /// §5.1), by row and parameter.
 const ACCEPTED: [(&str, &str, &str); 1] = [("Character:apply_profile", "profile", "parkour")];
 
@@ -403,7 +403,7 @@ fn lacking(kind: NameKind) -> (&'static str, &'static str) {
         ),
         NameKind::Variable => (
             "Variáveis",
-            "o projeto não tem variáveis do jogo (crie em Lógica > Variáveis do jogo)",
+            "o projeto não tem variáveis do jogo (crie em Projeto > Variáveis do jogo)",
         ),
         NameKind::Attribute => ("Atributos", "nenhum objeto do projeto tem atributos"),
         NameKind::Scene => ("Cenas", "o projeto não tem cenas"),
@@ -413,7 +413,7 @@ fn lacking(kind: NameKind) -> (&'static str, &'static str) {
         ),
         NameKind::Action => (
             "Ações",
-            "o projeto não tem ações de entrada (crie em Lógica > Ações de entrada)",
+            "o projeto não tem ações de entrada (crie em Projeto > Ações de entrada)",
         ),
         NameKind::Clip => ("Clipes", "nenhum objeto do projeto tem clipes"),
         NameKind::Marker => ("Marcadores", "os clipes do projeto não têm marcadores"),
@@ -983,8 +983,8 @@ return M
                 "scripts/teste.luau:3: audio não tem paly; quis dizer play? (também na linha 14)",
                 "scripts/teste.luau:4: variável global desconhecida: prnt; quis dizer print?",
                 "scripts/teste.luau:5: math não tem flor; quis dizer floor?",
-                "scripts/teste.luau:6: game.online chega na 0.8, com a rede e vários jogadores; \
-                 na 0.7 ainda não existe",
+                "scripts/teste.luau:6: game.online chega com a rede e vários jogadores; ainda não \
+                 existe",
                 "scripts/teste.luau:7: camera.set_mode: mode não aceita \"orbita\"; use \
                  \"first_person\", \"third_person\", \"fixed\" ou \"fixed_object\"",
                 "scripts/teste.luau:8: camera.set_mode: mode não aceita \"fixd\"; quis dizer \

@@ -22,6 +22,10 @@ use std::{
     sync::Arc,
 };
 
+/// What a line says of a file that is not in the project's folder, as a scan of it and the
+/// opening tell.
+const GONE: &str = "não está mais na pasta do projeto";
+const NOT_THERE: &str = "não existe na pasta do projeto";
 /// What playing and exporting do while an asset with a problem is used, said after the problem.
 const REFUSED: &str = "jogar e exportar ficam recusados enquanto o recurso for usado";
 
@@ -55,8 +59,19 @@ pub struct KnownFiles {
     images: BTreeMap<Id, (String, Stamp)>,
     stamps: BTreeMap<String, Stamp>,
     journal: Journal,
+    /// What the last save told of the size of the files it wrote, until taken.
+    told_sizes: Vec<super::size::ToldSize>,
 }
 impl KnownFiles {
+    /// What the last save told of the size of the files it wrote, past half of the limit (each
+    /// line is also among the save's warnings); taken, so a later save that tells none leaves
+    /// none.
+    pub fn take_told_sizes(&mut self) -> Vec<super::size::ToldSize> {
+        std::mem::take(&mut self.told_sizes)
+    }
+    pub(crate) fn set_told_sizes(&mut self, sizes: Vec<super::size::ToldSize>) {
+        self.told_sizes = sizes;
+    }
     /// What OXY did to the files since the project file was saved.
     pub fn journal(&self) -> &Journal {
         &self.journal
@@ -207,14 +222,16 @@ impl OpenReport {
 /// path is invalid, one whose content is not usable and a model that cannot be read or does not
 /// fit the project stay, told in the report (see [`AssetState`]); one missing that nothing uses
 /// leaves the project. Only a project file that cannot be read or whose structure is invalid
-/// fails. Nothing is written, but first an organization of the project in folders that stopped
-/// is finished or undone, told in the report.
+/// fails, and so does a project with the logic nodes of the formats before 7
+/// ([`super::refuse_nodes`]), before anything else. Nothing is written, but first an organization
+/// of the project in folders that stopped is finished or undone, told in the report.
 pub fn open_project(path: &Path) -> Result<(Project, OpenReport), PersistenceError> {
     let path = if path.is_dir() {
         path.join(PROJECT_FILE)
     } else {
         path.to_owned()
     };
+    super::refuse_nodes(&path)?;
     let root = path.parent().unwrap_or(Path::new("."));
     let resumed = crate::conversion::resume(root);
     let bytes = read_document(&path)?;
@@ -267,6 +284,13 @@ pub fn open_project(path: &Path) -> Result<(Project, OpenReport), PersistenceErr
         opening.register(&mut project, &models);
         name_by_files(&mut project, opening.report);
         opening.fit_models(&mut project);
+    }
+    // A model's file that another program held while the nodes were looked for may have been
+    // read since: they count all the same.
+    if migrated.is_some()
+        && (report.assets.values()).any(|state| matches!(state, AssetState::Broken(_)))
+    {
+        super::refuse_nodes(&path)?;
     }
     validate_project(&project).map_err(PersistenceError::InvalidProject)?;
     report.warnings.extend(script_warnings(&project, root));
@@ -431,7 +455,7 @@ pub fn adopt(
                     format!(" (talvez seja {})", near.join(" ou "))
                 };
                 adopted.warnings.push(format!(
-                    "{}: o arquivo {} não está mais na pasta do projeto{near}; {REFUSED}",
+                    "{}: o arquivo {} {GONE}{near}; {REFUSED}",
                     label(asset),
                     asset.path
                 ));
@@ -441,6 +465,15 @@ pub fn adopt(
                     continue;
                 };
                 if asset.kind == AssetKind::Model {
+                    if let Err(FileProblem::Broken(why)) = read_model(root, &asset.path) {
+                        adopted.warnings.push(format!(
+                            "{}: o arquivo {} mudou fora da OXY, e ela não pode usar a versão de \
+                             fora: o arquivo {why}",
+                            label(asset),
+                            asset.path
+                        ));
+                        continue;
+                    }
                     adopted.warnings.push(format!(
                         "{}: o arquivo {} mudou fora da OXY; reabra o projeto para carregar a \
                          versão de fora (salvar antes guarda uma cópia dela em .oxy/backup)",
@@ -840,7 +873,7 @@ fn problem_line(asset: &Asset, state: &AssetState) -> String {
     let path = &asset.path;
     match state {
         AssetState::Missing => {
-            format!("{label}: o arquivo {path} não existe na pasta do projeto; {REFUSED}")
+            format!("{label}: o arquivo {path} {NOT_THERE}; {REFUSED}")
         }
         AssetState::Unreadable(why) => format!("{label}: o arquivo {path} {why}; {REFUSED}"),
         AssetState::InvalidPath(why) => {
@@ -853,6 +886,21 @@ fn problem_line(asset: &Asset, state: &AssetState) -> String {
             format!("{label}: o arquivo {path} não pode ser usado ({why}); {REFUSED}")
         }
     }
+}
+
+/// The path of the asset of `project` whose file `line`, a warning of the opening or of a scan
+/// of the folder ([`adopt`]), tells is not in the project's folder. None when it tells something
+/// else, or of a path no asset has anymore (a relinked one).
+pub fn missing_file<'a>(project: &'a Project, line: &str) -> Option<&'a str> {
+    if !line.contains(GONE) && !line.contains(NOT_THERE) {
+        return None;
+    }
+    let told = |asset: &&Asset| {
+        line.strip_prefix(&format!("{}: o arquivo {} ", label(asset), asset.path))
+            .is_some_and(|rest| rest.starts_with(GONE) || rest.starts_with(NOT_THERE))
+    };
+    let asset = project.assets.iter().find(told)?;
+    Some(&asset.path)
 }
 
 /// How an asset of an open project stands on the disk now (see [`check_assets`]).
@@ -1096,7 +1144,7 @@ impl Opening<'_, '_> {
     fn went(&mut self, project: &Project, asset: &Asset) {
         if asset_uses(project, &asset.id).is_empty() {
             self.report.fixes.push(format!(
-                "{}: o arquivo {} não existe mais, e nada no projeto usava o recurso; ele saiu \
+                "{}: o arquivo {} não existe mais, e nenhum objeto usava o recurso; ele saiu \
                  da Biblioteca",
                 label(asset),
                 asset.path
@@ -1343,7 +1391,7 @@ fn header_state(root: &Path, asset: &Asset) -> Option<AssetState> {
 }
 
 /// Every ID the project has: its own, its scenes', objects', assets', surfaces' and variables'.
-fn identifiers(project: &Project) -> HashSet<Id> {
+pub(crate) fn identifiers(project: &Project) -> HashSet<Id> {
     let mut taken: HashSet<Id> = HashSet::from([project.id.clone()]);
     taken.extend(project.scenes.iter().map(|s| s.id.clone()));
     taken.extend(

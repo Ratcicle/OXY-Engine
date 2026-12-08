@@ -34,8 +34,8 @@ impl Editor {
             ui.spacing_mut().item_spacing.x = 2.;
             let buttons = 2. * 26. + 2. * ui.spacing().item_spacing.x;
             let combo_padding = 2. * ui.spacing().button_padding.x + ui.spacing().icon_width + 4.;
-            let width = (ui.available_width() - buttons - combo_padding).max(60.);
-            self.scene_picker(ui, width);
+            let room = (ui.available_width() - buttons).max(0.);
+            self.scene_picker(ui, room, room - combo_padding);
             if crate::icons::small(ui, crate::icons::Icon::Plus, "Criar cena", 26.).clicked() {
                 self.scene_dialog = Some(SceneDialog::Create {
                     name: "Nova cena".into(),
@@ -46,35 +46,51 @@ impl Editor {
             egui::Popup::menu(&more).show(|ui| self.scene_actions(ui));
         });
     }
-    fn scene_picker(&mut self, ui: &mut egui::Ui, width: f32) {
+    /// The scene being edited and the list of the others, up to `room` points wide, of which
+    /// `name_room` are the name's: a longer one is cut short, and shows whole when pointed at.
+    fn scene_picker(&mut self, ui: &mut egui::Ui, room: f32, name_room: f32) {
+        let least = name_room.max(60.).min(room);
         let mut scene_id = self.scene_id.clone();
-        egui::ComboBox::from_id_salt("scene")
-            .width(width)
-            .selected_text(format!(
-                "{} · {}",
-                self.scene().name,
-                kind_label(self.scene().kind)
-            ))
-            .show_ui(ui, |ui| {
-                for scene in &self.state.project.scenes {
-                    let start = scene.id == self.state.project.start_scene;
-                    ui.selectable_value(
-                        &mut scene_id,
-                        scene.id.clone(),
-                        format!(
-                            "{}{} · {}",
-                            if start { "• " } else { "" },
-                            scene.name,
-                            kind_label(scene.kind)
-                        ),
-                    )
-                    .on_hover_text(if start {
-                        "Cena inicial aberta pelo jogo independente."
-                    } else {
-                        "Abrir esta cena para editar."
-                    });
-                }
-            });
+        let name = format!("{} · {}", self.scene().name, kind_label(self.scene().kind));
+        // A name cut short takes all of the Ui it is in, not the width of the list.
+        let size = Vec2::new(room, ui.spacing().interact_size.y);
+        let picker = ui
+            .allocate_ui(size, |ui| {
+                egui::ComboBox::from_id_salt("scene")
+                    .width(least)
+                    .selected_text(&name)
+                    .truncate()
+                    .show_ui(ui, |ui| {
+                        for scene in &self.state.project.scenes {
+                            let start = scene.id == self.state.project.start_scene;
+                            ui.selectable_value(
+                                &mut scene_id,
+                                scene.id.clone(),
+                                format!(
+                                    "{}{} · {}",
+                                    if start { "• " } else { "" },
+                                    scene.name,
+                                    kind_label(scene.kind)
+                                ),
+                            )
+                            .on_hover_text(if start {
+                                "Cena inicial aberta pelo jogo independente."
+                            } else {
+                                "Abrir esta cena para editar."
+                            });
+                        }
+                    })
+                    .response
+            })
+            .inner;
+        // By the text: a name cut short ends at a whole letter, often well before the edge.
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        let whole = ui
+            .painter()
+            .layout_no_wrap(name.clone(), font, crate::theme::TEXT);
+        if whole.size().x > name_room {
+            picker.on_hover_text(name);
+        }
         if scene_id != self.scene_id {
             self.set_scene(scene_id);
         }
@@ -114,7 +130,36 @@ impl Editor {
             }
         }
     }
+    /// "Este projeto usa nós": why a project was not opened, over whatever is open.
+    fn node_project_dialog(&mut self, ctx: &egui::Context) {
+        let Some(found) = &self.node_project else {
+            return;
+        };
+        let mut close = false;
+        let response = egui::Modal::new("node_project".into()).show(ctx, |ui| {
+            ui.set_width((ctx.content_rect().width() - 48.).clamp(160., 440.));
+            close = widgets::dialog_header(ui, "Este projeto usa nós");
+            widgets::hint(ui, &found.to_string());
+            ui.add_space(6.);
+            widgets::hint(
+                ui,
+                &format!(
+                    "Nada foi alterado. Para abrir este projeto, use a OXY {}.",
+                    oxy_core::old_nodes::LAST_VERSION
+                ),
+            );
+            widgets::dialog_footer(ui, |ui| {
+                close |= widgets::primary_button(ui, "Entendi", true).clicked();
+            });
+        });
+        close |= response.should_close()
+            || response.is_top_modal && ctx.input(|i| i.key_pressed(egui::Key::Enter));
+        if close {
+            self.node_project = None;
+        }
+    }
     pub(super) fn project_dialogs(&mut self, ctx: &egui::Context) {
+        self.node_project_dialog(ctx);
         if let Some(mut new) = self.new_project.take() {
             let mut create = false;
             let mut cancel = false;
@@ -209,9 +254,9 @@ impl Editor {
                         );
                         if let Some(scene) = self.state.project.scene(id) {
                             let mut context = format!(
-                                "{} · {} objetos",
+                                "{} · {}",
                                 kind_label(scene.kind),
-                                scene.entities.len()
+                                library::model::count(scene.entities.len(), "objeto", "objetos")
                             );
                             if *id == self.state.project.start_scene {
                                 context.push_str(" · cena inicial do jogo");
@@ -232,13 +277,11 @@ impl Editor {
                             .project
                             .scene(id)
                             .map_or((String::new(), 0), |s| (s.name.clone(), s.entities.len()));
-                        let references = editing::scene_references(&self.state.project, id);
                         let start = id == &self.state.project.start_scene;
-                        let free = !start && references.is_empty();
-                        let title = if free {
-                            format!("Excluir “{name}”?")
-                        } else {
+                        let title = if start {
                             format!("Não é possível excluir “{name}”")
+                        } else {
+                            format!("Excluir “{name}”?")
                         };
                         cancel = widgets::dialog_header(ui, &title);
                         if start {
@@ -247,36 +290,16 @@ impl Editor {
                                 "Esta é a cena inicial do jogo. Escolha outra cena inicial \
                                  em Ações da cena antes de excluí-la.",
                             );
-                        } else if !references.is_empty() {
-                            widgets::hint(
-                                ui,
-                                "Estes nós levam para esta cena. Mude o destino deles antes \
-                                 de excluir:",
-                            );
-                            ui.add_space(4.);
-                            egui::ScrollArea::vertical()
-                                .max_height(180.)
-                                .show(ui, |ui| {
-                                    for reference in &references {
-                                        reference_row(ui, reference);
-                                    }
-                                });
                         } else {
-                            widgets::hint(
-                                ui,
-                                &format!(
-                                    "A cena e seus {objects} objetos saem do projeto. Você \
-                                     poderá desfazer com Ctrl+Z."
-                                ),
-                            );
+                            widgets::hint(ui, &leaving_text(objects));
                         }
                         widgets::dialog_footer(ui, |ui| {
-                            if free {
+                            if start {
+                                cancel |= widgets::secondary_button(ui, "Fechar").clicked();
+                            } else {
                                 confirm =
                                     widgets::danger_button(ui, "Excluir cena", true).clicked();
                                 cancel |= widgets::secondary_button(ui, "Cancelar").clicked();
-                            } else {
-                                cancel |= widgets::secondary_button(ui, "Fechar").clicked();
                             }
                         });
                     }
@@ -319,6 +342,16 @@ impl Editor {
             }
         }
     }
+}
+
+/// What deleting a scene with this many objects takes away.
+fn leaving_text(objects: usize) -> String {
+    let what = match objects {
+        0 => "A cena sai do projeto.".to_owned(),
+        1 => "A cena e seu objeto saem do projeto.".to_owned(),
+        n => format!("A cena e seus {n} objetos saem do projeto."),
+    };
+    format!("{what} Você poderá desfazer com Ctrl+Z.")
 }
 
 fn kind_text(ui: &egui::Ui, width: f32, text: &str) -> std::sync::Arc<egui::Galley> {
@@ -463,12 +496,21 @@ fn kind_row(
     response
 }
 
-/// One logic node that points at a scene, from "scope → object → action".
-fn reference_row(ui: &mut egui::Ui, reference: &str) {
-    let parts: Vec<_> = reference.split(" → ").collect();
-    let (object, detail) = match parts.as_slice() {
-        [scope, object, action] => (*object, format!("{scope} · {action}")),
-        _ => (reference, String::new()),
-    };
-    widgets::reference_row(ui, Icon::Logic, object, &detail);
+#[cfg(test)]
+mod tests {
+    use super::leaving_text;
+
+    #[test]
+    fn deleting_a_scene_counts_its_objects() {
+        for (objects, what) in [
+            (0, "A cena sai do projeto."),
+            (1, "A cena e seu objeto saem do projeto."),
+            (2, "A cena e seus 2 objetos saem do projeto."),
+        ] {
+            assert_eq!(
+                leaving_text(objects),
+                format!("{what} Você poderá desfazer com Ctrl+Z.")
+            );
+        }
+    }
 }

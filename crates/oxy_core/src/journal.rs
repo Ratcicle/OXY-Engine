@@ -775,6 +775,14 @@ impl<'a> Creating<'a> {
                     id: Some(id.to_owned()),
                 });
             }
+            Making::Script(path) => {
+                let slot = fs_ops::trash_slot(&self.step, self.ops.len() + 1, path);
+                self.ops.push(Op::Untrash {
+                    slot,
+                    to: path.to_owned(),
+                    id: None,
+                });
+            }
         }
         let mut intent = self.known.journal().clone();
         intent.pending = Some(Pending {

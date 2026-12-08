@@ -6,9 +6,9 @@ use oxy_core::{
     character::{CharacterConfig, MovementProfile, PROFILE_FIELDS},
     command::{self, Applied, Command},
     document::*,
-    editing, graph,
+    editing,
     headless::{self, SimulationRequest},
-    query,
+    qa, query,
 };
 use serde_json::{Value as Json, json};
 
@@ -301,11 +301,6 @@ fn clips_are_authored_replaced_played_and_deleted_by_command() {
                                                {"time": 2.0, "rotation": [90.0, 0.0, 0.0]}]},
              ],
              "events": [{"time": 1.0, "name": "Topo"}]},
-            {"op": "add_node", "entity": "$0", "operation": "event.scene_start"},
-            {"op": "add_node", "entity": "$0", "operation": "action.animation",
-             "params": {"clip": {"Text": "$3"}}},
-            {"op": "connect", "entity": "$0", "from_node": "$4", "from_port": "exec",
-             "to_node": "$5", "to_port": "exec"},
         ]),
     );
     let lift = applied[0].created[0].clone();
@@ -342,17 +337,23 @@ fn clips_are_authored_replaced_played_and_deleted_by_command() {
     );
     validate_project(&project).unwrap();
 
-    // The game plays it from the logic node.
+    // The game plays it from a script.
+    let mut playing = project.clone();
+    qa::on(
+        playing.scenes[0].entity_mut(&lift).unwrap(),
+        "on_start",
+        "self.animation:play(\"subir\")",
+    );
     let request: SimulationRequest = serde_json::from_value(json!({
         "seconds": 1.0, "watch": [lift],
     }))
     .unwrap();
-    let report = headless::simulate(&project, &request).unwrap();
+    let report = qa::simulate(&playing, &request).unwrap();
     let at = report.watched[0].samples.last().unwrap().position.unwrap();
     // Its origin, half a metre under the pivot that the keyframe put at 3 m.
     assert!((at[1] - 2.5).abs() < 0.2, "{at:?}");
 
-    // Replacing by name keeps the ID the node uses and creates nothing.
+    // Replacing by name keeps the ID and creates nothing.
     let replaced = apply(
         &mut project,
         &scene,
@@ -504,24 +505,10 @@ fn clips_are_authored_replaced_played_and_deleted_by_command() {
         json!({"op": "delete_clip", "entity": lift, "clip": "Suave"}),
     );
 
-    // Deleting waits until no node plays the clip.
-    let play = applied[5].created[0].clone();
-    let error = refused(
-        &mut project,
-        &scene,
-        json!({"op": "delete_clip", "entity": lift, "clip": clip_id}),
-    );
-    assert!(
-        error.contains("Reproduzir animação") && error.contains(&play),
-        "{error}"
-    );
     apply(
         &mut project,
         &scene,
-        json!([
-            {"op": "remove_node", "entity": lift, "node": play},
-            {"op": "delete_clip", "entity": lift, "clip": "Subir devagar"},
-        ]),
+        json!({"op": "delete_clip", "entity": lift, "clip": clip_id}),
     );
     assert!(entity(&project, &scene, &lift).clips.is_empty());
 }
@@ -541,8 +528,6 @@ fn copies_go_to_another_level_keeping_their_place_and_their_references() {
             {"op": "create_entity", "kind": {"type": "shape", "shape": "Cube"}, "name": "Alavanca",
              "parent": "$1"},
             {"op": "set_attribute", "entity": "$3", "name": "porta", "value": {"Object": "$2"}},
-            {"op": "add_node", "entity": "$3", "operation": "action.remove",
-             "params": {"target": {"Object": "$2"}}},
             {"op": "create_entity", "kind": {"type": "preset", "preset": "platform"},
              "position": [0.0, 1.0, 0.0]},
         ]),
@@ -551,7 +536,7 @@ fn copies_go_to_another_level_keeping_their_place_and_their_references() {
     let section = applied[1].created[0].clone();
     let block = applied[2].created[0].clone();
     let lever = applied[3].created[0].clone();
-    let platform = applied[6].created[0].clone();
+    let platform = applied[5].created[0].clone();
 
     // A piece taken out of its group keeps its place in the world.
     let copied = apply(
@@ -573,7 +558,6 @@ fn copies_go_to_another_level_keeping_their_place_and_their_references() {
         error.contains("fora da cópia") && error.contains("atributo porta → Bloco"),
         "{error}"
     );
-    assert!(error.contains("nó action.remove (target)"), "{error}");
     // In the same scene they still exist.
     apply(
         &mut project,
@@ -606,12 +590,8 @@ fn copies_go_to_another_level_keeping_their_place_and_their_references() {
         .unwrap();
     let block_copy = lever_copy.attributes["porta"].object().unwrap();
     assert!(children.iter().any(|id| id == block_copy));
-    assert_eq!(
-        lever_copy.graph.nodes[0].params["target"].object(),
-        Some(block_copy)
-    );
 
-    // A moving platform keeps playing its own path, the node playing the copied clip.
+    // A moving platform keeps playing its own path, from the scene's start.
     let moved = apply(
         &mut project,
         &first,
@@ -628,7 +608,7 @@ fn copies_go_to_another_level_keeping_their_place_and_their_references() {
             .all(|(a, b)| near(*a, b)),
         "{keys:?}"
     );
-    assert_eq!(copy.graph.nodes[1].text("clip"), copy.clips[0].id);
+    assert!(copy.clips[0].play_on_start);
     validate_project(&project).unwrap();
 
     // Shapes go only to scenes of their kind.
@@ -840,8 +820,7 @@ fn models_are_saved_and_placed_in_any_level() {
              "name": "Base", "parent": "$1"},
             {"op": "create_entity", "kind": {"type": "shape", "shape": "Cone"}, "name": "Topo",
              "parent": "$1", "position": [0.0, 2.0, 0.0]},
-            {"op": "add_node", "entity": "$1", "operation": "action.remove",
-             "params": {"target": {"Object": "$3"}}},
+            {"op": "set_attribute", "entity": "$1", "name": "ponta", "value": {"Object": "$3"}},
             {"op": "save_model", "entity": "$1"},
         ]),
     );
@@ -889,9 +868,9 @@ fn models_are_saved_and_placed_in_any_level() {
         ("Topo", [1., 2., 1.])
     );
     assert_eq!(
-        root.graph.nodes[0].params["target"].object(),
+        root.attributes["ponta"].object(),
         Some(top.id.as_str()),
-        "logic points to the placed pieces"
+        "its references point to the placed pieces"
     );
     // The original stays where it was.
     assert_eq!(
@@ -1343,18 +1322,11 @@ fn movement_profiles_are_applied_by_command_and_described_in_the_catalog() {
     assert_eq!(profiles[1]["values"]["slide_enabled"], true);
     assert_eq!(profiles[2]["values"]["air_acceleration"], 80.0);
     assert_eq!(profiles[0]["values"]["jump_mode"], "Manual");
-    // The profile names commands, nodes and the catalog use are the same, and so are the labels
-    // the node's choices show.
+    // The profile names commands, scripts and the catalog use are the same.
     for profile in MovementProfile::ALL {
-        assert_eq!(MovementProfile::from_id(profile.id()), Some(profile));
         assert_eq!(serde_json::to_value(profile).unwrap(), profile.id());
     }
-    assert_eq!(
-        graph::choices("character.profile", "profile").unwrap(),
-        MovementProfile::ALL.map(|profile| (profile.id(), profile.label()))
-    );
-    // Ágil com embalo was called Parkour: its ID is still `parkour`, in commands as in the
-    // nodes of older projects.
+    // Ágil com embalo was called Parkour: its ID is still `parkour`.
     apply(
         &mut project,
         &scene,
@@ -1365,11 +1337,6 @@ fn movement_profiles_are_applied_by_command_and_described_in_the_catalog() {
         entity(&project, &scene, &player).character3d.as_ref(),
         Some(&expected)
     );
-    graph::check_choices(
-        "character.profile",
-        [(&"profile".to_owned(), &Value::Text("parkour".into()))],
-    )
-    .unwrap();
 
     let presets = catalog["presets"].as_array().unwrap();
     let preset = |id: &str| presets.iter().find(|p| p["id"] == id).unwrap();
@@ -1401,7 +1368,8 @@ fn movement_profiles_are_applied_by_command_and_described_in_the_catalog() {
     );
     let creates = platform["creates"][0].as_str().unwrap();
     assert!(
-        creates.contains("platform") && creates.contains("Translação de ida e volta"),
+        creates.contains("platform")
+            && creates.contains("Translação de ida e volta (toca ao iniciar)"),
         "{creates}"
     );
     assert_eq!(
@@ -1422,65 +1390,6 @@ fn movement_profiles_are_applied_by_command_and_described_in_the_catalog() {
 }
 
 #[test]
-fn copies_to_another_level_warn_about_logic_that_opens_the_level_they_left() {
-    let (mut project, first) = project(SceneKind::ThreeD);
-    let report = command::apply_and_report(
-        &mut project,
-        &first,
-        &batch(json!([
-            {"op": "create_scene", "name": "Fase 2", "kind": "3d"},
-            {"op": "create_entity", "kind": {"type": "group"}, "name": "Controle da fase"},
-            {"op": "add_node", "entity": "$1", "operation": "action.scene",
-             "params": {"scene": first}},
-            // Another level is a choice, not a leftover.
-            {"op": "add_node", "entity": "$1", "operation": "action.scene",
-             "params": {"scene": "$0"}},
-            {"op": "create_entity", "kind": {"type": "group"}, "name": "Filho", "parent": "$1"},
-            {"op": "add_node", "entity": "$4", "operation": "action.scene",
-             "params": {"scene": first}},
-            {"op": "copy_entities", "ids": ["$1"], "to_scene": "$0"},
-            // Into the same level, the scene it opens is its own.
-            {"op": "copy_entities", "ids": ["$1"], "to_scene": first},
-        ])),
-    )
-    .unwrap();
-    let second = report["created"]["0"][0]["id"].as_str().unwrap().to_owned();
-    let copy = report["created"]["6"][0]["id"].as_str().unwrap().to_owned();
-    let warnings = report["warnings"].as_array().unwrap();
-    assert_eq!(warnings.len(), 1, "{warnings:?}");
-    let warning = warnings[0].as_str().unwrap();
-    let node = &entity(&project, &second, &copy).graph.nodes[0];
-    assert_eq!(
-        node.text("scene"),
-        first,
-        "the copy still opens the old level"
-    );
-    // A piece inside the copy comes with its ID, which the answer does not give.
-    let child = project
-        .scene(&second)
-        .unwrap()
-        .entities
-        .iter()
-        .find(|e| e.parent.as_deref() == Some(copy.as_str()))
-        .unwrap();
-    assert!(
-        warning.starts_with("Comando 6 (copy_entities, o 7º do lote): estes nós copiados")
-            && warning.contains("ainda nomeiam Cena 3D, a cena de onde vieram")
-            && warning.contains(&format!("{{\"Text\": \"{second}\"}}"))
-            && warning.contains(&format!(
-                "Controle da fase ({copy}) → nó action.scene ({})",
-                node.id
-            ))
-            && warning.contains(&format!(
-                "Filho ({}) → nó action.scene ({})",
-                child.id, child.graph.nodes[0].id
-            )),
-        "{warning}"
-    );
-    assert_eq!(warning.matches("nó action.scene").count(), 2, "{warning}");
-}
-
-#[test]
 fn uses_name_the_model_holding_them_and_a_model_lists_its_placements() {
     let (mut project, scene) = project(SceneKind::ThreeD);
     let report = command::apply_and_report(
@@ -1491,8 +1400,9 @@ fn uses_name_the_model_holding_them_and_a_model_lists_its_placements() {
             {"op": "create_entity", "kind": {"type": "group"}, "name": "Rig"},
             {"op": "create_entity", "kind": {"type": "shape", "shape": "Cube"},
              "name": "Corpo", "parent": "$1"},
-            {"op": "add_node", "entity": "$2", "operation": "event.input",
-             "params": {"action": {"Text": "$0"}}},
+            {"op": "add_component", "entity": "$2", "component": "character"},
+            {"op": "update_entity", "entity": "$2",
+             "patch": {"character3d": {"sprint_action": "$0"}}},
             {"op": "save_model", "entity": "$1", "name": "Modelo rig"},
             {"op": "delete_entities", "ids": ["$1"]},
         ])),
@@ -1501,10 +1411,9 @@ fn uses_name_the_model_holding_them_and_a_model_lists_its_placements() {
     // What a later command removed keeps the name it was created with.
     assert_eq!(report["created"]["1"][0]["name"], "Rig");
     assert_eq!(report["created"]["2"][0]["name"], "Corpo");
-    assert_eq!(report["created"]["3"][0]["name"], "event.input");
-    assert_eq!(report["created"]["4"][0]["name"], "Modelo rig");
+    assert_eq!(report["created"]["5"][0]["name"], "Modelo rig");
     let action = report["created"]["0"][0]["id"].as_str().unwrap().to_owned();
-    let model = report["created"]["4"][0]["id"].as_str().unwrap().to_owned();
+    let model = report["created"]["5"][0]["id"].as_str().unwrap().to_owned();
     let summary = |project: &Project| query::project_summary(project);
     let action_uses = |summary: &Json| {
         summary["input_actions"]
@@ -1554,27 +1463,30 @@ fn uses_name_the_model_holding_them_and_a_model_lists_its_placements() {
     );
 }
 
-/// The logic of `id`'s object: each node's operation, message and position, in order.
-fn logic(project: &Project, scene: &str, id: &str) -> Vec<(String, String, [f32; 2])> {
-    entity(project, scene, id)
-        .graph
-        .nodes
-        .iter()
-        .map(|n| {
-            (
-                n.operation.clone(),
-                n.text("message").to_owned(),
-                n.position,
-            )
-        })
-        .collect()
+/// The name of the only animation of `id`'s object.
+fn clip_name(project: &Project, scene: &str, id: &str) -> String {
+    let [clip] = entity(project, scene, id).clips.as_slice() else {
+        panic!("one animation");
+    };
+    clip.name.clone()
 }
 
 #[test]
 fn copies_are_reached_in_the_same_batch_by_their_original() {
     let (mut project, scene) = project(SceneKind::ThreeD);
-    // A group with a child and logic, duplicated three times; the second copy's node and child,
-    // and the third copy itself, are edited by their originals in the same batch.
+    // set_clip renaming the animation `clip` of `entity`.
+    let renamed = |entity: &str, clip: &str, name: &str| {
+        json!({"op": "set_clip", "entity": entity, "clip": clip, "name": name, "duration": 1.0,
+               "tracks": []})
+    };
+    // In the scene of the command `scene`.
+    let renamed_in = |scene: &str, entity: &str, clip: &str, name: &str| {
+        let mut command = renamed(entity, clip, name);
+        command["scene"] = json!(scene);
+        command
+    };
+    // A group with a child and an animation, duplicated three times; the second copy's animation
+    // and child, and the third copy itself, are edited by their originals in the same batch.
     let applied = apply(
         &mut project,
         &scene,
@@ -1582,38 +1494,23 @@ fn copies_are_reached_in_the_same_batch_by_their_original() {
             {"op": "create_entity", "kind": {"type": "group"}, "name": "Marco"},
             {"op": "create_entity", "kind": {"type": "shape", "shape": "Cube"}, "name": "Base",
              "parent": "$0"},
-            {"op": "add_node", "entity": "$0", "operation": "event.scene_start"},
-            {"op": "add_node", "entity": "$0", "operation": "debug.message",
-             "params": {"message": "Original"}},
-            {"op": "connect", "entity": "$0", "from_node": "$2", "from_port": "exec",
-             "to_node": "$3", "to_port": "exec"},
+            {"op": "set_clip", "entity": "$0", "name": "Original", "duration": 1.0, "tracks": []},
             {"op": "duplicate_entities", "ids": ["$0"], "offset": [5.0, 0.0, 0.0], "count": 3},
-            {"op": "set_node_params", "entity": "$5.1", "node": "$5.1@$3",
-             "params": {"message": "Segunda"}},
-            {"op": "rename_entity", "entity": "$5.1@$1", "name": "Base da segunda"},
-            {"op": "set_attribute", "entity": "$5.2@$0", "name": "ordem",
+            renamed("$3.1", "$3.1@$2", "Segunda"),
+            {"op": "rename_entity", "entity": "$3.1@$1", "name": "Base da segunda"},
+            {"op": "set_attribute", "entity": "$3.2@$0", "name": "ordem",
              "value": {"Number": 3}},
             {"op": "set_attribute", "entity": "$0", "name": "rótulo", "value": {"Text": "$$5@x"}},
         ]),
     );
     let original = applied[0].created[0].clone();
-    let copies = applied[5].created.clone();
+    let copies = applied[3].created.clone();
     assert_eq!(copies.len(), 3);
-    let messages: Vec<String> = [&original, &copies[0], &copies[1], &copies[2]]
+    let clips: Vec<String> = [&original, &copies[0], &copies[1], &copies[2]]
         .iter()
-        .map(|id| logic(&project, &scene, id)[1].1.clone())
+        .map(|id| clip_name(&project, &scene, id))
         .collect();
-    assert_eq!(messages, ["Original", "Original", "Segunda", "Original"]);
-    // The copies took the logic laid out, as the original is.
-    let laid_out: Vec<[f32; 2]> = logic(&project, &scene, &original)
-        .iter()
-        .map(|n| n.2)
-        .collect();
-    assert_eq!(laid_out[0], [0., 0.]);
-    for copy in &copies {
-        let positions: Vec<[f32; 2]> = logic(&project, &scene, copy).iter().map(|n| n.2).collect();
-        assert_eq!(positions, laid_out);
-    }
+    assert_eq!(clips, ["Original", "Original", "Segunda", "Original"]);
     let child_of = |project: &Project, root: &str| {
         project
             .scene(&scene)
@@ -1645,7 +1542,7 @@ fn copies_are_reached_in_the_same_batch_by_their_original() {
     // Originals by their own IDs, from a batch before; copies to another scene and copies of
     // the scene itself.
     let child = applied[1].created[0].clone();
-    let message = applied[3].created[0].clone();
+    let clip = applied[2].created[0].clone();
     let copy_of = |command: &str, id: &str| format!("${command}@{id}");
     let applied = apply(
         &mut project,
@@ -1653,17 +1550,15 @@ fn copies_are_reached_in_the_same_batch_by_their_original() {
         json!([
             {"op": "create_scene", "name": "Fase 2", "kind": "3d"},
             {"op": "copy_entities", "ids": [original], "to_scene": "$0"},
-            {"op": "set_node_params", "scene": "$0", "entity": copy_of("1", &original),
-             "node": copy_of("1", &message), "params": {"message": "Na fase 2"}},
+            renamed_in("$0", &copy_of("1", &original), &copy_of("1", &clip), "Na fase 2"),
             {"op": "rename_entity", "scene": "$0", "entity": copy_of("1", &child),
              "name": "Base da fase 2"},
             {"op": "duplicate_scene", "scene": scene},
-            {"op": "set_node_params", "scene": "$4", "entity": copy_of("4", &original),
-             "node": copy_of("4", &message), "params": {"message": "Na cópia da cena"}},
+            renamed_in("$4", &copy_of("4", &original), &copy_of("4", &clip), "Na cópia da cena"),
         ]),
     );
     let (second, copied) = (applied[0].created[0].clone(), applied[1].created[0].clone());
-    assert_eq!(logic(&project, &second, &copied)[1].1, "Na fase 2");
+    assert_eq!(clip_name(&project, &second, &copied), "Na fase 2");
     assert!(
         project
             .scene(&second)
@@ -1680,10 +1575,10 @@ fn copies_are_reached_in_the_same_batch_by_their_original() {
         .iter()
         .find(|e| e.name == "Marco")
         .unwrap();
-    assert_eq!(in_copy.graph.nodes[1].text("message"), "Na cópia da cena");
-    assert_eq!(logic(&project, &scene, &original)[1].1, "Original");
+    assert_eq!(in_copy.clips[0].name, "Na cópia da cena");
+    assert_eq!(clip_name(&project, &scene, &original), "Original");
 
-    // place_model: the originals are the model's own pieces and nodes.
+    // place_model: the originals are the model's own pieces and animations.
     let model = apply(
         &mut project,
         &scene,
@@ -1693,7 +1588,7 @@ fn copies_are_reached_in_the_same_batch_by_their_original() {
         .clone();
     let pieces = project.asset(&model).unwrap().model.clone().unwrap();
     let root = pieces.iter().find(|e| e.parent.is_none()).unwrap();
-    let model_message = root.graph.nodes[1].id.clone();
+    let model_clip = root.clips[0].id.clone();
     let model_child = pieces
         .iter()
         .find(|e| e.parent.is_some())
@@ -1706,27 +1601,25 @@ fn copies_are_reached_in_the_same_batch_by_their_original() {
         json!([
             {"op": "place_model", "model": model, "position": [0.0, 0.0, 20.0]},
             {"op": "place_model", "model": model, "position": [0.0, 0.0, 30.0]},
-            {"op": "set_node_params", "entity": "$1", "node": copy_of("1.1", &model_message),
-             "params": {"message": "Colocado"}},
+            renamed("$1", &copy_of("1.1", &model_clip), "Colocado"),
             {"op": "rename_entity", "entity": copy_of("1", &model_child),
              "name": "Base colocada"},
         ]),
     );
     let (first_placed, placed) = (&applied[0].created, &applied[1].created);
-    assert_eq!(logic(&project, &scene, &placed[0])[1].1, "Colocado");
-    assert_eq!(logic(&project, &scene, &first_placed[0])[1].1, "Original");
+    assert_eq!(clip_name(&project, &scene, &placed[0]), "Colocado");
+    assert_eq!(clip_name(&project, &scene, &first_placed[0]), "Original");
     assert_eq!(entity(&project, &scene, &placed[1]).name, "Base colocada");
 
     // Reads never reach inside a model, but save_model maps what it saved: in the batch that
-    // saves it, "$P@$S@<id>" is the placed copy of the scene's own piece or node.
+    // saves it, "$P@$S@<id>" is the placed copy of the scene's own piece or animation.
     let applied = apply(
         &mut project,
         &scene,
         json!([
             {"op": "save_model", "entity": original, "name": "Marco salvo"},
             {"op": "place_model", "model": "$0", "position": [0.0, 0.0, 40.0]},
-            {"op": "set_node_params", "entity": "$1", "node": format!("$1@$0@{message}"),
-             "params": {"message": "Salvo e colocado"}},
+            renamed("$1", &format!("$1@$0@{clip}"), "Salvo e colocado"),
             {"op": "rename_entity", "entity": format!("$1@$0@{child}"), "name": "Base salva"},
         ]),
     );
@@ -1738,9 +1631,9 @@ fn copies_are_reached_in_the_same_batch_by_their_original() {
         .unwrap();
     assert!(saved.iter().all(|piece| piece.name != "Base salva"));
     let placed = &applied[1].created;
-    assert_eq!(logic(&project, &scene, &placed[0])[1].1, "Salvo e colocado");
+    assert_eq!(clip_name(&project, &scene, &placed[0]), "Salvo e colocado");
     assert_eq!(entity(&project, &scene, &placed[1]).name, "Base salva");
-    assert_eq!(logic(&project, &scene, &original)[1].1, "Original");
+    assert_eq!(clip_name(&project, &scene, &original), "Original");
 
     // Two objects duplicated twice: the copies come round after round, each root in order
     // ([A1, B1, A2, B2]), and each round reaches what it copied of both.
@@ -1753,8 +1646,7 @@ fn copies_are_reached_in_the_same_batch_by_their_original() {
              "name": "Lâmpada", "parent": "$0"},
             {"op": "duplicate_entities", "ids": [original, "$0"], "count": 2},
             {"op": "rename_entity", "entity": "$2.1@$1", "name": "Lâmpada da primeira"},
-            {"op": "set_node_params", "entity": "$2.2", "node": copy_of("2.2", &message),
-             "params": {"message": "Segunda rodada"}},
+            renamed("$2.2", &copy_of("2.2", &clip), "Segunda rodada"),
         ]),
     );
     let rounds = &applied[2].created;
@@ -1774,8 +1666,8 @@ fn copies_are_reached_in_the_same_batch_by_their_original() {
     );
     assert_eq!(child_of(&project, &rounds[1]), "Lâmpada da primeira");
     assert_eq!(child_of(&project, &rounds[3]), "Lâmpada");
-    assert_eq!(logic(&project, &scene, &rounds[2])[1].1, "Segunda rodada");
-    assert_eq!(logic(&project, &scene, &rounds[0])[1].1, "Original");
+    assert_eq!(clip_name(&project, &scene, &rounds[2]), "Segunda rodada");
+    assert_eq!(clip_name(&project, &scene, &rounds[0]), "Original");
 
     // An original the command did not copy, or a command that copies nothing, is refused,
     // saying why, and nothing changes.
@@ -1798,7 +1690,7 @@ fn copies_are_reached_in_the_same_batch_by_their_original() {
         (
             json!([{"op": "duplicate_entities", "ids": [original]},
                    {"op": "rename_entity", "entity": "$0@fantasma", "name": "X"}]),
-            "fantasma (nenhum objeto, nó ou animação do projeto tem esse ID)".to_owned(),
+            "fantasma (nenhum objeto ou animação do projeto tem esse ID)".to_owned(),
         ),
         (
             json!([{"op": "duplicate_entities", "ids": [original]},

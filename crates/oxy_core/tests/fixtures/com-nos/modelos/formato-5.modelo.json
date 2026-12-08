@@ -1,0 +1,379 @@
+{
+  "oxy": "modelo",
+  "schema_version": 5,
+  "id": "375acea9-b8ed-40e3-905c-620929d3f7ac",
+  "entities": [
+    {
+      "id": "782a7cb8-5dc7-4e82-ad70-aee6009ab66d",
+      "name": "Ladrilho que cai",
+      "parent": null,
+      "transform": {
+        "position": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "pivot": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "primitive": "Cube",
+      "primitive_parameters": {
+        "latitude": 8,
+        "height_divisions": 1,
+        "plane_divisions": [
+          1,
+          1
+        ],
+        "wall_fraction": 0.25
+      },
+      "dimensions": [
+        3.0,
+        0.4,
+        2.5
+      ],
+      "segments": 8,
+      "material": {
+        "color": [
+          0.55,
+          0.8,
+          1.0,
+          1.0
+        ],
+        "texture": null,
+        "nearest": true
+      },
+      "visible": true,
+      "layer": 0,
+      "attributes": {},
+      "collider": null,
+      "physics3d": {
+        "shape": {
+          "Box": {
+            "size": [
+              3.0,
+              0.4,
+              2.5
+            ]
+          }
+        },
+        "center": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "enabled": true,
+        "sensor": false,
+        "filter": {
+          "category": 1,
+          "mask": 4294967295,
+          "blocks_character": true,
+          "blocks_camera": true
+        },
+        "surface": null
+      },
+      "controller": null,
+      "camera": null,
+      "ui": null,
+      "graph": {
+        "nodes": [],
+        "edges": []
+      },
+      "clips": [],
+      "model_source": null
+    },
+    {
+      "id": "86fd4e1e-93b2-4c98-8312-7346c2c8a67a",
+      "name": "Gatilho",
+      "parent": "782a7cb8-5dc7-4e82-ad70-aee6009ab66d",
+      "transform": {
+        "position": [
+          0.0,
+          0.5,
+          0.0
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "pivot": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "primitive": null,
+      "dimensions": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "segments": 24,
+      "material": {
+        "color": [
+          0.45,
+          0.7,
+          0.8,
+          1.0
+        ],
+        "texture": null,
+        "nearest": true
+      },
+      "visible": true,
+      "layer": 0,
+      "attributes": {},
+      "collider": null,
+      "physics3d": {
+        "shape": {
+          "Box": {
+            "size": [
+              3.0,
+              0.6,
+              2.5
+            ]
+          }
+        },
+        "center": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "enabled": true,
+        "sensor": true,
+        "filter": {
+          "category": 4,
+          "mask": 2,
+          "blocks_character": true,
+          "blocks_camera": true
+        },
+        "surface": null
+      },
+      "controller": null,
+      "camera": null,
+      "ui": null,
+      "graph": {
+        "nodes": [
+          {
+            "id": "98efe3ac-09c4-4a5d-ba0f-fb01a8848fdd",
+            "operation": "event.area_enter",
+            "position": [
+              0.0,
+              0.0
+            ],
+            "params": {}
+          },
+          {
+            "id": "53d5ffab-1b19-4a5f-84d3-c2f36aa5ba59",
+            "operation": "control.wait",
+            "position": [
+              520.0,
+              0.0
+            ],
+            "params": {
+              "seconds": {
+                "Number": 0.45
+              }
+            }
+          },
+          {
+            "id": "abb65b00-67a4-4d3b-bb8a-376240ffecc6",
+            "operation": "action.component",
+            "position": [
+              780.0,
+              0.0
+            ],
+            "params": {
+              "component": {
+                "Text": "collider"
+              },
+              "enabled": {
+                "Bool": false
+              },
+              "target": {
+                "Object": "782a7cb8-5dc7-4e82-ad70-aee6009ab66d"
+              }
+            }
+          },
+          {
+            "id": "53b150bd-733d-49e2-b902-36ab222e9fe5",
+            "operation": "action.component",
+            "position": [
+              1040.0,
+              0.0
+            ],
+            "params": {
+              "component": {
+                "Text": "visible"
+              },
+              "enabled": {
+                "Bool": false
+              },
+              "target": {
+                "Object": "782a7cb8-5dc7-4e82-ad70-aee6009ab66d"
+              }
+            }
+          },
+          {
+            "id": "47553161-7989-4ac7-9914-825853efcf4f",
+            "operation": "control.wait",
+            "position": [
+              1300.0,
+              0.0
+            ],
+            "params": {
+              "seconds": {
+                "Number": 3.0
+              }
+            }
+          },
+          {
+            "id": "cf498e32-c4cc-4d8e-9de5-42df6c969bfb",
+            "operation": "action.component",
+            "position": [
+              1560.0,
+              0.0
+            ],
+            "params": {
+              "component": {
+                "Text": "collider"
+              },
+              "enabled": {
+                "Bool": true
+              },
+              "target": {
+                "Object": "782a7cb8-5dc7-4e82-ad70-aee6009ab66d"
+              }
+            }
+          },
+          {
+            "id": "3324b309-288f-4900-9a49-b96427fa18ef",
+            "operation": "action.component",
+            "position": [
+              1820.0,
+              0.0
+            ],
+            "params": {
+              "component": {
+                "Text": "visible"
+              },
+              "enabled": {
+                "Bool": true
+              },
+              "target": {
+                "Object": "782a7cb8-5dc7-4e82-ad70-aee6009ab66d"
+              }
+            }
+          },
+          {
+            "id": "395d26c9-032e-4fa0-8241-06ab2ae94aa7",
+            "operation": "action.component",
+            "position": [
+              260.0,
+              0.0
+            ],
+            "params": {
+              "component": {
+                "Text": "collider"
+              },
+              "enabled": {
+                "Bool": false
+              },
+              "target": {
+                "Object": null
+              }
+            }
+          },
+          {
+            "id": "de947785-19ca-4c6d-ac74-fab7892868bd",
+            "operation": "action.component",
+            "position": [
+              2080.0,
+              0.0
+            ],
+            "params": {
+              "component": {
+                "Text": "collider"
+              },
+              "enabled": {
+                "Bool": true
+              },
+              "target": {
+                "Object": null
+              }
+            }
+          }
+        ],
+        "edges": [
+          {
+            "from_node": "53d5ffab-1b19-4a5f-84d3-c2f36aa5ba59",
+            "from_port": "exec",
+            "to_node": "abb65b00-67a4-4d3b-bb8a-376240ffecc6",
+            "to_port": "exec"
+          },
+          {
+            "from_node": "abb65b00-67a4-4d3b-bb8a-376240ffecc6",
+            "from_port": "exec",
+            "to_node": "53b150bd-733d-49e2-b902-36ab222e9fe5",
+            "to_port": "exec"
+          },
+          {
+            "from_node": "53b150bd-733d-49e2-b902-36ab222e9fe5",
+            "from_port": "exec",
+            "to_node": "47553161-7989-4ac7-9914-825853efcf4f",
+            "to_port": "exec"
+          },
+          {
+            "from_node": "47553161-7989-4ac7-9914-825853efcf4f",
+            "from_port": "exec",
+            "to_node": "cf498e32-c4cc-4d8e-9de5-42df6c969bfb",
+            "to_port": "exec"
+          },
+          {
+            "from_node": "cf498e32-c4cc-4d8e-9de5-42df6c969bfb",
+            "from_port": "exec",
+            "to_node": "3324b309-288f-4900-9a49-b96427fa18ef",
+            "to_port": "exec"
+          },
+          {
+            "from_node": "98efe3ac-09c4-4a5d-ba0f-fb01a8848fdd",
+            "from_port": "exec",
+            "to_node": "395d26c9-032e-4fa0-8241-06ab2ae94aa7",
+            "to_port": "exec"
+          },
+          {
+            "from_node": "3324b309-288f-4900-9a49-b96427fa18ef",
+            "from_port": "exec",
+            "to_node": "de947785-19ca-4c6d-ac74-fab7892868bd",
+            "to_port": "exec"
+          },
+          {
+            "from_node": "395d26c9-032e-4fa0-8241-06ab2ae94aa7",
+            "from_port": "exec",
+            "to_node": "53d5ffab-1b19-4a5f-84d3-c2f36aa5ba59",
+            "to_port": "exec"
+          }
+        ]
+      },
+      "clips": [],
+      "model_source": null
+    }
+  ]
+}

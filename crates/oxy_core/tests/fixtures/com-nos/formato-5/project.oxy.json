@@ -1,0 +1,857 @@
+{
+  "schema_version": 5,
+  "id": "58821b36-184d-440a-a8ce-79e78834977b",
+  "name": "Disco com nós",
+  "start_scene": "e625004a-c3b0-4b04-a876-290e2c176f91",
+  "scenes": [
+    {
+      "id": "e625004a-c3b0-4b04-a876-290e2c176f91",
+      "name": "Menu",
+      "kind": "ThreeD",
+      "background": "Sky",
+      "entities": [
+        {
+          "id": "edb4fb7e-fa06-4c6b-ae9a-de9fbeb81dbe",
+          "name": "Câmera do menu",
+          "parent": null,
+          "transform": {
+            "position": [
+              0.0,
+              2.5,
+              8.0
+            ],
+            "rotation": [
+              -0.17453292,
+              0.0,
+              0.0
+            ],
+            "scale": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "pivot": [
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "primitive": null,
+          "dimensions": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "segments": 24,
+          "material": {
+            "color": [
+              0.45,
+              0.7,
+              0.8,
+              1.0
+            ],
+            "texture": null,
+            "nearest": true
+          },
+          "visible": true,
+          "layer": 0,
+          "attributes": {},
+          "collider": null,
+          "controller": null,
+          "camera": {
+            "active": true,
+            "orthographic_size": 7.5,
+            "fov": 60.0
+          },
+          "ui": null,
+          "graph": {
+            "nodes": [],
+            "edges": []
+          },
+          "clips": [],
+          "model_source": null
+        },
+        {
+          "id": "19b63d90-bc16-45b2-9fb1-1da51e27c260",
+          "name": "Chão do menu",
+          "parent": null,
+          "transform": {
+            "position": [
+              0.0,
+              -0.5,
+              -4.0
+            ],
+            "rotation": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "scale": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "pivot": [
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "primitive": "Cube",
+          "primitive_parameters": {
+            "latitude": 8,
+            "height_divisions": 1,
+            "plane_divisions": [
+              1,
+              1
+            ],
+            "wall_fraction": 0.25
+          },
+          "dimensions": [
+            30.0,
+            1.0,
+            30.0
+          ],
+          "segments": 8,
+          "material": {
+            "color": [
+              0.18,
+              0.2,
+              0.24,
+              1.0
+            ],
+            "texture": null,
+            "nearest": true
+          },
+          "visible": true,
+          "layer": 0,
+          "attributes": {},
+          "collider": null,
+          "controller": null,
+          "camera": null,
+          "ui": null,
+          "graph": {
+            "nodes": [],
+            "edges": []
+          },
+          "clips": [],
+          "model_source": null
+        },
+        {
+          "id": "5d542399-46b6-4268-8261-a547c3fa13ec",
+          "name": "Disco do menu",
+          "parent": null,
+          "transform": {
+            "position": [
+              5.0,
+              0.25,
+              -4.5
+            ],
+            "rotation": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "scale": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "pivot": [
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "primitive": "Cylinder",
+          "primitive_parameters": {
+            "latitude": 8,
+            "height_divisions": 1,
+            "plane_divisions": [
+              1,
+              1
+            ],
+            "wall_fraction": 0.25
+          },
+          "dimensions": [
+            5.0,
+            0.5,
+            5.0
+          ],
+          "segments": 32,
+          "material": {
+            "color": [
+              0.2,
+              0.75,
+              0.7,
+              1.0
+            ],
+            "texture": null,
+            "nearest": true
+          },
+          "visible": true,
+          "layer": 0,
+          "attributes": {},
+          "collider": null,
+          "controller": null,
+          "camera": null,
+          "ui": null,
+          "graph": {
+            "nodes": [
+              {
+                "id": "2057c0d0-50d0-49af-bbdf-3d824a6c85c4",
+                "operation": "event.scene_start",
+                "position": [
+                  0.0,
+                  0.0
+                ],
+                "params": {}
+              },
+              {
+                "id": "8e512d19-da1b-47ec-ae16-457a53a65587",
+                "operation": "action.animation",
+                "position": [
+                  260.0,
+                  0.0
+                ],
+                "params": {
+                  "clip": {
+                    "Text": "5a5f8a53-45d8-4534-a032-8af5469ec4c6"
+                  },
+                  "restart": {
+                    "Bool": true
+                  },
+                  "target": {
+                    "Object": null
+                  }
+                }
+              }
+            ],
+            "edges": [
+              {
+                "from_node": "2057c0d0-50d0-49af-bbdf-3d824a6c85c4",
+                "from_port": "exec",
+                "to_node": "8e512d19-da1b-47ec-ae16-457a53a65587",
+                "to_port": "exec"
+              }
+            ]
+          },
+          "clips": [
+            {
+              "id": "5a5f8a53-45d8-4534-a032-8af5469ec4c6",
+              "name": "Giro",
+              "duration": 20.0,
+              "looping": true,
+              "tracks": [
+                {
+                  "target": "5d542399-46b6-4268-8261-a547c3fa13ec",
+                  "keyframes": [
+                    {
+                      "time": 0.0,
+                      "transform": {
+                        "position": [
+                          5.0,
+                          0.25,
+                          -4.5
+                        ],
+                        "rotation": [
+                          0.0,
+                          0.0,
+                          0.0
+                        ],
+                        "scale": [
+                          1.0,
+                          1.0,
+                          1.0
+                        ],
+                        "pivot": [
+                          0.0,
+                          0.0,
+                          0.0
+                        ]
+                      },
+                      "interpolation": "Linear"
+                    },
+                    {
+                      "time": 5.0,
+                      "transform": {
+                        "position": [
+                          5.0,
+                          0.25,
+                          -4.5
+                        ],
+                        "rotation": [
+                          0.0,
+                          1.5707964,
+                          0.0
+                        ],
+                        "scale": [
+                          1.0,
+                          1.0,
+                          1.0
+                        ],
+                        "pivot": [
+                          0.0,
+                          0.0,
+                          0.0
+                        ]
+                      },
+                      "interpolation": "Linear"
+                    },
+                    {
+                      "time": 10.0,
+                      "transform": {
+                        "position": [
+                          5.0,
+                          0.25,
+                          -4.5
+                        ],
+                        "rotation": [
+                          0.0,
+                          3.1415927,
+                          0.0
+                        ],
+                        "scale": [
+                          1.0,
+                          1.0,
+                          1.0
+                        ],
+                        "pivot": [
+                          0.0,
+                          0.0,
+                          0.0
+                        ]
+                      },
+                      "interpolation": "Linear"
+                    },
+                    {
+                      "time": 15.0,
+                      "transform": {
+                        "position": [
+                          5.0,
+                          0.25,
+                          -4.5
+                        ],
+                        "rotation": [
+                          0.0,
+                          4.712389,
+                          0.0
+                        ],
+                        "scale": [
+                          1.0,
+                          1.0,
+                          1.0
+                        ],
+                        "pivot": [
+                          0.0,
+                          0.0,
+                          0.0
+                        ]
+                      },
+                      "interpolation": "Linear"
+                    },
+                    {
+                      "time": 20.0,
+                      "transform": {
+                        "position": [
+                          5.0,
+                          0.25,
+                          -4.5
+                        ],
+                        "rotation": [
+                          0.0,
+                          6.2831855,
+                          0.0
+                        ],
+                        "scale": [
+                          1.0,
+                          1.0,
+                          1.0
+                        ],
+                        "pivot": [
+                          0.0,
+                          0.0,
+                          0.0
+                        ]
+                      },
+                      "interpolation": "Linear"
+                    }
+                  ]
+                }
+              ],
+              "events": []
+            }
+          ],
+          "model_source": null
+        }
+      ]
+    }
+  ],
+  "assets": [
+    {
+      "id": "375acea9-b8ed-40e3-905c-620929d3f7ac",
+      "name": "Ladrilho que cai",
+      "path": "",
+      "kind": "Model",
+      "model": [
+        {
+          "id": "782a7cb8-5dc7-4e82-ad70-aee6009ab66d",
+          "name": "Ladrilho que cai",
+          "parent": null,
+          "transform": {
+            "position": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "rotation": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "scale": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "pivot": [
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "primitive": "Cube",
+          "primitive_parameters": {
+            "latitude": 8,
+            "height_divisions": 1,
+            "plane_divisions": [
+              1,
+              1
+            ],
+            "wall_fraction": 0.25
+          },
+          "dimensions": [
+            3.0,
+            0.4,
+            2.5
+          ],
+          "segments": 8,
+          "material": {
+            "color": [
+              0.55,
+              0.8,
+              1.0,
+              1.0
+            ],
+            "texture": null,
+            "nearest": true
+          },
+          "visible": true,
+          "layer": 0,
+          "attributes": {},
+          "collider": null,
+          "physics3d": {
+            "shape": {
+              "Box": {
+                "size": [
+                  3.0,
+                  0.4,
+                  2.5
+                ]
+              }
+            },
+            "center": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "enabled": true,
+            "sensor": false,
+            "filter": {
+              "category": 1,
+              "mask": 4294967295,
+              "blocks_character": true,
+              "blocks_camera": true
+            },
+            "surface": null
+          },
+          "controller": null,
+          "camera": null,
+          "ui": null,
+          "graph": {
+            "nodes": [],
+            "edges": []
+          },
+          "clips": [],
+          "model_source": null
+        },
+        {
+          "id": "86fd4e1e-93b2-4c98-8312-7346c2c8a67a",
+          "name": "Gatilho",
+          "parent": "782a7cb8-5dc7-4e82-ad70-aee6009ab66d",
+          "transform": {
+            "position": [
+              0.0,
+              0.5,
+              0.0
+            ],
+            "rotation": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "scale": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "pivot": [
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "primitive": null,
+          "dimensions": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "segments": 24,
+          "material": {
+            "color": [
+              0.45,
+              0.7,
+              0.8,
+              1.0
+            ],
+            "texture": null,
+            "nearest": true
+          },
+          "visible": true,
+          "layer": 0,
+          "attributes": {},
+          "collider": null,
+          "physics3d": {
+            "shape": {
+              "Box": {
+                "size": [
+                  3.0,
+                  0.6,
+                  2.5
+                ]
+              }
+            },
+            "center": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "enabled": true,
+            "sensor": true,
+            "filter": {
+              "category": 4,
+              "mask": 2,
+              "blocks_character": true,
+              "blocks_camera": true
+            },
+            "surface": null
+          },
+          "controller": null,
+          "camera": null,
+          "ui": null,
+          "graph": {
+            "nodes": [
+              {
+                "id": "98efe3ac-09c4-4a5d-ba0f-fb01a8848fdd",
+                "operation": "event.area_enter",
+                "position": [
+                  0.0,
+                  0.0
+                ],
+                "params": {}
+              },
+              {
+                "id": "53d5ffab-1b19-4a5f-84d3-c2f36aa5ba59",
+                "operation": "control.wait",
+                "position": [
+                  520.0,
+                  0.0
+                ],
+                "params": {
+                  "seconds": {
+                    "Number": 0.45
+                  }
+                }
+              },
+              {
+                "id": "abb65b00-67a4-4d3b-bb8a-376240ffecc6",
+                "operation": "action.component",
+                "position": [
+                  780.0,
+                  0.0
+                ],
+                "params": {
+                  "component": {
+                    "Text": "collider"
+                  },
+                  "enabled": {
+                    "Bool": false
+                  },
+                  "target": {
+                    "Object": "782a7cb8-5dc7-4e82-ad70-aee6009ab66d"
+                  }
+                }
+              },
+              {
+                "id": "53b150bd-733d-49e2-b902-36ab222e9fe5",
+                "operation": "action.component",
+                "position": [
+                  1040.0,
+                  0.0
+                ],
+                "params": {
+                  "component": {
+                    "Text": "visible"
+                  },
+                  "enabled": {
+                    "Bool": false
+                  },
+                  "target": {
+                    "Object": "782a7cb8-5dc7-4e82-ad70-aee6009ab66d"
+                  }
+                }
+              },
+              {
+                "id": "47553161-7989-4ac7-9914-825853efcf4f",
+                "operation": "control.wait",
+                "position": [
+                  1300.0,
+                  0.0
+                ],
+                "params": {
+                  "seconds": {
+                    "Number": 3.0
+                  }
+                }
+              },
+              {
+                "id": "cf498e32-c4cc-4d8e-9de5-42df6c969bfb",
+                "operation": "action.component",
+                "position": [
+                  1560.0,
+                  0.0
+                ],
+                "params": {
+                  "component": {
+                    "Text": "collider"
+                  },
+                  "enabled": {
+                    "Bool": true
+                  },
+                  "target": {
+                    "Object": "782a7cb8-5dc7-4e82-ad70-aee6009ab66d"
+                  }
+                }
+              },
+              {
+                "id": "3324b309-288f-4900-9a49-b96427fa18ef",
+                "operation": "action.component",
+                "position": [
+                  1820.0,
+                  0.0
+                ],
+                "params": {
+                  "component": {
+                    "Text": "visible"
+                  },
+                  "enabled": {
+                    "Bool": true
+                  },
+                  "target": {
+                    "Object": "782a7cb8-5dc7-4e82-ad70-aee6009ab66d"
+                  }
+                }
+              },
+              {
+                "id": "395d26c9-032e-4fa0-8241-06ab2ae94aa7",
+                "operation": "action.component",
+                "position": [
+                  260.0,
+                  0.0
+                ],
+                "params": {
+                  "component": {
+                    "Text": "collider"
+                  },
+                  "enabled": {
+                    "Bool": false
+                  },
+                  "target": {
+                    "Object": null
+                  }
+                }
+              },
+              {
+                "id": "de947785-19ca-4c6d-ac74-fab7892868bd",
+                "operation": "action.component",
+                "position": [
+                  2080.0,
+                  0.0
+                ],
+                "params": {
+                  "component": {
+                    "Text": "collider"
+                  },
+                  "enabled": {
+                    "Bool": true
+                  },
+                  "target": {
+                    "Object": null
+                  }
+                }
+              }
+            ],
+            "edges": [
+              {
+                "from_node": "53d5ffab-1b19-4a5f-84d3-c2f36aa5ba59",
+                "from_port": "exec",
+                "to_node": "abb65b00-67a4-4d3b-bb8a-376240ffecc6",
+                "to_port": "exec"
+              },
+              {
+                "from_node": "abb65b00-67a4-4d3b-bb8a-376240ffecc6",
+                "from_port": "exec",
+                "to_node": "53b150bd-733d-49e2-b902-36ab222e9fe5",
+                "to_port": "exec"
+              },
+              {
+                "from_node": "53b150bd-733d-49e2-b902-36ab222e9fe5",
+                "from_port": "exec",
+                "to_node": "47553161-7989-4ac7-9914-825853efcf4f",
+                "to_port": "exec"
+              },
+              {
+                "from_node": "47553161-7989-4ac7-9914-825853efcf4f",
+                "from_port": "exec",
+                "to_node": "cf498e32-c4cc-4d8e-9de5-42df6c969bfb",
+                "to_port": "exec"
+              },
+              {
+                "from_node": "cf498e32-c4cc-4d8e-9de5-42df6c969bfb",
+                "from_port": "exec",
+                "to_node": "3324b309-288f-4900-9a49-b96427fa18ef",
+                "to_port": "exec"
+              },
+              {
+                "from_node": "98efe3ac-09c4-4a5d-ba0f-fb01a8848fdd",
+                "from_port": "exec",
+                "to_node": "395d26c9-032e-4fa0-8241-06ab2ae94aa7",
+                "to_port": "exec"
+              },
+              {
+                "from_node": "3324b309-288f-4900-9a49-b96427fa18ef",
+                "from_port": "exec",
+                "to_node": "de947785-19ca-4c6d-ac74-fab7892868bd",
+                "to_port": "exec"
+              },
+              {
+                "from_node": "395d26c9-032e-4fa0-8241-06ab2ae94aa7",
+                "from_port": "exec",
+                "to_node": "53d5ffab-1b19-4a5f-84d3-c2f36aa5ba59",
+                "to_port": "exec"
+              }
+            ]
+          },
+          "clips": [],
+          "model_source": null
+        }
+      ]
+    }
+  ],
+  "input_bindings": {
+    "agachar": "C",
+    "b83f01a0-7e9f-4c8e-8aab-b0778d763043": "R",
+    "correr": "Shift",
+    "mover_direita": "D",
+    "mover_esquerda": "A",
+    "mover_frente": "W",
+    "mover_tras": "S",
+    "pular": "Space"
+  },
+  "input_labels": {
+    "agachar": "Agachar",
+    "b83f01a0-7e9f-4c8e-8aab-b0778d763043": "Voltar ao checkpoint",
+    "correr": "Correr",
+    "mover_direita": "Mover à direita",
+    "mover_esquerda": "Mover à esquerda",
+    "mover_frente": "Mover para frente",
+    "mover_tras": "Mover para trás",
+    "pular": "Pular"
+  },
+  "surfaces": [
+    {
+      "id": "3f1c207b-23a1-41f4-9653-5fa912b93cdf",
+      "name": "Esteira contra",
+      "friction": 1.0,
+      "traction": 1.0,
+      "speed_multiplier": 1.0,
+      "conveyor": [
+        0.0,
+        0.0,
+        2.5
+      ],
+      "conveyor_space": "World"
+    }
+  ],
+  "variables": [
+    {
+      "id": "dd4edb55-5e1c-4d26-b81e-026f55d144fe",
+      "name": "Melhor tempo",
+      "value": {
+        "Number": 0.0
+      },
+      "persistent": true
+    },
+    {
+      "id": "4e687113-1b21-4382-86cb-96f459f296eb",
+      "name": "Volume da música",
+      "value": {
+        "Number": 0.8
+      },
+      "persistent": true
+    },
+    {
+      "id": "a9a04bec-1ad8-44c4-8309-43388822d373",
+      "name": "Volume dos efeitos",
+      "value": {
+        "Number": 1.0
+      },
+      "persistent": true
+    },
+    {
+      "id": "abf26536-8449-4c1a-8154-53f2beb6dc2a",
+      "name": "Largada liberada",
+      "value": {
+        "Bool": false
+      },
+      "persistent": false
+    },
+    {
+      "id": "552b6957-c6a9-45ce-804c-84118a300d8c",
+      "name": "Contagem da largada",
+      "value": {
+        "Number": 3.0
+      },
+      "persistent": false
+    }
+  ],
+  "game": {
+    "title": "OXY Parkour",
+    "window": [
+      1280,
+      720
+    ],
+    "fullscreen": false
+  }
+}

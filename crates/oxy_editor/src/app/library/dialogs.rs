@@ -43,8 +43,8 @@ pub(super) struct DeleteItems {
 /// Who uses an item about to be deleted.
 #[derive(Default)]
 struct Uses {
-    /// The objects whose material, interface, placement or logic uses an image, sound or model,
-    /// as `editing::asset_references` says them: they keep it from going.
+    /// The objects whose material, interface or placement uses an image or a model, as
+    /// `editing::asset_references` says them: they keep it from going.
     objects: Vec<String>,
     /// The scripts that name a sound or a model with a literal text, with the line.
     scripts: Vec<(String, u32)>,
@@ -307,7 +307,12 @@ impl Editor {
                                     folder.path == *m || folder.path.starts_with(&format!("{m}/"))
                                 });
                                 let chosen = dialog.target.as_deref() == Some(folder.path.as_str());
-                                let here = current.as_deref() == Some(folder.path.as_str());
+                                let here = (current.as_deref() == Some(folder.path.as_str()))
+                                    .then_some(if dialog.items.len() == 1 {
+                                        " (onde está)"
+                                    } else {
+                                        " (onde estão)"
+                                    });
                                 let open = folder.path.is_empty()
                                     || dialog.expanded.contains(&folder.path);
                                 let (row, toggled) =
@@ -701,7 +706,8 @@ impl Editor {
                         self.renderer.clear_texture_override(&id);
                         self.play.game_ui.clear_texture_override(&id);
                     }
-                    self.asset_ui.thumbnail = None;
+                    self.check_paint_piece(crate::studio::FILE_CHANGED);
+                    self.asset_ui.thumbnails.clear();
                     self.library.selection.clear();
                 }
                 Err(error) => {
@@ -718,14 +724,14 @@ impl Editor {
 }
 
 /// A folder of the tree in "Mover para…": its chevron (when it has subfolders), its name and,
-/// for the folder the items are in, "(onde estão)"; the row's response and whether the chevron
-/// was clicked.
+/// for the folder the items are in, `here`, "(onde estão)"; the row's response and whether the
+/// chevron was clicked.
 fn move_row(
     ui: &mut egui::Ui,
     folder: &model::Folder,
     open: bool,
     chosen: bool,
-    here: bool,
+    here: Option<&str>,
     enabled: bool,
 ) -> (egui::Response, bool) {
     let sense = if enabled {
@@ -774,8 +780,8 @@ fn move_row(
         0.,
         egui::TextFormat::simple(font.clone(), color),
     );
-    if here {
-        job.append(" (onde estão)", 0., egui::TextFormat::simple(font, WHERE));
+    if let Some(here) = here {
+        job.append(here, 0., egui::TextFormat::simple(font, WHERE));
     }
     let galley = ui.painter().layout_job(job);
     ui.painter().galley(
@@ -953,7 +959,7 @@ fn several_body(
                     Kind::Image => Icon::Sprite,
                     Kind::Sound => Icon::Sound,
                     Kind::Model => Icon::Cube,
-                    Kind::Script => Icon::Logic,
+                    Kind::Script => Icon::Script,
                 };
                 widgets::reference_row(ui, icon, &item.name, &detail);
             }

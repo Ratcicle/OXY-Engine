@@ -91,7 +91,8 @@ fn look_rotation(from: Vec3, point: Vec3) -> Option<Quat> {
 impl Cameras {
     pub(super) fn report(&mut self, runtime: &mut Runtime, id: Id, warning: String) {
         if self.reported.get(&id) != Some(&warning) {
-            runtime.log(format!("Câmera {id}: {warning}"));
+            let line = format!("Câmera {id}: {warning}");
+            runtime.log_from(super::LogLevel::Log, line, Some(&id), None);
             self.reported.insert(id, warning);
         }
     }
@@ -1058,7 +1059,9 @@ impl Runtime {
             self.update_presentation(0.);
             if let Some(pose) = self.cameras.pose.clone() {
                 self.place_at(id, pose.position, pose.rotation)
-                    .map_err(|error| format!("Fixa na vista atual não moveu a câmera: {error}"))?;
+                    .map_err(|error| {
+                        format!("A câmera não pôde parar na vista de agora: {error}")
+                    })?;
                 if before == Some(CameraMode::FirstPerson) {
                     eyes = self.entity(id).map(|e| e.transform.position);
                 }

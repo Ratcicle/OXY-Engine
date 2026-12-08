@@ -24,7 +24,7 @@ const DISPLAY_BUTTON: f32 = 26.;
 const REFERENCE_THUMBNAIL: f32 = 34.;
 const VIEW_BUTTON: Vec2 = Vec2::new(82., 40.);
 /// Width of the view menu in the Studio: three view buttons and the gaps between them.
-const VIEW_MENU_WIDTH: f32 = VIEW_BUTTON.x * 3. + 8.;
+pub(super) const VIEW_MENU_WIDTH: f32 = VIEW_BUTTON.x * 3. + 8.;
 const VIEW_ACTION_GAP: f32 = 6.;
 /// The two actions at the top of that menu, side by side across it.
 const VIEW_ACTION: Vec2 = Vec2::new((VIEW_MENU_WIDTH - VIEW_ACTION_GAP) / 2., 26.);
@@ -460,6 +460,7 @@ impl Editor {
             ui,
             &mut self.view.studio_display,
             &STUDIO_DISPLAYS,
+            &[],
             VIEW_MENU_WIDTH,
             DISPLAY_BUTTON,
         );
@@ -494,7 +495,8 @@ impl Editor {
                 .min_size(Vec2::new(width, VIEW_ACTION.y))
         };
         let Some(view) = self.camera.current_view() else {
-            ui.add_enabled(false, button(CHOOSE, VIEW_MENU_WIDTH));
+            // In a row of its own: straight in the menu it would stretch to the menu's width.
+            ui.horizontal(|ui| ui.add_enabled(false, button(CHOOSE, VIEW_MENU_WIDTH)));
             menu_hint(
                 ui,
                 "Uma imagem de referência pertence a uma vista pronta. Escolha uma vista primeiro.",
@@ -570,7 +572,8 @@ impl Editor {
             });
         } else {
             choose = ui
-                .add(button(CHOOSE, VIEW_MENU_WIDTH))
+                .horizontal(|ui| ui.add(button(CHOOSE, VIEW_MENU_WIDTH)))
+                .inner
                 .on_hover_text(
                     "Escolhe um PNG para desenhar atrás da peça, em volta dela, nesta vista.",
                 )
@@ -590,8 +593,7 @@ impl Editor {
         }
     }
     pub(super) fn studio_view_shortcuts(&mut self, ctx: &egui::Context) {
-        if self.tab != Tab::Studio || self.showing_game() || self.scene().kind != SceneKind::ThreeD
-        {
+        if self.tab != Tab::Studio || self.playing() || self.scene().kind != SceneKind::ThreeD {
             return;
         }
         match ctx.input(studio_view_key) {
@@ -643,7 +645,7 @@ impl Editor {
         )
     }
     /// Where the orientation disc sits in the viewport `rect`, when it shows.
-    fn orientation_area(&self, rect: Rect) -> Option<Rect> {
+    pub(super) fn orientation_area(&self, rect: Rect) -> Option<Rect> {
         (self.tab == Tab::Studio
             && self.scene().kind == SceneKind::ThreeD
             && rect.width() >= ORIENTATION_MIN_VIEWPORT.x

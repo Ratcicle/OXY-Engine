@@ -29,9 +29,17 @@ pub enum Icon {
     Help,
     Brush,
     Eraser,
+    /// A rubber stamp over the line it prints on: the Carimbo tool.
+    Stamp,
     Fill,
+    /// A frame filled at one side and fading to the other: the Gradiente tool.
+    Gradient,
+    /// A square and a circle over its corner: the Formas tool.
+    Shapes,
     Sample,
     PaintSelect,
+    /// A dashed rectangle: the Selecionar área tool.
+    PaintArea,
     TextureNew,
     Import,
     Export,
@@ -40,6 +48,8 @@ pub enum Icon {
     Camera,
     Group,
     Cube,
+    /// A cube with one face filled: what Gradiente paints.
+    CubeFace,
     Sphere,
     Plane,
     Sprite,
@@ -67,26 +77,20 @@ pub enum Icon {
     FitWidth,
     Ghost,
     Trail,
-    // Logic: node categories and the Lógica toolbar.
-    Bolt,
-    Data,
-    Branch,
-    Action,
-    Flow,
     Game,
-    Keyboard,
-    Variables,
+    /// Curly braces: a script, as its { } mark.
+    Script,
     Book,
     Check,
     Minus,
-    Logic,
     Close,
     Trash,
     // Home screen.
     Folder,
     Search,
     Examples,
-    Track,
+    /// Three lines, each with a dot: the Library shown as a list.
+    List,
     Console,
     // The test an agent plays.
     Agent,
@@ -126,6 +130,29 @@ pub fn menu_button(
     names: bool,
     contents: impl FnOnce(&mut Ui),
 ) {
+    menu_button_in(ui, icon, label, tooltip, names, false, contents);
+}
+/// [`menu_button`] lit while its menu is open. The menu stays open under clicks on what is in
+/// it, such as a box to tick and the field beside it, until one of them closes it.
+pub fn lit_menu_button(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    tooltip: &str,
+    names: bool,
+    contents: impl FnOnce(&mut Ui),
+) {
+    menu_button_in(ui, icon, label, tooltip, names, true, contents);
+}
+fn menu_button_in(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    tooltip: &str,
+    names: bool,
+    lit: bool,
+    contents: impl FnOnce(&mut Ui),
+) {
     if egui::containers::menu::is_in_menu(ui) {
         // A nested root popup would close its parent. Use egui's real submenu state.
         let response = button(ui, icon, label, tooltip, false, true);
@@ -137,7 +164,11 @@ pub fn menu_button(
         });
         return;
     }
-    let response = button(ui, icon, label, tooltip, false, names);
+    let open = |response: &Response| {
+        let popup = egui::Popup::default_response_id(response);
+        lit && egui::Popup::is_id_open(&response.ctx, popup)
+    };
+    let response = button_in(ui, icon, label, tooltip, names, lit, open);
     // A fixed side keeps the menu from jumping between alignments near the window edge:
     // buttons on the right half open towards the left.
     let align = if response.rect.center().x > ui.ctx().content_rect().center().x {
@@ -149,7 +180,13 @@ pub fn menu_button(
     // has to be pushed back inside the window and stays where it first opened.
     let below =
         ui.ctx().content_rect().bottom() - response.rect.bottom() - theme::STATUS_HEIGHT - 16.;
+    let close = if lit {
+        egui::PopupCloseBehavior::CloseOnClickOutside
+    } else {
+        egui::PopupCloseBehavior::CloseOnClick
+    };
     egui::Popup::menu(&response)
+        .close_behavior(close)
         .align(align)
         .align_alternatives(&[])
         .show(|ui| {
@@ -173,9 +210,23 @@ pub fn button(
     selected: bool,
     names: bool,
 ) -> Response {
+    button_in(ui, icon, label, tooltip, names, false, |_| selected)
+}
+/// [`button`] that tells whether it is `selected` from its own response. The name of a `menu`
+/// button is lighter than its icon while it is.
+fn button_in(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    tooltip: &str,
+    names: bool,
+    menu: bool,
+    selected: impl FnOnce(&Response) -> bool,
+) -> Response {
     let width = width(ui, label, names);
     let (rect, response) =
         ui.allocate_exact_size(Vec2::new(width, theme::CONTROL_HEIGHT), Sense::click());
+    let selected = selected(&response);
     register_qa(ui, label, rect);
     response.widget_info(|| {
         egui::WidgetInfo::selected(
@@ -204,7 +255,11 @@ pub fn button(
             egui::Align2::LEFT_CENTER,
             label,
             egui::FontId::proportional(theme::LABEL_SIZE),
-            visuals.fg_stroke.color,
+            if menu && selected {
+                theme::ACCENT_TEXT
+            } else {
+                visuals.fg_stroke.color
+            },
         );
     }
     response.on_hover_text(tooltip)
@@ -325,6 +380,77 @@ pub fn split_button(ui: &mut Ui, split: Split) -> (Response, Response) {
     );
     (main.on_hover_text(tooltip), more.on_hover_text(arrow))
 }
+/// How wide a [`text_split_button`] is: the text button `label` would be, and the arrow.
+pub fn text_split_width(ui: &Ui, label: &str) -> f32 {
+    text_button_width(ui, label) + SPLIT_ARROW
+}
+/// How wide a button with only the text `label` is on a row of them.
+pub fn text_button_width(ui: &Ui, label: &str) -> f32 {
+    let font = egui::FontId::proportional(theme::LABEL_SIZE);
+    let text = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font, Color32::WHITE);
+    (text.size().x + 2. * ui.spacing().button_padding.x).ceil()
+}
+/// A button with only its name and an arrow joined to it, with no gap, on the background of the
+/// text buttons beside it: the name acts and the arrow opens a menu. Answers the response of
+/// each half, for the caller to tell what it does; `arrow` is the accessible name of the arrow.
+pub fn text_split_button(ui: &mut Ui, label: &str, arrow: &str) -> (Response, Response) {
+    let main_width = text_button_width(ui, label);
+    let (whole, _) = ui.allocate_exact_size(
+        Vec2::new(main_width + SPLIT_ARROW, theme::CONTROL_HEIGHT),
+        Sense::hover(),
+    );
+    let (left, right) = whole.split_left_right_at_x(whole.left() + main_width);
+    let main = ui.interact(left, ui.id().with(("split", label)), Sense::click());
+    let more = ui.interact(right, ui.id().with(("split_arrow", label)), Sense::click());
+    for (response, name) in [(&main, label), (&more, arrow)] {
+        register_qa(ui, name, response.rect);
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), name)
+        });
+    }
+    let half = |response: &Response, left: bool, open: bool| {
+        let visuals = ui.style().interact(response);
+        let (west, east) = if left { (3, 0) } else { (0, 3) };
+        let corners = egui::CornerRadius {
+            nw: west,
+            sw: west,
+            ne: east,
+            se: east,
+        };
+        let fill = if open {
+            SPLIT_OPEN
+        } else {
+            visuals.weak_bg_fill
+        };
+        ui.painter().rect(
+            response.rect,
+            corners,
+            fill,
+            visuals.bg_stroke,
+            egui::StrokeKind::Inside,
+        );
+        if open {
+            Color32::WHITE
+        } else {
+            visuals.text_color()
+        }
+    };
+    let ink = half(&main, true, false);
+    ui.painter().text(
+        left.center(),
+        egui::Align2::CENTER_CENTER,
+        label,
+        egui::FontId::proportional(theme::LABEL_SIZE),
+        ink,
+    );
+    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&more));
+    let ink = half(&more, false, open);
+    let chevron = Rect::from_center_size(right.center(), Vec2::splat(10.));
+    draw(ui, chevron, Icon::ChevronDown, ink);
+    (main, more)
+}
 /// Records an unlabeled control under its accessible name, so native QA can click it
 /// by the same text a labelled button would show.
 pub(crate) fn register_qa(ui: &Ui, label: &str, rect: Rect) {
@@ -373,6 +499,52 @@ pub fn braces(painter: &egui::Painter, rect: Rect, color: Color32) {
         painter.add(egui::Shape::line(points, stroke));
     }
 }
+/// What [`paint_scaled`] draws: an icon, or the braces of a script.
+#[derive(Clone, Copy)]
+pub enum Glyph {
+    Icon(Icon),
+    Braces,
+}
+/// Paints `glyph` `side` points wide around `center`, as its 14-point drawing grown: the lines
+/// grow with it, but thinner than a plain scale would make them (one point of the 14-point
+/// drawing for each 1.3 of its usual line), so a big icon keeps the weight of a small one.
+pub fn paint_scaled(ui: &Ui, center: Pos2, side: f32, glyph: Glyph, color: Color32) {
+    let layer = ui.layer_id();
+    let start = ui.ctx().graphics_mut(|g| g.entry(layer).next_idx());
+    let rect = Rect::from_center_size(center, Vec2::splat(14.));
+    match glyph {
+        Glyph::Icon(icon) => draw(ui, rect, icon, color),
+        Glyph::Braces => braces(ui.painter(), rect, color),
+    }
+    let end = ui.ctx().graphics_mut(|g| g.entry(layer).next_idx());
+    let scale = side / 14.;
+    // About the center; each shape keeps the clip of the Ui that drew it.
+    let transform = egui::emath::TSTransform::new(center.to_vec2() * (1. - scale), scale);
+    let thin = 1. / 1.3;
+    ui.ctx().graphics_mut(|g| {
+        let list = g.entry(layer);
+        for index in start.0..end.0 {
+            list.mutate_shape(egui::layers::ShapeIdx(index), |clipped| {
+                clipped.shape.transform(transform);
+                thin_lines(&mut clipped.shape, thin);
+            });
+        }
+    });
+}
+/// Every line of `shape` `factor` times as wide.
+fn thin_lines(shape: &mut egui::Shape, factor: f32) {
+    match shape {
+        egui::Shape::Vec(shapes) => shapes.iter_mut().for_each(|s| thin_lines(s, factor)),
+        egui::Shape::Circle(circle) => circle.stroke.width *= factor,
+        egui::Shape::Ellipse(ellipse) => ellipse.stroke.width *= factor,
+        egui::Shape::LineSegment { stroke, .. } => stroke.width *= factor,
+        egui::Shape::Path(path) => path.stroke.width *= factor,
+        egui::Shape::Rect(rect) => rect.stroke.width *= factor,
+        egui::Shape::QuadraticBezier(bezier) => bezier.stroke.width *= factor,
+        egui::Shape::CubicBezier(bezier) => bezier.stroke.width *= factor,
+        _ => {}
+    }
+}
 /// Icon-only button of `size` points with an accessible name and tooltip.
 pub fn small(ui: &mut Ui, icon: Icon, label: &str, size: f32) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
@@ -391,19 +563,22 @@ pub fn small(ui: &mut Ui, icon: Icon, label: &str, size: f32) -> Response {
 /// Native QA uses the real response allocation, including unlabeled accessible icons.
 #[cfg(test)]
 pub(crate) fn qa_control_rect(ctx: &egui::Context, label: &str) -> Option<Rect> {
+    qa_controls(ctx)
+        .into_iter()
+        .rev()
+        .find(|(name, _)| name == label)
+        .map(|(_, rect)| rect)
+}
+/// Every control the frame being drawn registered so far, in the order they were drawn.
+#[cfg(test)]
+pub(crate) fn qa_controls(ctx: &egui::Context) -> Vec<(String, Rect)> {
     // Benchmarks use a different host and never enable the semantic QA registry.
     QA_CONTROLS_ENABLED.store(true, std::sync::atomic::Ordering::Relaxed);
     ctx.data(|data| {
         data.get_temp::<(u64, Vec<(String, Rect)>)>(egui::Id::new("oxy_native_icon_controls"))
     })
     .filter(|(frame, _)| *frame == ctx.cumulative_frame_nr())
-    .and_then(|(_, controls)| {
-        controls
-            .into_iter()
-            .rev()
-            .find(|(name, _)| name == label)
-            .map(|(_, rect)| rect)
-    })
+    .map_or_else(Vec::new, |(_, controls)| controls)
 }
 fn draw(ui: &Ui, r: Rect, icon: Icon, color: Color32) {
     let p = ui.painter();
@@ -507,6 +682,21 @@ fn draw(ui: &Ui, r: Rect, icon: Icon, color: Color32) {
             line(unit(6., 6.5), unit(10.5, 10.));
             line(unit(6., 13.), unit(13., 13.));
         }
+        Icon::Stamp => {
+            // A 14-unit grid, as the other tools.
+            let unit = |x: f32, y: f32| at(x / 14., y / 14.);
+            let ink = Stroke::new(1.3, color);
+            p.circle_stroke(unit(7., 3.3), 2.1 / 14. * r.width(), ink);
+            p.line_segment([unit(6., 5.3), unit(5.4, 8.2)], ink);
+            p.line_segment([unit(8., 5.3), unit(8.6, 8.2)], ink);
+            p.rect_stroke(
+                Rect::from_min_max(unit(2.2, 8.2), unit(11.8, 10.8)),
+                0.8,
+                ink,
+                egui::StrokeKind::Middle,
+            );
+            p.line_segment([unit(2.6, 12.8), unit(11.4, 12.8)], ink);
+        }
         Icon::Fill => {
             p.add(egui::Shape::closed_line(
                 vec![
@@ -524,6 +714,58 @@ fn draw(ui: &Ui, r: Rect, icon: Icon, color: Color32) {
                 color,
                 Stroke::NONE,
             ));
+        }
+        Icon::Gradient => {
+            // A 14-unit grid, as the other tools.
+            let unit = |x: f32, y: f32| at(x / 14., y / 14.);
+            p.rect_stroke(
+                Rect::from_min_max(unit(1.2, 2.2), unit(12.8, 11.8)),
+                1.,
+                Stroke::new(1.3, color),
+                egui::StrokeKind::Middle,
+            );
+            let filled = Rect::from_min_max(unit(1.2, 2.2), unit(5.2, 11.8));
+            p.rect_filled(filled, 0., color);
+            for (x, width) in [(7.4, 1.7), (10.2, 0.8)] {
+                p.line_segment([unit(x, 2.8), unit(x, 11.2)], Stroke::new(width, color));
+            }
+        }
+        Icon::CubeFace => {
+            let unit = |x: f32, y: f32| at(x / 14., y / 14.);
+            let outline = [
+                unit(7., 0.8),
+                unit(12.9, 3.9),
+                unit(12.9, 10.1),
+                unit(7., 13.2),
+                unit(1.1, 10.1),
+                unit(1.1, 3.9),
+            ];
+            let middle = unit(7., 7.);
+            p.add(egui::Shape::convex_polygon(
+                vec![middle, outline[1], outline[2], outline[3]],
+                color,
+                Stroke::NONE,
+            ));
+            p.add(egui::Shape::closed_line(
+                outline.to_vec(),
+                Stroke::new(1.3, color),
+            ));
+            p.line_segment([middle, outline[5]], Stroke::new(1.3, color));
+        }
+        Icon::Shapes => {
+            // A 14-unit grid, as the other tools.
+            let unit = |x: f32, y: f32| at(x / 14., y / 14.);
+            p.rect_stroke(
+                Rect::from_min_max(unit(1.2, 1.2), unit(8.8, 8.8)),
+                0.8,
+                Stroke::new(1.3, color),
+                egui::StrokeKind::Middle,
+            );
+            p.circle_stroke(
+                unit(9.4, 9.4),
+                3.6 / 14. * r.width(),
+                Stroke::new(1.3, color),
+            );
         }
         Icon::Sample => {
             p.add(egui::Shape::closed_line(
@@ -555,6 +797,24 @@ fn draw(ui: &Ui, r: Rect, icon: Icon, color: Color32) {
                 ],
                 color,
                 Stroke::new(1., color),
+            ));
+        }
+        Icon::PaintArea => {
+            // A 14-unit grid, as the other tools. Ten dashes go around it exactly.
+            let unit = |x: f32, y: f32| at(x / 14., y / 14.);
+            let around = [
+                unit(1.7, 2.7),
+                unit(12.3, 2.7),
+                unit(12.3, 11.3),
+                unit(1.7, 11.3),
+                unit(1.7, 2.7),
+            ];
+            let [dash, gap] = [2.2, 1.64].map(|long| long / 14. * r.width());
+            p.extend(egui::Shape::dashed_line(
+                &around,
+                Stroke::new(1.3, color),
+                dash,
+                gap,
             ));
         }
         Icon::TextureNew => {
@@ -967,74 +1227,6 @@ fn draw(ui: &Ui, r: Rect, icon: Icon, color: Color32) {
                 Stroke::new(1.6, color),
             ));
         }
-        Icon::Bolt => {
-            p.add(egui::Shape::closed_line(
-                vec![
-                    at(0.6, 0.04),
-                    at(0.16, 0.56),
-                    at(0.46, 0.56),
-                    at(0.38, 0.96),
-                    at(0.84, 0.42),
-                    at(0.54, 0.42),
-                ],
-                Stroke::new(1.3, color),
-            ));
-        }
-        Icon::Data => {
-            use std::f32::consts::{PI, TAU};
-            let ellipse = |y: f32, from: f32, to: f32| -> Vec<Pos2> {
-                (0..=16)
-                    .map(|i| {
-                        let a = from + (to - from) * i as f32 / 16.;
-                        at(0.5 + 0.38 * a.cos(), y + 0.13 * a.sin())
-                    })
-                    .collect()
-            };
-            p.add(egui::Shape::closed_line(
-                ellipse(0.22, 0., TAU),
-                Stroke::new(1.3, color),
-            ));
-            for y in [0.5, 0.78] {
-                p.add(egui::Shape::line(
-                    ellipse(y, 0., PI),
-                    Stroke::new(1.3, color),
-                ));
-            }
-            line(at(0.12, 0.22), at(0.12, 0.78));
-            line(at(0.88, 0.22), at(0.88, 0.78));
-        }
-        Icon::Branch => {
-            line(at(0.5, 0.95), at(0.5, 0.55));
-            for x in [0.14, 0.86] {
-                p.arrow(
-                    at(0.5, 0.55),
-                    at(x, 0.1) - at(0.5, 0.55),
-                    Stroke::new(1.3, color),
-                );
-            }
-        }
-        Icon::Action => {
-            p.rect_stroke(
-                Rect::from_min_max(at(0.08, 0.08), at(0.92, 0.92)),
-                3.,
-                Stroke::new(1.3, color),
-                egui::StrokeKind::Inside,
-            );
-            p.add(egui::Shape::closed_line(
-                vec![at(0.4, 0.3), at(0.7, 0.5), at(0.4, 0.7)],
-                Stroke::new(1.3, color),
-            ));
-        }
-        Icon::Flow => {
-            line(at(0.14, 0.1), at(0.14, 0.9));
-            for y in [0.2, 0.5, 0.8] {
-                p.arrow(
-                    at(0.14, y),
-                    at(0.92, y) - at(0.14, y),
-                    Stroke::new(1.3, color),
-                );
-            }
-        }
         Icon::Game => {
             // A gamepad drawn on a 14-unit grid: body and grips, a cross and a button.
             let unit = |x: f32, y: f32| at(x / 14., y / 14.);
@@ -1056,19 +1248,7 @@ fn draw(ui: &Ui, r: Rect, icon: Icon, color: Color32) {
             line(unit(3.4, 6.9), unit(5.2, 6.9));
             p.circle_filled(unit(9.8, 6.8), r.width() * 0.08, color);
         }
-        Icon::Keyboard => {
-            p.rect_stroke(
-                Rect::from_min_max(at(0.04, 0.22), at(0.96, 0.8)),
-                2.,
-                Stroke::new(1.3, color),
-                egui::StrokeKind::Inside,
-            );
-            for x in [0.24, 0.41, 0.58, 0.75] {
-                p.circle_filled(at(x, 0.42), 0.9, color);
-            }
-            line(at(0.3, 0.62), at(0.7, 0.62));
-        }
-        Icon::Variables => {
+        Icon::Script => {
             // Curly braces on a 16-unit grid; the right one mirrors the left.
             let left = [
                 (5.5, 2.5),
@@ -1100,20 +1280,6 @@ fn draw(ui: &Ui, r: Rect, icon: Icon, color: Color32) {
             ));
             p.add(egui::Shape::closed_line(
                 vec![at(0.5, 0.22), at(0.94, 0.12), at(0.94, 0.8), at(0.5, 0.9)],
-                Stroke::new(1.3, color),
-            ));
-        }
-        Icon::Logic => {
-            for rect in [
-                Rect::from_min_max(at(0.04, 0.12), at(0.4, 0.42)),
-                Rect::from_min_max(at(0.6, 0.58), at(0.96, 0.88)),
-            ] {
-                p.rect_stroke(rect, 1.5, Stroke::new(1.3, color), egui::StrokeKind::Inside);
-            }
-            p.add(egui::epaint::CubicBezierShape::from_points_stroke(
-                [at(0.4, 0.27), at(0.62, 0.27), at(0.38, 0.73), at(0.6, 0.73)],
-                false,
-                Color32::TRANSPARENT,
                 Stroke::new(1.3, color),
             ));
         }
@@ -1157,19 +1323,11 @@ fn draw(ui: &Ui, r: Rect, icon: Icon, color: Color32) {
                 );
             }
         }
-        Icon::Track => {
-            p.add(egui::Shape::line(
-                vec![
-                    at(0.06, 0.8),
-                    at(0.28, 0.8),
-                    at(0.5, 0.46),
-                    at(0.7, 0.46),
-                    at(0.94, 0.16),
-                ],
-                Stroke::new(1.3, color),
-            ));
-            p.circle_stroke(at(0.3, 0.58), r.width() * 0.09, Stroke::new(1.3, color));
-            line(at(0.66, 0.8), at(0.94, 0.8));
+        Icon::List => {
+            for y in [3.5, 7., 10.5] {
+                p.circle_filled(at(2. / 14., y / 14.), r.width() * 0.9 / 14., color);
+                line(at(5. / 14., y / 14.), at(12.5 / 14., y / 14.));
+            }
         }
         Icon::Console => {
             p.rect_stroke(

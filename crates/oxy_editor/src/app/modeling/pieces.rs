@@ -92,6 +92,7 @@ impl Editor {
             Place::Beside
         };
         self.cancel_mesh_operation();
+        self.land_paint_piece();
         self.finish_history(true);
         self.history.begin(
             "Separar em nova peça",
@@ -122,12 +123,12 @@ impl Editor {
                 let name = new.map(|e| e.name.clone()).unwrap_or_default();
                 let revision = new
                     .and_then(|e| e.mesh.as_ref())
-                    .map_or(0, EditableMesh::revision);
+                    .map(EditableMesh::revision);
                 let text = separated_summary(faces.len(), &name);
                 self.log(format!("{text}."));
                 self.modeling.note = Some(Note {
                     text,
-                    entity: made.piece,
+                    entity: Some(made.piece),
                     revision,
                     selection: self.modeling.selection.clone(),
                 });
@@ -153,6 +154,8 @@ impl Editor {
         self.cancel_box_selection();
         self.cancel_mesh_operation();
         self.forget_last_mesh_operation();
+        // The pieces may go to one image, made of the pixels of each.
+        self.land_paint_piece();
         self.finish_history(true);
         self.history
             .begin(JOIN_LABEL, &self.state.project, &self.state.images);

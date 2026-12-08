@@ -1,8 +1,5 @@
 //! Reversible editing rules, independent of widgets and runtime input.
-use crate::{
-    document::*,
-    graph::{self, Reference},
-};
+use crate::document::*;
 use glam::{EulerRot, Mat4, Quat, Vec3};
 use std::collections::{HashMap, HashSet};
 
@@ -37,8 +34,8 @@ pub fn new_scene(name: &str, kind: SceneKind) -> Scene {
 pub fn duplicate_scene(project: &mut Project, id: &str) -> Result<Id, String> {
     duplicate_scene_mapped(project, id).map(|(scene, _)| scene)
 }
-/// [`duplicate_scene`] with the IDs the copy took: the scene's, and each object, node and
-/// animation of it to its copy.
+/// [`duplicate_scene`] with the IDs the copy took: the scene's, and each object and animation
+/// of it to its copy.
 pub fn duplicate_scene_mapped(project: &mut Project, id: &str) -> Result<(Id, CopyMap), String> {
     let mut scene = project.scene(id).ok_or("Cena não encontrada")?.clone();
     let new_scene = new_id();
@@ -48,34 +45,11 @@ pub fn duplicate_scene_mapped(project: &mut Project, id: &str) -> Result<(Id, Co
         .map(|e| (e.id.clone(), new_id()))
         .collect();
     map.insert(scene.id.clone(), new_scene.clone());
-    let map = remap_entities(&mut scene.entities, &map)?;
+    let map = remap_entities(&mut scene.entities, &map);
     scene.id = new_scene.clone();
     scene.name.push_str(" (cópia)");
     project.scenes.push(scene);
     Ok((new_scene, map))
-}
-
-/// The logic nodes of the scenes and models that name the scene `id`, as "Scope → Object →
-/// node label". A parameter that a connected input replaces names nothing: the input decides.
-pub fn scene_references(project: &Project, id: &str) -> Vec<String> {
-    crate::input_actions::every_entity(project)
-        .flat_map(|(scope, e)| {
-            e.graph
-                .nodes
-                .iter()
-                .filter(move |n| {
-                    graph::node_references(n).any(|(param, reference, value)| {
-                        reference == Reference::Scene
-                            && matches!(value, Value::Text(target) if target == id)
-                            && !e.graph.input_connected(&n.id, param.id)
-                    })
-                })
-                .filter_map(move |n| {
-                    let label = graph::definition(&n.operation)?.label;
-                    Some(format!("{scope} → {} → {label}", e.name))
-                })
-        })
-        .collect()
 }
 
 pub fn delete_scene(project: &mut Project, id: &str) -> Result<(), String> {
@@ -85,36 +59,10 @@ pub fn delete_scene(project: &mut Project, id: &str) -> Result<(), String> {
     if project.scenes.len() == 1 {
         return Err("Mantenha pelo menos uma cena no projeto.".into());
     }
-    let references = scene_references(project, id);
-    if !references.is_empty() {
-        return Err(format!(
-            "Altere os destinos destes nós antes de excluir:\n{}",
-            references.join("\n")
-        ));
-    }
     if project.start_scene == id {
         return Err("Escolha outra cena inicial do jogo antes de excluir esta cena.".into());
     }
     project.scenes.retain(|s| s.id != id);
-    // What still names the scene is a parameter that a connected input replaces: it goes back
-    // to its default, so the project keeps no broken reference.
-    let holders = project
-        .scenes
-        .iter_mut()
-        .map(|s| &mut s.entities)
-        .chain(project.assets.iter_mut().filter_map(|a| a.model.as_mut()));
-    for n in holders.flatten().flat_map(|e| &mut e.graph.nodes) {
-        let unused: Vec<_> = graph::node_references(n)
-            .filter(|(_, reference, value)| {
-                *reference == Reference::Scene
-                    && matches!(value, Value::Text(target) if target == id)
-            })
-            .map(|(param, ..)| param)
-            .collect();
-        for param in unused {
-            n.params.insert(param.id.into(), param.default.clone());
-        }
-    }
     Ok(())
 }
 
@@ -269,7 +217,7 @@ pub fn duplicate_selection(scene: &mut Scene, ids: &[Id]) -> Result<Vec<Id>, Str
 /// Duplicates the selection `count` times, copy k (from 1) moved by k × `offset` from the
 /// original in its parent's space, keyframes that animate it included. Answers the new roots,
 /// copy after copy: with two roots, the first copy of each, then the second of each…; and,
-/// for each copy, the IDs it took: each object, node and animation copied to its copy.
+/// for each copy, the IDs it took: each object and animation copied to its copy.
 pub fn duplicate_repeated(
     scene: &mut Scene,
     ids: &[Id],
@@ -297,7 +245,7 @@ pub fn duplicate_repeated(
     for copy in 1..=count {
         let mut copies = originals.clone();
         let map: HashMap<_, _> = copies.iter().map(|e| (e.id.clone(), new_id())).collect();
-        let map = remap_entities(&mut copies, &map)?;
+        let map = remap_entities(&mut copies, &map);
         let delta = Vec3::from(offset) * copy as f32;
         for root in roots.iter().map(|id| &map[id]) {
             if let Some(entity) = copies.iter_mut().find(|e| e.id == *root) {
@@ -522,8 +470,8 @@ pub fn transform_selection(scene: &mut Scene, ids: &[Id], delta: Mat4) -> Result
 }
 
 /// Objects of the scenes and models that use an asset, with the part that uses it: role
-/// `material`, `ui` (the image of an interface element), `model` (a placed model, by the root
-/// of each placement, not every piece) or the operation of a node naming it.
+/// `material`, `ui` (the image of an interface element) or `model` (a placed model, by the root
+/// of each placement, not every piece).
 pub fn asset_uses(project: &Project, asset: &str) -> Vec<crate::input_actions::Use> {
     use crate::input_actions::{Use, every_entity};
     // The pieces of the placements: a placement's root is the one whose parent is not one.
@@ -548,36 +496,69 @@ pub fn asset_uses(project: &Project, asset: &str) -> Vec<crate::input_actions::U
         {
             add("model");
         }
-        for node in &entity.graph.nodes {
-            if node
-                .params
-                .values()
-                .any(|v| matches!(v, Value::Text(id) if id == asset))
-            {
-                add(&node.operation);
-            }
-        }
     }
     found
 }
 
+/// The placement of a model that the object `id` is a piece of: its root, up from `id` while
+/// the parent is a piece of the same model, and the model. None when `id` came from no model.
+/// The root is the one [`asset_uses`] counts; a placement put right under a piece of another
+/// placement of the same model reads as part of that one.
+pub fn placement_root(scene: &Scene, id: &str) -> Option<(Id, Id)> {
+    let mut entity = scene.entity(id)?;
+    let model = entity.model_source.clone()?;
+    while let Some(parent) = entity
+        .parent
+        .as_deref()
+        .and_then(|parent| scene.entity(parent))
+        .filter(|parent| parent.model_source.as_ref() == Some(&model))
+    {
+        entity = parent;
+    }
+    Some((entity.id.clone(), model))
+}
+
+/// Whether the placement whose root is `root` ([`placement_root`]) sits inside another
+/// placement of the same model, with objects of their own between them.
+pub fn placement_nested(scene: &Scene, root: &str) -> bool {
+    let Some(model) = scene.entity(root).and_then(|e| e.model_source.as_ref()) else {
+        return false;
+    };
+    let mut parent = scene.entity(root).and_then(|e| e.parent.clone());
+    let mut seen = HashSet::new();
+    while let Some(id) = parent {
+        if !seen.insert(id.clone()) {
+            return false;
+        }
+        let Some(entity) = scene.entity(&id) else {
+            return false;
+        };
+        if entity.model_source.as_ref() == Some(model) {
+            return true;
+        }
+        parent = entity.parent.clone();
+    }
+    false
+}
+
+/// How many placements of the model `asset` the project has, in its scenes and inside other
+/// models: the `model` uses of [`asset_uses`], which the Library shows as "N colocados".
+pub fn placements(project: &Project, asset: &str) -> usize {
+    asset_uses(project, asset)
+        .iter()
+        .filter(|found| found.role == "model")
+        .count()
+}
+
 /// [`asset_uses`] as the editor lists them: "Scope → Object: use".
 pub fn asset_references(project: &Project, asset: &str) -> Vec<String> {
-    let definitions = crate::graph::registry();
     asset_uses(project, asset)
         .into_iter()
         .map(|found| {
             let what = match found.role.as_str() {
-                "material" => "material".to_owned(),
-                "ui" => "imagem da interface".to_owned(),
-                "model" => "modelo".to_owned(),
-                operation => format!(
-                    "ação {}",
-                    definitions
-                        .iter()
-                        .find(|d| d.id == operation)
-                        .map_or("não reconhecida", |d| d.label)
-                ),
+                "ui" => "imagem da interface",
+                "model" => "modelo",
+                _ => "material",
             };
             format!("{} → {}: {what}", found.scope, found.name)
         })

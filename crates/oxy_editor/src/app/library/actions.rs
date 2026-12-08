@@ -108,7 +108,7 @@ impl Editor {
                 self.state
                     .images
                     .configure(&self.root(), &self.state.project);
-                self.asset_ui.thumbnail = None;
+                self.asset_ui.thumbnails.clear();
                 // A sound or model a script names goes all the same: the Console says where,
                 // with a notice.
                 for line in &told {
@@ -155,7 +155,9 @@ impl Editor {
         }
     }
 
-    /// Anexar: the script `path` on the selected objects that lack it, as one undo step.
+    /// Anexar: the script `path` on the selected objects that lack it, and the attributes it
+    /// declares on those that have it and lack some (see `script_drop::attach_changes`), as one
+    /// undo step.
     pub(super) fn attach_from_library(&mut self, path: &str) {
         self.library.focus = false;
         let name = model::file_name(path).to_owned();
@@ -165,17 +167,12 @@ impl Editor {
             ));
             return;
         }
-        let targets: Vec<Id> = self
-            .selection
-            .ids
-            .iter()
-            .filter(|id| {
-                self.scene()
-                    .entity(id)
-                    .is_some_and(|e| !e.scripts.iter().any(|s| s.path == path))
-            })
-            .cloned()
-            .collect();
+        let targets = crate::app::script_drop::attach_targets(
+            self.scene(),
+            &self.selection.ids,
+            path,
+            self.script_status.declared(path),
+        );
         if targets.is_empty() {
             self.warn(format!("{name} já está anexado aos objetos selecionados."));
             return;
@@ -184,8 +181,9 @@ impl Editor {
     }
 
     /// Colocar na cena: a placement of the model `id`, selected; the keys go back to the scene.
-    pub(super) fn place_model(&mut self, id: &str) {
+    pub(in crate::app) fn place_model(&mut self, id: &str) {
         self.library.focus = false;
+        self.land_paint_piece();
         let scene_id = self.scene_id.clone();
         match self.state.project.instantiate_model(id, &scene_id) {
             Ok(id) => {
@@ -220,7 +218,8 @@ impl Editor {
         }
     }
 
-    pub(super) fn apply_texture_asset(&mut self, asset: &Asset) {
+    pub(in crate::app) fn apply_texture_asset(&mut self, asset: &Asset) {
+        self.land_paint_piece();
         self.ensure_texture(&asset.id);
         if self.selected.is_none() {
             self.add_entity(Some(Primitive::Sprite), &asset.name);
@@ -243,7 +242,7 @@ impl Editor {
 
     /// Religar: the missing item `key` takes the file `path` of the project's tree, as its own
     /// undo step.
-    pub(super) fn relink(&mut self, key: &Key, path: &str) {
+    pub(in crate::app) fn relink(&mut self, key: &Key, path: &str) {
         let Some(root) = self.project_root() else {
             return;
         };
@@ -280,6 +279,10 @@ impl Editor {
                     Key::Asset(id) => {
                         self.library.near.remove(id);
                         self.library.report.remove(id);
+                        // Another file is another image, though the texture is the same.
+                        self.give_up_paint_piece_of(id);
+                        self.drop_paint_area_of(id);
+                        self.studio.stamp.forget(id);
                         self.state.images.remove(id);
                         self.state.images.configure(&root, &self.state.project);
                         if self.state.images.is_registered(id) {
@@ -289,7 +292,7 @@ impl Editor {
                                 self.refresh_texture(id);
                             }
                         }
-                        self.asset_ui.thumbnail = None;
+                        self.asset_ui.thumbnails.clear();
                     }
                     _ => {
                         let path = oxy_core::names::disk_case(&root, path)

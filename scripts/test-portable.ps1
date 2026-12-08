@@ -23,9 +23,13 @@ foreach ($file in @('oxy_player.exe','data/project.oxy.json','LEIA-ME.txt','LICE
     if (!(Test-Path -LiteralPath (Join-Path $package $file) -PathType Leaf)) { throw "Arquivo ausente: $file" }
 }
 if ([version]([Diagnostics.FileVersionInfo]::GetVersionInfo($editor.FullName).ProductVersion) -ge [version]'0.3.0') {
-    foreach ($file in @('licenses/rapier-0.35.3.txt','licenses/parry-0.30.2.txt','laboratorio-3d/project.oxy.json')) {
+    foreach ($file in @('licenses/rapier-0.35.3.txt','licenses/parry-0.30.2.txt')) {
         if (!(Test-Path -LiteralPath (Join-Path $package $file) -PathType Leaf)) { throw "Arquivo da 0.3.0 ausente: $file" }
     }
+    # The Laboratório 3D went in 0.7.3, with the change that put the Projeto de exemplo (data) in
+    # folders: the example tells, also in a package built before the version goes up.
+    $example = Get-Content -LiteralPath (Join-Path $package 'data/project.oxy.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($example.layout -ne 'Tree' -and !(Test-Path -LiteralPath (Join-Path $package 'laboratorio-3d/project.oxy.json') -PathType Leaf)) { throw 'Arquivo da 0.3.0 ausente: laboratorio-3d/project.oxy.json' }
 }
 if ([version]([Diagnostics.FileVersionInfo]::GetVersionInfo($editor.FullName).ProductVersion) -ge [version]'0.5.0') {
     if (!(Test-Path -LiteralPath (Join-Path $package 'oxy-mcp.exe') -PathType Leaf)) { throw 'Arquivo da 0.5.0 ausente: oxy-mcp.exe' }
@@ -35,7 +39,7 @@ if ([version]([Diagnostics.FileVersionInfo]::GetVersionInfo($editor.FullName).Pr
         if (!(Test-Path -LiteralPath (Join-Path $package $file) -PathType Leaf)) { throw "Arquivo da 0.6.0 ausente: $file" }
     }
     # OXY Parkour, opened from the home screen as a copy, needs every file its project names: in
-    # 0.6 (schema 5) the sounds its assets name; from 0.7 (schema 6, in folders) every file of its
+    # 0.6 (schema 5) the sounds its assets name; from 0.7 (schema 6 or 7, in folders) every file of its
     # register, each model in its own file, and the scripts its objects attach.
     $parkour = [IO.Path]::GetFullPath((Join-Path $package 'parkour'))
     $parkourManifest = Get-Content -LiteralPath (Join-Path $parkour 'project.oxy.json') -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -45,7 +49,7 @@ if ([version]([Diagnostics.FileVersionInfo]::GetVersionInfo($editor.FullName).Pr
         if (!$path.StartsWith($parkour + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase) -or !(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Arquivo do parkour inválido/ausente: $Relative" }
         $path
     }
-    if ($parkourManifest.schema_version -eq 6) {
+    if ($parkourManifest.schema_version -in @(6,7)) {
         if ($parkourManifest.layout -ne 'Tree') { throw 'O parkour da 0.7 deve estar em pastas.' }
         foreach ($asset in $parkourManifest.assets) {
             $file = Get-ParkourFile $asset.path
@@ -63,11 +67,23 @@ if ([version]([Diagnostics.FileVersionInfo]::GetVersionInfo($editor.FullName).Pr
             if ($asset.kind -ne 'Model') { Get-ParkourFile $asset.path | Out-Null }
         }
     } else {
-        throw 'O parkour deve estar no schema 5 (0.6) ou 6 (0.7).'
+        throw 'O parkour deve estar no schema 5 (0.6), 6 (0.7) ou 7 (0.7.3).'
     }
     # Backups an agent or a schema conversion leaves next to a project never ship.
     $backups = @(Get-ChildItem -LiteralPath $package -Recurse -File | Where-Object { $_.Name -like '*.agente.bak' -or $_.Name -like '*.backup.json' })
     if ($backups.Count) { throw "Backups de projeto no pacote: $($backups.Name -join ', ')" }
+}
+# luau-lsp, which the MCP server runs to check the scripts' types: from 0.7.3, or whenever the
+# package has it, next to oxy-mcp.exe, with its LEIA-ME and its third-party notices in
+# ferramentas; the notices' name (luau-lsp-<version>.txt) says the version the executable says.
+$luauLsp = Join-Path $package 'luau-lsp.exe'
+$luauLspVersion = $null
+if ([version]([Diagnostics.FileVersionInfo]::GetVersionInfo($editor.FullName).ProductVersion) -ge [version]'0.7.3' -or (Test-Path -LiteralPath $luauLsp)) {
+    if (!(Test-Path -LiteralPath $luauLsp -PathType Leaf)) { throw 'Arquivo da 0.7.3 ausente: luau-lsp.exe' }
+    if (!(Test-Path -LiteralPath (Join-Path $package 'ferramentas/LEIA-ME.txt') -PathType Leaf)) { throw 'Arquivo da 0.7.3 ausente: ferramentas/LEIA-ME.txt' }
+    $notices = @(Get-ChildItem -LiteralPath (Join-Path $package 'ferramentas') -File -Filter 'luau-lsp-*.txt')
+    if ($notices.Count -ne 1) { throw 'O pacote deve ter um aviso de terceiros do luau-lsp em ferramentas (luau-lsp-<versão>.txt).' }
+    $luauLspVersion = [IO.Path]::GetFileNameWithoutExtension($notices[0].Name).Substring('luau-lsp-'.Length)
 }
 # Nor what stays out of a project, anywhere in the package: entries starting with a dot (OXY's
 # .oxy, with the agent's copies and the backups, .vscode, .luaurc).
@@ -146,12 +162,35 @@ function Assert-PortablePe([string]$Path) {
         Write-Host "$file -> $name"
     }
 }
-# The editor, the player (an exported game's executable) and the MCP server import only
-# Windows' own DLLs: neither GCC's runtime nor Visual C++'s, nor a DLL the package carries.
-$windowsOnly = @('OXY Engine.exe', 'oxy_player.exe', 'oxy-mcp.exe')
+# The editor, the player (an exported game's executable), the MCP server and luau-lsp import
+# only Windows' own DLLs: neither GCC's runtime nor Visual C++'s, nor a DLL the package carries.
+$windowsOnly = @('OXY Engine.exe', 'oxy_player.exe', 'oxy-mcp.exe', 'luau-lsp.exe')
 foreach ($binary in Get-ChildItem -LiteralPath $package -File | Where-Object Extension -In '.exe','.dll') { Assert-PortablePe $binary.FullName }
+# luau-lsp starts outside the development PATH and says the version of its notices. Only
+# --version runs here, without a window, as the MCP server runs it.
+if ($luauLspVersion) {
+    $start = [Diagnostics.ProcessStartInfo]::new()
+    $start.FileName = $luauLsp
+    $start.Arguments = '--version'
+    $start.WorkingDirectory = $testRoot
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardOutput = $true
+    $start.EnvironmentVariables['PATH'] = "$env:SystemRoot\System32;$env:SystemRoot"
+    $checker = [Diagnostics.Process]::Start($start)
+    try {
+        # The read runs on its own, so the time limit holds even if luau-lsp keeps its stdout open.
+        $read = $checker.StandardOutput.ReadToEndAsync()
+        if (!$checker.WaitForExit(30000)) { $checker.Kill(); throw 'luau-lsp.exe --version não terminou em 30 s.' }
+        $said = $read.GetAwaiter().GetResult().Trim()
+        if ($checker.ExitCode -ne 0 -or $said -ne $luauLspVersion) { throw "luau-lsp.exe --version disse '$said' (código $($checker.ExitCode)); os avisos do pacote são do luau-lsp $luauLspVersion." }
+        Write-Host "luau-lsp.exe $said abre sem o PATH de desenvolvimento."
+    } finally {
+        $checker.Dispose()
+    }
+}
 $manifest = Get-Content -LiteralPath (Join-Path $package 'data/project.oxy.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-if ($manifest.schema_version -notin @(1,2,3,4,5,6) -or $manifest.scenes.Count -lt 3) { throw 'As cenas de exemplo devem estar presentes em formato suportado (schema 1 a 6).' }
+if ($manifest.schema_version -notin @(1,2,3,4,5,6,7) -or $manifest.scenes.Count -lt 3) { throw 'As cenas de exemplo devem estar presentes em formato suportado (schema 1 a 7).' }
 foreach ($asset in $manifest.assets) {
     if ($asset.kind -eq 'Model') { continue }
     $data = [IO.Path]::GetFullPath((Join-Path $package 'data'))

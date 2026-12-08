@@ -1,8 +1,5 @@
 //! Stable input identities and editable display names, independent of native keys/UI.
-use crate::{
-    document::*,
-    graph::{self, Reference},
-};
+use crate::document::*;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -242,7 +239,7 @@ pub struct Use {
     pub entity: Id,
     pub name: String,
     /// What uses the item: a component (controller2d, character, camera_control,
-    /// collider3d), a node operation, "attribute <name>", or for assets material, ui or model.
+    /// collider3d), "attribute <name>", or for assets material, ui or model.
     pub role: String,
     /// The model asset holding the object, when it exists only inside a model: scene reads
     /// do not reach it, and the scenes get it where the model is placed.
@@ -304,8 +301,8 @@ pub(crate) fn every_entity(project: &Project) -> impl Iterator<Item = (Holder<'_
     every_holder(project).flat_map(|(scope, entities)| entities.iter().map(move |e| (scope, e)))
 }
 
-/// Where the action `id` is used, in each object's order: 2D controller, 3D character, logic
-/// nodes, character camera.
+/// Where the action `id` is used, in each object's order: 2D controller, 3D character,
+/// character camera.
 pub fn uses(project: &Project, id: &str) -> Vec<Use> {
     let mut found = Vec::new();
     for (scope, entity) in every_entity(project) {
@@ -324,13 +321,6 @@ pub fn uses(project: &Project, id: &str) -> Vec<Use> {
         }) {
             add("character");
         }
-        for node in &entity.graph.nodes {
-            if graph::node_references(node).any(|(param, reference, _)| {
-                reference == Reference::InputAction && node.text(param.id) == id
-            }) {
-                add(&node.operation);
-            }
-        }
         if entity
             .camera_rig
             .as_ref()
@@ -346,13 +336,9 @@ pub fn references(project: &Project, id: &str) -> Vec<String> {
         .into_iter()
         .map(|found| {
             let role = match found.role.as_str() {
-                "controller2d" => "controlador".to_owned(),
-                "character" => "personagem 3D".to_owned(),
-                "camera_control" => "câmera de personagem".to_owned(),
-                operation => format!(
-                    "nó {}",
-                    graph::definition(operation).map_or("Ação de entrada", |d| d.label)
-                ),
+                "controller2d" => "controlador",
+                "character" => "personagem 3D",
+                _ => "câmera de personagem",
             };
             format!("{} → {} → {role}", found.scope, found.name)
         })

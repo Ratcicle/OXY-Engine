@@ -196,18 +196,20 @@ pub fn segmented_columns<T: PartialEq + Copy>(
     items: &[(T, &str)],
     width: f32,
 ) -> bool {
-    segmented_columns_sized(ui, current, items, width, theme::CONTROL_HEIGHT)
+    segmented_columns_sized(ui, current, items, &[], width, theme::CONTROL_HEIGHT)
 }
 
-/// [`segmented_columns`] with buttons `height` tall.
+/// [`segmented_columns`] with buttons `height` tall, each with the one of `tips` at its place as
+/// its hover text, when there is one.
 pub fn segmented_columns_sized<T: PartialEq + Copy>(
     ui: &mut Ui,
     current: &mut T,
     items: &[(T, &str)],
+    tips: &[&str],
     width: f32,
     height: f32,
 ) -> bool {
-    segmented_cells(ui, current, items, width, height, false)
+    segmented_cells(ui, current, items, tips, [width, height], false)
 }
 
 /// [`segmented_columns`] whose buttons share `width` by their labels: each takes its label's
@@ -219,7 +221,8 @@ pub fn segmented_fitted<T: PartialEq + Copy>(
     items: &[(T, &str)],
     width: f32,
 ) -> bool {
-    segmented_cells(ui, current, items, width, theme::CONTROL_HEIGHT, true)
+    let size = [width, theme::CONTROL_HEIGHT];
+    segmented_cells(ui, current, items, &[], size, true)
 }
 
 /// The label font of [`segmented_columns`] and [`segmented_fitted`].
@@ -255,8 +258,8 @@ fn segmented_cells<T: PartialEq + Copy>(
     ui: &mut Ui,
     current: &mut T,
     items: &[(T, &str)],
-    width: f32,
-    height: f32,
+    tips: &[&str],
+    [width, height]: [f32; 2],
     fitted: bool,
 ) -> bool {
     let size = Vec2::new(width, height + 2. * COLUMN_INSET);
@@ -281,9 +284,12 @@ fn segmented_cells<T: PartialEq + Copy>(
         column_rects(rect, items.len())
     };
     let mut changed = false;
-    for ((value, label), cell) in items.iter().zip(cells) {
+    for (index, ((value, label), cell)) in items.iter().zip(cells).enumerate() {
         let id = ui.id().with(("segmented_columns", *label));
-        let response = ui.interact(cell, id, Sense::click());
+        let mut response = ui.interact(cell, id, Sense::click());
+        if let Some(tip) = tips.get(index) {
+            response = response.on_hover_text(*tip);
+        }
         icons::register_qa(ui, label, cell);
         let active = *current == *value;
         response.widget_info(|| {
@@ -319,6 +325,36 @@ fn segmented_cells<T: PartialEq + Copy>(
     changed
 }
 
+/// Whether text of a label is selected, as in a message of the Console: the copy is then its.
+pub fn text_selected(ctx: &egui::Context) -> bool {
+    ctx.with_plugin(|labels: &mut egui::text_selection::LabelSelectionState| labels.has_selection())
+        .unwrap_or(false)
+}
+
+/// Lets go of the text selected in a label.
+pub fn drop_text_selection(ctx: &egui::Context) {
+    ctx.with_plugin(|labels: &mut egui::text_selection::LabelSelectionState| {
+        labels.clear_selection();
+    });
+}
+
+/// A plain click on a label selects none of its text, but egui keeps the place of the click as a
+/// selection: [`text_selected`] would say yes, and a copy would take the whole label. This lets go
+/// of it, once the labels of the frame are drawn. What a double or a triple click, a drag or
+/// Shift+click selects stays.
+pub fn drop_clicked_label(ctx: &egui::Context) {
+    let primary = egui::PointerButton::Primary;
+    let clicked = ctx.input(|i| {
+        i.pointer.button_clicked(primary)
+            && !i.pointer.button_double_clicked(primary)
+            && !i.pointer.button_triple_clicked(primary)
+            && !i.modifiers.shift
+    });
+    if clicked {
+        drop_text_selection(ctx);
+    }
+}
+
 /// A key that went down this frame, not the repeat of one held: for what toggles or applies at
 /// once. `key_pressed` and `consume_key` also answer to the repeats.
 pub fn pressed_once(input: &egui::InputState, key: egui::Key) -> bool {
@@ -347,6 +383,15 @@ pub fn bracket_step(input: &egui::InputState) -> Option<bool> {
     .map(|(_, larger)| larger)
 }
 
+/// Which buttons of a segmented choice of icons show their name beside the icon.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Named {
+    None,
+    /// Only the chosen one.
+    Active,
+    All,
+}
+
 /// Segmented choice whose items carry an icon. Without `names` only icons are shown; the
 /// label stays the accessible name and the tooltip carries the full description.
 pub fn segmented_icons<T: PartialEq + Copy>(
@@ -355,7 +400,42 @@ pub fn segmented_icons<T: PartialEq + Copy>(
     items: &[(T, Icon, &str, &str)],
     names: bool,
 ) -> bool {
-    segmented_icons_in(ui, current, items, names, None)
+    let named = if names { Named::All } else { Named::None };
+    segmented_icons_in(ui, current, items, named, None, 2)
+}
+
+/// [`segmented_icons`] where only the chosen item shows its name: the others are their icons,
+/// each still with its label as the accessible name.
+pub fn segmented_icons_active<T: PartialEq + Copy>(
+    ui: &mut Ui,
+    current: &mut T,
+    items: &[(T, Icon, &str, &str)],
+) -> bool {
+    segmented_icons_in(ui, current, items, Named::Active, None, 2)
+}
+
+/// The most a [`segmented_icons_active`] control takes, whichever of its items is chosen.
+pub fn segmented_icons_active_width(ui: &Ui, labels: &[&str]) -> f32 {
+    let longest = labels
+        .iter()
+        .map(|label| icon_item_width(ui, label, true))
+        .fold(0., f32::max);
+    segmented_icons_width(ui, labels, false) + (longest - icon_item_width(ui, "", false)).max(0.)
+}
+
+/// Icon-only [`segmented_icons`] with 1 point of padding inside its border: two buttons make a
+/// 58×28 control, which sits whole in a row 28 points tall (the Library's Lista / Ícones).
+pub fn segmented_icons_tight<T: PartialEq + Copy>(
+    ui: &mut Ui,
+    current: &mut T,
+    items: &[(T, Icon, &str, &str)],
+) -> bool {
+    segmented_icons_in(ui, current, items, Named::None, None, 1)
+}
+
+/// The width of a [`segmented_icons_tight`] control of `count` buttons.
+pub fn segmented_icons_tight_width(count: usize) -> f32 {
+    count as f32 * (theme::CONTROL_HEIGHT + 2.) + 2. * (count.max(1) as f32 - 1.) + 4.
 }
 
 /// Icon-only [`segmented_icons`] whose glyphs are `glyph` big, each in a button `width` wide:
@@ -367,7 +447,7 @@ pub fn segmented_glyphs<T: PartialEq + Copy>(
     width: f32,
     glyph: Vec2,
 ) -> bool {
-    segmented_icons_in(ui, current, items, false, Some((width, glyph)))
+    segmented_icons_in(ui, current, items, Named::None, Some((width, glyph)), 2)
 }
 
 /// The width of a [`segmented_glyphs`] control of `count` buttons `width` wide.
@@ -375,40 +455,40 @@ pub fn segmented_glyphs_width(count: usize, width: f32) -> f32 {
     count as f32 * width + 2. * (count.max(1) as f32 - 1.) + 6.
 }
 
+/// The width of one button of a segmented choice of icons: the icon alone, or with its name.
+fn icon_item_width(ui: &Ui, label: &str, named: bool) -> f32 {
+    if !named {
+        return theme::CONTROL_HEIGHT + 2.;
+    }
+    let font = egui::FontId::proportional(theme::LABEL_SIZE);
+    let text = ui
+        .painter()
+        .layout_no_wrap(label.into(), font, Color32::WHITE);
+    8. + 14. + 6. + text.size().x + 10.
+}
+
 fn segmented_icons_in<T: PartialEq + Copy>(
     ui: &mut Ui,
     current: &mut T,
     items: &[(T, Icon, &str, &str)],
-    names: bool,
+    names: Named,
     glyphs: Option<(f32, Vec2)>,
+    padding: i8,
 ) -> bool {
     let mut changed = false;
     egui::Frame::new()
         .fill(theme::BG_BASE)
         .stroke(Stroke::new(1., theme::BORDER))
         .corner_radius(7)
-        .inner_margin(2)
+        .inner_margin(padding)
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 2.;
             ui.horizontal(|ui| {
                 for (value, icon, label, tooltip) in items {
                     let active = *current == *value;
-                    let font = egui::FontId::proportional(theme::LABEL_SIZE);
-                    let text_width = if names {
-                        ui.painter()
-                            .layout_no_wrap((*label).into(), font.clone(), Color32::WHITE)
-                            .size()
-                            .x
-                    } else {
-                        0.
-                    };
-                    let width = if let Some((width, _)) = glyphs {
-                        width
-                    } else if names {
-                        8. + 14. + 6. + text_width + 10.
-                    } else {
-                        theme::CONTROL_HEIGHT + 2.
-                    };
+                    let named = names == Named::All || names == Named::Active && active;
+                    let width = glyphs
+                        .map_or_else(|| icon_item_width(ui, label, named), |(width, _)| width);
                     let (rect, response) = ui.allocate_exact_size(
                         Vec2::new(width, theme::CONTROL_HEIGHT),
                         Sense::click(),
@@ -434,19 +514,19 @@ fn segmented_icons_in<T: PartialEq + Copy>(
                     } else if response.hovered() && ui.is_enabled() {
                         ui.painter().rect_filled(rect, 5., theme::BG_RAISED);
                     }
-                    let icon_center = if names {
+                    let icon_center = if named {
                         egui::pos2(rect.left() + 15., rect.center().y)
                     } else {
                         rect.center()
                     };
                     let glyph = glyphs.map_or(Vec2::splat(14.), |(_, glyph)| glyph);
                     icons::paint(ui, Rect::from_center_size(icon_center, glyph), *icon, color);
-                    if names {
+                    if named {
                         ui.painter().text(
                             egui::pos2(rect.left() + 28., rect.center().y),
                             egui::Align2::LEFT_CENTER,
                             *label,
-                            font,
+                            egui::FontId::proportional(theme::LABEL_SIZE),
                             color,
                         );
                     }
@@ -464,23 +544,7 @@ fn segmented_icons_in<T: PartialEq + Copy>(
 pub fn segmented_icons_width(ui: &Ui, labels: &[&str], names: bool) -> f32 {
     let items: f32 = labels
         .iter()
-        .map(|label| {
-            if names {
-                8. + 14.
-                    + 6.
-                    + ui.painter()
-                        .layout_no_wrap(
-                            (*label).into(),
-                            egui::FontId::proportional(theme::LABEL_SIZE),
-                            Color32::WHITE,
-                        )
-                        .size()
-                        .x
-                    + 10.
-            } else {
-                theme::CONTROL_HEIGHT + 2.
-            }
-        })
+        .map(|label| icon_item_width(ui, label, names))
         .sum();
     items + 2. * (labels.len().max(1) as f32 - 1.) + 6.
 }
@@ -673,20 +737,44 @@ pub fn menu_item(ui: &mut Ui, label: &str, shortcut: &str) -> Response {
     ui.add(egui::Button::new(label).shortcut_text(shortcut))
 }
 
+/// What the status line of a viewport takes around its title, and leaves free in the view.
+const CHIP_AROUND: f32 = 10. + 7. + 8. + 10.;
+const CHIP_MARGIN: f32 = 24.;
+
+/// How wide the status line is with a title and a hint this wide; a hint of no width is none.
+fn chip_width(title: f32, hint: f32) -> f32 {
+    let hint = if hint > 0. { 14. + hint } else { 0. };
+    CHIP_AROUND + title + hint
+}
+
+/// Whether the status line over `area` has room for `title` and, unless it is empty, for `hint`
+/// after it.
+pub fn viewport_chip_fits(ui: &Ui, area: Rect, title: &str, hint: &str) -> bool {
+    let [title, hint] = [title, hint].map(|text| {
+        let font = egui::FontId::proportional(12.);
+        let painter = ui.painter();
+        let galley = painter.layout_no_wrap(text.to_owned(), font, theme::TEXT);
+        galley.size().x
+    });
+    chip_width(title, hint) <= area.width() - CHIP_MARGIN
+}
+
 /// Status line over a viewport's lower-left corner: what is selected and the next step.
 /// Painted only; it never takes input from the view below.
 pub fn viewport_chip(ui: &Ui, area: Rect, dot: Color32, title: &str, hint: &str) {
     let painter = ui.painter_at(area);
     let font = egui::FontId::proportional(12.);
     let title = painter.layout_no_wrap(title.to_owned(), font.clone(), theme::TEXT);
+    // Asked of the text: the layout of an empty one is not empty.
+    let has_hint = !hint.is_empty();
     let hint = painter.layout_no_wrap(hint.to_owned(), font, theme::TEXT_MUTED);
-    let base = 10. + 7. + 8. + title.size().x + 10.;
-    let room = area.width() - 24.;
-    let show_hint = !hint.is_empty() && base + 14. + hint.size().x <= room;
+    let room = area.width() - CHIP_MARGIN;
+    let whole = chip_width(title.size().x, hint.size().x);
+    let show_hint = has_hint && whole <= room;
     let width = if show_hint {
-        base + 14. + hint.size().x
+        whole
     } else {
-        base
+        chip_width(title.size().x, 0.)
     };
     if width > room || area.height() < 60. {
         return;
@@ -726,7 +814,7 @@ pub fn viewport_chip(ui: &Ui, area: Rect, dot: Color32, title: &str, hint: &str)
 pub fn panel_card<R>(
     ui: &mut Ui,
     icon: Icon,
-    title: &str,
+    title: impl Into<egui::WidgetText>,
     trailing: &str,
     accent: bool,
     body: impl FnOnce(&mut Ui) -> R,
@@ -784,9 +872,8 @@ pub fn panel_card<R>(
                 };
                 let room = Vec2::new((ui.available_width() - right).max(24.), 26.);
                 ui.allocate_ui_with_layout(room, Layout::left_to_right(Align::Center), |ui| {
-                    ui.add(
-                        egui::Label::new(RichText::new(title).font(theme::medium(13.))).truncate(),
-                    );
+                    ui.style_mut().override_font_id = Some(theme::medium(13.));
+                    ui.add(egui::Label::new(title).truncate());
                 });
                 if !trailing.is_empty() {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1055,6 +1142,9 @@ pub struct CardHeader<'a> {
     /// A problem inside the card, told under the header whether the card is open or not, with
     /// the border in the same colour.
     pub problem: Option<(&'a str, Color32)>,
+    /// What goes under the problem whether the card is open or not, such as the button that
+    /// fixes it.
+    pub below: Option<CardMenu<'a>>,
     /// A switch at the right, with its accessible name.
     pub switch: Option<(&'a mut bool, &'a str)>,
     /// A "⋯" button at the right, with its accessible name and the actions of its menu.
@@ -1174,8 +1264,24 @@ fn header_row(ui: &mut Ui, title: &str, header: &mut CardHeader<'_>, open: Optio
         let right = detail.as_ref().map_or(0., |d| d.size().x + gap)
             + header.switch.as_ref().map_or(0., |_| 30. + gap)
             + header.menu.as_ref().map_or(0., |_| 24. + gap);
-        let room = Vec2::new((ui.available_width() - right).max(24.), 20.);
+        let note = (!header.note.is_empty()).then(|| {
+            ui.painter().layout_no_wrap(
+                header.note.to_owned(),
+                egui::FontId::proportional(12.5),
+                theme::TEXT_MUTED,
+            )
+        });
+        let mut room = Vec2::new((ui.available_width() - right).max(24.), 20.);
+        if note.is_some() {
+            // The note may take 4 points of the gap before the switch.
+            room.x += 4.;
+        }
         ui.allocate_ui_with_layout(room, Layout::left_to_right(Align::Center), |ui| {
+            // The note keeps 3 points from the title and is told whole: the title is cut short
+            // first, and the note only where the panel leaves no room even for that.
+            ui.spacing_mut().item_spacing.x = 3.;
+            let note_width = note.as_ref().map_or(0., |note| note.size().x + 3.);
+            let title_room = (ui.available_width() - note_width).max(24.);
             let mut name = egui::Label::new(
                 RichText::new(title)
                     .font(theme::medium(13.))
@@ -1186,12 +1292,17 @@ fn header_row(ui: &mut Ui, title: &str, header: &mut CardHeader<'_>, open: Optio
             if open.is_some() {
                 name = name.sense(Sense::click());
             }
-            let name = ui.add(name);
+            let name = ui
+                .scope(|ui| {
+                    ui.set_max_width(title_room);
+                    ui.add(name)
+                })
+                .inner;
             clicked |= open.is_some() && name.clicked();
             if !header.tip.is_empty() {
                 name.on_hover_text(header.tip);
             }
-            if !header.note.is_empty() {
+            if note.is_some() {
                 ui.add(
                     egui::Label::new(
                         RichText::new(header.note)
@@ -1235,6 +1346,9 @@ fn header_row(ui: &mut Ui, title: &str, header: &mut CardHeader<'_>, open: Optio
             ui.add(egui::Label::new(RichText::new(problem).size(12.).color(color)).wrap());
         });
     }
+    if let Some(below) = header.below.as_mut() {
+        below(ui);
+    }
     clicked
 }
 
@@ -1254,7 +1368,7 @@ pub fn keep_width<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     result
 }
 
-/// The Properties panel at the right, the same one in Cena, Lógica and the Estúdio: they share
+/// The Properties panel at the right, the same one in Cena and the Estúdio: they share
 /// the width the person gives it, so none of them may widen it. `add` is laid out through
 /// [`keep_width`]; a scroll area inside should wrap its own content in it too, or its bar ends
 /// up past the panel's edge.
@@ -1263,11 +1377,100 @@ pub fn properties_panel<R>(
     add: impl FnOnce(&mut Ui) -> R,
 ) -> egui::InnerResponse<R> {
     let width = ctx.content_rect().width();
-    egui::SidePanel::right("properties")
-        .default_width((width * 0.23).clamp(140., 290.))
-        .width_range(130.0..=(width * 0.32).clamp(140., 460.))
-        .resizable(true)
-        .show(ctx, |ui| keep_width(ui, add))
+    let default = (width * 0.23).clamp(140., 290.);
+    let range = 130.0..=(width * 0.32).clamp(140., 460.);
+    held_panel(ctx, "properties", default, range, false, |range| {
+        egui::SidePanel::right("properties")
+            .default_width(default)
+            .width_range(range)
+            .resizable(true)
+            .show(ctx, |ui| keep_width(ui, add))
+    })
+}
+
+/// What [`held_panel`] keeps of a side panel: the width it goes back to.
+#[derive(Clone, Copy)]
+struct HeldWidth(f32);
+
+/// Shows the side panel `id` through `show`, which gives it the same `default` and `range`, at
+/// the width the person gave it. egui keeps the width a small window forces on a panel, so the
+/// panels would stay narrow once the window is large again: here that width goes with what
+/// forced it. A panel never dragged keeps the width it opened with or, with `follows`, always
+/// has its `default` of now.
+pub fn held_panel<R>(
+    ctx: &egui::Context,
+    id: &str,
+    default: f32,
+    range: std::ops::RangeInclusive<f32>,
+    follows: bool,
+    show: impl FnOnce(std::ops::RangeInclusive<f32>) -> egui::InnerResponse<R>,
+) -> egui::InnerResponse<R> {
+    let id = egui::Id::new(id);
+    let key = id.with("held_width");
+    // As egui reads it: the panel follows the pointer from the frame the drag starts.
+    let dragged = ctx
+        .read_response(id.with("__resize"))
+        .is_some_and(|response| response.dragged());
+    if !dragged {
+        let held = ctx.data(|data| data.get_temp::<HeldWidth>(key));
+        let HeldWidth(wanted) = held.unwrap_or(HeldWidth(default));
+        if held.is_none() && !follows {
+            ctx.data_mut(|data| data.insert_temp(key, HeldWidth(wanted)));
+        }
+        let width = wanted.min(*range.end()).max(*range.start());
+        let rect = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(width, 0.));
+        let state = egui::containers::panel::PanelState { rect };
+        ctx.data_mut(|data| data.insert_persisted(id, state));
+    }
+    let shown = show(range);
+    if dragged {
+        let width = shown.response.rect.width();
+        ctx.data_mut(|data| data.insert_temp(key, HeldWidth(width)));
+    }
+    shown
+}
+
+/// Gives the number field added next to `ui`, inside a menu, the box it has everywhere else,
+/// `size` points large: the look of a menu leaves a field without one.
+pub fn field_look(ui: &mut Ui, size: Vec2) {
+    let usual = ui.ctx().style();
+    ui.visuals_mut().widgets = usual.visuals.widgets.clone();
+    ui.spacing_mut().button_padding = usual.spacing.button_padding;
+    ui.spacing_mut().interact_size = size;
+}
+
+/// A line of a menu as high as a control from the start, so that a label before a field is
+/// centred with it.
+pub fn menu_line<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let height = std::mem::replace(&mut ui.spacing_mut().interact_size.y, theme::CONTROL_HEIGHT);
+    let inner = ui.horizontal(add).inner;
+    ui.spacing_mut().interact_size.y = height;
+    inner
+}
+
+/// How wide a button with `text` is.
+pub fn button_width(ui: &Ui, text: &str) -> f32 {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let text = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), font, Color32::WHITE);
+    text.size().x + 2. * ui.spacing().button_padding.x
+}
+
+/// Two buttons `height` points high across the room `ui` has: side by side, or one over the
+/// other where one of them does not fit in half of it.
+pub fn button_pair(ui: &mut Ui, labels: [&str; 2], height: f32) -> [Response; 2] {
+    let room = ui.available_width();
+    let half = (room - ui.spacing().item_spacing.x) / 2.;
+    let beside = labels.iter().all(|label| button_width(ui, label) <= half);
+    let pair = |ui: &mut Ui, width: f32| {
+        labels.map(|label| ui.add_sized([width, height], egui::Button::new(label)))
+    };
+    if beside {
+        ui.horizontal(|ui| pair(ui, half)).inner
+    } else {
+        pair(ui, room)
+    }
 }
 
 /// Two-column row: a fixed label column and the field filling the rest.
@@ -1390,6 +1593,8 @@ const FIELD_SAMPLE: &str = "X -0.80";
 const FIELD_DECIMALS: usize = 3;
 /// The space between the X/Y/Z fields.
 const FIELD_GAP: f32 = 4.;
+/// The width of the axis colour before each field.
+const AXIS_STRIP: f32 = 2.;
 const AXIS_PREFIXES: [&str; 3] = ["X ", "Y ", "Z "];
 
 /// The width `text` takes in an X/Y/Z field, with the least space at its sides.
@@ -1495,7 +1700,9 @@ fn vec3_cells(ui: &mut Ui, values: &mut [f32; 3], speed: f64, nonzero: bool) -> 
         if shown != full {
             response = response.on_hover_text(format!("{prefix}{full}"));
         }
-        let strip = Rect::from_min_size(rect.left_top(), Vec2::new(2., rect.height()));
+        // In the gap before the field, so a value that fills it never touches the strip.
+        let corner = rect.left_top() - Vec2::new(AXIS_STRIP + 1., 0.);
+        let strip = Rect::from_min_size(corner, Vec2::new(AXIS_STRIP, rect.height()));
         ui.painter().rect_filled(strip, 1., theme::AXES[axis]);
         if nonzero && value.abs() < 0.0001 {
             *value = 0.0001;
@@ -1641,19 +1848,21 @@ pub fn hint(ui: &mut Ui, text: &str) {
     ui.add(egui::Label::new(RichText::new(text).size(12.).color(theme::TEXT_MUTED)).wrap());
 }
 
-/// Title row of a dialog with its close button; true when the button was clicked.
+/// Title row of a dialog with its close button; true when the button was clicked. A title too
+/// long for the room beside the button is cut short, and shows whole when pointed at.
 pub fn dialog_header(ui: &mut Ui, title: &str) -> bool {
-    let mut close = false;
-    ui.horizontal(|ui| {
-        ui.label(
-            RichText::new(title)
-                .font(theme::medium(15.))
-                .color(theme::TEXT),
+    let title = RichText::new(title)
+        .font(theme::medium(15.))
+        .color(theme::TEXT);
+    let (_, close) = egui::containers::Sides::new()
+        .height(26.)
+        .shrink_left()
+        .truncate()
+        .show(
+            ui,
+            |ui| ui.with_layout(Layout::left_to_right(Align::Min), |ui| ui.label(title)),
+            |ui| icons::small(ui, Icon::Close, "Fechar", 26.).clicked(),
         );
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            close = icons::small(ui, Icon::Close, "Fechar", 26.).clicked();
-        });
-    });
     ui.add_space(8.);
     close
 }
@@ -1726,40 +1935,102 @@ pub fn callout(ui: &mut Ui, warning: bool, text: &str) {
         });
 }
 
+/// Aplicar and Cancelar of a card in preview, with their keys, at the right of a row that has
+/// `extra`, `extra_width` points wide, at its left. Where they do not fit the keys go into the
+/// hover texts, then `extra` takes a line over the buttons, and last each button takes a line of
+/// its own. Answers the two buttons.
+pub fn apply_cancel(
+    ui: &mut Ui,
+    can_apply: bool,
+    extra_width: f32,
+    extra: impl FnOnce(&mut Ui),
+) -> [Response; 2] {
+    let labels = [("Aplicar", "Enter"), ("Cancelar", "Esc")];
+    let gap = ui.spacing().item_spacing.x;
+    let keys: f32 = labels
+        .iter()
+        // The space egui leaves between the name and the key, at each side of what grows there.
+        .map(|(label, key)| {
+            button_width(ui, &format!("{label}{key}")) + 2. * ui.spacing().icon_spacing
+        })
+        .sum();
+    let names: f32 = labels
+        .iter()
+        .map(|(label, _)| button_width(ui, label))
+        .sum();
+    let room = ui.available_width();
+    let beside = if extra_width > 0. {
+        extra_width + gap
+    } else {
+        0.
+    };
+    let shown = keys + gap + beside <= room;
+    let mut extra = Some(extra);
+    if names + gap + beside > room
+        && let Some(extra) = extra.take()
+    {
+        ui.horizontal(extra);
+    }
+    let button = |index: usize| {
+        let (label, key) = labels[index];
+        let mut button = if index == 0 {
+            egui::Button::new(RichText::new(label).color(Color32::WHITE)).fill(theme::ACCENT)
+        } else {
+            egui::Button::new(label)
+        };
+        if shown {
+            let key = RichText::new(key);
+            button = button.shortcut_text(if index == 0 {
+                key.color(Color32::from_rgb(214, 228, 245))
+            } else {
+                key
+            });
+        }
+        button
+    };
+    let row = Vec2::new(room, theme::CONTROL_HEIGHT + 4.);
+    let pair = if names + gap <= room {
+        ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
+            let pair = [
+                ui.add_enabled(can_apply, button(0)),
+                ui.add_enabled(true, button(1)),
+            ];
+            if let Some(extra) = extra {
+                ui.with_layout(Layout::left_to_right(Align::Center), extra);
+            }
+            pair
+        })
+        .inner
+    } else {
+        [(0, can_apply), (1, true)].map(|(index, enabled)| {
+            let size = Vec2::new(room, theme::CONTROL_HEIGHT);
+            ui.add_enabled(enabled, button(index).min_size(size))
+        })
+    };
+    if shown {
+        return pair;
+    }
+    let [apply, cancel] = pair;
+    [apply.on_hover_text("Enter"), cancel.on_hover_text("Esc")]
+}
+
 /// Cancelar/Aplicar row that closes a block with an operation in preview.
 /// Returns Some(true) to apply and Some(false) to cancel.
 pub fn preview_footer(
     ui: &mut Ui,
     can_apply: bool,
     disabled_hint: &str,
+    extra_width: f32,
     extra: impl FnOnce(&mut Ui),
 ) -> Option<bool> {
-    let mut action = None;
     ui.add_space(4.);
     ui.separator();
-    let row = Vec2::new(ui.available_width(), theme::CONTROL_HEIGHT + 4.);
-    ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
-        if ui
-            .add_enabled(
-                can_apply,
-                egui::Button::new(RichText::new("Aplicar").color(Color32::WHITE))
-                    .fill(theme::ACCENT)
-                    .shortcut_text(RichText::new("Enter").color(Color32::from_rgb(214, 228, 245))),
-            )
-            .on_disabled_hover_text(disabled_hint)
-            .clicked()
-        {
-            action = Some(true);
-        }
-        if ui
-            .add(egui::Button::new("Cancelar").shortcut_text("Esc"))
-            .clicked()
-        {
-            action = Some(false);
-        }
-        ui.with_layout(Layout::left_to_right(Align::Center), extra);
-    });
-    action
+    let [apply, cancel] = apply_cancel(ui, can_apply, extra_width, extra);
+    if apply.on_disabled_hover_text(disabled_hint).clicked() {
+        Some(true)
+    } else {
+        cancel.clicked().then_some(false)
+    }
 }
 
 /// One place that still uses something being deleted: an icon, the object's name and,
@@ -1987,5 +2258,114 @@ mod tests {
         assert!(!frame(egui::Key::Space, false), "the release");
         assert!(frame(egui::Key::Space, true), "pressed again");
         assert!(!frame(egui::Key::Enter, true), "another key");
+    }
+
+    /// In a narrow panel the buttons of a card in preview, and two buttons side by side, keep
+    /// whole inside the card: their keys go, and then they take a line each.
+    #[test]
+    fn the_buttons_of_a_card_fit_every_panel_width() {
+        let [mut keys, mut lines] = [0, 0];
+        for screen in SCREENS.into_iter().chain([Vec2::new(400., 400.)]) {
+            for extra in [0., 26.] {
+                let mut inside = Rect::NOTHING;
+                let (_, texts) = in_properties_panel(screen, |ui| {
+                    panel_card(ui, Icon::Curve, "Desenhar curva", "", true, |ui| {
+                        inside = ui.max_rect();
+                        let frame = |ui: &mut Ui| {
+                            if extra > 0. {
+                                icons::small(ui, Icon::Frame, "Enquadrar curva", extra);
+                            }
+                        };
+                        preview_footer(ui, true, "", extra, frame);
+                        button_pair(ui, ["Exportar PNG", "Substituir…"], 26.);
+                        let used = ui.min_rect().width();
+                        assert!(
+                            used <= inside.width() + 1.,
+                            "{screen:?} {extra}: {used} {inside:?}"
+                        );
+                    });
+                });
+                let find = |wanted: &str| {
+                    let mut texts = texts.iter();
+                    let found = texts.find(|(text, _)| text.starts_with(wanted));
+                    let (_, rect) = found.unwrap_or_else(|| panic!("{wanted} at {screen:?}"));
+                    let across = inside.x_range();
+                    let whole = across.contains(rect.left()) && across.contains(rect.right());
+                    assert!(whole, "{wanted} at {screen:?}: {rect:?} {inside:?}");
+                    *rect
+                };
+                let [apply, cancel] = ["Aplicar", "Cancelar"].map(find);
+                let [export, replace] = ["Exportar PNG", "Substituir…"].map(find);
+                assert!(!apply.intersects(cancel) && !export.intersects(replace));
+                keys += usize::from(texts.iter().any(|(text, _)| text == "Enter"));
+                lines += usize::from(apply.bottom() <= cancel.top());
+                if screen.x == 1600. {
+                    assert!(texts.iter().any(|(text, _)| text == "Esc"), "{texts:?}");
+                    assert_eq!(export.top(), replace.top());
+                }
+            }
+        }
+        assert!(keys > 0 && lines > 0, "{keys} {lines}");
+    }
+
+    /// The colour of each axis stands before its field, clear of the longest values and inside
+    /// the card.
+    #[test]
+    fn the_axis_colours_never_touch_the_values() {
+        for screen in SCREENS {
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            let mut card = Rect::NOTHING;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0., 0.), screen)),
+                ..Default::default()
+            };
+            let output = ctx.run(input, |ctx| {
+                properties_panel(ctx, |ui| {
+                    card = ui.max_rect();
+                    panel_card(ui, Icon::Keyframe, "Quadro", "", true, |ui| {
+                        let mut values = [53.23, -0.16, -43.3];
+                        vec3_fields(ui, "Rotação", "", &mut values, 0.01, false);
+                    });
+                });
+            });
+            let shapes = output.shapes.iter().map(|clipped| &clipped.shape);
+            let strips: Vec<Rect> = shapes
+                .clone()
+                .filter_map(|shape| match shape {
+                    egui::Shape::Rect(rect) if theme::AXES.contains(&rect.fill) => Some(rect.rect),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(strips.len(), 3, "{screen:?}");
+            for strip in strips {
+                assert!(strip.left() > card.left(), "{screen:?} {strip:?}");
+                for shape in shapes.clone() {
+                    if let egui::Shape::Text(text) = shape {
+                        let text = text.visual_bounding_rect();
+                        assert!(!text.intersects(strip), "{screen:?} {text:?} {strip:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_status_line_has_a_dot_only_before_a_hint() {
+        for (hint, dots) in [("", 1), ("Ctrl+Z desfaz", 2)] {
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            let output = ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let area = Rect::from_min_size(pos2(0., 0.), Vec2::new(600., 300.));
+                    viewport_chip(ui, area, theme::SUCCESS, "Pronto.", hint);
+                });
+            });
+            let circles = output
+                .shapes
+                .iter()
+                .filter(|clipped| matches!(clipped.shape, egui::Shape::Circle(_)));
+            assert_eq!(circles.count(), dots, "{hint:?}");
+        }
     }
 }

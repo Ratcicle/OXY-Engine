@@ -116,7 +116,7 @@ fn destination_tip(parent: &str) -> String {
 impl Editor {
     pub(in crate::app) fn curve_panel(&mut self, ui: &mut egui::Ui) {
         // A value typed and finished with Enter applies too: the keys were the field's.
-        let typing = crate::graph_ui::text_input_active(ui.ctx());
+        let typing = oxy_render::input::text_input_active(ui.ctx());
         let in_view = self.curve_in_view();
         // What the viewport or the keys changed since the frame began shows now, not a frame
         // later; nothing is built again when nothing changed.
@@ -451,7 +451,7 @@ impl Editor {
                     ui.add_space(2.);
                     hint(ui, help);
                 }
-                let footer = crate::widgets::preview_footer(ui, valid, disabled, |ui| {
+                let footer = crate::widgets::preview_footer(ui, valid, disabled, 26., |ui| {
                     asked.frame =
                         crate::icons::small(ui, crate::icons::Icon::Frame, "Enquadrar curva", 26.)
                             .clicked();

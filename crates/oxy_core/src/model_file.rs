@@ -4,14 +4,14 @@
 //! history, on the live channel and in an exported game the pieces stay in the model's asset.
 use crate::{
     document::{Entity, Id, SCHEMA_VERSION},
-    migration,
+    migration, old_nodes,
 };
 use serde::{Deserialize, Serialize};
 
 /// The extension of a model's file, compared in any case.
 pub const EXTENSION: &str = ".modelo.json";
 /// What the field `oxy` of a model's file says the file is.
-const MARK: &str = "modelo";
+pub(crate) const MARK: &str = "modelo";
 /// Largest model file OXY reads, as the project file.
 pub const MAX_BYTES: u64 = 64 * 1024 * 1024;
 
@@ -50,7 +50,8 @@ pub fn to_bytes(id: &str, entities: &[Entity]) -> Result<Vec<u8>, serde_json::Er
 
 /// The model the bytes of a file hold: its ID and its pieces, converted from the format the file
 /// was written in. Why not, said after the file's path, when they hold none: not JSON, not a
-/// model of OXY, made by a newer OXY, a field OXY does not know, no ID or no pieces.
+/// model of OXY, made by a newer OXY (a newer format, or a name of the current format this
+/// version does not know), with the logic nodes of the older formats, no ID or no pieces.
 pub fn from_bytes(bytes: &[u8]) -> Result<(Id, Vec<Entity>), String> {
     let mut value: serde_json::Value =
         serde_json::from_slice(bytes).map_err(|e| format!("não é JSON válido ({e})"))?;
@@ -66,11 +67,29 @@ pub fn from_bytes(bytes: &[u8]) -> Result<(Id, Vec<Entity>), String> {
              {SCHEMA_VERSION}"
         ));
     }
+    if version <= old_nodes::LAST_FORMAT
+        && let Some(found) = old_nodes::in_pieces("", &value["entities"])
+    {
+        return Err(format!(
+            "tem {}, e esta versão da OXY não usa mais nós (a última que usa é a {})",
+            found.count(),
+            old_nodes::LAST_VERSION
+        ));
+    }
     if let Some(pieces) = value.get_mut("entities") {
         migration::migrate_pieces(version, pieces).map_err(|e| e.to_string())?;
     }
-    let read: Read =
-        serde_json::from_value(value).map_err(|e| format!("não é um modelo válido ({e})"))?;
+    // In the current format, a name unknown here points to a newer OXY.
+    let current = version == u64::from(SCHEMA_VERSION);
+    let read: Read = serde_json::from_value(value).map_err(|e| match migration::unknown_name(&e) {
+        Some(name) if current => format!(
+            "tem {name}, que esta OXY Engine ({}) não conhece: uma OXY mais nova pode ter salvo \
+             o modelo",
+            crate::export::engine_version()
+        ),
+        Some(name) => format!("não é um modelo válido ({name} não é do formato dele)"),
+        None => format!("não é um modelo válido ({})", migration::explain(&e)),
+    })?;
     if read.id.trim().is_empty() {
         return Err("não tem o ID do modelo".into());
     }
@@ -103,7 +122,7 @@ mod tests {
         let piece = Entity::new("Checkpoint", None);
         let bytes = to_bytes("60e9", std::slice::from_ref(&piece)).unwrap();
         let text = String::from_utf8(bytes.clone()).unwrap();
-        assert!(text.starts_with("{\n  \"oxy\": \"modelo\",\n  \"schema_version\": 6,"));
+        assert!(text.starts_with("{\n  \"oxy\": \"modelo\",\n  \"schema_version\": 7,"));
         let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         let mut keys: Vec<&String> = value.as_object().unwrap().keys().collect();
         keys.sort();
@@ -114,9 +133,16 @@ mod tests {
     #[test]
     fn a_file_that_is_no_model_says_why() {
         let piece = serde_json::to_value(Entity::new("Peça", None)).unwrap();
+        // What a newer OXY of the same format could write: a field and a value unknown here.
+        let mut newer = piece.clone();
+        newer["terreno"] = serde_json::json!({});
+        let mut odd = piece.clone();
+        odd["primitive"] = serde_json::json!("Toro");
+        let mut broken = piece.clone();
+        broken.as_object_mut().unwrap().remove("name");
         for (value, why) in [
             (
-                serde_json::json!({"schema_version": 6}),
+                serde_json::json!({"schema_version": 7}),
                 "não é um modelo da OXY",
             ),
             (
@@ -124,25 +150,50 @@ mod tests {
                 "não diz a versão",
             ),
             (
-                serde_json::json!({"oxy": "modelo", "schema_version": 7, "id": "a", "entities": [piece]}),
-                "OXY mais nova (formato 7)",
+                serde_json::json!({"oxy": "modelo", "schema_version": 8, "id": "a", "entities": [piece]}),
+                "OXY mais nova (formato 8)",
             ),
             (
-                serde_json::json!({"oxy": "modelo", "schema_version": 6, "id": "a", "entities": [piece], "name": "X"}),
-                "não é um modelo válido",
+                serde_json::json!({"oxy": "modelo", "schema_version": 7, "id": "a", "entities": [piece], "name": "X"}),
+                "tem o campo `name`, que esta OXY Engine",
             ),
             (
-                serde_json::json!({"oxy": "modelo", "schema_version": 6, "id": " ", "entities": [piece]}),
+                serde_json::json!({"oxy": "modelo", "schema_version": 7, "id": "a", "entities": [newer]}),
+                "tem o campo `terreno`, que esta OXY Engine",
+            ),
+            (
+                serde_json::json!({"oxy": "modelo", "schema_version": 7, "id": "a", "entities": [odd]}),
+                "tem o valor `Toro`, que esta OXY Engine",
+            ),
+            (
+                serde_json::json!({"oxy": "modelo", "schema_version": 7, "id": "a", "entities": [broken]}),
+                "não é um modelo válido (falta o campo `name`)",
+            ),
+            (
+                serde_json::json!({"oxy": "modelo", "schema_version": 7, "id": " ", "entities": [piece]}),
                 "não tem o ID",
             ),
             (
-                serde_json::json!({"oxy": "modelo", "schema_version": 6, "id": "a", "entities": []}),
+                serde_json::json!({"oxy": "modelo", "schema_version": 7, "id": "a", "entities": []}),
                 "não tem peças",
             ),
         ] {
             let error = from_bytes(&serde_json::to_vec(&value).unwrap()).unwrap_err();
             assert!(error.contains(why), "{error}");
+            assert!(
+                !error.contains("unknown") && !error.contains("expected"),
+                "{error}"
+            );
         }
+        // The older formats' nodes, with the numbers and the last OXY that uses them.
+        let mut with_nodes = piece.clone();
+        with_nodes["graph"] = serde_json::json!({"nodes": [{}], "edges": []});
+        let value = serde_json::json!({"oxy": "modelo", "schema_version": 6, "id": "a", "entities": [with_nodes]});
+        assert_eq!(
+            from_bytes(&serde_json::to_vec(&value).unwrap()).unwrap_err(),
+            "tem 1 nó em 1 objeto, e esta versão da OXY não usa mais nós (a última que usa é a \
+             0.7.2)"
+        );
         assert!(
             from_bytes(b"{")
                 .unwrap_err()

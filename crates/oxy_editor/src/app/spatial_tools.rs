@@ -202,6 +202,10 @@ impl Editor {
         bounds.max += Vec3::splat(fit.margin);
         Ok(bounds)
     }
+    /// Whether Ajustar caixa is open.
+    pub(crate) fn fitting_box(&self) -> bool {
+        self.spatial.fit.is_some()
+    }
     pub(super) fn fit_dialog(&mut self, ctx: &egui::Context) {
         let Some(mut fit) = self.spatial.fit.take() else {
             return;
@@ -452,15 +456,17 @@ impl Editor {
             );
         }
         if let Some(p) = project(&self.camera, rect, center) {
-            ui.painter().text(
+            let text = if collider {
+                "Centro da caixa"
+            } else {
+                "Pivô — ponto de giro"
+            };
+            oxy_render::collider_debug::label(
+                ui.painter(),
                 p + Vec2::new(12., 22.),
                 egui::Align2::LEFT_TOP,
-                if collider {
-                    "Centro da caixa"
-                } else {
-                    "Pivô — ponto de giro"
-                },
-                egui::FontId::proportional(13.),
+                text.into(),
+                13.,
                 color,
             );
         }

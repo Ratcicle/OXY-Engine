@@ -28,8 +28,10 @@ const NO_ROOT: &str = "O projeto ainda não foi salvo numa pasta, e não tem pas
 /// one model's parts with `model`, what the folder `folder` holds with `folder` (see
 /// [`folder`]), else the summary (see [`project_summary`], with the project's layout) with
 /// whether an old project waits to be organized, how each asset stands on the disk (`state` when
-/// not fine, see [`add_state`]), its folders (paged by `offset` and `limit`) and its scripts with
-/// the objects that attach them. `unsaved` says which images have pixels the next save writes.
+/// not fine, see [`add_state`]), the size of its files as the last save left them (`file_size`,
+/// see [`persistence::SavedSizes::json`]), its folders (paged by `offset` and `limit`) and its
+/// scripts with the objects that attach them. `unsaved` says which images have pixels the next
+/// save writes.
 pub fn summary_in(
     project: &Project,
     root: Option<&Path>,
@@ -58,6 +60,10 @@ pub fn summary_in(
     let Some(root) = root else {
         return Ok(answer);
     };
+    // The files on the disk: live, what changed since the last save is not counted.
+    if let Some(sizes) = persistence::saved_sizes(root, project) {
+        answer["file_size"] = sizes.json(persistence::DOCUMENT_LIMIT);
+    }
     let checked = persistence::check_assets(project, root, unsaved);
     if let Some(assets) = answer["assets"].as_array_mut() {
         for (entry, asset) in assets.iter_mut().zip(&project.assets) {
@@ -109,10 +115,12 @@ pub fn summary_in(
 
 /// What oxy_status says of the scripts of `project`, saved in the folder `root`: `files`, the
 /// `.luau` files of its tree; `objects`, how many objects attach one; `errors`, what keeps them
-/// from running as oxy_scripts check finds it (a script that does not load, a file an object
-/// attaches that the tree lacks or cannot read), the first [`USES_LISTED`] with
-/// `errors_total` counting them when there are more; and `checker`. A tree that cannot be
-/// walked answers `error`.
+/// from running (a script that does not load, a file a run needs that the tree lacks or cannot
+/// read, see [`script::absent_to_run`]), the first [`USES_LISTED`] with `errors_total`
+/// counting them when there are more; `warnings`, the first [`USES_LISTED`] files only pieces
+/// of models no object of a scene came from attach, which a run goes on without and the export
+/// refuses (see [`script::absent_unplaced`]); and `checker`. A tree that cannot be walked
+/// answers `error`.
 pub fn scripts_status(project: &Project, root: &Path) -> Json {
     let sources = match persistence::load_scripts(root) {
         Ok(sources) => sources,
@@ -125,9 +133,13 @@ pub fn scripts_status(project: &Project, root: &Path) -> Json {
     let reports = script::check_loading(&sources, sources.files.keys().map(String::as_str), |p| {
         attached.contains(p)
     });
-    let mut errors: Vec<String> = script::absent_by_file(project, &sources)
+    let mut errors: Vec<String> = script::absent_to_run(project, &sources)
         .into_iter()
         .map(|(line, _)| line)
+        .collect();
+    let mut warnings: Vec<String> = script::absent_unplaced(project, &sources)
+        .into_iter()
+        .map(|(line, objects)| format!("{line}; {}", persistence::unplaced_note(objects)))
         .collect();
     errors.extend(
         reports
@@ -145,6 +157,10 @@ pub fn scripts_status(project: &Project, root: &Path) -> Json {
     }
     if !errors.is_empty() {
         answer["errors"] = json!(errors);
+    }
+    if !warnings.is_empty() {
+        warnings.truncate(USES_LISTED);
+        answer["warnings"] = json!(warnings);
     }
     answer
 }
@@ -462,7 +478,8 @@ pub fn unused_scripts(project: &Project, sources: &script::ScriptSources) -> Vec
 
 /// The warnings of how the assets of `project`, saved at `root`, stand on the disk (see
 /// [`persistence::check_assets`]) and of the names two files of a kind share, as opening tells
-/// them.
+/// them, and of the sounds longer than the game plays (see [`persistence::sound_too_long`]),
+/// which the export refuses while something may play them (see [`persistence::asset_used`]).
 pub fn asset_warnings(
     project: &Project,
     root: &Path,
@@ -472,9 +489,19 @@ pub fn asset_warnings(
     let mut lines: Vec<String> = project
         .assets
         .iter()
-        .filter_map(|asset| match checked.get(&asset.id)? {
-            Checked::Problem(_, line) => Some(line.clone()),
-            Checked::Unsaved => None,
+        .filter_map(|asset| match checked.get(&asset.id) {
+            Some(Checked::Problem(_, line)) => Some(line.clone()),
+            Some(Checked::Unsaved) => None,
+            // A sound whose file reads well may still be longer than the game plays; the
+            // export refuses it only while something may play it (see `export::check`).
+            None => persistence::sound_too_long(root, asset).map(|why| {
+                let tail = if persistence::asset_used(project, asset) {
+                    "tocá-lo dá erro no jogo, e a exportação o recusa"
+                } else {
+                    "nada o toca agora, mas ele iria para o jogo exportado"
+                };
+                format!("{} (som): {why}; {tail}", asset.name)
+            }),
         })
         .collect();
     if project.layout == Layout::Tree {

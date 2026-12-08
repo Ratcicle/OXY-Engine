@@ -434,7 +434,7 @@ fn mirrored_key(
     }
     .ok_or_else(|| {
         format!(
-            "{} ficaria deformada ao espelhar.",
+            "A peça {} ficaria deformada ao espelhar.",
             piece_name(scene, &partner.id)
         )
     })

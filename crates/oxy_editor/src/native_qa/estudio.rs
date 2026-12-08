@@ -332,6 +332,17 @@ impl NativeQa {
                     "O item desligado não deveria começar a operação",
                 )
             }
+            "est_duplicate_hint" => {
+                ensure(
+                    self.editor.scene().entities.len() == self.initial_entities
+                        && self.editor.qa_mesh_info().3 == self.undo_mark,
+                    "Ctrl+D no modo Aresta não pode duplicar a peça nem mudar o projeto",
+                )?;
+                ensure(
+                    self.studio_shows("Ctrl+D não duplica arestas nem vértices"),
+                    "A linha de status deveria dizer onde o Ctrl+D vale",
+                )
+            }
             "est_duplicated" => {
                 self.studio_selected(Mode::Face, 1, "1 face selecionada")?;
                 self.studio_applied((16, 24, 11), 1)?;
@@ -405,6 +416,10 @@ impl NativeQa {
                 ensure(
                     self.studio_shows("de um lado só do plano"),
                     "O cartão deveria mostrar a recusa da solda",
+                )?;
+                ensure(
+                    self.studio_shown("Ligado"),
+                    "A solda recusada deveria aparecer ligada",
                 )?;
                 ensure(
                     self.editor.qa_mesh_info().3 == self.undo_mark,
@@ -1166,6 +1181,203 @@ impl NativeQa {
             self.studio_pixels()?,
         ))
     }
+    /// Since `est_paint_mark` the pixels from 83, 56 to 122, 119 were copied, pasted and taken to
+    /// `at`, as the core does it. `landed` is whether the image has them; else they float, only
+    /// on the screen, with no hole.
+    fn piece_pasted(&self, at: [i64; 2], landed: bool) -> Result<(), String> {
+        use oxy_core::painting::{PasteMode, PixelBox, PixelPiece};
+        let (before, now) = self.paint_images()?;
+        let piece = PixelPiece::take(before, PixelBox::new([83, 56], [122, 119]), None)?;
+        let mut expected = before.clone();
+        piece.paste(&mut expected, at, PasteMode::Over, None)?;
+        let paint = self.editor.qa_paint();
+        let undo = self.editor.qa_mesh_info().3;
+        let area = piece.placed(at, now.size()).map(|a| [a.min(), a.max()]);
+        ensure(
+            paint.area == area,
+            &format!(
+                "A área deveria ficar em volta do pedaço colado: {:?}",
+                paint.area
+            ),
+        )?;
+        if landed {
+            return ensure(
+                expected != *before
+                    && expected == *now
+                    && undo == self.undo_mark + 1
+                    && paint.piece.is_none(),
+                "Enter deveria pousar o pedaço colado, pixel a pixel, num passo",
+            );
+        }
+        ensure(
+            before == now && undo == self.undo_mark,
+            "Enquanto o pedaço colado flutua, a imagem e o desfazer não podem mudar",
+        )?;
+        ensure(
+            paint.piece == Some((at, [40, 64], false)),
+            &format!("Pedaço colado: {:?}; esperado em {at:?}", paint.piece),
+        )?;
+        let selected = self.editor.selected.as_ref().ok_or("Seleção ausente")?;
+        let entity = self.editor.scene().entity(selected).ok_or("Peça ausente")?;
+        let texture = entity.material.texture.as_ref().ok_or("Textura ausente")?;
+        ensure(
+            self.editor.shown_image(texture) == Some(&expected),
+            "A tela deveria mostrar o pedaço colado, sem buraco",
+        )?;
+        let status = [
+            "Pedaço colado · 40 × 64 px",
+            "arraste até o lugar · Enter pousa · Esc desiste",
+        ];
+        ensure(
+            status.iter().all(|text| self.studio_shows(text)),
+            "A linha de status deveria dizer o tamanho do pedaço colado e o que fazer com ele",
+        )
+    }
+    /// Since `est_paint_mark` a horizontal stroke of the Carimbo, 4 pixels of radius, went from
+    /// the pixel `from` to `to`, its first point copying `source`: every pixel that changed is
+    /// the one as far from it as `source` is from `from`, and so is all the middle of the stroke.
+    fn stamp_copied(
+        &self,
+        from: [u32; 2],
+        to: [u32; 2],
+        source: [u32; 2],
+        steps: usize,
+    ) -> Result<(), String> {
+        let (before, now) = self.paint_images()?;
+        let inside =
+            oxy_core::painting::PixelBox::new([from[0] - 4, from[1] - 4], [to[0] + 4, to[1] + 4]);
+        let offset = [0, 1].map(|axis: usize| i64::from(source[axis]) - i64::from(from[axis]));
+        for y in 0..now.height {
+            for x in 0..now.width {
+                let pixel = now.pixel(x, y);
+                let middle = (from[0]..=to[0]).contains(&x) && y.abs_diff(from[1]) <= 3;
+                if pixel == before.pixel(x, y) && !middle {
+                    continue;
+                }
+                ensure(
+                    inside.contains(x, y),
+                    &format!("O carimbo mudou o pixel {x}, {y}, fora do traço"),
+                )?;
+                let [sx, sy] =
+                    [(x, offset[0]), (y, offset[1])].map(|(at, by)| (i64::from(at) + by) as u32);
+                ensure(
+                    pixel == before.pixel(sx, sy),
+                    &format!("O pixel {x}, {y} deveria ser a cópia de {sx}, {sy}"),
+                )?;
+            }
+        }
+        let undo = self.editor.qa_mesh_info().3;
+        ensure(
+            before != now && undo == self.undo_mark + steps,
+            &format!("Esperados {steps} passos de desfazer pelo carimbo, e pixels mudados"),
+        )
+    }
+    /// Since `est_paint_mark` the image got the outline of an ellipse of 2 pixels from the
+    /// pixel 40, 40 to `end`, as the core draws it, and the undo got `steps`.
+    fn shape_drawn(&self, end: [u32; 2], steps: usize) -> Result<(), String> {
+        use oxy_core::painting::{PixelBox, Shape, ShapeKind};
+        let (before, now) = self.paint_images()?;
+        let mut expected = before.clone();
+        let shape = Shape {
+            kind: ShapeKind::Ellipse,
+            area: PixelBox::new([40, 40], end),
+            outline: Some(2),
+        };
+        expected.shape(&shape, self.editor.qa_paint().color, 1., None)?;
+        ensure(
+            expected != *before && expected == *now,
+            "A imagem deveria ter o contorno da elipse, pixel a pixel",
+        )?;
+        let undo = self.editor.qa_mesh_info().3;
+        ensure(
+            undo == self.undo_mark + steps,
+            &format!("Esperados {steps} passos de desfazer pela forma"),
+        )
+    }
+    /// Since `est_paint_mark` the pixels of the area 40, 40 to 103, 79 were lifted, turned this
+    /// many quarters and taken to `at`, as the core does it. `landed` is whether the image has
+    /// them; else they float, only on the screen.
+    fn piece_moved(&self, at: [i64; 2], quarters: u32, landed: bool) -> Result<(), String> {
+        use oxy_core::painting::{PasteMode, PixelBox, PixelPiece};
+        let (before, now) = self.paint_images()?;
+        let mut piece = PixelPiece::take(before, PixelBox::new([40, 40], [103, 79]), None)?;
+        let mut expected = before.clone();
+        piece.clear_origin(&mut expected, None)?;
+        piece.turn(quarters);
+        piece.paste(&mut expected, at, PasteMode::Moved, None)?;
+        let paint = self.editor.qa_paint();
+        let undo = self.editor.qa_mesh_info().3;
+        if landed {
+            let area = piece.placed(at, now.size()).map(|a| [a.min(), a.max()]);
+            return ensure(
+                expected != *before
+                    && expected == *now
+                    && undo == self.undo_mark + 1
+                    && paint.piece.is_none()
+                    && paint.area == area,
+                "Enter deveria colar o pedaço, pixel a pixel, num passo, com a área em volta dele",
+            );
+        }
+        ensure(
+            before == now && undo == self.undo_mark,
+            "Enquanto o pedaço flutua, a imagem e o desfazer não podem mudar",
+        )?;
+        ensure(
+            paint.piece == Some((at, piece.size(), true)),
+            &format!("Pedaço: {:?}; esperado em {at:?}", paint.piece),
+        )?;
+        let selected = self.editor.selected.as_ref().ok_or("Seleção ausente")?;
+        let entity = self.editor.scene().entity(selected).ok_or("Peça ausente")?;
+        let texture = entity.material.texture.as_ref().ok_or("Textura ausente")?;
+        ensure(
+            self.editor.shown_image(texture) == Some(&expected),
+            "A tela deveria mostrar o buraco e o pedaço onde ele está",
+        )?;
+        let [width, height] = piece.size();
+        let status = [
+            &format!("Pedaço flutuando · {width} × {height} px"),
+            "Enter pousa · Esc desiste",
+        ];
+        ensure(
+            status.iter().all(|text| self.studio_shows(text)),
+            "A linha de status deveria dizer o tamanho do pedaço e como terminar",
+        )
+    }
+    /// The texture is the one `est_paint_mark` kept with the gradient of the flow over the near
+    /// face, pixel by pixel, the other faces as they were, and `steps` steps of the undo more.
+    fn gradient_drawn(&self, bands: Option<u32>, steps: usize) -> Result<(), String> {
+        let (_, near) = self.paint_faces.ok_or("Faces de teste ausentes")?;
+        let mesh = self.studio_mesh()?;
+        let [from, to] = gradient_ends(mesh.face(near).ok_or("Face ausente")?);
+        let (before, now) = self.paint_images()?;
+        let mask = oxy_core::painting::mask::face_mask(mesh, &[near], [now.width, now.height])?;
+        let paint = self.editor.qa_paint();
+        let gradient = oxy_core::painting::Gradient {
+            from,
+            to,
+            colors: [paint.color, paint.second],
+            opacity: 1.,
+            bands,
+        };
+        let mut expected = before.clone();
+        expected.gradient(&gradient, Some(&mask))?;
+        ensure(
+            expected == *now,
+            "A face deveria ter o gradiente, pixel a pixel, e as outras nada dele",
+        )?;
+        self.paint_changed(steps, Some(&mask), None)?;
+        let mut colors: Vec<[u8; 4]> = mask.pixels().map(|[x, y]| now.pixel(x, y)).collect();
+        colors.sort_unstable();
+        colors.dedup();
+        let right = match bands {
+            Some(bands) => colors.len() == bands as usize,
+            None => colors.len() > 16,
+        };
+        ensure(
+            right,
+            &format!("Cores na face com {bands:?} faixas: {}", colors.len()),
+        )
+    }
     /// One step of the undo since `est_paint_mark` changed pixels of the texture, all of them
     /// inside `mask` when there is one; `whole` asks that every pixel of the mask is `color` now.
     fn paint_changed(
@@ -1195,7 +1407,7 @@ impl NativeQa {
                     changed += 1;
                     ensure(
                         inside,
-                        &format!("O pixel {x}, {y} mudou fora das faces escolhidas"),
+                        &format!("O pixel {x}, {y} mudou fora do lugar escolhido"),
                     )?;
                 }
                 if let Some(color) = whole
@@ -1203,12 +1415,77 @@ impl NativeQa {
                 {
                     ensure(
                         now.pixel(x, y) == color,
-                        &format!("O pixel {x}, {y} da face não foi preenchido"),
+                        &format!("O pixel {x}, {y} não ficou da cor pedida"),
                     )?;
                 }
             }
         }
         ensure(changed > 0, "Nenhum pixel mudou")
+    }
+    /// The piece in the capture `after`, with the area marked, against the same view in
+    /// `before`, without one: the same colour where it shows the pixels of the area, and 35%
+    /// darker where it shows the others.
+    fn area_on_piece(&self, before: &str, after: &str) -> Result<(), String> {
+        let [first, last] = self.editor.qa_paint().area.ok_or("Área ausente")?;
+        let area = oxy_core::painting::PixelBox::new(first, last);
+        let texture = self.studio_pixels()?;
+        let viewport = self.surface.native_viewport.ok_or("Viewport ausente")?;
+        let open = |name: &str| {
+            let image = image::open(self.output.join(name)).map_err(|error| error.to_string())?;
+            Ok::<_, String>(image.to_rgb8())
+        };
+        let (before, after) = (open(before)?, open(after)?);
+        let scene = self.editor.view_scene();
+        let size = [viewport.width() as u32, viewport.height() as u32];
+        // Inside and outside: the points seen, and those with the right colour.
+        let mut seen = [[0; 2]; 2];
+        for y in (2..size[1]).step_by(4) {
+            for x in (2..size[0]).step_by(4) {
+                let at = [x as f32, y as f32];
+                let Some(hit) = oxy_render::pick(&scene, &self.editor.camera, size, at) else {
+                    continue;
+                };
+                let [u, v] = texture.uv_pixel(hit.uv);
+                // Two pixels of the image around the border of the area, for the rounding of the
+                // window, and what is not painted are left out.
+                let around = |by: i64| {
+                    let grown = |v: u32, by: i64| (i64::from(v) + by).max(0) as u32;
+                    (grown(area.min()[0], -by)..=grown(area.max()[0], by)).contains(&u)
+                        && (grown(area.min()[1], -by)..=grown(area.max()[1], by)).contains(&v)
+                };
+                let inside = around(-2);
+                if inside != around(2) || texture.pixel(u, v)[3] < 255 {
+                    continue;
+                }
+                let point = (viewport.min + Vec2::from(at)) * self.surface.pixels_per_point;
+                let pixel = [point.x as u32, point.y as u32];
+                let [Some(was), Some(now)] =
+                    [&before, &after].map(|image| image.get_pixel_checked(pixel[0], pixel[1]))
+                else {
+                    continue;
+                };
+                let expected = was.0.map(|channel| {
+                    let kept = if inside { 1. } else { 0.65 };
+                    (f32::from(channel) * kept).round() as u8
+                });
+                let count = &mut seen[usize::from(!inside)];
+                count[0] += 1;
+                count[1] += usize::from(near(now.0, &expected, 4));
+            }
+        }
+        // The box of the piece and what floats over the view cover a few of them.
+        ensure(
+            seen.iter()
+                .all(|[all, right]| *all > 30 && right * 10 >= all * 9),
+            &format!(
+                "Na peça, dentro da área a cor deveria ser a mesma e fora dela 35% mais escura \
+                 (pontos vistos e certos, dentro e fora): {seen:?}"
+            ),
+        )?;
+        ensure(
+            self.editor.renderer.marked_area.is_none(),
+            "O escurecido vale só em volta do desenho do Estúdio",
+        )
     }
     /// The Pintura tab of the Studio: the options row, the two colours and the palette, the
     /// line of a Shift+click, the fill modes, the lock to the selected faces, the zoom of the
@@ -1217,6 +1494,16 @@ impl NativeQa {
         use crate::studio::PaintTool;
         const RED: [u8; 4] = [198, 82, 63, 255];
         const CREAM: [u8; 4] = [233, 228, 212, 255];
+        /// The area of the flow, 64 by 40 pixels.
+        const AREA: [[u32; 2]; 2] = [[40, 40], [103, 79]];
+        /// A pixel of the straight line the flow draws, where the Carimbo copies from.
+        const LINE: [u32; 2] = [100, 204];
+        /// Where the flow lands the pasted piece.
+        const PASTED: [[u32; 2]; 2] = [[83, 160], [122, 223]];
+        let mask = |[min, max]: [[u32; 2]; 2]| {
+            oxy_core::painting::PixelBox::new(min, max).mask([256, 256])
+        };
+        let area_mask = || mask(AREA);
         let paint = self.editor.qa_paint();
         let undo = self.editor.qa_mesh_info().3;
         let palette = self.editor.state.project.palette.clone();
@@ -1258,6 +1545,15 @@ impl NativeQa {
                     ensure(
                         self.studio_shown(text),
                         &format!("A aba Pintura deveria mostrar: {text}"),
+                    )?;
+                }
+                // Every tool on the first row, and the name of the one in use alone.
+                let (tools, chosen) = self.editor.qa_paint_tools();
+                for name in tools {
+                    ensure(
+                        self.editor.qa_icon_rect(name).is_some()
+                            && self.studio_shown(name) == (name == chosen),
+                        &format!("O seletor deveria ter {name}, com o nome só em {chosen}"),
                     )?;
                 }
                 ensure(
@@ -1486,6 +1782,333 @@ impl NativeQa {
             }
             "est_tool_eraser" => tool(PaintTool::Eraser),
             "est_tool_fill" => tool(PaintTool::Fill),
+            "est_tool_shapes" => {
+                tool(PaintTool::Shapes)?;
+                for text in ["Retângulo", "Elipse", "Cheia", "Contorno", "Espessura"] {
+                    ensure(
+                        self.studio_shown(text),
+                        &format!("A linha de opções de Formas deveria mostrar: {text}"),
+                    )?;
+                }
+                ensure(
+                    self.studio_shows("Formas · retângulo"),
+                    "A linha de status deveria dizer Formas · retângulo",
+                )
+            }
+            "est_shape_held" => {
+                ensure(
+                    paint.ellipse && paint.outline == Some(2),
+                    "Elipse e Contorno deveriam estar escolhidos, com 2 px",
+                )?;
+                ensure(
+                    paint.dragging == Some([64, 40]),
+                    &format!("A elipse deveria ter 64 × 40 px: {:?}", paint.dragging),
+                )?;
+                for text in ["Formas · elipse · 64 × 40 px", "Esc desiste"] {
+                    ensure(
+                        self.studio_shows(text),
+                        &format!("Durante o arraste, a linha de status deveria dizer: {text}"),
+                    )?;
+                }
+                // The image already shows it, and no step of the undo has it yet.
+                self.shape_drawn([103, 79], 0)
+            }
+            "est_shape_none" => {
+                let (before, now) = self.paint_images()?;
+                ensure(
+                    paint.dragging.is_none() && before == now && undo == self.undo_mark,
+                    "O que foi desistido ou desfeito deveria deixar a imagem e o desfazer como antes",
+                )
+            }
+            // Shift: a circle from the same corner, as wide as the longer side of the drag.
+            "est_shape_circle" => {
+                ensure(paint.dragging.is_none(), "Soltar deveria terminar a forma")?;
+                self.shape_drawn([103, 103], 1)
+            }
+            "est_stamp_none" => {
+                tool(PaintTool::Stamp)?;
+                for text in [
+                    "Raio",
+                    "Opacidade",
+                    "Suavidade",
+                    "Redondo",
+                    "Quadrado",
+                    "Alinhado",
+                    "Fixo",
+                    "Só nas faces selecionadas",
+                ] {
+                    ensure(
+                        self.studio_shown(text),
+                        &format!("A linha de opções do Carimbo deveria mostrar: {text}"),
+                    )?;
+                }
+                ensure(
+                    !self.studio_shown("Opções") && !self.studio_shown("#C6523F"),
+                    "Em 1440, as opções do Carimbo deveriam caber todas, sem o nome da cor",
+                )?;
+                ensure(
+                    paint.origin.is_none() && !paint.stamp_fixed,
+                    "O Carimbo deveria começar sem origem e em Alinhado",
+                )?;
+                for text in ["Carimbo · sem origem", "Ctrl+clique marca de onde copiar"] {
+                    ensure(
+                        self.studio_shows(text),
+                        &format!("Sem origem, a linha de status deveria dizer: {text}"),
+                    )?;
+                }
+                let (before, now) = self.paint_images()?;
+                ensure(
+                    before == now && undo == self.undo_mark,
+                    "Sem origem, o Carimbo não deveria pintar nem deixar passo",
+                )
+            }
+            "est_stamp_marked" => {
+                ensure(
+                    paint.origin == Some(LINE),
+                    &format!("A origem deveria ser o pixel clicado: {:?}", paint.origin),
+                )?;
+                for text in ["Carimbo · raio 4 px", "Ctrl+clique muda a origem"] {
+                    ensure(
+                        self.studio_shows(text),
+                        &format!("Com origem, a linha de status deveria dizer: {text}"),
+                    )?;
+                }
+                let (before, now) = self.paint_images()?;
+                ensure(
+                    now.pixel(LINE[0], LINE[1]) == RED && before == now && undo == self.undo_mark,
+                    "Marcar a origem não deveria pintar nem deixar passo",
+                )
+            }
+            "est_stamp_held" => self.stamp_copied([100, 60], [140, 60], LINE, 0),
+            "est_stamp_first" => self.stamp_copied([100, 60], [140, 60], LINE, 1),
+            // As far from its source as the first stroke was from the mark.
+            "est_stamp_aligned" => self.stamp_copied([152, 58], [182, 58], [152, 202], 1),
+            "est_stamp_fixed" => {
+                ensure(paint.stamp_fixed, "Fixo deveria estar escolhido")?;
+                self.stamp_copied([150, 100], [180, 100], LINE, 1)
+            }
+            "est_stamp_on_piece" => {
+                let at = self.component_point([0.; 3])?;
+                let rect = self.surface.native_viewport.ok_or("Viewport ausente")?;
+                let size = [rect.width() as u32, rect.height() as u32];
+                let at = [at.x - rect.min.x, at.y - rect.min.y];
+                let hit = oxy_render::pick(self.editor.scene(), &self.editor.camera, size, at)
+                    .ok_or("O meio da peça deveria estar na vista")?;
+                let [x, y] = self.studio_pixels()?.uv_pixel(hit.uv);
+                // The size of the view in whole pixels may move the ray by a pixel.
+                ensure(
+                    paint
+                        .origin
+                        .is_some_and(|at| at[0].abs_diff(x) <= 1 && at[1].abs_diff(y) <= 1),
+                    &format!(
+                        "Ctrl+clique na peça deveria marcar o pixel {x}, {y}: {:?}",
+                        paint.origin
+                    ),
+                )
+            }
+            // The first point of a stroke on the piece copies the red line.
+            "est_stamp_piece_held" | "est_stamp_piece" => {
+                let steps = usize::from(label == "est_stamp_piece");
+                self.paint_changed(steps, None, None)?;
+                let (before, now) = self.paint_images()?;
+                let copied = (0..now.height).any(|y| {
+                    (0..now.width).any(|x| now.pixel(x, y) == RED && before.pixel(x, y) != RED)
+                });
+                ensure(copied, "O traço na peça deveria copiar o pixel marcado")
+            }
+            "est_tool_gradient" => {
+                tool(PaintTool::Gradient)?;
+                for text in GRADIENT_OPTIONS {
+                    ensure(
+                        self.studio_shown(text),
+                        &format!("A linha de opções do Gradiente deveria mostrar: {text}"),
+                    )?;
+                }
+                ensure(
+                    !self.studio_shown("Opções"),
+                    "Em 1440, as opções do Gradiente deveriam caber todas na linha",
+                )?;
+                ensure(
+                    !paint.fade && paint.bands.is_none() && !paint.whole_piece,
+                    "O Gradiente deveria começar até a segunda cor, sem faixas e na face",
+                )?;
+                ensure(
+                    self.studio_shows("Gradiente · até a segunda cor"),
+                    "A linha de status deveria dizer Gradiente · até a segunda cor",
+                )
+            }
+            "est_gradient_colors" => ensure(
+                paint.color == RED && paint.second == TEXTURE_BASE,
+                &format!("Cores do gradiente: {:?} e {:?}", paint.color, paint.second),
+            ),
+            // The image already shows it, and no step of the undo has it yet.
+            "est_gradient_held" => {
+                ensure(
+                    paint.dragging.is_some(),
+                    "O gradiente deveria estar em curso",
+                )?;
+                ensure(
+                    self.studio_shows("solte para pintar"),
+                    "Durante o arraste, a linha de status deveria dizer: solte para pintar",
+                )?;
+                self.gradient_drawn(None, 0)
+            }
+            "est_gradient_face" => {
+                ensure(
+                    paint.dragging.is_none(),
+                    "Soltar deveria terminar o gradiente",
+                )?;
+                self.gradient_drawn(None, 1)
+            }
+            "est_gradient_bands" => {
+                ensure(
+                    self.studio_shows("Gradiente · até a segunda cor · 4 faixas"),
+                    "A linha de status deveria dizer as 4 faixas",
+                )?;
+                self.gradient_drawn(Some(4), 1)
+            }
+            "est_tool_area" => {
+                tool(PaintTool::Area)?;
+                ensure(
+                    paint.area.is_none()
+                        && self.studio_shown("Apagar")
+                        && self.studio_shows("arraste na textura para marcar um retângulo"),
+                    "Selecionar área deveria começar sem área, com Apagar e a dica do arraste",
+                )
+            }
+            "est_area_held" => {
+                ensure(
+                    paint.area.is_none() && paint.dragging == Some([64, 40]),
+                    &format!("O retângulo deveria ter 64 × 40 px: {:?}", paint.dragging),
+                )?;
+                ensure(
+                    self.studio_shows("solte para marcar"),
+                    "Durante o arraste, a linha de status deveria dizer: solte para marcar",
+                )
+            }
+            // Marked, and nothing to undo nor to save.
+            "est_area_marked" => {
+                ensure(
+                    paint.area == Some(AREA) && paint.dragging.is_none(),
+                    &format!("Área marcada: {:?}", paint.area),
+                )?;
+                let (before, now) = self.paint_images()?;
+                ensure(
+                    before == now && undo == self.undo_mark,
+                    "Marcar uma área não muda a imagem nem o desfazer",
+                )?;
+                let status = [
+                    "Seleção de área · 64 × 40 px",
+                    "arraste por dentro para mover · Esc solta",
+                ];
+                ensure(
+                    paint.tool != PaintTool::Area || status.iter().all(|t| self.studio_shows(t)),
+                    "A linha de status deveria dizer o tamanho da área e o que fazer com ela",
+                )
+            }
+            "est_area_on_piece" => {
+                self.area_on_piece("pintura-area-antes.png", "pintura-area-marcada.png")
+            }
+            // The stroke came in and went out: only the pixels inside changed.
+            "est_area_stroke" => {
+                tool(PaintTool::Brush)?;
+                ensure(
+                    self.studio_shows("na área"),
+                    "A linha de status deveria dizer que o pincel está preso à área",
+                )?;
+                self.paint_changed(1, Some(&area_mask()?), None)
+            }
+            "est_area_erased" => {
+                self.paint_changed(1, Some(&area_mask()?), Some([0; 4]))?;
+                ensure(
+                    paint.area == Some(AREA) && self.editor.selected.is_some(),
+                    "Delete com uma área não pode apagar a peça nem soltar a área",
+                )?;
+                // The piece itself.
+                self.studio_mesh().map(|_| ())
+            }
+            "est_piece_dragged" => self.piece_moved([70, 60], 0, false),
+            "est_piece_arrows" => self.piece_moved([71, 68], 0, false),
+            // 64 by 40 turned about its middle.
+            "est_piece_turned" => self.piece_moved([83, 56], 1, false),
+            "est_piece_landed" => self.piece_moved([83, 56], 1, true),
+            // The area stays around where it landed, after the undo and after Esc.
+            "est_piece_none" => {
+                let (before, now) = self.paint_images()?;
+                ensure(
+                    paint.piece.is_none()
+                        && paint.area == Some([[83, 56], [122, 119]])
+                        && before == now
+                        && undo == self.undo_mark,
+                    &format!(
+                        "A textura deveria estar como antes do pedaço, com a área: {:?}, {:?}",
+                        paint.piece, paint.area
+                    ),
+                )
+            }
+            "est_piece_again" => ensure(
+                paint.piece == Some(([82, 56], [40, 64], true)) && undo == self.undo_mark,
+                &format!("A seta deveria levantar a área: {:?}", paint.piece),
+            ),
+            "est_clip_pasted" => self.piece_pasted([83, 56], false),
+            "est_clip_dragged" => self.piece_pasted([83, 160], false),
+            "est_clip_landed" => self.piece_pasted([83, 160], true),
+            // After the undo of the landing, and after that of the cut.
+            "est_clip_undone" => {
+                let (before, now) = self.paint_images()?;
+                ensure(
+                    paint.piece.is_none()
+                        && paint.area == Some(PASTED)
+                        && before == now
+                        && undo == self.undo_mark,
+                    &format!(
+                        "A textura deveria estar como antes, com a área: {:?}, {:?}",
+                        paint.piece, paint.area
+                    ),
+                )
+            }
+            "est_clip_cut" => {
+                self.paint_changed(1, Some(&mask(PASTED)?), Some([0; 4]))?;
+                ensure(
+                    paint.piece.is_none() && paint.area == Some(PASTED),
+                    "Cortar não pode soltar a área",
+                )?;
+                // The piece itself.
+                self.studio_mesh().map(|_| ())
+            }
+            "est_clip_button" => {
+                ensure(
+                    paint.piece == Some(([83, 160], [40, 64], false)),
+                    &format!("O botão Colar deveria colar o cortado: {:?}", paint.piece),
+                )?;
+                for text in [
+                    "Copiar",
+                    "Cortar",
+                    "Colar",
+                    "Apagar",
+                    "Girar 90°",
+                    "Espelhar ↔",
+                    "Espelhar ↕",
+                    "Pousar",
+                    "Desistir",
+                ] {
+                    ensure(
+                        self.studio_shown(text),
+                        &format!("Em 1440, a linha de opções deveria mostrar: {text}"),
+                    )?;
+                }
+                ensure(
+                    !self.studio_shown("Opções"),
+                    "Em 1440, os nove botões deveriam caber na linha",
+                )
+            }
+            "est_area_gone" => {
+                let (before, now) = self.paint_images()?;
+                ensure(
+                    paint.area.is_none() && before == now && undo == self.undo_mark,
+                    "Esc deveria só soltar a área",
+                )
+            }
             "est_tool_sample" => tool(PaintTool::Sample),
             "est_tool_select" => tool(PaintTool::Select),
             "est_tool_brush" => tool(PaintTool::Brush),
@@ -1650,6 +2273,43 @@ impl NativeQa {
             .map(|corner| glam::Vec2::from(corner.uv) * scale)
             .collect())
     }
+    /// The faces of the selected piece make `islands` islands, at the size they had at
+    /// `est_uv_mark`, and each wall shows there the two colours it had, each in its place.
+    fn uv_pipe(&self, islands: usize) -> Result<(), String> {
+        use oxy_core::geometry::uv;
+        let mesh = self.studio_mesh()?;
+        let found = uv::islands(mesh).len();
+        ensure(
+            found == islands,
+            &format!("A peça tem {found} ilhas, esperadas {islands}"),
+        )?;
+        let (before, now) = self.paint_images()?;
+        let faces: Vec<u32> = mesh.data().faces.iter().map(|face| face.id).collect();
+        let density = uv::texel_density(mesh, &faces, [now.width, now.height]);
+        ensure(
+            density.is_some_and(|density| (density - 60.).abs() < 0.01),
+            &format!("As faces deveriam estar a 60 pixels por unidade: {density:?}"),
+        )?;
+        // Between the middle of the wall and each corner of it.
+        let shown = |image: &PaintImage, corners: &[glam::Vec2]| -> Vec<[u8; 4]> {
+            let middle = corners.iter().copied().sum::<glam::Vec2>() / corners.len() as f32;
+            let points = corners.iter().map(|corner| (*corner + middle) / 2.);
+            points
+                .map(|at| image.pixel(at.x as u32, at.y as u32))
+                .collect()
+        };
+        for face in faces {
+            let (was, is) = (self.uv_corners_before(face)?, self.uv_corners(face)?);
+            if was.len() == 4 {
+                let (was, is) = (shown(before, &was), shown(now, &is));
+                ensure(
+                    was == is && was.iter().any(|color| *color != was[0]),
+                    &format!("A pintura da parede {face} mudou: {was:?} → {is:?}"),
+                )?;
+            }
+        }
+        Ok(())
+    }
     /// The same corners as the piece had them at `est_uv_mark`.
     fn uv_corners_before(&self, face: u32) -> Result<Vec<glam::Vec2>, String> {
         let (before, _) = self.paint_images()?;
@@ -1754,6 +2414,7 @@ impl NativeQa {
                     "Espelhar ↔",
                     "Espelhar ↕",
                     "Auto UV",
+                    "Desdobrar",
                     "Projetar da vista",
                     "Encaixar em pixels",
                     "Mover a pintura junto",
@@ -1771,8 +2432,13 @@ impl NativeQa {
                         &format!("A aba UV deveria mostrar: {text}"),
                     )?;
                 }
+                // Only the paint tool in use shows its name: the others answer to theirs.
+                let (tools, _) = self.editor.qa_paint_tools();
                 ensure(
-                    !self.studio_shown("Ilhas UV") && !self.studio_shown("Pincel"),
+                    !self.studio_shown("Ilhas UV")
+                        && tools
+                            .iter()
+                            .all(|name| self.editor.qa_icon_rect(name).is_none()),
                     "A aba UV não tem a chave das ilhas nem as ferramentas de pintura",
                 )?;
                 for control in [
@@ -1784,6 +2450,8 @@ impl NativeQa {
                     "Espelhar ↔",
                     "Espelhar ↕",
                     "Auto UV",
+                    "Desdobrar",
+                    "Opções do desdobrar",
                     "Projetar da vista",
                     "Encaixar em pixels",
                     "Mover a pintura junto",
@@ -2116,6 +2784,87 @@ impl NativeQa {
                         .any(|line| line == SMALLER),
                     "O Console deveria dizer que as faces ficaram menores",
                 )
+            }
+            "est_uv_pipe" => {
+                mode(UvMode::Face)?;
+                ensure(
+                    uv.carry && uv.faces.len() == 10 && uv.overlapping == 0,
+                    &format!("As 10 faces do Cano deveriam estar selecionadas: {uv:?}"),
+                )?;
+                self.uv_pipe(10)
+            }
+            "est_uv_unfold_menu" => {
+                steps(0)?;
+                for text in [
+                    "DESDOBRAR",
+                    "Dobra até",
+                    "36°",
+                    "Com Mover a pintura junto, as ilhas ficam no tamanho de hoje.",
+                ] {
+                    ensure(
+                        self.studio_shown(text),
+                        &format!("O menu do Desdobrar deveria mostrar: {text}"),
+                    )?;
+                }
+                let rect = |name: &str| {
+                    (self.editor.qa_icon_rect(name)).ok_or(format!("Controle ausente: {name}"))
+                };
+                let (name, arrow) = (rect("Desdobrar")?, rect("Opções do desdobrar")?);
+                let (field, first) = (rect("Dobra até")?, rect("20°")?);
+                ensure(
+                    name.right() == arrow.left()
+                        && field.top() >= name.bottom()
+                        && (first.left() - name.left() - 5.).abs() <= 1.,
+                    &format!(
+                        "O menu deveria abrir embaixo do botão inteiro: {name:?} {arrow:?} \
+                         {field:?} {first:?}"
+                    ),
+                )?;
+                ensure(
+                    rect("Mover a pintura junto")?.right() < rect("Textura")?.left(),
+                    "A linha do UV deveria caber inteira em 1440",
+                )
+            }
+            "est_uv_angle" => {
+                steps(0)?;
+                ensure(
+                    self.editor.unfold_angle() == 45
+                        && self.editor.qa_icon_rect("Dobra até").is_none(),
+                    "A sugestão deveria mudar o ângulo e fechar o menu, sem desdobrar",
+                )?;
+                self.uv_pipe(10)
+            }
+            "est_uv_unfolded" => {
+                steps(1)?;
+                ensure(
+                    self.studio_shown("Desdobrar: 10 ilhas viraram 3, no mesmo tamanho."),
+                    "A nota do canto deveria dizer as ilhas e o tamanho",
+                )?;
+                ensure(
+                    self.editor.console.messages.iter().any(|line| {
+                        line == "Desdobrar em Cano: 10 ilhas viraram 3, a 60 pixels por unidade \
+                                 da peça (antes, 60)."
+                    }),
+                    "O Console deveria ter os números do Desdobrar",
+                )?;
+                ensure(
+                    uv.overlapping == 0 && self.studio_pixels()? != self.paint_images()?.0,
+                    "A pintura deveria ir junto, sem faces umas sobre as outras",
+                )?;
+                self.uv_pipe(3)
+            }
+            "est_uv_folded_again" => {
+                steps(0)?;
+                let (before, now) = self.paint_images()?;
+                ensure(before == now, "Ctrl+Z deveria devolver os pixels")?;
+                let faces = self.studio_mesh()?.data().faces.iter();
+                for face in faces.map(|face| face.id) {
+                    ensure(
+                        self.uv_corners(face)? == self.uv_corners_before(face)?,
+                        "Ctrl+Z deveria devolver os UVs no mesmo passo",
+                    )?;
+                }
+                self.uv_pipe(10)
             }
             _ => Err(format!("Check desconhecido: {label}")),
         }
@@ -2654,6 +3403,11 @@ fn native_estudio_modeling_workflow() {
                 Action::Check("est_menu_refused"),
                 Action::Key(Key::Escape, false),
                 Action::Wait(3),
+                // Ctrl+D with edges selected duplicates nothing, the piece included, and the
+                // status line says where it works.
+                Action::Key(Key::D, true),
+                Action::Wait(3),
+                Action::Check("est_duplicate_hint"),
                 // Duplicar faces: the copy comes selected with Mover, even from Girar. Then a
                 // double click and Ctrl+L take the cube without the copy.
                 Action::Key(Key::Num2, false),
@@ -2766,8 +3520,9 @@ fn native_estudio_modeling_workflow() {
                 Action::Key(Key::Z, true),
                 Action::Wait(3),
                 Action::Check("est_base"),
-                // Espelhar geometria, in Object mode. The cut lies on the mirror, so the weld
-                // is refused: the card says why and stays, Enter included, until the weld goes.
+                // Espelhar geometria, in Object mode. The cube is centred on its pivot, across
+                // the mirror, so the card opens with the weld off. Turned on, the weld is
+                // refused: the card says why and stays, Enter included, until the weld goes.
                 Action::Key(Key::Num1, false),
                 Action::Wait(3),
                 Action::Check("est_mark"),
@@ -2775,6 +3530,9 @@ fn native_estudio_modeling_workflow() {
                 Action::Wait(3),
                 Action::Click("Espelhar geometria…"),
                 Action::Wait(4),
+                Action::Check("est_mirror_preview"),
+                Action::ClickControl("Soldar no plano"),
+                Action::Wait(3),
                 Action::Check("est_mirror_refused"),
                 Action::Screenshot("mirror-refused.png"),
                 Action::Key(Key::Enter, false),
@@ -2799,8 +3557,6 @@ fn native_estudio_modeling_workflow() {
                 Action::Wait(3),
                 Action::Click("Espelhar geometria…"),
                 Action::Wait(4),
-                Action::ClickControl("Soldar no plano"),
-                Action::Wait(3),
                 Action::Check("est_mirror_preview"),
                 Action::Click("Cancelar"),
                 Action::Wait(3),
@@ -2846,6 +3602,32 @@ fn native_estudio_modeling_workflow() {
     assert!(r.done && r.error.is_none(), "{text}");
 }
 
+/// What the options row of Gradiente shows, when all of it fits.
+const GRADIENT_OPTIONS: [&str; 6] = [
+    "Segunda cor",
+    "Transparente",
+    "Faixas",
+    "Onde: face",
+    "Opacidade",
+    "Só nas faces selecionadas",
+];
+
+/// Two pixels of a 256 pixel image on the island of `face`, a quarter and three quarters of the
+/// way across it.
+fn gradient_ends(face: &geometry::Face) -> [[i64; 2]; 2] {
+    let corners = || {
+        face.corners
+            .iter()
+            .map(|corner| glam::Vec2::from(corner.uv))
+    };
+    let low = corners().reduce(glam::Vec2::min).unwrap();
+    let high = corners().reduce(glam::Vec2::max).unwrap();
+    [0.25, 0.75].map(|across| {
+        let at = (low + (high - low) * glam::Vec2::new(across, 0.5)) * 256.;
+        [at.x as i64, at.y as i64]
+    })
+}
+
 #[test]
 #[ignore = "Native WGPU window: brush options, two colours and palette, line, fill modes, face lock, texture zoom and size"]
 #[cfg(target_os = "windows")]
@@ -2886,6 +3668,9 @@ fn native_estudio_painting_workflow() {
         |a: &&geometry::Face, b: &&geometry::Face| from_middle(a).total_cmp(&from_middle(b));
     let near = cube.data().faces.iter().min_by(by_distance).unwrap().id;
     let far = cube.data().faces.iter().max_by(by_distance).unwrap().id;
+    // The middles of the pixels the gradient starts and ends at.
+    let [gradient_from, gradient_to] = gradient_ends(cube.face(near).unwrap())
+        .map(|end| end.map(|pixel| (pixel as f32 + 0.5) / 256.));
     let mut piece = Entity::new("Peça", None);
     piece.mesh = Some(cube);
     piece.material.texture = Some(texture);
@@ -2909,6 +3694,19 @@ fn native_estudio_painting_workflow() {
         },
         Box::new(move |cc| {
             let mut qa = NativeQa::new(cc, path, artifacts, shared);
+            // The middles of two pixels of the image, 64 by 40 pixels from corner to corner.
+            let [shape_from, shape_to] = [[40., 40.], [103., 79.]]
+                .map(|[x, y]: [f32; 2]| [(x + 0.5) / 256., (y + 0.5) / 256.]);
+            // A stroke that starts and ends outside the rectangle between them.
+            let [across_from, across_to] = [[30., 30.], [115., 90.]]
+                .map(|[x, y]: [f32; 2]| [(x + 0.5) / 256., (y + 0.5) / 256.]);
+            // Thirty pixels right and twenty down, from inside that rectangle.
+            let [piece_from, piece_to] = [[70., 60.], [100., 80.]]
+                .map(|[x, y]: [f32; 2]| [(x + 0.5) / 256., (y + 0.5) / 256.]);
+            // Where the pasted piece is held, and where it goes: over the straight line.
+            let [pasted_from, pasted_to] = [[100., 80.], [100., 184.]]
+                .map(|[x, y]: [f32; 2]| [(x + 0.5) / 256., (y + 0.5) / 256.]);
+            let stamp = |x: f32, y: f32| [(x + 0.5) / 256., (y + 0.5) / 256.];
             // Preencher by face fills the far face; the lock holds painting to the near one.
             qa.paint_faces = Some((far, near));
             qa.actions = VecDeque::from([
@@ -3022,6 +3820,242 @@ fn native_estudio_painting_workflow() {
                 Action::Key(Key::OpenBracket, false),
                 Action::Wait(2),
                 Action::Check("est_radius_down"),
+                // Formas: the outline of an ellipse, given up with Esc while the button is
+                // held, and a circle with Shift, undone with Ctrl+Z.
+                Action::Key(Key::U, false),
+                Action::Wait(3),
+                Action::Check("est_tool_shapes"),
+                Action::Screenshot("pintura-formas.png"),
+                Action::Click("Elipse"),
+                Action::Wait(2),
+                Action::Click("Contorno"),
+                Action::Wait(2),
+                Action::Check("est_paint_mark"),
+                Action::ImageHold(shape_from, shape_to, Modifiers::NONE),
+                Action::Wait(3),
+                Action::Check("est_shape_held"),
+                Action::Screenshot("pintura-formas-arraste.png"),
+                Action::Key(Key::Escape, false),
+                Action::Wait(2),
+                Action::Check("est_shape_none"),
+                Action::Release,
+                Action::Wait(2),
+                Action::Check("est_shape_none"),
+                Action::ImageHold(shape_from, shape_to, Modifiers::SHIFT),
+                Action::Wait(3),
+                Action::Release,
+                Action::Wait(3),
+                Action::Check("est_shape_circle"),
+                Action::Screenshot("pintura-formas-circulo.png"),
+                Action::Key(Key::Z, true),
+                Action::Wait(3),
+                Action::Check("est_shape_none"),
+                // Gradiente inside one face: smooth, then in bands, each undone with Ctrl+Z.
+                Action::Key(Key::D, false),
+                Action::Wait(3),
+                Action::Check("est_tool_gradient"),
+                // Since the Alt+click on the line both colours are red: one on the bare texture
+                // and X leave the gradient two to go between.
+                Action::ImageClick([0.5, 0.9], Modifiers::ALT),
+                Action::Wait(4),
+                Action::Key(Key::X, false),
+                Action::Wait(2),
+                Action::Check("est_gradient_colors"),
+                Action::Screenshot("pintura-gradiente.png"),
+                Action::Check("est_paint_mark"),
+                Action::ImageHold(gradient_from, gradient_to, Modifiers::NONE),
+                Action::Wait(3),
+                Action::Check("est_gradient_held"),
+                Action::Screenshot("pintura-gradiente-arraste.png"),
+                Action::Release,
+                Action::Wait(3),
+                Action::Check("est_gradient_face"),
+                Action::Key(Key::Z, true),
+                Action::Wait(3),
+                Action::Check("est_shape_none"),
+                Action::ClickControl("Faixas"),
+                Action::Wait(2),
+                Action::ImageHold(gradient_from, gradient_to, Modifiers::NONE),
+                Action::Wait(3),
+                Action::Release,
+                Action::Wait(3),
+                Action::Check("est_gradient_bands"),
+                Action::Screenshot("pintura-gradiente-faixas.png"),
+                Action::Key(Key::Z, true),
+                Action::Wait(3),
+                Action::Check("est_shape_none"),
+                // Selecionar área: a rectangle, the piece darker past it, the brush across its border, Delete with the
+                // piece still there, and Esc. The ants ask for few frames.
+                Action::Key(Key::M, false),
+                Action::Wait(3),
+                Action::Check("est_tool_area"),
+                Action::Screenshot("pintura-area-antes.png"),
+                Action::ImageHold(shape_from, shape_to, Modifiers::NONE),
+                Action::Wait(3),
+                Action::Check("est_area_held"),
+                Action::Screenshot("pintura-area-arraste.png"),
+                Action::Release,
+                Action::Wait(3),
+                Action::Check("est_area_marked"),
+                Action::Screenshot("pintura-area-marcada.png"),
+                Action::Check("est_area_on_piece"),
+                Action::Idle,
+                Action::Key(Key::B, false),
+                Action::Wait(2),
+                Action::ImageDrag(across_from, across_to),
+                Action::Wait(3),
+                Action::Check("est_area_stroke"),
+                Action::Screenshot("pintura-area-pincel.png"),
+                Action::Key(Key::Z, true),
+                Action::Wait(3),
+                Action::Check("est_area_marked"),
+                Action::Key(Key::Delete, false),
+                Action::Wait(3),
+                Action::Check("est_area_erased"),
+                Action::Screenshot("pintura-area-apagada.png"),
+                Action::Key(Key::Z, true),
+                Action::Wait(3),
+                Action::Check("est_area_marked"),
+                // Its pixels lifted by a drag, the arrows, a turn, Enter and Ctrl+Z; then lifted again and given up.
+                Action::Key(Key::M, false),
+                Action::Wait(3),
+                Action::Check("est_area_marked"),
+                Action::ImageHold(piece_from, piece_to, Modifiers::NONE),
+                Action::Wait(3),
+                Action::Check("est_piece_dragged"),
+                Action::Screenshot("pintura-pedaco-arraste.png"),
+                Action::Release,
+                Action::Wait(3),
+                Action::Check("est_piece_dragged"),
+                Action::Screenshot("pintura-pedaco.png"),
+                Action::Idle,
+                Action::Key(Key::ArrowRight, false),
+                Action::Chord(Key::ArrowDown, Modifiers::SHIFT),
+                Action::Wait(3),
+                Action::Check("est_piece_arrows"),
+                Action::Key(Key::R, false),
+                Action::Wait(3),
+                Action::Check("est_piece_turned"),
+                Action::Screenshot("pintura-pedaco-girado.png"),
+                Action::Key(Key::Enter, false),
+                Action::Wait(3),
+                Action::Check("est_piece_landed"),
+                Action::Screenshot("pintura-pedaco-pousado.png"),
+                Action::Key(Key::Z, true),
+                Action::Wait(3),
+                Action::Check("est_piece_none"),
+                Action::Key(Key::ArrowLeft, false),
+                Action::Wait(3),
+                Action::Check("est_piece_again"),
+                Action::Key(Key::Escape, false),
+                Action::Wait(3),
+                Action::Check("est_piece_none"),
+                // Copied, pasted, dragged and landed; cut, and pasted again by the button.
+                Action::Clipboard {
+                    clip: ClipKey::Copy,
+                    shift: false,
+                },
+                Action::Wait(3),
+                Action::Check("est_piece_none"),
+                Action::Clipboard {
+                    clip: ClipKey::Paste,
+                    shift: false,
+                },
+                Action::Wait(3),
+                Action::Check("est_clip_pasted"),
+                Action::ImageDrag(pasted_from, pasted_to),
+                Action::Wait(3),
+                Action::Check("est_clip_dragged"),
+                Action::Screenshot("pintura-colado.png"),
+                Action::Key(Key::Enter, false),
+                Action::Wait(3),
+                Action::Check("est_clip_landed"),
+                Action::Screenshot("pintura-colado-pousado.png"),
+                Action::Key(Key::Z, true),
+                Action::Wait(3),
+                Action::Check("est_clip_undone"),
+                Action::Clipboard {
+                    clip: ClipKey::Cut,
+                    shift: false,
+                },
+                Action::Wait(3),
+                Action::Check("est_clip_cut"),
+                Action::Screenshot("pintura-cortado.png"),
+                Action::ClickControl("Colar"),
+                Action::Wait(3),
+                Action::Check("est_clip_button"),
+                Action::Key(Key::Escape, false),
+                Action::Wait(3),
+                Action::Check("est_clip_cut"),
+                Action::Key(Key::Z, true),
+                Action::Wait(3),
+                Action::Check("est_clip_undone"),
+                Action::Key(Key::Escape, false),
+                Action::Wait(3),
+                Action::Check("est_area_gone"),
+                Action::Key(Key::B, false),
+                Action::Wait(2),
+                Action::Check("est_tool_brush"),
+                // Carimbo: nothing without an origin; the red line copied in each mode, and on
+                // the piece, with the marker and the dashes of where it reads.
+                Action::Check("est_paint_mark"),
+                Action::Key(Key::S, false),
+                Action::Wait(3),
+                Action::ImageDrag(stamp(100., 60.), stamp(140., 60.)),
+                Action::Wait(3),
+                Action::Check("est_stamp_none"),
+                Action::Screenshot("pintura-carimbo-sem-origem.png"),
+                Action::EditValue("Raio", "4"),
+                Action::Wait(2),
+                Action::PieceClick(Modifiers::CTRL),
+                Action::Wait(3),
+                Action::Check("est_stamp_on_piece"),
+                Action::ImageClick(stamp(100., 204.), Modifiers::CTRL),
+                Action::Wait(3),
+                Action::Check("est_stamp_marked"),
+                Action::ImageHold(stamp(100., 60.), stamp(140., 60.), Modifiers::NONE),
+                Action::Wait(3),
+                Action::Check("est_stamp_held"),
+                Action::Screenshot("pintura-carimbo-arraste.png"),
+                Action::Release,
+                Action::Wait(3),
+                Action::Check("est_stamp_first"),
+                Action::Screenshot("pintura-carimbo.png"),
+                Action::Check("est_paint_mark"),
+                Action::ImageDrag(stamp(152., 58.), stamp(182., 58.)),
+                Action::Wait(3),
+                Action::Check("est_stamp_aligned"),
+                Action::Key(Key::Z, true),
+                Action::Wait(3),
+                Action::Check("est_shape_none"),
+                Action::Click("Fixo"),
+                Action::Wait(2),
+                Action::ImageDrag(stamp(150., 100.), stamp(180., 100.)),
+                Action::Wait(3),
+                Action::Check("est_stamp_fixed"),
+                Action::Key(Key::Z, true),
+                Action::Wait(3),
+                Action::Check("est_shape_none"),
+                Action::PieceHold([40., 12.]),
+                Action::Wait(3),
+                Action::Check("est_stamp_piece_held"),
+                Action::Screenshot("pintura-carimbo-peca.png"),
+                Action::Release,
+                Action::Wait(3),
+                Action::Check("est_stamp_piece"),
+                Action::Key(Key::Z, true),
+                Action::Wait(3),
+                Action::Check("est_shape_none"),
+                // The first stroke too, and the brush as it was.
+                Action::Key(Key::Z, true),
+                Action::Wait(3),
+                Action::Click("Alinhado"),
+                Action::Wait(2),
+                Action::EditValue("Raio", "2"),
+                Action::Wait(2),
+                Action::Key(Key::B, false),
+                Action::Wait(2),
+                Action::Check("est_tool_brush"),
                 // Gerar da textura takes the place of the palette, and Ctrl+Z brings it back.
                 Action::Click("Cor do pincel"),
                 Action::Wait(3),
@@ -3179,6 +4213,7 @@ fn native_estudio_uv_workflow() {
     for (name, file) in [
         ("Atlas", "assets/atlas.png"),
         ("Atlas cheio", "assets/cheio.png"),
+        ("Atlas do cano", "assets/cano.png"),
     ] {
         let id = new_id();
         project.assets.push(Asset {
@@ -3194,6 +4229,36 @@ fn native_estudio_uv_workflow() {
             .unwrap();
         textures.push(id);
     }
+    // A pipe of eight walls as Auto UV lays it out, with room to spare: ten islands, each
+    // painted in two colours of its own, one above the other.
+    let pipe = geometry::primitives::generate(Primitive::Cylinder, 8, Default::default()).unwrap();
+    let faces: Vec<u32> = pipe.data().faces.iter().map(|face| face.id).collect();
+    let pipe = geometry::uv::auto_layout(&pipe, &faces, [256, 256], Some(60.))
+        .unwrap()
+        .mesh;
+    let mut painted = PaintImage::new(256, 256, TEXTURE_BASE).unwrap();
+    for (at, face) in pipe.data().faces.iter().enumerate() {
+        let corners = || {
+            face.corners
+                .iter()
+                .map(|corner| glam::Vec2::from(corner.uv) * 256.)
+        };
+        let low = corners().fold(glam::Vec2::INFINITY, glam::Vec2::min);
+        let high = corners().fold(glam::Vec2::NEG_INFINITY, glam::Vec2::max);
+        let shade = 60 + 18 * at as u8;
+        for y in low.y.floor() as u32..high.y.ceil() as u32 {
+            let top = (y as f32) < (low.y + high.y) / 2.;
+            let color = if top {
+                [shade, 90, 200, 255]
+            } else {
+                [230, shade, 70, 255]
+            };
+            for x in low.x.floor() as u32..high.x.ceil() as u32 {
+                painted.set_pixel(x, y, color);
+            }
+        }
+    }
+    painted.save(&root.join("assets/cano.png")).unwrap();
     // The atlas of the cube in the top-left of the image, each face in a cell of 64 pixels:
     // there is room at the right and below for the islands to move, grow and turn.
     let cube = geometry::primitives::generate(Primitive::Cube, 8, Default::default()).unwrap();
@@ -3240,7 +4305,12 @@ fn native_estudio_uv_workflow() {
     full.parent = Some(piece.id.clone());
     full.transform.position = [0., 0., -3.];
     full.material.texture = Some(textures[1].clone());
-    project.scenes[0].entities.extend([piece, full]);
+    // The pipe, a piece of its own farther behind.
+    let mut tube = Entity::new("Cano", None);
+    tube.mesh = Some(pipe);
+    tube.transform.position = [0., 0., -6.];
+    tube.material.texture = Some(textures[2].clone());
+    project.scenes[0].entities.extend([piece, full, tube]);
     oxy_core::persistence::save_project(&path, &project).unwrap();
     let report = Arc::new(Mutex::new(Report::default()));
     let shared = report.clone();
@@ -3413,6 +4483,35 @@ fn native_estudio_uv_workflow() {
                 Action::Wait(5),
                 Action::Check("est_uv_auto"),
                 Action::Screenshot("uv-auto.png"),
+                // Desdobrar on a painted pipe, a piece the open model does not have: the arrow
+                // opens the menu, a suggestion only sets the angle, and the click joins the
+                // walls at the size they had, with their painting, in one step of the undo.
+                Action::Click("Voltar à cena"),
+                Action::SelectEntity("Cano"),
+                Action::Click("Estúdio"),
+                Action::ClickControl("UV"),
+                Action::Wait(4),
+                Action::Click("Visualização"),
+                Action::Click("Enquadrar seleção"),
+                Action::Wait(3),
+                Action::Key(Key::A, true),
+                Action::Wait(3),
+                Action::Check("est_uv_mark"),
+                Action::Check("est_uv_pipe"),
+                Action::ClickControl("Opções do desdobrar"),
+                Action::Wait(3),
+                Action::Check("est_uv_unfold_menu"),
+                Action::Screenshot("uv-desdobrar-menu.png"),
+                Action::ClickControl("45°"),
+                Action::Wait(3),
+                Action::Check("est_uv_angle"),
+                Action::ClickControl("Desdobrar"),
+                Action::Wait(5),
+                Action::Check("est_uv_unfolded"),
+                Action::Screenshot("uv-desdobrar.png"),
+                Action::Key(Key::Z, true),
+                Action::Wait(4),
+                Action::Check("est_uv_folded_again"),
             ]);
             Ok(Box::new(qa))
         }),

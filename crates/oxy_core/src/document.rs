@@ -1,16 +1,13 @@
 //! Versioned editor documents. Units are metres, +Y is up, +Z faces the viewer.
 //! Euler angles are radians in XYZ order. Transforms use an explicit local pivot.
-use crate::{
-    animation::Clip,
-    graph::{Graph, Reference, node_references},
-};
+use crate::animation::Clip;
 use glam::{EulerRot, Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-pub const SCHEMA_VERSION: u32 = 6;
+pub const SCHEMA_VERSION: u32 = 7;
 pub type Id = String;
-/// The IDs a copy took: each original object, node and animation (and scene) to its copy.
+/// The IDs a copy took: each original object and animation (and scene) to its copy.
 pub type CopyMap = HashMap<Id, Id>;
 pub fn new_id() -> Id {
     uuid::Uuid::new_v4().to_string()
@@ -58,13 +55,6 @@ impl Value {
     }
     pub fn number(&self) -> Option<f64> {
         if let Self::Number(v) = self {
-            Some(*v)
-        } else {
-            None
-        }
-    }
-    pub fn boolean(&self) -> Option<bool> {
-        if let Self::Bool(v) = self {
             Some(*v)
         } else {
             None
@@ -322,7 +312,6 @@ pub struct Entity {
     pub controller: Option<Controller>,
     pub camera: Option<Camera>,
     pub ui: Option<UiElement>,
-    pub graph: Graph,
     /// The scripts the object runs, in this order; left out of the document while empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scripts: Vec<crate::script::ScriptRef>,
@@ -356,7 +345,6 @@ impl Entity {
             controller: None,
             camera: None,
             ui: None,
-            graph: Graph::default(),
             scripts: Vec::new(),
             clips: Vec::new(),
             model_source: None,
@@ -590,9 +578,6 @@ impl Scene {
             for clip in &mut e.clips {
                 clip.tracks.retain(|track| !ids.contains(&track.target));
             }
-            // Graph references intentionally retain the missing stable ID so validation
-            // identifies the affected node. Clearing an action target would mean "self"
-            // and could silently turn damage/removal onto a different object.
         }
         removed
     }
@@ -600,7 +585,7 @@ impl Scene {
         self.duplicate_subtree_with(id, &mut |_| new_id())
     }
     /// [`Scene::duplicate_subtree`] with the copies' IDs from `ids`, which gets the ID of each
-    /// original object, clip and node. It is asked again for an object whose ID it gave is
+    /// original object and clip. It is asked again for an object whose ID it gave is
     /// taken, so a generator of repeatable IDs moves on to another one.
     pub fn duplicate_subtree_with(
         &mut self,
@@ -627,7 +612,7 @@ impl Scene {
                 .ok_or_else(|| format!("Sem ID livre para a cópia de {}", copy.name))?;
             map.insert(copy.id.clone(), new);
         }
-        remap_entities_with(&mut copies, &map, ids)?;
+        remap_entities_with(&mut copies, &map, ids);
         let root = map[id].clone();
         if let Some(e) = copies.iter_mut().find(|e| e.id == root) {
             e.name.push_str(" (cópia)");
@@ -658,24 +643,21 @@ pub fn translate_entity_and_tracks(entities: &mut [Entity], target: &str, delta:
     }
 }
 /// Remaps only exact stable identifiers; names and relative paths remain untouched. Answers
-/// the whole map: `map` plus the new IDs of the clips and nodes.
-pub fn remap_entities(entities: &mut [Entity], map: &HashMap<Id, Id>) -> Result<CopyMap, String> {
+/// the whole map: `map` plus the new IDs of the clips.
+pub fn remap_entities(entities: &mut [Entity], map: &HashMap<Id, Id>) -> CopyMap {
     remap_entities_with(entities, map, &mut |_| new_id())
 }
-/// [`remap_entities`] with the new IDs of the clips and nodes `map` leaves out from `ids`,
+/// [`remap_entities`] with the new IDs of the clips `map` leaves out from `ids`,
 /// which gets each original ID.
 pub fn remap_entities_with(
     entities: &mut [Entity],
     map: &HashMap<Id, Id>,
     ids: &mut dyn FnMut(&str) -> Id,
-) -> Result<CopyMap, String> {
+) -> CopyMap {
     let mut map = map.clone();
     for e in entities.iter() {
         for clip in &e.clips {
             map.entry(clip.id.clone()).or_insert_with(|| ids(&clip.id));
-        }
-        for node in &e.graph.nodes {
-            map.entry(node.id.clone()).or_insert_with(|| ids(&node.id));
         }
     }
     for e in entities {
@@ -718,31 +700,8 @@ pub fn remap_entities_with(
                 }
             }
         }
-        let mut json = serde_json::to_value(&e.graph).map_err(|e| e.to_string())?;
-        remap_json(&mut json, &map);
-        e.graph = serde_json::from_value(json).map_err(|e| e.to_string())?;
     }
-    Ok(map)
-}
-fn remap_json(value: &mut serde_json::Value, map: &HashMap<Id, Id>) {
-    match value {
-        serde_json::Value::String(s) => {
-            if let Some(v) = map.get(s) {
-                *s = v.clone()
-            }
-        }
-        serde_json::Value::Array(a) => {
-            for v in a {
-                remap_json(v, map)
-            }
-        }
-        serde_json::Value::Object(o) => {
-            for v in o.values_mut() {
-                remap_json(v, map)
-            }
-        }
-        _ => {}
-    }
+    map
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AssetKind {
@@ -962,9 +921,8 @@ impl Project {
         self.scenes.iter_mut().find(|s| s.id == id)
     }
     /// The scene `text` names, as agents give it: its ID or, when no scene has that ID, its
-    /// name in any case, when no other scene has it. `what` is who gave it ("scene", "O
-    /// parâmetro scene do nó action.scene"…): the refusal says what it received and lists the
-    /// scenes.
+    /// name in any case, when no other scene has it. `what` is who gave it ("scene",
+    /// "start_scene"…): the refusal says what it received and lists the scenes.
     pub fn find_scene(&self, text: &str, what: &str) -> Result<&Scene, String> {
         if let Some(scene) = self.scene(text) {
             return Ok(scene);
@@ -1059,7 +1017,7 @@ impl Project {
         self.save_model_mapped(scene_id, entity_id, name)
             .map(|(model, _)| model)
     }
-    /// [`Self::save_model`] with the IDs the model took: each object, node and animation saved
+    /// [`Self::save_model`] with the IDs the model took: each object and animation saved
     /// to its copy in the model.
     pub fn save_model_mapped(
         &mut self,
@@ -1105,13 +1063,19 @@ impl Project {
     /// named `name`, as [`Self::save_model_mapped`] would save it, keeping the model's ID. The
     /// placements already made keep their pieces: they are copies, which only record the model
     /// they came from. A name another model has is refused.
+    ///
+    /// The new root keeps the old root's name, rotation and scale, so an update made from a
+    /// placement that was renamed, turned or scaled neither renames nor turns the placements
+    /// to come (the animations of the root turn with it, see [`crate::editing::carry_tracks`]);
+    /// a model of several roots, which placements put in a group at rest, gives its root the
+    /// model's name, no rotation and scale 1. Answers too what the root kept, for the answer.
     pub fn replace_model_mapped(
         &mut self,
         model: &str,
         scene_id: &str,
         entity_id: &str,
         name: impl Into<String>,
-    ) -> Result<CopyMap, String> {
+    ) -> Result<(CopyMap, String), String> {
         let name = name.into();
         if let Some(other) = self.model_named(&name).filter(|other| other.id != model) {
             return Err(format!(
@@ -1125,12 +1089,65 @@ impl Project {
         {
             return Err(renaming_files(&asset.name));
         }
-        let (pieces, map) = self.model_pieces(scene_id, entity_id)?;
+        let (mut pieces, map) = self.model_pieces(scene_id, entity_id)?;
         let asset = self
             .assets
             .iter_mut()
             .find(|a| a.id == model && a.kind == AssetKind::Model)
             .ok_or("Modelo não encontrado")?;
+        let roots: Vec<&Entity> = asset
+            .model
+            .iter()
+            .flatten()
+            .filter(|e| e.parent.is_none())
+            .collect();
+        // (name, rotation in radians, scale) the new root takes, and how the answer tells it.
+        let kept = match roots.as_slice() {
+            [root] => Some((
+                root.name.clone(),
+                root.transform.rotation,
+                root.transform.scale,
+                format!(
+                    "A raiz do modelo continua com o nome \"{}\", a rotação {} e a escala {} \
+                     da raiz anterior",
+                    root.name,
+                    shown_vector(root.transform.rotation.map(f32::to_degrees), "°"),
+                    shown_vector(root.transform.scale, "")
+                ),
+            )),
+            [] => None,
+            many => Some((
+                name.clone(),
+                [0.; 3],
+                [1.; 3],
+                format!(
+                    "O modelo tinha {} objetos na raiz, que as colocações punham num grupo: a \
+                     raiz nova se chama \"{name}\", como o modelo, sem rotação e com escala 1",
+                    many.len()
+                ),
+            )),
+        };
+        let told = match kept {
+            Some((root_name, rotation, scale, told)) => {
+                let root_id = &map[entity_id];
+                if let Some(root) = pieces.iter_mut().find(|e| &e.id == root_id) {
+                    let before = root.transform.clone();
+                    root.name = root_name;
+                    root.transform.rotation = rotation;
+                    root.transform.scale = scale;
+                    let after = root.transform.clone();
+                    crate::editing::carry_tracks(&mut pieces, root_id, &before, &after);
+                }
+                told
+            }
+            // A model whose pieces could not be read keeps the object as it is.
+            None => String::new(),
+        };
+        let asset = self
+            .assets
+            .iter_mut()
+            .find(|a| a.id == model && a.kind == AssetKind::Model)
+            .expect("found above");
         let before = (
             std::mem::replace(&mut asset.name, name),
             asset.model.replace(pieces),
@@ -1140,7 +1157,7 @@ impl Project {
             (asset.name, asset.model) = before;
             return Err(error);
         }
-        Ok(map)
+        Ok((map, told))
     }
     /// Where a new model called `name` keeps its pieces: inside the project file in the old
     /// layout, in the file `<folder>/<name>.modelo.json` in the tree layout (at the project's
@@ -1187,7 +1204,7 @@ impl Project {
             .cloned()
             .collect();
         let map: HashMap<_, _> = pieces.iter().map(|e| (e.id.clone(), new_id())).collect();
-        let map = remap_entities(&mut pieces, &map)?;
+        let map = remap_entities(&mut pieces, &map);
         let root_id = &map[entity_id];
         let offset = pieces
             .iter()
@@ -1207,7 +1224,7 @@ impl Project {
         self.instantiate_model_mapped(asset_id, scene_id)
             .map(|(root, _)| root)
     }
-    /// [`Self::instantiate_model`] with the IDs the copy took: each piece, node and animation
+    /// [`Self::instantiate_model`] with the IDs the copy took: each piece and animation
     /// of the model to its copy in the scene.
     pub fn instantiate_model_mapped(
         &mut self,
@@ -1217,7 +1234,7 @@ impl Project {
         self.instantiate_model_with(asset_id, scene_id, &mut |_| new_id())
     }
     /// [`Self::instantiate_model_mapped`] with the copies' IDs from `ids`, which gets the ID of
-    /// each piece, clip and node of the model (and the model's own for a group it adds): asked
+    /// each piece and clip of the model (and the model's own for a group it adds): asked
     /// again when an ID it gave is taken in the scene, as [`Scene::duplicate_subtree_with`].
     pub fn instantiate_model_with(
         &mut self,
@@ -1244,7 +1261,7 @@ impl Project {
         }
         let several = model.iter().filter(|e| e.parent.is_none()).count() != 1;
         let group_id = several.then(|| free(asset_id, "Modelo")).transpose()?;
-        let map = remap_entities_with(&mut model, &map, ids)?;
+        let map = remap_entities_with(&mut model, &map, ids);
         let mut roots: Vec<_> = model
             .iter()
             .filter(|e| e.parent.is_none())
@@ -1271,6 +1288,18 @@ impl Project {
             .extend(model);
         Ok((root, map))
     }
+}
+/// `[x, y, z]` with up to two decimals, each followed by `unit`, for messages.
+fn shown_vector(values: [f32; 3], unit: &str) -> String {
+    let shown: Vec<String> = values
+        .iter()
+        .map(|v| {
+            let rounded = (v * 100.).round() / 100.;
+            // -0 reads 0.
+            format!("{}{unit}", rounded + 0.)
+        })
+        .collect();
+    format!("[{}]", shown.join(", "))
 }
 /// Why an asset of a project of the tree layout keeps its name here: it is its file's, which
 /// rename_asset renames with the project's folder at hand.
@@ -1349,7 +1378,6 @@ pub fn validate_project(project: &Project) -> Result<(), String> {
                 return Err(format!("Identificador de objeto duplicado: {}", e.name));
             }
         }
-        validate_action_references(project, &scene.entities, None)?;
     }
     for asset in &project.assets {
         validate_model(project, asset)?;
@@ -1357,9 +1385,8 @@ pub fn validate_project(project: &Project) -> Result<(), String> {
     Ok(())
 }
 /// Checks the pieces of the model `asset` against `project`: what a scene's objects must be
-/// (as in a 3D scene), the surfaces they name, and the scenes, sounds and variables their logic
-/// names. A model without pieces passes. Opening a project of the tree layout makes a model that
-/// fails it unavailable, and the project opens all the same.
+/// (as in a 3D scene) and the surfaces they name. A model without pieces passes. Opening a project
+/// of the tree layout makes a model that fails it unavailable, and the project opens all the same.
 pub fn validate_model(project: &Project, asset: &Asset) -> Result<(), String> {
     let Some(model) = &asset.model else {
         return Ok(());
@@ -1374,11 +1401,10 @@ pub fn validate_model(project: &Project, asset: &Asset) -> Result<(), String> {
         background: None,
         entities: model.clone(),
     };
-    validate_scene(&scene, &assets)?;
-    validate_action_references(project, model, Some(&asset.name))
+    validate_scene(&scene, &assets)
 }
-/// Checks that the surfaces `entities` name (their bodies, colliders, attributes and nodes) are
-/// in `surfaces`.
+/// Checks that the surfaces `entities` name (their bodies, colliders and attributes) are in
+/// `surfaces`.
 fn validate_surface_references<'a>(
     entities: impl Iterator<Item = &'a Entity>,
     surfaces: &HashSet<&str>,
@@ -1393,11 +1419,7 @@ fn validate_surface_references<'a>(
         {
             return Err(format!("{}: superfície física ausente ({id})", entity.name));
         }
-        for value in entity
-            .attributes
-            .values()
-            .chain(entity.graph.nodes.iter().flat_map(|n| n.params.values()))
-        {
+        for value in entity.attributes.values() {
             if let Some(id) = value.surface()
                 && !surfaces.contains(id)
             {
@@ -1419,7 +1441,6 @@ fn validate_scene(scene: &Scene, assets: &HashMap<&str, &Asset>) -> Result<(), S
     if let Some(background) = &scene.background {
         background.check(scene)?;
     }
-    let owned_ids: HashSet<_> = ids.iter().map(|id| (*id).to_owned()).collect();
     for e in &scene.entities {
         crate::character::validate(scene, e, &view)
             .map_err(|error| format!("{}: {error}", e.name))?;
@@ -1559,9 +1580,6 @@ fn validate_scene(scene: &Scene, assets: &HashMap<&str, &Asset>) -> Result<(), S
         for clip in &e.clips {
             clip.validate(&ids)?;
         }
-        e.graph
-            .validate(&owned_ids)
-            .map_err(|error| format!("Lógica de {}: {error}", e.name))?;
         crate::script::validate(&e.scripts).map_err(|error| format!("{}: {error}", e.name))?;
     }
     Ok(())
@@ -1581,71 +1599,11 @@ fn scene_list<'a>(scenes: impl Iterator<Item = &'a Scene>) -> String {
     let text = serde_json::to_string(&listed).unwrap_or_default();
     with_more(text, scenes.len())
 }
-/// The names of up to [`SCENES_LISTED`] of the project's scenes, for messages people read.
-fn scene_names(project: &Project) -> String {
-    let names: Vec<&str> = project
-        .scenes
-        .iter()
-        .take(SCENES_LISTED)
-        .map(|s| s.name.as_str())
-        .collect();
-    with_more(names.join(", "), project.scenes.len())
-}
 fn with_more(mut text: String, scenes: usize) -> String {
     if scenes > SCENES_LISTED {
         text.push_str(&format!(" e mais {}", scenes - SCENES_LISTED));
     }
     text
-}
-
-/// The scenes, audios, clips and game variables named by the logic of `entities`, a scene's
-/// objects or the pieces of the model named `model`. Clips are checked in scenes only: a model
-/// may name the clip of an object it is placed with, such as the visitor of its area.
-fn validate_action_references(
-    project: &Project,
-    entities: &[Entity],
-    model: Option<&str>,
-) -> Result<(), String> {
-    let clips: HashSet<_> = entities
-        .iter()
-        .flat_map(|e| e.clips.iter().map(|clip| clip.id.as_str()))
-        .collect();
-    for e in entities {
-        for node in &e.graph.nodes {
-            let missing = node_references(node).find(|(param, reference, _)| {
-                let id = node.text(param.id);
-                !id.is_empty()
-                    && match reference {
-                        Reference::Scene => project.scene(id).is_none(),
-                        Reference::Audio => !project
-                            .asset(id)
-                            .is_some_and(|a| a.kind == AssetKind::Audio),
-                        Reference::Clip => model.is_none() && !clips.contains(id),
-                        Reference::Variable => crate::variables::get(project, id).is_none(),
-                        _ => false,
-                    }
-            });
-            if let Some((param, reference, _)) = missing {
-                // A piece exists only in its model: the scenes do not show it.
-                let holder = model.map_or(String::new(), |name| format!("modelo {name}, "));
-                let label = crate::graph::definition(&node.operation).map_or("", |d| d.label);
-                let scenes = if reference == Reference::Scene {
-                    format!(". Cenas: {}", scene_names(project))
-                } else {
-                    String::new()
-                };
-                return Err(format!(
-                    "Referência quebrada: {holder}objeto {}, nó {label} ({}): o parâmetro {} \
-                     recebeu \"{}\"{scenes}",
-                    e.name,
-                    node.operation,
-                    param.id,
-                    node.text(param.id)
-                ));
-            }
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -1844,21 +1802,17 @@ mod tests {
             Background::Color(Background::DARK)
         );
         // A checkout may turn the file's line endings into CRLF; the rest is compared as is. The
-        // parkour of 0.6 is format 5, and format 6 leaves out the empty pieces of its images
-        // and sounds; the one that ships is format 6, in folders.
-        for (path, empty) in [
-            (
-                "tests/fixtures/parkour-0.6/project.oxy.json",
-                Some(",\n      \"model\": null"),
-            ),
-            ("../../examples/parkour/project.oxy.json", None),
+        // fixture of 0.6 is format 5, converted on the way.
+        for (path, current) in [
+            ("tests/fixtures/formato-5/project.oxy.json", false),
+            ("../../examples/parkour/project.oxy.json", true),
         ] {
-            let mut example = std::fs::read_to_string(
+            let example = std::fs::read_to_string(
                 std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(path),
             )
             .unwrap()
             .replace("\r\n", "\n");
-            let parkour: Project = serde_json::from_str(&example).unwrap();
+            let parkour = crate::migration::read(example.as_bytes()).unwrap();
             assert!(
                 parkour
                     .scenes
@@ -1866,14 +1820,8 @@ mod tests {
                     .all(|s| s.background == Some(Background::Sky)),
                 "{path}"
             );
-            if let Some(empty) = empty {
-                example = example.replace(empty, "");
-            }
-            assert_eq!(
-                serde_json::to_string_pretty(&parkour).unwrap(),
-                example,
-                "{path}"
-            );
+            let written = serde_json::to_string_pretty(&parkour).unwrap();
+            assert!(written == example || !current, "{path}");
         }
 
         p.scenes[0].background = Some(Background::Color([0.25, 0.5, 0.75, 1.]));
@@ -1970,27 +1918,6 @@ mod tests {
             .insert("target".into(), Value::Object(Some(new_id())));
         p.scenes[0].entities.push(e);
         assert!(validate_project(&p).is_err());
-    }
-    #[test]
-    fn duplicate_remaps_animation_action_to_duplicate_clip() {
-        let mut scene = Scene::new("s", SceneKind::ThreeD);
-        let mut e = Entity::new("actor", None);
-        let clip = Clip::new("Ataque");
-        let mut node = crate::graph::Node::new("action.animation", [0., 0.]);
-        node.params
-            .insert("clip".into(), Value::Text(clip.id.clone()));
-        e.clips.push(clip);
-        e.graph.nodes.push(node);
-        let id = e.id.clone();
-        scene.entities.push(e);
-        let duplicate = scene.duplicate_subtree(&id).unwrap();
-        let e = scene.entity(&duplicate).unwrap();
-        assert_eq!(e.graph.nodes[0].text("clip"), e.clips[0].id);
-        assert_ne!(e.clips[0].id, scene.entity(&id).unwrap().clips[0].id);
-        assert_ne!(
-            e.graph.nodes[0].id,
-            scene.entity(&id).unwrap().graph.nodes[0].id
-        );
     }
     #[test]
     fn editable_model_roundtrip_and_instantiation() {

@@ -6,13 +6,13 @@
 //! to keep and is refused. Only on the object running, and only the values attributes hold
 //! (and nil) as data. The queue has room for so many calls and so much text (see
 //! `TimerRoom`): a timer past it is a limit, which stops the script on its object.
-//! `self:after(seconds, Module.f, ...)` calls `Module.f(self, ...)` once, as Esperar sem bloquear
-//! waits; `self:sequence(interval, Module.f, items)` calls it with the k-th item (k-1) ×
-//! `interval` after it was asked, as `self:after` would: the first on the next step, the others
-//! on the grid of a graph's waits. The four answer the number `self:cancel` takes.
+//! `self:after(seconds, Module.f, ...)` calls `Module.f(self, ...)` once, at the first step that
+//! many seconds later, never in the step that asked; `self:sequence(interval, Module.f, items)`
+//! calls it with the k-th item (k-1) × `interval` after it was asked, as `self:after` would: the
+//! first on the next step. The four answer the number `self:cancel` takes.
 use super::ScriptArg;
 use super::handles::{self, MARK_OBJECT, MARK_SURFACE, decode};
-use super::host::{Limit, Shared, api, locate};
+use super::host::{Limit, Shared, api, stack};
 use crate::document::{Id, Value};
 use crate::runtime::{FIXED_DT, MAX_WAIT, Runtime};
 use mlua::{Function, Lua, MultiValue, Table, Value as LuaValue};
@@ -133,8 +133,12 @@ pub(crate) enum Repeat {
     Once,
     /// `self:every`: the same call again after these seconds.
     Every(f64),
-    /// `self:sequence` and `self:schedule`: the calls still to come.
-    Steps(VecDeque<TimerStep>),
+    /// `self:sequence` and `self:schedule`: the calls still to come, and a sequence's interval
+    /// (its second call waits one step less, so the delays alone do not tell it).
+    Steps {
+        rest: VecDeque<TimerStep>,
+        every: Option<f64>,
+    },
 }
 
 /// One call of a timer: `function` after `delay` seconds of game time, counted from the call
@@ -232,7 +236,10 @@ pub(crate) fn sequence(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<Function>
                     });
                 }
                 let first = steps.pop_front();
-                let then = Repeat::Steps(steps);
+                let then = Repeat::Steps {
+                    rest: steps,
+                    every: Some(interval),
+                };
                 queue(lua, &s, runtime, &owner, &script, first, then)
             })
         },
@@ -267,7 +274,10 @@ pub(crate) fn schedule(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<Function>
                 });
             }
             let first = steps.pop_front();
-            let then = Repeat::Steps(steps);
+            let then = Repeat::Steps {
+                rest: steps,
+                every: None,
+            };
             queue(lua, &s, runtime, &owner, &script, first, then)
         })
     })
@@ -306,7 +316,7 @@ fn queue(
     match runtime.add_script_timer(owner, script, first, then) {
         Some(id) => Ok(id as f64),
         None => {
-            s.overran(Limit::Timers, locate(lua));
+            s.overran_at(Limit::Timers, stack(lua));
             Err(Limit::Timers.message(&s.limits.get()))
         }
     }

@@ -1,18 +1,19 @@
 //! The `Runtime`'s side of scripts (see `crate::script`): the host, kept out of the state as a
 //! cache and created only when a scene attaches a script; the callbacks events call and the
-//! timers scripts ask for, which are tasks in the same queues as the graph's (in the state);
+//! timers scripts ask for, which are the tasks of the runtime's queues (in the state);
 //! the scripts stopped on an object by a limit (per scene, in the state); and the errors told
 //! once per run with how often they happened (in the run's state, since they decide which
 //! lines the log gets).
+use super::characters::state;
 use super::*;
+use crate::character::{CharacterState, MovementEvent};
 use crate::script::{
     Callback, Callbacks, Module, Repeat, ScriptArg, ScriptCall, ScriptError, ScriptHost,
-    ScriptTask, Share, Timer, TimerStep, timers,
+    ScriptTask, Share, StackFrame, Timer, TimerStep, timers,
 };
 use std::borrow::Cow;
 use std::collections::btree_map::Entry;
 use std::rc::Rc;
-use std::sync::LazyLock;
 
 /// A script error a run told (see [`Runtime::script_error_counts`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,6 +31,26 @@ pub struct ScriptErrorCount {
     pub count: u64,
     /// Whether it stopped the script on the object (a limit went past).
     pub stopped: bool,
+    /// The project's levels the first one went through, innermost first; empty for the kinds
+    /// that have none (see [`ScriptError::stack`]).
+    pub stack: Vec<StackFrame>,
+    /// The text the first one came with before it was translated: Luau's, in English, or the
+    /// refusal of an API function (see [`ScriptError::original`]).
+    pub original: Option<String>,
+}
+
+/// What the first of a told error carried besides its line (see `RunState`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ErrorDetail {
+    stack: Vec<StackFrame>,
+    original: Option<String>,
+}
+
+impl ErrorDetail {
+    /// Whether the stack goes through the script `path`.
+    pub(super) fn goes_through(&self, path: &str) -> bool {
+        self.stack.iter().any(|frame| frame.path == path)
+    }
 }
 
 /// What tells a repeat of a script error on an object: the script line it happened at, and
@@ -75,12 +96,6 @@ fn sentence(error: &ScriptError) -> String {
     }
 }
 
-/// The outputs of a script's task: none, shared.
-pub(super) fn no_outputs() -> Arc<BTreeMap<(Id, String), Value>> {
-    static NONE: LazyLock<Arc<BTreeMap<(Id, String), Value>>> = LazyLock::new(Arc::default);
-    NONE.clone()
-}
-
 /// The callback `event` calls on the scripts of `owner`; none when it is not `owner`'s to hear.
 fn callback_of(event: &RuntimeEvent, owner: &str) -> Option<Callback> {
     Some(match event {
@@ -99,7 +114,7 @@ fn callback_of(event: &RuntimeEvent, owner: &str) -> Option<Callback> {
 
 /// What `event` passes its callback after `self`: an input action by its name in `project`, as
 /// the person named it.
-fn callback_args(event: &RuntimeEvent, time: f64, project: &Project) -> Vec<ScriptArg> {
+fn callback_args(event: &RuntimeEvent, project: &Project) -> Vec<ScriptArg> {
     let text = |text: &str| ScriptArg::Value(Value::Text(text.to_owned()));
     let action = |id: &str| text(&crate::input_actions::label(project, id));
     match event {
@@ -110,18 +125,46 @@ fn callback_args(event: &RuntimeEvent, time: f64, project: &Project) -> Vec<Scri
             vec![ScriptArg::Value(Value::Object(Some(other.clone())))]
         }
         RuntimeEvent::Animation { marker, clip, .. } => vec![text(marker), text(clip)],
-        // Provisional: the kind and the values the graph's Evento de personagem gives.
-        RuntimeEvent::Movement(record) => {
-            let mut fields = vec![(
-                "kind",
-                Value::Text(movement_nodes::event_kind(&record.event).into()),
-            )];
-            fields.extend(movement_nodes::event_values(event, time));
-            vec![ScriptArg::Record(fields)]
-        }
+        RuntimeEvent::Movement(record) => vec![ScriptArg::Record(character_event(
+            &record.event,
+            &record.state,
+        ))],
         RuntimeEvent::Pause(paused) => vec![ScriptArg::Value(Value::Bool(*paused))],
         _ => Vec::new(),
     }
+}
+
+/// The fields of `on_character`'s event (the `CharacterEvent` type): the kind, the values of
+/// `event_values` under their old names, which stay as synonyms, and the names of
+/// `obj.character`'s properties. `support_point` and `support_normal` are always the support's,
+/// zero in the air, as the properties read; in a "side" event `point` and `normal` are the
+/// contact's, and `contact_point` and `contact_normal` name them, present only there.
+fn character_event(movement: &MovementEvent, state: &CharacterState) -> Vec<(&'static str, Value)> {
+    let mut fields = vec![("kind", Value::Text(state::event_kind(movement).into()))];
+    let values = state::event_values(movement, state);
+    let value = |key: &str| {
+        values
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| v.clone())
+            .expect("a field of the character event")
+    };
+    let state_value = |key: &str| state::state_value(state, key).expect("a character state field");
+    let mut aliases = vec![
+        ("own_velocity", value("relative")),
+        ("horizontal_velocity", value("horizontal")),
+        ("support_point", state_value("point")),
+        ("support_normal", state_value("normal")),
+    ];
+    if matches!(movement, MovementEvent::SideContact { .. }) {
+        aliases.extend([
+            ("contact_point", value("point")),
+            ("contact_normal", value("normal")),
+        ]);
+    }
+    fields.extend(values);
+    fields.extend(aliases);
+    fields
 }
 
 impl Runtime {
@@ -132,7 +175,7 @@ impl Runtime {
             match ScriptHost::new(self.script_sources.clone()) {
                 Ok(host) => self.scripts = Some(host),
                 Err(error) => {
-                    self.tell_once(String::new(), ErrorPlace::Text(error.clone()), error, None)
+                    self.tell_once(String::new(), ErrorPlace::Text(error.clone()), error, None);
                 }
             }
         }
@@ -188,7 +231,7 @@ impl Runtime {
                         "{} Os objetos com este script ficam sem ele.",
                         sentence(error)
                     );
-                    self.tell_once(String::new(), ErrorPlace::of(error), text, error.location());
+                    self.tell_error_once(String::new(), error, text);
                 }
             }
         }
@@ -205,24 +248,14 @@ impl Runtime {
             Some((module.path.clone(), module.callbacks)),
         );
         // What the scene hears may grow with it.
-        self.event_operations.take();
+        self.event_catalog.take();
         for (name, line, near) in &module.unknown {
             let error = crate::script::unknown_callback(path, name, *line, *near);
-            self.tell_once(
-                String::new(),
-                ErrorPlace::of(&error),
-                sentence(&error),
-                error.location(),
-            );
+            self.tell_error_once(String::new(), &error, sentence(&error));
         }
         if let Err(message) = &module.attributes {
             let error = crate::script::undeclared_attributes(path, message);
-            self.tell_once(
-                String::new(),
-                ErrorPlace::of(&error),
-                sentence(&error),
-                error.location(),
-            );
+            self.tell_error_once(String::new(), &error, sentence(&error));
         }
     }
 
@@ -243,8 +276,36 @@ impl Runtime {
                 .any(|(o, p)| o == owner && p == path)
     }
 
+    /// Whether a script of the scene defines `callback`.
+    pub(super) fn hears(&self, callback: Callback) -> bool {
+        self.event_catalog().heard.contains(callback)
+    }
+
+    pub(super) fn event_catalog(&self) -> &EventCatalog {
+        self.event_catalog.get_or_init(|| {
+            let mut catalog = EventCatalog::default();
+            for (i, e) in self.scene().entities.iter().enumerate() {
+                // The scripts loaded that hear something; one that did not load hears nothing.
+                let scripts: Vec<_> = e
+                    .scripts
+                    .iter()
+                    .filter_map(|s| self.script_callbacks.get(&s.path)?.as_ref())
+                    .filter(|(_, callbacks)| !callbacks.is_empty())
+                    .cloned()
+                    .collect();
+                for (_, callbacks) in &scripts {
+                    catalog.heard = catalog.heard.union(*callbacks);
+                }
+                if !scripts.is_empty() {
+                    catalog.owners.push((i, scripts));
+                }
+            }
+            catalog
+        })
+    }
+
     /// The tasks `event` gives the scripts `entity` attaches (`scripts`, from the catalog), in
-    /// their order, after its graph's.
+    /// their order.
     pub(super) fn script_event_tasks(
         &self,
         event: &RuntimeEvent,
@@ -261,26 +322,23 @@ impl Runtime {
             if !callbacks.contains(callback) || self.script_stopped(&entity.id, script) {
                 continue;
             }
-            let ((other, activation, trajectory), args) = heard.get_or_insert_with(|| {
+            let ((activation, trajectory), args) = heard.get_or_insert_with(|| {
                 (
                     self.event_context(event, &entity.id, generated_activation),
-                    callback_args(event, self.game_time(), &self.project),
+                    callback_args(event, &self.project),
                 )
             });
             found.push(Task {
                 due: self.game_time(),
                 owner: entity.id.clone(),
-                target: TaskTarget::Script(ScriptTask {
+                script: ScriptTask {
                     script: script.clone(),
                     function: Cow::Borrowed(callback.name()),
                     args: args.clone(),
                     timer: None,
-                }),
+                },
                 context: Context {
-                    owner: entity.id.clone(),
-                    other: other.clone(),
                     activation: *activation,
-                    outputs: no_outputs(),
                     hits: None,
                     trajectory: trajectory.clone(),
                 },
@@ -319,17 +377,14 @@ impl Runtime {
                 self.ready.push_back(Task {
                     due: self.game_time(),
                     owner: owner.clone(),
-                    target: TaskTarget::Script(ScriptTask {
+                    script: ScriptTask {
                         script,
                         function: Cow::Borrowed(Callback::Start.name()),
                         args: Vec::new(),
                         timer: None,
-                    }),
+                    },
                     context: Context {
-                        owner: owner.clone(),
-                        other: Some(owner.clone()),
                         activation: 0,
-                        outputs: no_outputs(),
                         hits: None,
                         trajectory: None,
                     },
@@ -345,12 +400,9 @@ impl Runtime {
         let Task {
             due,
             owner,
-            target: TaskTarget::Script(script),
+            script,
             context,
-        } = task
-        else {
-            unreachable!("only a script's task reaches run_script_task");
-        };
+        } = task;
         if self.script_stopped(&owner, &script.script) {
             return None;
         }
@@ -362,7 +414,7 @@ impl Runtime {
             return Some(Task {
                 due,
                 owner,
-                target: TaskTarget::Script(script),
+                script,
                 context,
             });
         }
@@ -391,14 +443,14 @@ impl Runtime {
                     args.clone(),
                     Repeat::Every(interval),
                 )),
-                Repeat::Steps(mut rest) => rest.pop_front().map(|step| {
+                Repeat::Steps { mut rest, every } => rest.pop_front().map(|step| {
                     // The next call holds the rest; this one's data leaves with it.
                     share.give_back(1, timers::text_of(&args));
                     (
                         step.delay,
                         Cow::Owned(step.function.to_string()),
                         step.args,
-                        Repeat::Steps(rest),
+                        Repeat::Steps { rest, every },
                     )
                 }),
             };
@@ -477,10 +529,13 @@ impl Runtime {
         for copied in std::mem::take(&mut self.copies_to_start) {
             self.start_copied_scripts(&copied);
         }
+        // Defensive: scene.change already raises a script error for a scene the project lacks,
+        // and the run's scenes are the project's, so a script does not normally get here.
         if let Some(scene) = scene
             && let Err(error) = self.change_scene_from_logic(&scene)
         {
-            self.log(format!("A troca de cena pedida por {path} falhou: {error}"));
+            let line = format!("A troca de cena pedida por {path} falhou: {error}");
+            self.log_from(LogLevel::Error, line, Some(owner), None);
         }
         call
     }
@@ -490,11 +545,8 @@ impl Runtime {
         if stops {
             self.disabled_scripts
                 .insert((owner.to_owned(), path.to_owned()));
-            // Its tasks go; the graph and the object's other scripts go on.
-            let its = |task: &Task| {
-                task.owner == owner
-                    && matches!(&task.target, TaskTarget::Script(s) if &*s.script == path)
-            };
+            // Its tasks go; the object's other scripts go on.
+            let its = |task: &Task| task.owner == owner && &*task.script.script == path;
             self.ready.retain(|task| !its(task));
             self.waiting.retain(|task| !its(task));
         }
@@ -505,12 +557,7 @@ impl Runtime {
         if stops {
             text.push_str(" Script interrompido neste objeto.");
         }
-        self.tell_once(
-            owner.to_owned(),
-            ErrorPlace::of(error),
-            text,
-            error.location(),
-        );
+        self.tell_error_once(owner.to_owned(), error, text);
     }
 
     /// Queues a timer of the script `script` on `owner`: `first` after its delay of game time,
@@ -526,7 +573,7 @@ impl Runtime {
         then: Repeat,
     ) -> Option<u64> {
         let rest = match &then {
-            Repeat::Steps(steps) => Some(steps),
+            Repeat::Steps { rest, .. } => Some(rest),
             Repeat::Once | Repeat::Every(_) => None,
         };
         let (calls, text) = rest.into_iter().flatten().fold(
@@ -569,9 +616,7 @@ impl Runtime {
     /// (the numbers are the run's); whether any of it was still to come.
     pub(crate) fn cancel_script_timer(&mut self, owner: &str, id: u64) -> bool {
         let its = |task: &Task| {
-            task.owner == owner
-                && matches!(&task.target, TaskTarget::Script(s)
-                    if s.timer.as_ref().is_some_and(|t| t.id == id))
+            task.owner == owner && task.script.timer.as_ref().is_some_and(|t| t.id == id)
         };
         let before = self.ready.len() + self.waiting.len();
         self.ready.retain(|task| !its(task));
@@ -591,10 +636,29 @@ impl Runtime {
         match self.run.script_errors.entry((owner, place)) {
             Entry::Occupied(mut told) => told.get_mut().1 += 1,
             Entry::Vacant(new) => {
+                let owner = new.key().0.clone();
                 new.insert((text.clone(), 1));
-                self.log_at(text, script);
+                let object = Some(owner.as_str()).filter(|id| !id.is_empty());
+                self.log_from(LogLevel::Error, text, object, script);
             }
         }
+    }
+
+    /// [`tell_once`](Self::tell_once) for `error`, told as `text`, keeping out of the state the
+    /// stack and Luau's text of the first one at its place: the first in the run, or the first
+    /// since a reload renewed a script its stack went through (see `reload_scripts`).
+    fn tell_error_once(&mut self, owner: Id, error: &ScriptError, text: String) {
+        let place = ErrorPlace::of(error);
+        if !error.stack.is_empty() || error.original.is_some() {
+            self.run
+                .script_error_details
+                .entry((owner.clone(), place.clone()))
+                .or_insert_with(|| ErrorDetail {
+                    stack: error.stack.clone(),
+                    original: error.original.clone(),
+                });
+        }
+        self.tell_once(owner, place, text, error.location());
     }
 
     /// The script errors told in the run: the object (empty for a script that did not load),
@@ -623,6 +687,12 @@ impl Runtime {
                         None => (None, 0, false),
                     },
                 };
+                let detail = self
+                    .run
+                    .script_error_details
+                    .get(&(owner.clone(), place.clone()))
+                    .cloned()
+                    .unwrap_or_default();
                 ScriptErrorCount {
                     object: owner.clone(),
                     path,
@@ -630,6 +700,8 @@ impl Runtime {
                     text: text.clone(),
                     count: *count,
                     stopped,
+                    stack: detail.stack,
+                    original: detail.original,
                 }
             })
             .collect()
@@ -654,13 +726,9 @@ impl Runtime {
         self.ready
             .iter()
             .chain(&self.waiting)
-            .filter_map(|task| match &task.target {
-                TaskTarget::Script(ScriptTask {
-                    script,
-                    timer: Some(timer),
-                    ..
-                }) => Some((task.owner.as_str(), &**script, timer.id)),
-                _ => None,
+            .filter_map(|task| {
+                let timer = task.script.timer.as_ref()?;
+                Some((task.owner.as_str(), &*task.script.script, timer.id))
             })
             .collect()
     }
@@ -675,7 +743,7 @@ impl Runtime {
     pub(crate) fn replace_script_host(&mut self, host: ScriptHost) {
         self.scripts = Some(host);
         self.script_callbacks.clear();
-        self.event_operations.take();
+        self.event_catalog.take();
         for path in self.attached_scripts() {
             self.load_script(&path);
         }
@@ -700,19 +768,81 @@ fn timer_task(
     Task {
         due,
         owner: owner.to_owned(),
-        target: TaskTarget::Script(ScriptTask {
+        script: ScriptTask {
             script,
             function,
             args,
             timer: Some(timer),
-        }),
+        },
         context: Context {
-            owner: owner.to_owned(),
-            other: None,
             activation: 0,
-            outputs: no_outputs(),
             hits: None,
             trajectory: None,
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::script::registry::{TYPES, TypeDef};
+    use std::collections::BTreeSet;
+
+    /// The fields `CharacterEvent` declares, with whether each is optional.
+    fn declared() -> Vec<(&'static str, bool)> {
+        let ty = TYPES
+            .iter()
+            .find(|ty| ty.name == "CharacterEvent")
+            .expect("the CharacterEvent type");
+        let TypeDef::Table(fields) = ty.def else {
+            panic!("CharacterEvent is a table of fields");
+        };
+        fields
+            .iter()
+            .map(|f| (f.name, f.ty.ends_with('?')))
+            .collect()
+    }
+
+    /// The keys `on_character` gets for `movement`, in order.
+    fn keys(movement: MovementEvent) -> Vec<&'static str> {
+        character_event(&movement, &CharacterState::new(Vec3::ZERO, 0.))
+            .into_iter()
+            .map(|(key, _)| key)
+            .collect()
+    }
+
+    /// The type luau-lsp reads (closed: a name it lacks is an error in `--!strict`) and the
+    /// table the runtime builds name the same fields, without luau-lsp in the test.
+    #[test]
+    fn the_character_event_type_names_the_fields_the_runtime_gives() {
+        let declared = declared();
+        let names: BTreeSet<&str> = declared.iter().map(|(name, _)| *name).collect();
+        assert_eq!(names.len(), declared.len(), "a field declared twice");
+        let side = keys(MovementEvent::SideContact {
+            object: "parede".into(),
+            point: Vec3::X,
+            normal: Vec3::X,
+        });
+        let side_set: BTreeSet<&str> = side.iter().copied().collect();
+        assert_eq!(side_set.len(), side.len(), "a key given twice: {side:?}");
+        assert_eq!(side_set, names);
+        // In another event only contact_point and contact_normal are left out, and they are
+        // typed optional (other optional fields are keys whose value may be nil).
+        let landed = keys(MovementEvent::Landed { impact_speed: 1. });
+        let landed_set: BTreeSet<&str> = landed.iter().copied().collect();
+        assert_eq!(
+            landed_set.len(),
+            landed.len(),
+            "a key given twice: {landed:?}"
+        );
+        let absent: BTreeSet<&str> = names.difference(&landed_set).copied().collect();
+        assert_eq!(absent, BTreeSet::from(["contact_normal", "contact_point"]));
+        for (name, optional) in &declared {
+            assert!(
+                !absent.contains(name) || *optional,
+                "{name} is absent but not optional"
+            );
+        }
+        assert!(landed_set.is_subset(&names));
     }
 }

@@ -11,7 +11,7 @@ pub(super) const MIN_SPEED: f32 = 0.1;
 pub(super) const MAX_SPEED: f32 = 100.;
 pub(super) const MIN_SENSITIVITY: f32 = 0.0005;
 pub(super) const MAX_SENSITIVITY: f32 = 0.02;
-pub(super) const HELP: &str = "RMB + mouse olhar · RMB + WASD mover · E subir / C descer · Shift rápido · Ctrl preciso · RMB + roda velocidade";
+pub(super) const HELP: &str = "Botão direito + mouse olhar · botão direito + WASD mover · E subir / C descer · Shift rápido · Ctrl preciso · botão direito + roda velocidade";
 
 #[derive(Default)]
 pub(super) struct Navigation {
@@ -223,8 +223,7 @@ impl Editor {
     }
     pub(super) fn navigation_blocked(&self, ctx: &egui::Context) -> bool {
         self.home.visible
-            || !matches!(self.tab, Tab::Scene | Tab::Studio)
-            || self.showing_game()
+            || self.playing()
             || self.scene().kind != SceneKind::ThreeD
             || self.play.capture
             || self.modeling.creation.is_some()
@@ -237,14 +236,15 @@ impl Editor {
             || self.body_dragging()
             || self.pending_preferences.is_some()
             || self.new_project.is_some()
+            || self.node_project.is_some()
             || self.scene_dialog.is_some()
             || self.pending.is_some()
             || self.library.dialog_open()
             || self.spatial.fit.is_some()
-            || self.logic_ui.inputs
-            || self.logic_ui.variables_open()
-            || self.logic_ui.guide
-            || crate::graph_ui::text_input_active(ctx)
+            || self.game_dialogs.inputs
+            || self.game_dialogs.variables_open()
+            || self.game_dialogs.guide
+            || oxy_render::input::text_input_active(ctx)
             || egui::Popup::is_any_open(ctx)
             || ctx.memory(|m| m.top_modal_layer().is_some())
     }

@@ -5,8 +5,8 @@
 //! point: where it stops coming nearer it gives up and says why, instead of solving the level.
 //! The character may be in any scene: the bot takes over once that scene runs, and starts its
 //! path over each time that scene starts again. A point may make it stand until an object, such
-//! as a moving platform, comes within reach, and logic that holds the character (Bloquear /
-//! liberar entrada) is told apart from a wall.
+//! as a moving platform, comes within reach, and a script that holds the character
+//! (`obj.character:block`) is told apart from a wall.
 use crate::{
     character::{CharacterConfig, CharacterState, axis_toward},
     document::{Id, Project, Scene, SceneKind},
@@ -371,7 +371,7 @@ pub enum StuckReason {
     /// The character, in the air, went without support for [`FALL_AFTER`] seconds or more, or
     /// is more than [`FALL_DROP`] below where it last stood.
     Fell,
-    /// Logic held the character's movement (Bloquear / liberar entrada, on the movement).
+    /// A script held the character's movement (`obj.character:block("movement", …)`).
     Held,
     /// It came no nearer otherwise, as standing against a wall.
     Blocked,

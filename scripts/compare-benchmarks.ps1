@@ -25,7 +25,6 @@ $rows = foreach ($row in $b.rows) {
             before_steps=$u.counters.steps; after_steps=$v.counters.steps
             before_entity_scans=$u.counters.entity_scans; after_entity_scans=$v.counters.entity_scans
             before_matrices=$u.counters.matrices; after_matrices=$v.counters.matrices
-            before_graph_copies=$u.counters.graph_nodes_copied; after_graph_copies=$v.counters.graph_nodes_copied
         }
     }
 }
@@ -33,8 +32,8 @@ $rows | Export-Csv -LiteralPath (Join-Path $root "$Before-to-$After.csv") -NoTyp
 if ($a.equivalence -and $b.equivalence) {
     $old = ConvertTo-Json -InputObject $a.equivalence -Depth 60 -Compress
     $new = ConvertTo-Json -InputObject $b.equivalence -Depth 60 -Compress
-    if ($old -cne $new) { throw 'Estados/rastros observáveis diferentes; investigar antes de aceitar os tempos.' }
-    Write-Host 'Estados e rastros ordenados exatamente iguais nos replays de 60 passos.'
+    if ($old -cne $new) { throw 'Estados observáveis diferentes; investigar antes de aceitar os tempos.' }
+    Write-Host 'Estados exatamente iguais nos replays de 60 passos.'
 }
 if ($a.soak -and $b.soak) {
     $old = $a.soak | Where-Object phase -eq 'drained'

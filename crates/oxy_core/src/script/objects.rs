@@ -1,8 +1,8 @@
 //! Objects and the scene for scripts (design §5.4): the methods of objects written with mlua
 //! (the hierarchy, components, copies, removal, `first_hit` and the transform's methods) and
 //! the global table `scene` (finding objects by name or attribute, models, the scene running
-//! and changing it). They reach the world through the `Runtime`'s operations, as the nodes do,
-//! and name objects, models and scenes by the names the person gave them.
+//! and changing it). They reach the world through the `Runtime`'s operations and name
+//! objects, models and scenes by the names the person gave them.
 //!
 //! Lists of objects come in scene order. A copy (`obj:clone`, `scene.spawn_model`) takes its IDs
 //! from the object running, the script and the copies it made before (stage 2's counters), so
@@ -430,6 +430,9 @@ pub(crate) fn clone(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<Function> {
             let (owner, script) = copier(&s)?;
             let offset = placement.offset.unwrap_or(Vec3::ZERO);
             let root = runtime.script_spawn_copy(&id, offset, &owner, &script)?;
+            if placement.position.is_some() || placement.rotation.is_some() {
+                runtime.rewind_copy(&root);
+            }
             settle(&s, runtime, &root, placement, "clone")
         })?;
         Ok(object(key))
@@ -463,7 +466,6 @@ pub(crate) fn jump_to(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<Function> 
                 TransformPart::Position,
                 TransformSpace::World,
                 position,
-                false,
                 true,
             )
         })

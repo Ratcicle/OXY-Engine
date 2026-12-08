@@ -1,11 +1,11 @@
 //! Progress saved between runs: a run starts the persistent game variables from the save its
-//! host read, Salvar progresso and Apagar progresso queue requests for the host and never touch
+//! host read, `save.write` and `save.clear` queue requests for the host and never touch
 //! the disk, and simulations take a save and report the ones made, so runs chain like a player
 //! coming back.
 use oxy_core::{
     document::*,
-    graph::{Edge, Node},
     headless::{self, SaveKind, SimulationReport, SimulationRequest},
+    qa,
     runtime::{FIXED_DT, InputFrame, Runtime, RuntimeOptions},
     save::{SaveRequest, SaveSlot},
     variables,
@@ -13,33 +13,12 @@ use oxy_core::{
 use serde_json::json;
 use std::collections::BTreeMap;
 
-fn node(entity: &mut Entity, operation: &str, params: &[(&str, Value)]) -> Id {
-    let mut node = Node::new(operation, [0.; 2]);
-    for (key, value) in params {
-        node.params.insert((*key).into(), value.clone());
-    }
-    let id = node.id.clone();
-    entity.graph.nodes.push(node);
-    id
-}
-/// An execution link from the output `port` of `from`.
-fn flow(entity: &mut Entity, from: &str, port: &str, to: &str) {
-    wire(entity, from, port, to, "exec");
-}
-fn wire(entity: &mut Entity, from: &str, from_port: &str, to: &str, to_port: &str) {
-    entity.graph.edges.push(Edge {
-        from_node: from.into(),
-        from_port: from_port.into(),
-        to_node: to.into(),
-        to_port: to_port.into(),
-    });
-}
 fn text(value: &str) -> Value {
     Value::Text(value.into())
 }
 fn run(project: &Project, value: serde_json::Value) -> SimulationReport {
     let request: SimulationRequest = serde_json::from_value(value).unwrap();
-    headless::simulate(project, &request).unwrap()
+    qa::simulate(project, &request).unwrap()
 }
 fn near(a: f64, b: f64) -> bool {
     (a - b).abs() < 0.05
@@ -75,79 +54,37 @@ fn game() -> Game {
     let menu_coins =
         variables::create(&mut project, "Moedas no menu", Value::Number(-1.), false).unwrap();
     let mut menu = Entity::new("Menu", None);
-    let start = node(&mut menu, "event.scene_start", &[]);
-    let state = node(&mut menu, "save.state", &[]);
-    let show = node(&mut menu, "variable.set", &[("variable", text(&seen))]);
-    let read_coins = node(&mut menu, "variable.get", &[("variable", text(&coins))]);
-    let copy = node(
+    qa::luau(
         &mut menu,
-        "variable.set",
-        &[("variable", text(&menu_coins))],
+        "local M = {}
+        function M.on_start(self)
+            vars.set('Continuar', save.exists())
+            vars.set('Moedas no menu', vars.get('Moedas'))
+            self:after(0.1, M.open)
+        end
+        function M.open(self) scene.change('Fase') end
+        return M",
     );
-    let wait = node(
-        &mut menu,
-        "control.wait",
-        &[("seconds", Value::Number(0.1))],
-    );
-    let open = node(&mut menu, "action.scene", &[("scene", text(&level_id))]);
-    wire(&mut menu, &state, "exists", &show, "value");
-    wire(&mut menu, &read_coins, "value", &copy, "value");
-    for (from, to) in [
-        (&start, &show),
-        (&show, &copy),
-        (&copy, &wait),
-        (&wait, &open),
-    ] {
-        flow(&mut menu, from, "exec", to);
-    }
     project.scenes[0].entities.push(menu);
 
     let mut finish = Entity::new("Chegada", None);
-    let variable = |id: &Id| ("variable", text(id));
-    let done = node(&mut finish, "event.input", &[("action", text("terminar"))]);
-    let clock = node(&mut finish, "time.read", &[]);
-    let keep_time = node(&mut finish, "variable.set", &[variable(&timer)]);
-    let coins_now = node(&mut finish, "variable.get", &[variable(&coins)]);
-    let plus = node(&mut finish, "math.binary", &[("b", Value::Number(1.))]);
-    let add_coin = node(&mut finish, "variable.set", &[variable(&coins)]);
-    let here = node(&mut finish, "scene.current", &[]);
-    let best = node(&mut finish, "variable.get", &[variable(&record)]);
-    let first = node(
+    qa::on(
         &mut finish,
-        "condition.compare",
-        &[("operator", text("==")), ("b", Value::Number(0.))],
+        "on_input",
+        "if phase ~= 'pressed' then return end
+        if action == 'apagar' then
+            save.clear()
+        elseif action == 'terminar' then
+            local now, here = time.now(), scene.current()
+            vars.set('Tempo', now)
+            vars.set('Moedas', vars.get('Moedas') + 1)
+            local best = vars.get('Recorde', here)
+            if best == 0 or now < best then
+                vars.set('Recorde', now, here)
+            end
+            save.write()
+        end",
     );
-    let is_first = node(&mut finish, "condition.branch", &[]);
-    let faster = node(&mut finish, "condition.compare", &[("operator", text("<"))]);
-    let is_faster = node(&mut finish, "condition.branch", &[]);
-    let set_best = node(&mut finish, "variable.set", &[variable(&record)]);
-    let save = node(&mut finish, "save.write", &[]);
-    wire(&mut finish, &clock, "time", &keep_time, "value");
-    wire(&mut finish, &coins_now, "value", &plus, "a");
-    wire(&mut finish, &plus, "value", &add_coin, "value");
-    wire(&mut finish, &here, "name", &best, "key");
-    wire(&mut finish, &best, "value", &first, "a");
-    wire(&mut finish, &first, "result", &is_first, "condition");
-    wire(&mut finish, &clock, "time", &faster, "a");
-    wire(&mut finish, &best, "value", &faster, "b");
-    wire(&mut finish, &faster, "result", &is_faster, "condition");
-    wire(&mut finish, &here, "name", &set_best, "key");
-    wire(&mut finish, &clock, "time", &set_best, "value");
-    for (from, port, to) in [
-        (&done, "exec", &keep_time),
-        (&keep_time, "exec", &add_coin),
-        (&add_coin, "exec", &is_first),
-        (&is_first, "then", &set_best),
-        (&is_first, "else", &is_faster),
-        (&is_faster, "then", &set_best),
-        (&is_faster, "else", &save),
-        (&set_best, "exec", &save),
-    ] {
-        flow(&mut finish, from, port, to);
-    }
-    let erase = node(&mut finish, "event.input", &[("action", text("apagar"))]);
-    let clear = node(&mut finish, "save.clear", &[]);
-    flow(&mut finish, &erase, "exec", &clear);
     level.entities.push(finish);
     project.scenes.push(level);
     validate_project(&project).unwrap();
@@ -199,6 +136,7 @@ fn a_save_starts_the_persistent_variables_before_the_scene_start_logic() {
     slot.values
         .insert(("sumiu".into(), String::new()), number(1.));
     let options = RuntimeOptions {
+        scripts: qa::sources(&project),
         save: Some(slot.clone()),
         ..Default::default()
     };
@@ -225,14 +163,14 @@ fn a_save_starts_the_persistent_variables_before_the_scene_start_logic() {
     assert!(rt.save_requests.is_empty());
 
     // Without a save, the game is as on a fresh install.
-    let fresh = Runtime::new(&project, &start).unwrap();
+    let fresh = qa::runtime(&project);
     assert_eq!(fresh.variable(&seen, ""), Some(&Value::Bool(false)));
     assert_eq!(fresh.variable(&menu_coins, ""), Some(&number(0.)));
     assert_eq!(fresh.save_slot(), &SaveSlot::default());
 }
 
 #[test]
-fn salvar_progresso_sends_only_persistent_values_and_apagar_resets_them() {
+fn writing_the_save_sends_only_persistent_values_and_clearing_resets_them() {
     let Game {
         project,
         level,
@@ -242,7 +180,7 @@ fn salvar_progresso_sends_only_persistent_values_and_apagar_resets_them() {
         timer,
         ..
     } = game();
-    let mut rt = Runtime::new(&project, &project.start_scene).unwrap();
+    let mut rt = qa::runtime(&project);
     rt.change_scene(&level).unwrap();
     rt.advance(FIXED_DT, &press("terminar"));
     let time = rt.variable(&timer, "").and_then(Value::number).unwrap();
@@ -280,7 +218,7 @@ fn salvar_progresso_sends_only_persistent_values_and_apagar_resets_them() {
 #[test]
 fn requests_a_host_leaves_queued_fold_into_the_same_outcome() {
     let Game { project, level, .. } = game();
-    let mut rt = Runtime::new(&project, &project.start_scene).unwrap();
+    let mut rt = qa::runtime(&project);
     rt.change_scene(&level).unwrap();
     for step in 0..150 {
         let action = if step % 7 == 6 { "apagar" } else { "terminar" };
@@ -370,7 +308,7 @@ fn chained_runs_start_where_the_last_left_off_and_beat_the_stored_record() {
     .into();
     assert_eq!(plain.save, Some(expected));
     assert_eq!(plain.variables["Moedas"], number(4.));
-    // Without save and without Salvar progresso, no progress is reported.
+    // Without save and without save.write, no progress is reported.
     let json = serde_json::to_value(run(&project, json!({"seconds": 0.2}))).unwrap();
     assert!(
         json.get("save").is_none() && json.get("saves").is_none(),
@@ -379,7 +317,7 @@ fn chained_runs_start_where_the_last_left_off_and_beat_the_stored_record() {
 }
 
 #[test]
-fn apagar_progresso_is_reported_and_leaves_no_save() {
+fn clearing_the_save_is_reported_and_leaves_no_save() {
     let Game { project, .. } = game();
     let report = run(
         &project,
@@ -475,16 +413,14 @@ fn the_save_is_part_of_the_state_and_runs_with_one_repeat() {
     assert_eq!(again.state_hash, with_save.state_hash);
     assert_eq!(again.saves, with_save.saves);
     // Another starting save is another state, and the digest names the variable it starts.
-    let (_, a) = headless::run(
-        &project,
-        &serde_json::from_value(json!({"seconds": 0.05, "save": {"Recorde · Outra": 1}})).unwrap(),
-    )
-    .unwrap();
-    let (_, b) = headless::run(
-        &project,
-        &serde_json::from_value(json!({"seconds": 0.05})).unwrap(),
-    )
-    .unwrap();
+    let ends = |request: serde_json::Value| {
+        let request = serde_json::from_value(request).unwrap();
+        headless::run_with_scripts(&project, qa::sources(&project), &request)
+            .unwrap()
+            .1
+    };
+    let a = ends(json!({"seconds": 0.05, "save": {"Recorde · Outra": 1}}));
+    let b = ends(json!({"seconds": 0.05}));
     let difference = a
         .state_digest()
         .first_difference(&b.state_digest())
@@ -504,9 +440,7 @@ fn the_save_is_part_of_the_state_and_runs_with_one_repeat() {
         if let Some(save) = save {
             request["save"] = save;
         }
-        headless::run(&project, &serde_json::from_value(request).unwrap())
-            .unwrap()
-            .1
+        ends(request)
     };
     let fresh = in_level(None);
     for save in [json!({"Moedas": 0}), json!({})] {

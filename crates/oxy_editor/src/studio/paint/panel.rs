@@ -1,8 +1,10 @@
 //! The texture panel of the Pintura tab: its header, the image under zoom and pan, and what the
 //! pointer paints on it.
+use super::drag::{box_on_screen, pressed_pixel};
 use super::zoom::{self, HeaderFit, TextureView};
-use super::{RING, RING_SHADOW};
+use super::{FloatingPiece, RING, RING_SHADOW, ants};
 use crate::app::Editor;
+use crate::studio::PaintTool;
 use crate::{icons, theme};
 use egui::{Color32, Pos2, Rect, RichText, Sense, Ui, Vec2};
 use oxy_core::{document::Id, geometry::EditableMesh, painting::BrushShape};
@@ -138,7 +140,6 @@ pub(crate) fn header(
         -gap
     };
     let fit = zoom::header_fit(ui.available_width(), NAME_ROOM, switch, gap);
-    let has_switch = show_uv.is_some();
     let size_width = ui
         .painter()
         .layout_no_wrap(
@@ -157,9 +158,8 @@ pub(crate) fn header(
             ui,
             |ui| {
                 ui.label(RichText::new(name).font(theme::medium(12.5)));
-                // With no switch at the right to hold the row to the panel, the size shows
-                // only where it fits whole after the name: cut short, it would run past it.
-                if has_switch || ui.available_width() >= size_width {
+                // Only where it fits whole after the name: cut short, it would say nothing.
+                if ui.available_width() >= size_width {
                     ui.label(RichText::new(size).size(12.).color(theme::TEXT_MUTED));
                 }
             },
@@ -215,18 +215,29 @@ fn checkerboard(painter: &egui::Painter, shown: Rect, origin: Pos2) {
 /// The outline of the brush around `center`, `radius` points from it.
 fn brush_outline(painter: &egui::Painter, center: Pos2, radius: f32, shape: BrushShape) {
     for stroke in [RING_SHADOW, RING] {
-        match shape {
-            BrushShape::Round => {
-                painter.circle_stroke(center, radius, stroke);
-            }
-            BrushShape::Square => {
-                painter.rect_stroke(
-                    Rect::from_center_size(center, Vec2::splat(2. * radius)),
-                    0.,
-                    stroke,
-                    egui::StrokeKind::Middle,
-                );
-            }
+        outline(painter, center, radius, shape, stroke);
+    }
+}
+
+/// One line around a brush at `center`, `radius` points from it.
+pub(super) fn outline(
+    painter: &egui::Painter,
+    center: Pos2,
+    radius: f32,
+    shape: BrushShape,
+    stroke: egui::Stroke,
+) {
+    match shape {
+        BrushShape::Round => {
+            super::ring(painter, center, radius, stroke);
+        }
+        BrushShape::Square => {
+            painter.rect_stroke(
+                Rect::from_center_size(center, Vec2::splat(2. * radius)),
+                0.,
+                stroke,
+                egui::StrokeKind::Middle,
+            );
         }
     }
 }
@@ -272,6 +283,22 @@ pub(crate) fn primary_press(ui: &Ui, canvas: &Canvas, on_image: bool) -> Option<
         .flatten()
 }
 
+/// Where the primary button went down in this frame, and the keys held then. A slow frame may
+/// hold the button and the key going up too, when egui no longer tells where the press was.
+pub(crate) fn press_event(ui: &Ui) -> Option<(Pos2, egui::Modifiers)> {
+    ui.input(|i| {
+        i.events.iter().find_map(|event| match event {
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers,
+            } => Some((*pos, *modifiers)),
+            _ => None,
+        })
+    })
+}
+
 impl Editor {
     /// The header of the texture panel and the image of the texture `id` under it, with the
     /// zoom and the pan of the wheel, the middle button and the header: what the Pintura and
@@ -286,7 +313,9 @@ impl Editor {
         key: Option<(Id, usize)>,
         islands_switch: bool,
     ) -> Option<Canvas> {
-        let Some(image) = self.state.images.get(id) else {
+        let Some(image) =
+            FloatingPiece::shown(self.studio.floating.as_ref(), &self.state.images, id)
+        else {
             ui.colored_label(
                 theme::ERROR,
                 "Não foi possível carregar os pixels desta textura.",
@@ -320,6 +349,7 @@ impl Editor {
             Sense::click_and_drag(),
         );
         icons::register_qa(ui, CANVAS, area);
+        self.studio.canvas_area = Some(area);
         let view = &mut self.studio.view;
         match zoom {
             Some(ZoomAction::Step { larger }) => view.step(area, size, larger),
@@ -386,19 +416,38 @@ impl Editor {
         }
         self.draw_panel_brush(ui, &painter, id, rect, size, pointer);
 
+        // Before a press of the same frame, which begins another.
+        self.move_paint_drag(ui, &canvas);
         // Only a press on the image itself starts a stroke, so a click on a popup, or on the
-        // empty part of the panel, leaves no hidden brush origin.
-        let press = primary_press(ui, &canvas, true);
+        // empty part of the panel, leaves no hidden brush origin. Beside the image is outside
+        // the area too, so there Selecionar área takes the press.
+        let marking = self.studio.tool == PaintTool::Area && !ui.input(|i| i.modifiers.alt);
+        let press = primary_press(ui, &canvas, !marking);
         if let Some(at) = press {
             // A press that closes an open menu must not paint under it.
             self.studio.stroke_blocked = egui::Popup::is_any_open(ui.ctx());
-            let modifiers = ui.input(|i| i.modifiers);
+            let modifiers = press_event(ui).map_or_else(Default::default, |(_, keys)| keys);
             self.studio.begin_gesture(modifiers, true);
-            if !self.studio.stroke_blocked {
+            if !self.studio.stroke_blocked && self.studio.marks_origin(modifiers) {
+                // The button still held paints nothing, whatever the keys do.
+                self.studio.stroke_blocked = true;
+                let pixel = pressed_pixel(rect, size, at);
+                self.mark_stamp_origin(pixel.map(|at| at.max(0) as u32));
+                // The marker of this frame is already drawn.
+                ui.ctx().request_repaint();
+            }
+            if !self.studio.stroke_blocked && !self.studio.tool.drags() {
                 let [u, v] = zoom::uv_at(rect, at);
                 self.studio.last_pixel = Some([u * size[0] as f32, v * size[1] as f32]);
                 self.arm_line();
             }
+        }
+        // With Alt the press picks a colour, as with any tool.
+        if self.studio.tool.drags() && !self.studio.gesture.sample {
+            if let Some(at) = press.filter(|_| !self.studio.stroke_blocked) {
+                self.press_paint_drag(ui, &canvas, at);
+            }
+            return;
         }
         if (response.dragged_by(egui::PointerButton::Primary)
             || response.clicked()
@@ -417,8 +466,10 @@ impl Editor {
             }
         }
     }
-    /// The outline of the brush on the image: under the pointer, and where the pointer is on
-    /// the piece. With Shift held, also the line a click would draw.
+    /// The ants around the area, with any tool, and over them the outline of the brush on the
+    /// image: under the pointer, and where the pointer is on the piece. With Shift held, also
+    /// the line a click would draw. Where the Carimbo copies from. The guide line of a shape or
+    /// a gradient being dragged, with the pixels the last frame drew of it.
     fn draw_panel_brush(
         &self,
         ui: &Ui,
@@ -428,9 +479,37 @@ impl Editor {
         size: [u32; 2],
         pointer: Option<Pos2>,
     ) {
-        let (shift, alt) = ui.input(|i| (i.modifiers.shift, i.modifiers.alt));
-        let strokes = self.studio.tool.strokes() && !alt;
-        let on_image = pointer.map(|at| zoom::uv_at(rect, at));
+        let modifiers = ui.input(|i| i.modifiers);
+        // With Alt, and with Ctrl and the Carimbo, the brush covers nothing.
+        let picks = self.studio.click_picks(modifiers);
+        let strokes = self.studio.tool.strokes() && !picks;
+        let mut on_image = pointer.map(|at| zoom::uv_at(rect, at));
+        if let Some(area) = self.shown_paint_area() {
+            ants::draw(ui, painter, box_on_screen(rect, area, size));
+        }
+        if let Some(drag) = &self.studio.drag {
+            drag.draw_guide(painter, rect);
+        }
+        self.draw_stamp(ui, painter, rect, size);
+        // A tool that drags shows the pixel it starts from with the cross of the pointer, and
+        // Selecionar área the pixels it would move with the one that moves.
+        if self.studio.tool.drags() && !picks {
+            let area = self.studio.tool == PaintTool::Area;
+            let over = pointer.filter(|at| area || rect.contains(*at));
+            let moves = match &self.studio.drag {
+                Some(drag) => drag.moves(),
+                None => over.is_some_and(|at| {
+                    let pixel = pressed_pixel(rect, size, at);
+                    area && self.grab_paint_area(pixel).is_some() && !self.shared_texture_waits(id)
+                }),
+            };
+            if moves {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Move);
+            } else if over.is_some() || self.studio.drag.is_some() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+            }
+            on_image = None;
+        }
         for uv in self.studio.hover_uv.into_iter().chain(on_image) {
             if strokes {
                 // The stamp is centred on the pixel under the pointer.
@@ -441,8 +520,11 @@ impl Editor {
                 brush_outline(painter, zoom::position_of(rect, uv), 5., BrushShape::Round);
             }
         }
+        // Without an origin the Carimbo draws no line.
+        let lines = self.studio.tool != PaintTool::Stamp || self.stamp_origin().is_some();
         if strokes
-            && shift
+            && lines
+            && modifiers.shift
             && let Some(uv) = on_image
             && let Some(from) = self.studio.line_from(id, size)
         {
@@ -589,5 +671,17 @@ mod tests {
         assert!(squares.iter().all(|square| shown.contains_rect(*square)));
         let covered: f32 = squares.iter().map(|square| square.area()).sum();
         assert!((covered - shown.area()).abs() < 1., "{covered}");
+    }
+
+    /// The size of the texture shows whole or not at all.
+    #[test]
+    fn a_narrow_header_leaves_the_size_out() {
+        let view = TextureView::default();
+        let size = "256 × 256 · RGBA";
+        let (_, _, texts) = drawn(115., &view);
+        assert!(!texts.iter().any(|text| text == size), "{texts:?}");
+        assert!(texts.iter().any(|text| text == "Atlas da peça"));
+        let (_, _, texts) = drawn(577., &view);
+        assert!(texts.iter().any(|text| text == size), "{texts:?}");
     }
 }

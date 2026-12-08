@@ -150,12 +150,15 @@ pub(crate) fn warning(ui: &mut Ui, islands: usize) -> Option<Asked> {
                 text.size().x + 2. * ui.spacing().button_padding.x
             };
             let both = wide(ui, SEPARATE) + ui.spacing().item_spacing.x + wide(ui, SHOW);
-            let layout = if both <= ui.available_width() {
-                egui::Layout::right_to_left(egui::Align::Min)
+            // The row has a height of its own, for the two texts to stand on the same line.
+            let (layout, height) = if both <= ui.available_width() {
+                let row = egui::Layout::right_to_left(egui::Align::Center);
+                (row, theme::CONTROL_HEIGHT)
             } else {
-                egui::Layout::top_down(egui::Align::Max)
+                (egui::Layout::top_down(egui::Align::Max), 0.)
             };
-            ui.with_layout(layout, |ui| {
+            let size = Vec2::new(ui.available_width(), height);
+            ui.allocate_ui_with_layout(size, layout, |ui| {
                 let separate = ui
                     .add(egui::Button::new(RichText::new(SEPARATE).size(12.5)))
                     .on_hover_text(
@@ -331,5 +334,30 @@ mod tests {
                 .collect();
             assert!(told.contains("2 ilhas"), "{width}: {texts:?}");
         }
+    }
+
+    #[test]
+    fn mostrar_and_separar_stand_on_the_same_line() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut output = None;
+        for _ in 0..2 {
+            output = Some(ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.set_max_width(400.);
+                    warning(ui, 2);
+                });
+            }));
+        }
+        let shapes = output.unwrap().shapes;
+        let [show, separate] = [SHOW, SEPARATE].map(|wanted| {
+            let mut texts = shapes.iter().filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) if text.galley.text() == wanted => Some(text.pos),
+                _ => None,
+            });
+            texts.next().expect(wanted)
+        });
+        assert!(show.x < separate.x);
+        assert!((show.y - separate.y).abs() < 0.6, "{show:?} {separate:?}");
     }
 }

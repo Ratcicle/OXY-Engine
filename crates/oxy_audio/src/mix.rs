@@ -57,7 +57,7 @@ impl Clip {
 /// Who a voice plays for.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Kind {
-    /// Once, for the game (Reproduzir WAV).
+    /// Once, for the game (`audio.play`).
     Once,
     /// In a loop while the game's state keeps it: the request `generation` of `asset`.
     Loop {

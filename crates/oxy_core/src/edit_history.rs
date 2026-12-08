@@ -355,7 +355,7 @@ impl CommandHistory {
         self.amendment_restore = None;
         self.revision = 0;
         self.saved_revision = 0;
-        self.next_revision = 1;
+        // `next_revision` goes on: who kept the id of a command never finds it on another one.
         self.last_texture_changes.clear();
     }
     pub fn cancel(&mut self, project: &mut Project, images: &mut TextureCache) -> bool {
@@ -1100,6 +1100,24 @@ mod tests {
         (project, TextureCache::default(), id)
     }
     #[test]
+    fn a_cleared_history_never_gives_an_id_again() {
+        let (mut project, mut cache, _) = setup();
+        let mut history = CommandHistory::new();
+        let mut step = |history: &mut CommandHistory| {
+            history.begin("Renomear", &project, &cache);
+            project.name.push('!');
+            assert!(history.commit(&project, &mut cache).unwrap());
+            history.last_command_id().unwrap()
+        };
+        let before = [step(&mut history), step(&mut history)];
+        history.clear();
+        assert!(!history.is_dirty());
+        assert_eq!(history.last_command_id(), None);
+        let after = [step(&mut history), step(&mut history)];
+        assert!(after.iter().all(|id| !before.contains(id)), "{after:?}");
+        assert!(history.is_dirty());
+    }
+    #[test]
     fn repeated_transform_edits_never_store_project_or_texture_snapshots() {
         let (mut project, mut cache, id) = setup();
         let texture = new_id();
@@ -1194,8 +1212,125 @@ mod tests {
             [250, 0, 0, 255]
         );
     }
+    /// What the guide says of the undo's memory: 8 bytes a changed pixel, before and after.
     #[test]
-    fn creation_deletion_graph_and_array_order_roundtrip() {
+    fn gradients_over_a_large_texture_push_the_older_steps_out() {
+        use crate::painting::Gradient;
+        // The side of the texture, and how many steps stay after ten others and each gradient.
+        for (side, left) in [
+            (1024, &[11, 12, 13, 14, 15, 16, 17, 7, 7][..]),
+            (2048, &[11, 1, 1]),
+        ] {
+            let (mut project, mut cache, id) = setup();
+            let texture = new_id();
+            project.assets.push(Asset {
+                id: texture.clone(),
+                name: "Grande".into(),
+                path: "large.png".into(),
+                kind: AssetKind::Texture,
+                model: None,
+            });
+            let blank = PaintImage::new(side, side, [255; 4]).unwrap();
+            cache.insert(texture.clone(), blank);
+            let mut history = CommandHistory::new();
+            for n in 1..=10 {
+                history.begin("Mover", &project, &cache);
+                let entity = project.scenes[0].entity_mut(&id).unwrap();
+                entity.transform.position[0] = n as f32;
+                history.commit(&project, &mut cache).unwrap();
+            }
+            let mut steps = Vec::new();
+            for n in 0..left.len() {
+                // Each one leaves no pixel as the one before it.
+                let blue = n as u8 * 20;
+                let gradient = Gradient {
+                    from: [0, 0],
+                    to: [i64::from(side) - 1, 0],
+                    colors: [[200, 30, blue, 255], [10, 220, blue, 255]],
+                    opacity: 1.,
+                    bands: None,
+                };
+                history.begin("Pintar gradiente", &project, &cache);
+                let image = cache.get_mut(&texture).unwrap();
+                assert_eq!(image.gradient(&gradient, None), Ok(true));
+                history.commit(&project, &mut cache).unwrap();
+                if n == 0 {
+                    let (bytes, pixels) = (history.paint_delta_bytes(), side as usize);
+                    eprintln!("gradient over {side}²: {bytes} B");
+                    let payload = pixels * pixels * 8;
+                    assert!((payload..payload + 1024).contains(&bytes), "{bytes}");
+                }
+                steps.push(history.undo_len());
+            }
+            assert_eq!(steps, left, "{side}");
+        }
+    }
+    /// A move costs the same 8 bytes a pixel it changes, where the pixels were and where they
+    /// land: an area of half the image taken to the other half costs as much as the whole image.
+    #[test]
+    fn moves_over_a_large_texture_push_the_older_steps_out() {
+        use crate::painting::{PasteMode, PixelBox, PixelPiece};
+        // The side of the texture, how much of it is moved and how far, and how many steps stay
+        // after ten others and each move.
+        for (side, width, by, left) in [
+            (1024, 512, 512, &[11, 12, 13, 14, 15, 16, 17, 7, 7][..]),
+            (1024, 1024, 1, &[11, 12, 13, 14, 15, 16, 17, 7, 7]),
+            (2048, 1024, 1024, &[11, 1, 1]),
+            (2048, 2048, 1, &[11, 1, 1]),
+        ] {
+            let (mut project, mut cache, id) = setup();
+            let texture = new_id();
+            project.assets.push(Asset {
+                id: texture.clone(),
+                name: "Grande".into(),
+                path: "large.png".into(),
+                kind: AssetKind::Texture,
+                model: None,
+            });
+            // No pixel is like the ones a move may lay on it.
+            let mut image = PaintImage::new(side, side, [0; 4]).unwrap();
+            for (index, pixel) in image.pixels.chunks_exact_mut(4).enumerate() {
+                let [x, y] = [index as u32 % side, index as u32 / side];
+                let half = if x < side / 2 { 10 } else { 200 };
+                pixel.copy_from_slice(&[x as u8, y as u8, half, 255]);
+            }
+            cache.insert(texture.clone(), image);
+            let mut history = CommandHistory::new();
+            for n in 1..=10 {
+                history.begin("Mover", &project, &cache);
+                let entity = project.scenes[0].entity_mut(&id).unwrap();
+                entity.transform.position[0] = n as f32;
+                history.commit(&project, &mut cache).unwrap();
+            }
+            let mut steps = Vec::new();
+            for n in 0..left.len() {
+                // There and back, each over the hole the last one left.
+                let from = if n % 2 == 0 { 0 } else { side - width };
+                let to = if width == side {
+                    i64::from(by)
+                } else {
+                    i64::from(side - width - from)
+                };
+                history.begin("Mover pixels", &project, &cache);
+                let image = cache.get_mut(&texture).unwrap();
+                let area = PixelBox::new([from, 0], [from + width - 1, side - 1]);
+                let piece = PixelPiece::take(image, area, None).unwrap();
+                piece.clear_origin(image, None).unwrap();
+                piece.paste(image, [to, 0], PasteMode::Moved, None).unwrap();
+                history.commit(&project, &mut cache).unwrap();
+                if n == 0 {
+                    let (bytes, pixels) = (history.paint_delta_bytes(), side as usize);
+                    eprintln!("{width} columns of {side}² moved by {by}: {bytes} B");
+                    let payload = pixels * pixels * 8;
+                    assert!((payload..payload + 1024).contains(&bytes), "{bytes}");
+                }
+                steps.push(history.undo_len());
+            }
+            assert_eq!(steps, left, "{width} of {side}");
+        }
+    }
+    #[test]
+    fn creation_deletion_and_array_order_roundtrip() {
         let (mut project, mut cache, id) = setup();
         let initial = project.clone();
         let mut history = CommandHistory::new();
@@ -1238,11 +1373,10 @@ mod tests {
         assert!(!history.is_dirty());
     }
     #[test]
-    fn graph_parameters_tracks_attributes_and_subtree_deletion_store_only_changes() {
+    fn tracks_attributes_and_subtree_deletion_store_only_changes() {
         use crate::{
             animation::{Clip, Interpolation, Keyframe, Track},
             document::{Transform, Value as Attribute},
-            graph::Node,
         };
         let (mut project, mut cache, id) = setup();
         let mut child = Entity::new("Filho", Some(Primitive::Sphere));
@@ -1265,18 +1399,17 @@ mod tests {
         entity.clips.push(clip);
         for n in 0..100 {
             entity
-                .graph
-                .nodes
-                .push(Node::new("control.message", [n as f32, 0.]));
+                .attributes
+                .insert(format!("Fala {n}"), Attribute::Text(String::new()));
         }
         let original = project.clone();
         let mut history = CommandHistory::new();
         for n in 1..=20 {
             history.begin("Campos", &project, &cache);
             let entity = project.scenes[0].entity_mut(&id).unwrap();
-            entity.graph.nodes[50]
-                .params
-                .insert("message".into(), Attribute::Text(format!("{n}")));
+            entity
+                .attributes
+                .insert("Fala 50".into(), Attribute::Text(format!("{n}")));
             entity.clips[0].tracks[0].keyframes[100].transform.rotation[1] = n as f32;
             entity
                 .attributes

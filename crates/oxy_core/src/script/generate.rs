@@ -1,36 +1,46 @@
 //! What the API's registry gives besides the VM (design §5.3, §5.7): the definitions file
 //! luau-lsp reads, the plan-B module (`require("@oxy")`, unused by default), the data of the
 //! Guide's pages and docs/api-scripts.md. All of it comes from [`registry::API`] and
-//! [`registry::TYPES`], so a new row reaches every one of them; the reference also lists what
-//! plain Luau does of the nodes ([`registry::SYNTAX`]).
+//! [`registry::TYPES`], so a new row reaches every one of them.
 //!
 //! The definitions keep to the one form both of Luau's solvers read in luau-lsp 1.70.1 (S2): only
 //! `export type`, `declare name: type` and `declare function`; objects and their views as table
 //! types whose methods are function fields with an explicit `self`; `AnyObject` after
-//! `ScriptObject`. Luau's own functions (`error`) and the names of 0.8 are not declared.
-use super::registry::{
-    API, ApiFn, ApiKind, ApiParam, Area, NameKind, SYNTAX, TYPES, TypeDef, View,
-};
-use crate::graph;
+//! `ScriptObject`. Luau's own functions (`error`) and the names kept for the network are not
+//! declared.
+use super::registry::{API, ApiFn, ApiKind, ApiParam, Area, NameKind, TYPES, TypeDef, View};
 use serde::Serialize;
 
-/// How the types of one object type read: the object itself, its attributes and its memory.
+/// How the types of one object type read: the object itself, its attributes, its memory and
+/// whether its methods keep their type parameters.
 struct Shape {
     object: &'static str,
     attr: &'static str,
     state: &'static str,
+    generic: bool,
 }
 
 const PLAIN: Shape = Shape {
     object: "Object",
     attr: "{ [string]: any }",
     state: "any",
+    generic: true,
+};
+
+/// `Object` itself: its timers (`after`, `every`, `sequence`) take `any` for their data. With
+/// the type parameters, a loop over a list of objects (`for _, o in scene.with_attribute(…)`)
+/// made both of luau-lsp's solvers refuse an `Object` as `Object` (the type gate of 0.7.3, §7);
+/// `ScriptObject` keeps them, so a typed script still has its timers' data checked.
+const OBJECT: Shape = Shape {
+    generic: false,
+    ..PLAIN
 };
 
 const TYPED: Shape = Shape {
     object: "ScriptObject<A, S>",
     attr: "A & {}",
     state: "S & {}",
+    generic: true,
 };
 
 /// `ty` with the registry's marks replaced for `shape`.
@@ -61,7 +71,8 @@ fn defined_param(param: &ApiParam, shape: &Shape) -> String {
 }
 
 /// The type of a function or method: `<X...>(self: Object, seconds: number, …) -> number`; a
-/// view's method takes the view (`self: Character`).
+/// view's method takes the view (`self: Character`). A shape without type parameters reads
+/// each as `any`: `(self: Object, seconds: number, fn: (Object, ...any) -> (), ...any)`.
 fn function_type(f: &ApiFn, shape: &Shape) -> String {
     let mut params: Vec<String> = Vec::new();
     if f.kind == ApiKind::Method {
@@ -71,12 +82,45 @@ fn function_type(f: &ApiFn, shape: &Shape) -> String {
         }
     }
     params.extend(f.params.iter().map(|p| typed_param(p, shape)));
-    format!(
-        "{}({}) -> {}",
-        f.generics,
-        params.join(", "),
-        resolve(f.returns, shape)
-    )
+    let text = format!("({}) -> {}", params.join(", "), resolve(f.returns, shape));
+    if shape.generic {
+        format!("{}{text}", f.generics)
+    } else {
+        erase_generics(&text, f.generics)
+    }
+}
+
+/// `text` with the type parameters `generics` (`<X...>`, `<T>`) read as `any`: a pack `X...`
+/// as `...any`, a type `T` as `any`.
+fn erase_generics(text: &str, generics: &str) -> String {
+    let names: Vec<&str> = generics
+        .trim_start_matches('<')
+        .trim_end_matches('>')
+        .split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .collect();
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        if !(c.is_alphabetic() || c == '_') {
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
+            continue;
+        }
+        let end = rest
+            .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .unwrap_or(rest.len());
+        let (word, after) = rest.split_at(end);
+        if after.starts_with("...") && names.contains(&format!("{word}...").as_str()) {
+            out.push_str("...any");
+            rest = &after[3..];
+        } else {
+            out.push_str(if names.contains(&word) { "any" } else { word });
+            rest = after;
+        }
+    }
+    out
 }
 
 /// The `---` lines of help before a declaration, indented by `indent`.
@@ -124,7 +168,7 @@ fn types(out: &mut String) {
             }
             TypeDef::Object { typed } => {
                 out.push_str(&format!("export type {}{} = {{\n", t.name, t.generics));
-                view_body(out, View::Object, if typed { &TYPED } else { &PLAIN });
+                view_body(out, View::Object, if typed { &TYPED } else { &OBJECT });
                 out.push_str("}\n\n");
             }
             TypeDef::View(view) => {
@@ -137,7 +181,7 @@ fn types(out: &mut String) {
 }
 
 /// The functions and the values of global tables the types declare: all but those luau-lsp
-/// types itself (`require`), Luau's own and the names of 0.8.
+/// types itself (`require`), Luau's own and the names kept for the network.
 fn declared_functions() -> impl Iterator<Item = &'static ApiFn> {
     API.iter()
         .filter(|f| matches!(f.kind, ApiKind::Function | ApiKind::Constant) && f.in_types())
@@ -264,7 +308,7 @@ pub fn module() -> String {
 /// A row as the Guide and the reference write it: `audio.play(name: string, options:
 /// PlayOptions?)`, `obj:after<X...>(…): number`, `obj.position: vector`,
 /// `obj.character:jump()`, `on_start(self: Object)`, `Modulo.attributes: { [string]: any }`,
-/// `time.dt: number`; a name of 0.8 as it will be used.
+/// `time.dt: number`; a name kept for the network as it will be used.
 pub fn signature(f: &ApiFn) -> String {
     let params = |with_self: bool| {
         let mut params: Vec<String> = Vec::new();
@@ -296,20 +340,6 @@ pub fn signature(f: &ApiFn) -> String {
     }
 }
 
-/// The nodes that do what `f` does, as the Guide names them: `Tocar som (action.sound)`.
-fn nodes(f: &ApiFn) -> Vec<String> {
-    f.nodes
-        .iter()
-        .map(|id| {
-            let label = graph::registry()
-                .iter()
-                .find(|op| op.id == *id)
-                .map_or(*id, |op| op.label);
-            format!("{label} ({id})")
-        })
-        .collect()
-}
-
 /// A parameter on a page of the Guide.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct GuideParam {
@@ -337,9 +367,7 @@ pub struct GuideEntry {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub checked: Vec<&'static str>,
     pub example: &'static str,
-    /// The equivalent nodes, by label and operation ID.
-    pub nodes: Vec<String>,
-    /// Where it runs in 0.8, as the Guide says it.
+    /// Where it will run with networking, as the Guide says it.
     pub domain: &'static str,
     pub since: &'static str,
 }
@@ -381,7 +409,6 @@ pub fn guide() -> Vec<GuidePage> {
                     errors: f.errors,
                     checked: f.names().into_iter().map(NameKind::checked).collect(),
                     example: f.example,
-                    nodes: nodes(f),
                     domain: f.domain.label(),
                     since: f.since,
                 })
@@ -412,8 +439,8 @@ pub fn markdown() -> String {
          que o projeto não tem, onde a função diz que confere. Como \
          escrever, anexar e testar scripts está em [Agentes de IA \
          (MCP)](agentes-mcp.md#scripts-com-o-agente).\n\n\
-         Cada exemplo usa um módulo chamado `M` e roda num teste da engine. **0.8** diz onde a \
-         função vai rodar com vários jogadores.\n\n",
+         Cada exemplo usa um módulo chamado `M` e roda num teste da engine. **Em rede** diz onde \
+         a função vai rodar com vários jogadores.\n\n",
     );
     for page in guide() {
         out.push_str(&format!("## {}\n\n{}\n\n", page.title, page.intro));
@@ -438,27 +465,13 @@ pub fn markdown() -> String {
             for checked in &entry.checked {
                 out.push_str(&format!("- {checked}\n"));
             }
-            if !entry.nodes.is_empty() {
-                out.push_str(&format!("- Nós: {}.\n", entry.nodes.join(", ")));
-            }
             out.push_str(&format!(
-                "- 0.8: {}. Desde a {}.\n\n```lua\n{}\n```\n\n",
+                "- Em rede: {}. Desde a {}.\n\n```lua\n{}\n```\n\n",
                 entry.domain, entry.since, entry.example
             ));
         }
     }
-    out.push_str(
-        "## Nós que viram Luau\n\nO que estas operações dos nós fazem o próprio Luau faz, sem \
-         uma função da API; as outras estão nas páginas acima, no item **Nós**.\n\n",
-    );
-    for (id, luau) in SYNTAX {
-        let label = graph::registry()
-            .iter()
-            .find(|op| op.id == *id)
-            .map_or(*id, |op| op.label);
-        out.push_str(&format!("- {label} (`{id}`): {luau}\n"));
-    }
-    out.push_str("\n## Tipos\n\n```lua\n");
+    out.push_str("## Tipos\n\n```lua\n");
     let mut shared = String::new();
     types(&mut shared);
     out.push_str(shared.trim_end());
@@ -576,7 +589,7 @@ mod tests {
             };
             assert!(text.contains(&found), "{}: {found}", f.name);
         }
-        // Luau's own functions and the names of 0.8 are left out.
+        // Luau's own functions and the names kept for the network are left out.
         for name in ["function error(", "function assert(", "players", "online:"] {
             assert!(!text.contains(name), "{name}");
         }
@@ -584,6 +597,28 @@ mod tests {
             "    after: <X...>(self: ScriptObject<A, S>, seconds: number, fn: (ScriptObject<A, \
              S>, X...) -> (), X...) -> number,"
         ));
+        // Object's timers take any data (see OBJECT); ScriptObject's keep theirs checked.
+        for line in [
+            "    after: (self: Object, seconds: number, fn: (Object, ...any) -> (), ...any) -> \
+             number,",
+            "    every: (self: Object, seconds: number, fn: (Object, ...any) -> (), ...any) -> \
+             number,",
+            "    sequence: (self: Object, interval: number, fn: (Object, any) -> (), items: { any \
+             }) -> number,",
+            "    sequence: <T>(self: ScriptObject<A, S>, interval: number, fn: (ScriptObject<A, \
+             S>, T) -> (), items: { T }) -> number,",
+        ] {
+            assert!(text.contains(line), "{line}");
+        }
+        assert!(!text.contains("<X...>(self: Object"));
+        // The character's event is typed, its old names declared too.
+        for line in [
+            "    own_velocity: vector,\n",
+            "    contact_point: vector?,\n",
+            "    relative: vector,\n",
+        ] {
+            assert!(text.contains(line), "{line}");
+        }
         assert!(text.contains("declare function warn(...: any): ()"));
         assert!(text.contains("    object: () -> Object?,"));
         // Views are types of their own, whose methods take the view.
@@ -699,7 +734,6 @@ mod tests {
             play.signature,
             "audio.play(name: string, options: PlayOptions?)"
         );
-        assert_eq!(play.nodes, ["Reproduzir WAV (action.sound)"]);
         let json = serde_json::to_value(&pages).unwrap();
         assert_eq!(json[0]["area"], "events");
         assert_eq!(json[0]["entries"][0]["signature"], "on_start(self: Object)");

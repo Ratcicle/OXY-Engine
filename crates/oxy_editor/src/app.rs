@@ -7,16 +7,21 @@ mod console_feed;
 mod console_panel;
 mod diagnostics;
 mod export;
+mod game_dialogs;
+#[cfg(test)]
+pub(crate) mod headless;
 mod hierarchy;
 pub(crate) use hierarchy::entity_icon;
 mod home;
 mod library;
-mod logic;
+pub(crate) mod model_update;
 mod modeling;
+#[cfg(test)]
+mod narrow_tests;
 #[cfg(test)]
 pub(crate) use modeling::QaCurve;
 mod navigation;
-mod notices;
+pub(crate) mod notices;
 mod physics;
 mod preferences;
 mod properties;
@@ -37,8 +42,8 @@ pub(crate) use spatial_tools::Tool;
 pub(crate) use viewport::frame_camera;
 
 use crate::{
-    graph_ui::{GraphView, object_picker, value_editor},
-    studio::{Studio, StudioTab},
+    studio::{AGENT_CHANGED, FloatingPiece, Studio, StudioTab},
+    value_editors::{object_picker, value_editor},
 };
 use egui::{Color32, Pos2, Rect, Sense, Vec2};
 use glam::Vec3;
@@ -68,7 +73,6 @@ pub struct Snapshot {
 pub enum Tab {
     Scene,
     Studio,
-    Logic,
 }
 /// Tabs of the bottom dock.
 #[derive(Clone, Copy, PartialEq)]
@@ -81,9 +85,9 @@ pub(crate) enum DockTab {
 }
 /// Bottom dock shared by the Library, the Console and the notice history.
 pub(crate) struct Dock {
-    /// Open state per work mode (Cena, Estúdio, Lógica). The Scene keeps the Library at
-    /// hand; the Studio and Logic start collapsed to give their work area the room.
-    open: [bool; 3],
+    /// Open state per work mode (Cena, Estúdio). The Scene keeps the Library at hand; the
+    /// Studio starts collapsed to give its work area the room.
+    open: [bool; 2],
     pub(crate) tab: DockTab,
 }
 #[derive(Clone, Copy, PartialEq, Default)]
@@ -182,9 +186,11 @@ pub(crate) struct PlaySession {
     /// The seed the current or last test of the project started with, for agents to repeat
     /// its draws in oxy_simulate after it stops too.
     pub(crate) seed: Option<u64>,
-    /// What Salvar progresso recorded in this editor session's tests, which the next test
+    /// What `save.write` recorded in this editor session's tests, which the next test
     /// starts from (see `test_progress`).
     pub(crate) test_save: oxy_core::save::SaveSlot,
+    /// When the Console tells about the test's saves (see `test_progress`).
+    pub(crate) save_lines: test_progress::SaveLines,
     /// The test's sounds and the Library's Ouvir.
     pub(crate) mixer: oxy_audio::Mixer,
     /// The watcher of the tree's scripts while a test runs scripts (see `script_watch`).
@@ -213,6 +219,7 @@ impl Default for PlaySession {
             game_size: None,
             seed: None,
             test_save: Default::default(),
+            save_lines: Default::default(),
             mixer: Default::default(),
             script_watch: None,
             unfocused: false,
@@ -230,9 +237,12 @@ impl PlaySession {
         self.seed = None;
         self.test_save = Default::default();
     }
-    /// Parar: the test ends, and nothing it played goes on.
-    pub(crate) fn end(&mut self) {
-        self.runtime = None;
+    /// Parar: the test ends, and nothing it played goes on. The test's runtime, for what an
+    /// agent's stop answers with (its script errors); dropped by every other caller.
+    pub(crate) fn end(&mut self) -> Option<Runtime> {
+        let ended = self.runtime.take();
+        // What still waited was told by `Editor::stop`: the next test starts quiet.
+        self.save_lines = Default::default();
         self.script_watch = None;
         self.capture = false;
         self.driver = Driver::Person;
@@ -243,6 +253,15 @@ impl PlaySession {
         self.refocus_click = false;
         self.held.clear();
         self.mixer.stop_all();
+        ended
+    }
+    /// The test as agents read it once it stopped: the last test's seed stays for the
+    /// person's report.
+    pub(crate) fn stopped_status(&self) -> serde_json::Value {
+        match self.seed {
+            Some(seed) => serde_json::json!({"running": false, "seed": seed}),
+            None => serde_json::json!({"running": false}),
+        }
     }
     /// Follows the window's focus in a frame of the test, before its step (design §6.2): true
     /// when the test must pause. Losing it pauses the person's test, unless `play_on`
@@ -287,7 +306,7 @@ impl PlaySession {
         input
     }
     /// Plays what the test asked for and follows its pauses; what went wrong, for the Console.
-    /// Also called when the test pauses, since the Logic tab does not draw the game.
+    /// Also called when the test pauses.
     pub(crate) fn update_audio(&mut self, root: &Path) -> Vec<String> {
         if let Some(runtime) = &mut self.runtime {
             self.mixer.update(runtime, root);
@@ -300,6 +319,9 @@ pub(crate) struct HierarchyUi {
     pub(crate) search: String,
     pub(crate) rename: Option<Rename>,
     pub(crate) focus: bool,
+    /// The last click was in the panel, anywhere in it, and where it was drawn.
+    pub(crate) pressed: bool,
+    pub(crate) rect: Option<Rect>,
     pub(crate) last_object_click: Option<Id>,
     pub(crate) collapsed: std::collections::HashSet<Id>,
     pub(crate) reveal_scroll: Option<Id>,
@@ -307,7 +329,8 @@ pub(crate) struct HierarchyUi {
 }
 #[derive(Default)]
 pub(crate) struct AssetUi {
-    pub(crate) thumbnail: Option<(Id, egui::TextureHandle)>,
+    /// The images' thumbnails, for the Properties and the Library's icons.
+    pub(crate) thumbnails: library::grid::Thumbnails,
     pub(crate) locate: Option<Id>,
 }
 /// Active gizmo and the multi-selection rotation/scale fields.
@@ -364,11 +387,9 @@ enum Transition {
     Home,
     Create(String, SceneKind),
     Open(PathBuf),
-    Recipe(PathBuf),
-    /// A copy of a recipe in script, opened in the Cena with the first object that runs a script
+    /// A copy of a recipe of the Guide, opened in the Cena with the first object that runs a script
     /// selected, whose Properties show it.
-    ScriptRecipe(PathBuf),
-    Laboratory(PathBuf),
+    Recipe(PathBuf),
     Close,
 }
 
@@ -382,10 +403,12 @@ pub struct Editor {
     navigation: navigation::Navigation,
     body_tools: body_tools::BodyTools,
     new_project: Option<scenes::NewProject>,
+    /// The nodes of the project that was not opened for having them, while the dialog tells.
+    node_project: Option<oxy_core::old_nodes::NodesFound>,
     scene_dialog: Option<scenes::SceneDialog>,
     /// Exportar jogo and an agent's export.
     export: export::ExportUi,
-    logic_ui: logic::LogicUi,
+    game_dialogs: game_dialogs::GameDialogs,
     modeling: modeling::ModelState,
     physics_ui: physics::PhysicsUi,
     pub(crate) camera_tools: camera_tools::CameraTools,
@@ -396,6 +419,10 @@ pub struct Editor {
     /// What OXY last read or wrote of the open project's model and image files, which saving
     /// compares the disk with.
     known_files: persistence::KnownFiles,
+    /// The size of each file of the open project a save last raised a notice of, by file: a
+    /// file near the limit is told in the Console on each save, in a notice only when it is news
+    /// (see [`told_notice`]).
+    sizes_told: SizesTold,
     /// The open project's `.oxy/editor.lock`, held while it is open so that agents on files do
     /// not write it.
     pub(crate) lock: Option<oxy_core::project_lock::EditorLock>,
@@ -411,7 +438,6 @@ pub struct Editor {
     pub(crate) hierarchy_ui: HierarchyUi,
     pub tab: Tab,
     pub studio: Studio,
-    graph: GraphView,
     pub renderer: Renderer,
     render_state: eframe::egui_wgpu::RenderState,
     context: egui::Context,
@@ -445,6 +471,11 @@ pub struct Editor {
     scan_forced: bool,
     /// Whether the window had the focus in the last frame.
     was_focused: bool,
+    /// A text field had the keyboard when the last frame ended.
+    pub(crate) was_typing: bool,
+    /// The pixels copied in the Pintura tab, kept for the session, and the keys of the clipboard.
+    pub(crate) copied_pixels: Option<crate::studio::CopiedPixels>,
+    pub(crate) clipboard_keys: crate::studio::ClipboardKeys,
     /// What the Properties and the Hierarchy show of the attached scripts.
     script_status: script_status::ScriptStatus,
     /// A script dragged to an object, from the Library or from outside the engine.
@@ -455,6 +486,8 @@ pub struct Editor {
     console_show: console_panel::Show,
     /// The script errors the test told, which the Console keeps after the runtime forgets them.
     console_errors: console_panel::ScriptErrors,
+    /// The dialog of Atualizar modelo…, when open.
+    model_update: Option<model_update::ModelUpdate>,
 }
 
 impl Editor {
@@ -507,7 +540,6 @@ impl Editor {
         match self.tab {
             Tab::Scene => 0,
             Tab::Studio => 1,
-            Tab::Logic => 2,
         }
     }
     /// Whether the bottom dock is expanded in the current work mode.
@@ -526,10 +558,6 @@ impl Editor {
     pub(crate) fn playing(&self) -> bool {
         self.play.runtime.is_some()
     }
-    /// The central area shows the game: a test exists and Logic is not open.
-    pub(crate) fn showing_game(&self) -> bool {
-        self.playing() && self.tab != Tab::Logic
-    }
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         crate::theme::apply(&cc.egui_ctx);
         let rs = cc
@@ -544,6 +572,7 @@ impl Editor {
             images: TextureCache::default(),
         };
         let (preferences, preference_error) = preferences::Preferences::load();
+        let studio = Studio::with(preferences.paint);
         let scale = preferences.scale_percent as f32 / 100.;
         cc.egui_ctx.set_zoom_factor(scale);
         let mut this = Self {
@@ -555,9 +584,10 @@ impl Editor {
             navigation: Default::default(),
             body_tools: Default::default(),
             new_project: None,
+            node_project: None,
             scene_dialog: None,
             export: Default::default(),
-            logic_ui: Default::default(),
+            game_dialogs: Default::default(),
             modeling: Default::default(),
             physics_ui: Default::default(),
             camera_tools: Default::default(),
@@ -566,6 +596,7 @@ impl Editor {
             state,
             path: None,
             known_files: Default::default(),
+            sizes_told: Default::default(),
             lock: None,
             converted: None,
             kept_layout: None,
@@ -575,8 +606,7 @@ impl Editor {
             selection: Selection::default(),
             hierarchy_ui: Default::default(),
             tab: Tab::Scene,
-            studio: Studio::default(),
-            graph: GraphView::default(),
+            studio,
             renderer: Renderer::new(&rs),
             render_state: rs,
             context: cc.egui_ctx.clone(),
@@ -589,7 +619,7 @@ impl Editor {
             },
             console_feed: Default::default(),
             dock: Dock {
-                open: [true, false, false],
+                open: [true, false],
                 tab: DockTab::Library,
             },
             frame: FrameStats {
@@ -613,11 +643,15 @@ impl Editor {
             scan_requested: false,
             scan_forced: false,
             was_focused: true,
+            was_typing: false,
+            copied_pixels: None,
+            clipboard_keys: Default::default(),
             script_status: Default::default(),
             script_drop: Default::default(),
             code_view: None,
             console_show: Default::default(),
             console_errors: Default::default(),
+            model_update: None,
         };
         if let Some(error) = preference_error {
             this.warn(error);
@@ -678,13 +712,12 @@ impl Editor {
         self.hierarchy_ui.rename = None;
         self.hierarchy_ui.last_object_click = None;
         self.tab = Tab::Scene;
-        self.studio = Studio::default();
-        self.graph = GraphView::default();
+        self.studio = Studio::with(self.preferences.paint);
         self.scene_id = self.state.project.start_scene.clone();
         self.camera = CameraState::for_scene(self.scene());
         self.history.clear();
         self.history.mark_saved();
-        self.asset_ui.thumbnail = None;
+        self.asset_ui.thumbnails.clear();
         self.library = Default::default();
         self.script_status = Default::default();
         self.script_drop = Default::default();
@@ -694,6 +727,20 @@ impl Editor {
     pub(crate) fn open(&mut self, path: PathBuf) {
         self.open_with_recent(path, true);
     }
+    /// Whether the project at `path` has the logic nodes of the older formats, which this OXY
+    /// does not open: the dialog "Este projeto usa nós" tells. Nothing of it is written, and the
+    /// open project stays.
+    fn refuse_nodes(&mut self, path: &Path) -> bool {
+        let Some(found) = oxy_core::old_nodes::in_project(path) else {
+            return false;
+        };
+        self.log(format!(
+            "Não foi possível abrir: {found} {}",
+            found.where_they_are()
+        ));
+        self.node_project = Some(found);
+        true
+    }
     /// Opens the project at `path`; answers whether it opened.
     fn open_with_recent(&mut self, path: PathBuf, add_recent: bool) -> bool {
         let path = if path.is_dir() {
@@ -701,15 +748,26 @@ impl Editor {
         } else {
             path
         };
+        // Before the lock, which a project left as it is must not get.
+        if self.refuse_nodes(&path) {
+            return false;
+        }
         let root = path.parent().unwrap_or(Path::new(".")).to_owned();
-        let agent_writing = oxy_core::project_lock::wait_for_agents(&root);
+        // Held before the files are read, so an agent's write that starts meanwhile is refused;
+        // let go when the open fails.
+        let (taken, agent_writing) =
+            oxy_core::project_lock::EditorLock::hold_to_open(&root, self.preferences.allow_agents);
         match persistence::open_project(&path) {
             Ok((project, report)) => {
+                if self.path.as_ref() != Some(&path) {
+                    self.leave_notices();
+                }
                 let mut images = TextureCache::default();
                 images.configure(&root, &project);
                 self.state = Snapshot { project, images };
                 self.path = Some(path);
                 self.known_files = report.known.clone();
+                self.sizes_told = Default::default();
                 self.reset_context();
                 self.rebase_scan();
                 self.library.report = report.assets.clone();
@@ -719,7 +777,7 @@ impl Editor {
                     self.remember_project();
                 }
                 self.log("Projeto aberto e validado.");
-                self.hold_lock(&root);
+                self.keep_lock(&root, taken);
                 if let Some(warning) = tree_files::synced_folder(&root) {
                     self.log(warning);
                     self.notice_last(true);
@@ -731,7 +789,7 @@ impl Editor {
                 // Informational, like the old layout's notice: it goes by itself and stays in the
                 // Console, so it does not cover the end of the bottom dock.
                 if let Some(version) = report.migrated {
-                    self.log(format!("Projeto convertido em memória do formato {version}. O original continua intacto. Ao salvar, será criado um backup identificado; versões antigas da engine não abrirão o novo formato."));
+                    self.log(format!("Projeto convertido em memória do formato {version}. O original continua intacto. Ao salvar, os arquivos como estão agora ficam guardados em .oxy/backup/; a OXY {} e as anteriores não abrem o novo formato.", oxy_core::old_nodes::LAST_VERSION));
                     self.notice_last(false);
                 }
                 // What opening fixed in memory, which the next save writes.
@@ -740,10 +798,11 @@ impl Editor {
                 }
                 // What an agent's write that organized the project in folders did, under the
                 // Agente mark until the person saves it; and what the first save of a project of
-                // the old layout does.
-                for line in conversion::agent_note(&root) {
-                    self.log(library::agent_note_line(&line));
-                    self.notice_last(true);
+                // the old layout does. The agent's note tells, as the migration's above: it goes
+                // by itself and stays in the Console and in Avisos.
+                for (line, stays) in agent_note_notices(&root) {
+                    self.log(line);
+                    self.notice_last_about(stays, notices::About::Done);
                 }
                 if add_recent && report.layout == Layout::Legacy {
                     let path = self.path.clone().expect("Projeto aberto");
@@ -755,14 +814,26 @@ impl Editor {
                 }
                 // A file renamed or deleted outside OXY: the project opens, the test and the
                 // export wait for it.
+                let shared = persistence::shared_names(&self.state.project);
                 for warning in report.warnings {
+                    let about = if shared.contains(&warning) {
+                        notices::About::SharedName
+                    } else {
+                        self.about_file(&warning)
+                    };
                     self.log(warning);
-                    self.notice_last(true);
+                    self.notice_last_about(true, about);
                 }
                 true
             }
             Err(e) => {
-                self.log(format!("Não foi possível abrir: {e}"));
+                // An error of the file itself begins by saying so.
+                let error = e.to_string();
+                self.log(if error.starts_with(notices::OPEN_FAILED) {
+                    error
+                } else {
+                    format!("Não foi possível abrir: {error}")
+                });
                 self.notice_last(false);
                 false
             }
@@ -774,21 +845,40 @@ impl Editor {
         self.lock = None;
         match oxy_core::project_lock::EditorLock::hold(root, self.preferences.allow_agents) {
             Ok(lock) => self.lock = Some(lock),
-            Err(error) if oxy_core::fs_ops::busy(&error) => {
-                self.log(
-                    "O projeto já está aberto em outro editor da OXY; salvar nos dois faz um \
-                     apagar o que o outro gravou.",
-                );
-                self.notice_last(true);
-            }
-            Err(error) => {
-                self.log(format!(
-                    "Não foi possível reservar o projeto para este editor ({error}); agentes nos \
-                     arquivos poderão gravá-lo enquanto ele estiver aberto aqui."
-                ));
-                self.notice_last(true);
-            }
+            Err(error) => self.lock_refused(error),
         }
+    }
+    /// Keeps `taken`, the lock of the project just opened in `root`, taken before it was read,
+    /// letting go of the last one. When it was not taken, or was busy while this editor held a
+    /// lock (the same project, opened again), holds it anew as [`Self::hold_lock`].
+    fn keep_lock(
+        &mut self,
+        root: &Path,
+        taken: Option<std::io::Result<oxy_core::project_lock::EditorLock>>,
+    ) {
+        match taken {
+            Some(Ok(lock)) => self.lock = Some(lock),
+            Some(Err(error)) if !(oxy_core::fs_ops::busy(&error) && self.lock.is_some()) => {
+                self.lock = None;
+                self.lock_refused(error);
+            }
+            _ => self.hold_lock(root),
+        }
+    }
+    /// Tells why this editor could not hold the lock of its project.
+    fn lock_refused(&mut self, error: std::io::Error) {
+        if oxy_core::fs_ops::busy(&error) {
+            self.log(
+                "O projeto já está aberto em outro editor da OXY; salvar nos dois faz um apagar o \
+                 que o outro gravou.",
+            );
+        } else {
+            self.log(format!(
+                "Não foi possível reservar o projeto para este editor ({error}); agentes nos \
+                 arquivos poderão gravá-lo enquanto ele estiver aberto aqui."
+            ));
+        }
+        self.notice_last(true);
     }
     /// Asks what to do with unsaved changes before a pending transition.
     fn unsaved_dialog(&mut self, ctx: &egui::Context) {
@@ -864,6 +954,8 @@ impl Editor {
     /// The person's save; the first one of a project of the old layout asks how to organize it
     /// in folders first, and answers false while it asks.
     pub fn save(&mut self) -> bool {
+        // Organizing the project in folders asks which images are painted.
+        self.land_paint_piece_over_files();
         if self.organize_first() {
             return false;
         }
@@ -874,6 +966,8 @@ impl Editor {
         // What the person chose in "Organizar o projeto em pastas", for this save only.
         let elsewhere = std::mem::take(&mut self.library.save_elsewhere);
         let including = std::mem::take(&mut self.library.save_including);
+        // The files hold what the screen shows.
+        self.land_paint_piece_over_files();
         if self.mesh_operation_active() {
             self.warn("Termine o gesto de modelagem ou pressione Esc antes de salvar.");
             return false;
@@ -919,6 +1013,8 @@ impl Editor {
             } else {
                 "Escolha a pasta do novo projeto OXY"
             };
+            // The release goes to the window of the system, and the drag never hears of it.
+            self.cancel_paint_drag();
             let Some(folder) = rfd::FileDialog::new().set_title(title).pick_folder() else {
                 return false;
             };
@@ -940,6 +1036,8 @@ impl Editor {
         // The project as saved, when the save organized it in folders: what it tells, and
         // whether its assets' names and paths changed.
         let mut organized = None;
+        // How many of the first lines the save tells are an agent's note of organizing it.
+        let mut done_lines = 0;
         let result = if copy {
             conversion::save_copy(
                 &path,
@@ -959,7 +1057,13 @@ impl Editor {
             })
             .map_err(|error| error.to_string())
         } else if self.state.project.layout == Layout::Legacy {
-            self.save_organizing(&path, &mut organized, origin.is_empty(), &including)
+            self.save_organizing(
+                &path,
+                &mut organized,
+                &mut done_lines,
+                origin.is_empty(),
+                &including,
+            )
         } else {
             persistence::save_cached_bundle_with(
                 &path,
@@ -969,11 +1073,16 @@ impl Editor {
             )
             .map_err(|error| error.to_string())
         };
+        // What the save told of the files' sizes, among its lines; taken whatever the result,
+        // so none is left for a later save.
+        let sizes = self.known_files.take_told_sizes();
         match result {
             Ok(told) => {
                 self.home.example_copy = false;
                 if let Some((project, changed)) = organized {
                     self.state.project = project;
+                    // What the opening told of the old layout.
+                    self.retire_notices(conversion::OLD_LAYOUT);
                     // The edits before it name the files by their old paths.
                     if changed && (self.history.can_undo() || self.history.can_redo()) {
                         self.history.clear();
@@ -1000,9 +1109,20 @@ impl Editor {
                     self.log(AGENT_WAS_WRITING);
                     self.notice_last(true);
                 }
-                for line in told {
+                let agent_lines = if origin.is_empty() { 0 } else { done_lines };
+                for (index, line) in told.into_iter().enumerate() {
+                    let notice =
+                        told_notice(index, agent_lines, &line, &sizes, &mut self.sizes_told);
                     self.log(line);
-                    self.notice_last(true);
+                    if let Some(stays) = notice {
+                        // What the organizing did went well; what else the save tells warns.
+                        let about = if index < done_lines {
+                            notices::About::Done
+                        } else {
+                            notices::About::Failure
+                        };
+                        self.notice_last_about(stays, about);
+                    }
                 }
                 for warning in persistence::script_warnings(&self.state.project, &root) {
                     self.log(warning);
@@ -1023,12 +1143,15 @@ impl Editor {
     /// Saves the project of the old layout at `path` organizing it in folders (see
     /// `conversion::convert`), leaving in `organized` the project as saved; one that cannot be
     /// organized now is saved in the old layout, telling why (also in `kept_layout`). An agent's
-    /// save (`by_person` false) is told as the agent's. `including` are the other images,
-    /// sounds and models of the folder the person chose to take in. Answers the lines to tell.
+    /// save (`by_person` false) is told as the agent's, and `note_lines` counts the lines that
+    /// tell what was done: the summary and the notes on the names, which come first. `including`
+    /// are the other images, sounds and models of the folder the person chose to take in. Answers
+    /// the lines to tell.
     fn save_organizing(
         &mut self,
         path: &Path,
         organized: &mut Option<(Project, bool)>,
+        note_lines: &mut usize,
         by_person: bool,
         including: &[String],
     ) -> Result<Vec<String>, String> {
@@ -1048,6 +1171,7 @@ impl Editor {
         let why = match converted {
             Ok(done) => {
                 let told = done.lines().cloned().collect();
+                *note_lines = done.note_lines();
                 self.converted = Some(done.json());
                 *organized = Some((done.project, done.changed_assets));
                 return Ok(told);
@@ -1069,10 +1193,21 @@ impl Editor {
         Ok(told)
     }
     fn transition(&mut self, transition: Transition) {
+        // Before asking about the changes of the open project, which stays.
+        if let Transition::Open(path) = &transition
+            && self.refuse_nodes(path)
+        {
+            return;
+        }
+        self.end_paint_drag();
         if self.export.running() {
             // The export finishes, and answers, in the project that started it.
             self.warn("Espere a exportação do jogo terminar para trocar de projeto.");
-        } else if self.dirty() || !self.studio.animation.drafts.is_empty() {
+            return;
+        }
+        // Floating pixels are nothing to save: they would go without a question.
+        self.land_paint_piece_over_files();
+        if self.dirty() || !self.studio.animation.drafts.is_empty() {
             self.pending = Some(transition)
         } else {
             self.apply_transition(transition);
@@ -1090,6 +1225,7 @@ impl Editor {
                 true
             }
             Transition::Create(name, kind) => {
+                self.leave_notices();
                 self.home.visible = false;
                 self.home.example_copy = false;
                 self.state = Snapshot {
@@ -1098,6 +1234,7 @@ impl Editor {
                 };
                 self.path = None;
                 self.known_files = Default::default();
+                self.sizes_told = Default::default();
                 self.lock = None;
                 self.tree_scan = None;
                 self.reset_context();
@@ -1105,15 +1242,6 @@ impl Editor {
             }
             Transition::Open(path) => self.open_with_recent(path, true),
             Transition::Recipe(path) => {
-                let opened = self.open_with_recent(path, false);
-                if !self.home.visible {
-                    self.home.example_copy = true;
-                    self.tab = Tab::Logic;
-                    self.select(self.scene().entities.first().map(|e| e.id.clone()));
-                }
-                opened
-            }
-            Transition::ScriptRecipe(path) => {
                 let opened = self.open_with_recent(path, false);
                 if !self.home.visible {
                     self.home.example_copy = true;
@@ -1125,14 +1253,6 @@ impl Editor {
                         .find(|e| !e.scripts.is_empty())
                         .map(|e| e.id.clone());
                     self.select(scripted);
-                }
-                opened
-            }
-            Transition::Laboratory(path) => {
-                let opened = self.open_with_recent(path, false);
-                if !self.home.visible {
-                    self.home.example_copy = true;
-                    self.tab = Tab::Scene;
                 }
                 opened
             }
@@ -1169,8 +1289,19 @@ impl Editor {
             }
         }
     }
+    /// The pixels of the texture `id` changed in the document: its thumbnail is made again and
+    /// the screen gets them ([`Self::show_texture`]).
     pub fn refresh_texture(&mut self, id: &str) {
+        self.asset_ui.thumbnails.forget(id);
+        self.show_texture(id);
+    }
+    /// Sends the texture `id` to everything that draws it, the texture panel, the renderer and
+    /// the game interface, with the piece that floats over it when one does.
+    pub(crate) fn show_texture(&mut self, id: &str) {
         self.camera_tools.invalidate_image();
+        if let Some(floating) = &mut self.studio.floating {
+            floating.holds(&self.state.images);
+        }
         if self
             .studio
             .texture_key
@@ -1179,15 +1310,8 @@ impl Editor {
         {
             self.studio.texture_key = None;
         }
-        if self
-            .asset_ui
-            .thumbnail
-            .as_ref()
-            .is_some_and(|(key, _)| key == id)
+        if let Some(p) = FloatingPiece::shown(self.studio.floating.as_ref(), &self.state.images, id)
         {
-            self.asset_ui.thumbnail = None;
-        }
-        if let Some(p) = self.state.images.get(id) {
             if let Err(e) = self.renderer.set_texture_pixels(
                 &self.render_state,
                 id,
@@ -1214,6 +1338,10 @@ impl Editor {
         if self.mesh_operation_active() {
             return;
         }
+        if force {
+            // A shape still being dragged is in no step until its button goes up.
+            self.hide_paint_drag();
+        }
         if force
             && let Some(committed) = modeling::close_pending_step(
                 &self.modeling,
@@ -1222,6 +1350,11 @@ impl Editor {
                 &mut self.state.images,
             )
         {
+            // The step of the stroke that tied the origin of the Carimbo, if it is this one.
+            let step = (committed == Ok(true))
+                .then(|| self.history.last_command_id())
+                .flatten();
+            self.studio.stamp.step_closed(step);
             if let Err(error) = committed {
                 self.log(error);
                 self.notice_last(false);
@@ -1231,6 +1364,13 @@ impl Editor {
                 .configure(&self.root(), &self.state.project);
         }
         self.validate_last_mesh_operation();
+    }
+    /// Gives up the shape being dragged, if any, before something that is not the drag changes
+    /// or leaves the document, and closes its empty step.
+    pub(crate) fn end_paint_drag(&mut self) {
+        if self.cancel_paint_drag() {
+            self.finish_history(true);
+        }
     }
     /// Runs `edit` as a step of the undo history of its own, named `label`: what was pending
     /// before it is committed first. An edit that fails leaves the project and the images as
@@ -1243,6 +1383,7 @@ impl Editor {
         if self.mesh_operation_active() {
             return Err("Termine o gesto de modelagem ou pressione Esc antes.".into());
         }
+        self.cancel_paint_drag();
         self.finish_history(true);
         self.history
             .begin(label, &self.state.project, &self.state.images);
@@ -1258,15 +1399,36 @@ impl Editor {
             }
         }
     }
+    /// [`Self::own_step`] in the middle of a click or of a key that goes on to edit the project:
+    /// what comes after it in that press still has a step to go into.
+    pub(crate) fn own_step_between<R>(
+        &mut self,
+        label: &str,
+        edit: impl FnOnce(&mut Self) -> Result<R, String>,
+    ) -> Result<R, String> {
+        let open = self.history.is_pending();
+        let done = self.own_step(label, edit);
+        if open {
+            self.history
+                .begin("Editar projeto", &self.state.project, &self.state.images);
+        }
+        done
+    }
     /// Starts a step of the undo named `label` for a gesture that edits the document while the
     /// button is held: what was pending before it is committed first, and the step ends by
     /// itself once the button goes up.
     pub(crate) fn begin_gesture_step(&mut self, label: &str) {
+        self.cancel_paint_drag();
         self.finish_history(true);
         self.history
             .begin(label, &self.state.project, &self.state.images);
     }
+    /// The person's Ctrl+Z and Ctrl+Y, by key or by button. A floating piece takes them, and no
+    /// step is undone; an agent's undo never asks the piece.
     fn undo(&mut self, redo: bool) {
+        if self.undo_paint_piece(redo) {
+            return;
+        }
         let _ = self.undo_step(redo);
     }
     /// [`Self::undo`], answering why nothing was undone (told in the Console too).
@@ -1287,6 +1449,10 @@ impl Editor {
         if self.cancel_uv_gesture() {
             return Ok(());
         }
+        // So with a shape being dragged over the texture.
+        if self.cancel_paint_drag() {
+            return Ok(());
+        }
         // So with a drag of keys on the timeline.
         if self.cancel_timeline_gesture() {
             return Ok(());
@@ -1296,8 +1462,10 @@ impl Editor {
         self.cancel_spatial_drag();
         self.finish_history(true);
         // A stroke still under the pointer ended with that step, and what it painted goes back:
-        // the next Shift+click has no line to draw from it.
+        // the next Shift+click has no line to draw from it, and the button does nothing more, on
+        // the piece either.
         self.studio.forget_stroke();
+        self.studio.stroke_blocked = true;
         // A step that moved files: what changed outside OXY is told first, and the walk then
         // follows the files OXY moves back. The test keeps the paths it started with.
         let files = self.history.next_has_files(redo);
@@ -1315,6 +1483,8 @@ impl Editor {
         }
         // What the step moves, which the Library and the code tab follow once it is done.
         let moved = self.history.next_files(redo).to_vec();
+        let undone = self.history.last_command_id().filter(|_| !redo);
+        let unfolded = !redo && self.history.undo_label() == Some(crate::studio::UNFOLD_STEP);
         let root = self.project_root();
         let loose = if redo {
             self.loose_missing()
@@ -1342,12 +1512,20 @@ impl Editor {
                 self.state
                     .images
                     .configure(&self.root(), &self.state.project);
-                self.asset_ui.thumbnail = None;
+                self.asset_ui.thumbnails.clear();
             }
             self.log(error.clone());
             self.notice_last(false);
             return Err(error);
         } else {
+            if let Some(step) = undone {
+                // The Carimbo starts at its mark again once the stroke that tied them is gone.
+                self.studio.stamp.step_undone(step);
+            }
+            if unfolded {
+                // Its warning asks for this undo, and a second one would take another step.
+                self.retire_unfold_notices();
+            }
             if !moved.is_empty() {
                 self.follow_moves(&moved, !redo);
             }
@@ -1375,15 +1553,23 @@ impl Editor {
         self.state
             .images
             .configure(&self.root(), &self.state.project);
+        // Only an agent gets here with a piece floating: the person's undo is the piece's.
+        self.check_paint_piece(AGENT_CHANGED);
         let changed = self.history.last_texture_changes().to_vec();
         for id in changed {
             self.renderer.clear_texture_override(&id);
             self.play.game_ui.clear_texture_override(&id);
+            // Only the thumbnails of what changed are made again: the Library's other icons
+            // stay as they are.
+            self.asset_ui.thumbnails.forget(&id);
             if self.state.images.is_registered(&id) && self.ensure_texture(&id) {
                 self.refresh_texture(&id);
             }
         }
-        self.asset_ui.thumbnail = None;
+        let images = &self.state.images;
+        self.asset_ui
+            .thumbnails
+            .retain(|id| images.is_registered(id));
     }
     /// Jogar: the person tests the open scene.
     fn start(&mut self) {
@@ -1393,12 +1579,16 @@ impl Editor {
         }
     }
     /// Starts a test in `scene`, shown in the Scene tab. The person's holds the mouse and reads
-    /// the keyboard; an agent's takes neither.
-    pub(crate) fn start_with(&mut self, scene: &Id, driver: Driver) -> Result<(), String> {
+    /// the keyboard; an agent's takes neither. Answers what the test goes on without, also told
+    /// in the Console: the scripts missing from models no object of a scene came from (see
+    /// `persistence::unplaced_script_warnings`).
+    pub(crate) fn start_with(&mut self, scene: &Id, driver: Driver) -> Result<Vec<String>, String> {
         if self.mesh_operation_active() {
             return Err("Termine o gesto de modelagem ou pressione Esc antes de jogar.".into());
         }
         self.cancel_mesh_operation();
+        self.cancel_paint_drag();
+        self.land_paint_piece_over_files();
         self.set_spatial_tool(Tool::Object);
         self.finish_history(true);
         // A new test starts in silence, the Library's Ouvir included.
@@ -1409,10 +1599,12 @@ impl Editor {
         let scripts = test_scripts(&self.state.project, self.path.as_deref())
             .map_err(|error| format!("Não é possível jogar: {error}."))?;
         // An image, sound or model the test uses whose file cannot be read now.
+        let mut warnings = Vec::new();
         if let Some(root) = self.path.as_deref().and_then(Path::parent) {
             let images = &self.state.images;
             persistence::assets_to_run(&self.state.project, root, |id| images.is_dirty(id))
                 .map_err(|error| format!("Não é possível jogar: {error}."))?;
+            warnings = persistence::unplaced_script_warnings(&self.state.project, root);
         }
         let scripts = std::sync::Arc::new(scripts);
         let options = RuntimeOptions {
@@ -1436,21 +1628,26 @@ impl Editor {
         self.play.last_runtime_scene = Some(scene.clone());
         self.frame.last_frame = Instant::now();
         self.studio.playing = false;
-        Ok(())
+        for warning in &warnings {
+            self.log(warning.clone());
+        }
+        Ok(warnings)
     }
-    fn stop(&mut self) {
+    /// Parar. The test's runtime, as [`PlaySession::end`] hands it back.
+    fn stop(&mut self) -> Option<Runtime> {
         // What the last frame saved, and its logs, reach the Console and agents after the test.
-        self.take_test_saves();
+        self.take_last_test_saves();
         self.sync_console_feed();
         if let Some(runtime) = &self.play.runtime {
             let root = self.project_root();
             self.script_status
                 .end_test(runtime, &self.state.project, root.as_deref());
         }
-        self.play.end();
+        let ended = self.play.end();
         // Files changed outside OXY during the test reach the project now.
         self.scan_requested = true;
         self.set_tab(self.play.previous_tab);
+        ended
     }
     /// Pauses the test. What an agent sent and the game has not reached yet is dropped, as the
     /// runtime drops its timed inputs.
@@ -1466,9 +1663,6 @@ impl Editor {
     /// give it to the person, with their mouse and keyboard; an agent's resume to the agent.
     /// Inputs an agent sent and the game has not reached yet are dropped, and keys held let go.
     pub(crate) fn resume_for(&mut self, driver: Driver) {
-        if self.tab == Tab::Logic {
-            self.set_tab(Tab::Scene);
-        }
         self.play.driver = driver;
         self.play.capture = driver == Driver::Person;
         self.play.agent_clicks.clear();
@@ -1551,7 +1745,10 @@ impl Editor {
             });
         }
     }
+    /// Adds an object and selects it. Here, as in the next three, floating pixels land first: the
+    /// new selection would land them after the edit, and Ctrl+Z would then undo them and not it.
     pub fn add_entity(&mut self, primitive: Option<Primitive>, name: &str) {
+        self.land_paint_piece();
         let mut entity = Entity::new(name, primitive);
         if self.tab == Tab::Studio {
             // New pieces join the isolated object: under the selection, else its root.
@@ -1562,6 +1759,7 @@ impl Editor {
         self.select(Some(id));
     }
     fn duplicate(&mut self) {
+        self.land_paint_piece();
         let ids = self.selection.ids.clone();
         match editing::duplicate_selection(self.scene_mut(), &ids) {
             Ok(copies) => {
@@ -1572,6 +1770,7 @@ impl Editor {
         }
     }
     fn delete(&mut self) {
+        self.land_paint_piece();
         let roots = editing::selection_roots(self.scene(), &self.selection.ids);
         for id in roots {
             self.scene_mut().remove_subtree(&id);
@@ -1579,6 +1778,7 @@ impl Editor {
         self.select(None);
     }
     fn group(&mut self) {
+        self.land_paint_piece();
         let ids = self.selection.ids.clone();
         match editing::group_selection(self.scene_mut(), &ids) {
             Ok(group) => self.select(Some(group)),
@@ -1590,6 +1790,7 @@ impl Editor {
     }
     fn set_scene(&mut self, id: Id) {
         self.cancel_box_selection();
+        self.cancel_paint_drag();
         self.cancel_mesh_operation();
         self.forget_last_mesh_operation();
         self.set_spatial_tool(Tool::Object);
@@ -1603,10 +1804,14 @@ impl Editor {
         }
         self.pause();
         self.scene_id = id;
+        // On its texture, whatever the scene.
+        self.land_paint_piece();
         self.select(None);
         self.camera = CameraState::for_scene(self.scene());
-        self.studio = Studio::default();
-        self.graph = GraphView::default();
+        // The origin of the Carimbo is a place on a texture, whatever the scene.
+        let stamp = std::mem::take(&mut self.studio.stamp);
+        self.studio = Studio::with(self.preferences.paint);
+        self.studio.stamp = stamp;
     }
 
     pub fn import(&mut self, kind: AssetKind) {
@@ -1614,6 +1819,9 @@ impl Editor {
     }
     pub(crate) fn import_selected(&mut self, kind: AssetKind) -> Option<Id> {
         self.pause();
+        if kind == AssetKind::Texture {
+            self.land_paint_piece();
+        }
         if self.path.is_none() && !self.save() {
             return None;
         }
@@ -1643,6 +1851,9 @@ impl Editor {
     ) -> Vec<Id> {
         if sources.is_empty() {
             return Vec::new();
+        }
+        if apply {
+            self.land_paint_piece();
         }
         let tree = self.state.project.layout == Layout::Tree;
         let label = match sources.len() {
@@ -1716,6 +1927,7 @@ impl Editor {
                 .asset(&id)
                 .is_some_and(|a| a.kind == AssetKind::Texture)
         {
+            self.drop_paint_area();
             let ratio = self
                 .state
                 .images
@@ -1898,7 +2110,7 @@ impl Editor {
         }
         self.update_test_audio();
         self.take_test_saves();
-        // Sair do jogo ends the test as Parar does; the exported game would close.
+        // `game.quit` ends the test as Parar does; the exported game would close.
         if self
             .play
             .runtime
@@ -1931,6 +2143,8 @@ impl Editor {
 
 impl eframe::App for Editor {
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        // First: the navigation takes keys, and their releases with them.
+        self.follow_clipboard_keys(&mut input.events);
         self.navigation_input(ctx, input);
         // During a Transform drag with the edição proporcional, the wheel is the radius.
         self.proportional_wheel(ctx, input);
@@ -1939,7 +2153,7 @@ impl eframe::App for Editor {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let frame_started = Instant::now();
         self.frame.started = frame_started;
-        if !self.play.capture || !self.showing_game() {
+        if !self.play.capture || !self.playing() {
             oxy_render::input::release_cursor(ctx);
         }
         self.frame.interval_ms = self.frame.last_frame.elapsed().as_secs_f32() * 1000.;
@@ -1948,6 +2162,8 @@ impl eframe::App for Editor {
         if (ctx.zoom_factor() - self.scale).abs() > 0.0001 {
             ctx.set_zoom_factor(self.scale);
         }
+        // Whatever tab shows, a test included: what the last frame changed under the area.
+        self.follow_paint_area();
         self.agent_frame(ctx);
         // Between two steps: the scripts saved since the last frame reach the test.
         self.reload_test_scripts();
@@ -1965,7 +2181,7 @@ impl eframe::App for Editor {
             self.home_ui(ctx);
             self.project_dialogs(ctx);
             self.preferences_ui(ctx);
-            self.logic_dialogs(ctx);
+            self.game_dialogs_ui(ctx);
             self.notices_ui(ctx);
             return;
         }
@@ -1997,6 +2213,9 @@ impl eframe::App for Editor {
                 .begin("Editar projeto", &self.state.project, &self.state.images);
         }
         if close_requested {
+            // A shape halfway is nothing to save; floating pixels are.
+            self.end_paint_drag();
+            self.land_paint_piece_over_files();
             if self.dirty() || !self.studio.animation.drafts.is_empty() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.pending = Some(Transition::Close);
@@ -2039,8 +2258,11 @@ impl eframe::App for Editor {
         // Esc lets go of a drag of the UV tab or of keys on the timeline; Ctrl+Z does the same
         // on its way to the undo.
         let uv_cancelled = escape && (self.cancel_uv_gesture() | self.cancel_timeline_gesture());
+        // A shape being dragged takes Esc and the undo keys for itself, with the button held.
+        let drag_cancelled = self.paint_drag_keys(ctx, escape);
         let dialog_open = body_cancelled
             || uv_cancelled
+            || drag_cancelled
             || self.body_dragging()
             || camera_cancelled
             || self.camera_dragging()
@@ -2049,12 +2271,13 @@ impl eframe::App for Editor {
             || self.modeling.help
             || self.pending_preferences.is_some()
             || self.new_project.is_some()
+            || self.node_project.is_some()
             || self.scene_dialog.is_some()
             || self.export.is_open()
             || self.pending.is_some()
-            || self.logic_ui.inputs
-            || self.logic_ui.variables_open()
-            || self.logic_ui.guide
+            || self.game_dialogs.inputs
+            || self.game_dialogs.variables_open()
+            || self.game_dialogs.guide
             || self.library.dialog_open()
             || self.script_drop.dialog_open()
             || self.studio.resizing();
@@ -2076,7 +2299,7 @@ impl eframe::App for Editor {
             && !self.navigation.active
             && !self.play.capture
             && ctx.input(|i| i.focused && !i.pointer.any_down())
-            && !crate::graph_ui::text_input_active(ctx)
+            && !oxy_render::input::text_input_active(ctx)
             && ctx.memory(|m| m.top_modal_layer().is_none())
         {
             self.studio_view_shortcuts(ctx);
@@ -2085,7 +2308,7 @@ impl eframe::App for Editor {
             && !self.navigation.active
             && !self.play.capture
             && ctx.input(|i| i.focused)
-            && !crate::graph_ui::text_input_active(ctx)
+            && !oxy_render::input::text_input_active(ctx)
             && !self.mesh_shortcuts(ctx)
         {
             if ctx.input(|i| i.key_pressed(egui::Key::F1)) {
@@ -2119,19 +2342,24 @@ impl eframe::App for Editor {
             if painting && ctx.memory(|m| m.top_modal_layer().is_none()) {
                 self.paint_shortcuts(ctx);
             }
+            // With an area marked there, Delete is never the piece's.
+            self.paint_area_keys(ctx, painting);
             // The keys of the UV tab, in the same way. There R turns the selection a quarter
             // and Ctrl+A selects on the image; both keep their meaning everywhere else.
             let mapping = self.uv_shown() && !self.library_focused();
-            if mapping && ctx.memory(|m| m.top_modal_layer().is_none()) {
+            // With Dobra até on the screen a number typed, an arrow or Delete are for it, even
+            // with the keyboard out of its field.
+            let angle = self.uv_angle_shown();
+            if mapping && !angle && ctx.memory(|m| m.top_modal_layer().is_none()) {
                 self.uv_shortcuts(ctx);
             }
-            if self.library_focused() {
+            // With a shape, a gradient or an area being dragged no key edits the project, nor
+            // changes the tool of the view: the edit would go into the step of the drag.
+            let dragging = self.paint_dragging() || angle;
+            if self.library_focused() && !dragging {
                 // The last click was in the Library: its items take the keys.
                 self.library_keys(ctx);
-            } else if self.tab != Tab::Logic
-                && !self.playing()
-                && (!animation || self.hierarchy_ui.focus)
-            {
+            } else if !dragging && !self.playing() && (!animation || self.hierarchy_ui.focus) {
                 if ctx.input(|i| i.key_pressed(egui::Key::Delete)) {
                     self.delete();
                 }
@@ -2155,14 +2383,14 @@ impl eframe::App for Editor {
                     self.selected = self.selection.ids.last().cloned();
                 }
             }
-            if matches!(self.tab, Tab::Scene | Tab::Studio)
+            if !angle
+                && !self.paint_area_escape(ctx)
                 && ctx.input(|i| i.key_pressed(egui::Key::Escape))
                 && !self.cancel_spatial_drag()
             {
                 self.set_spatial_tool(Tool::Object);
             }
-            if matches!(self.tab, Tab::Scene | Tab::Studio) && ctx.input(|i| i.modifiers.is_none())
-            {
+            if !dragging && ctx.input(|i| i.modifiers.is_none()) {
                 if ctx.input(|i| i.key_pressed(egui::Key::C)) {
                     self.set_spatial_tool(Tool::Collider);
                 }
@@ -2177,7 +2405,8 @@ impl eframe::App for Editor {
                     self.set_spatial_tool(Tool::Object);
                     self.transform_ui.gizmo = Gizmo::Rotate;
                 }
-                if ctx.input(|i| i.key_pressed(egui::Key::R)) && !mapping {
+                // With Selecionar área R turns the pixels of the area, whoever has the keys.
+                if ctx.input(|i| i.key_pressed(egui::Key::R)) && !mapping && !self.marks_area() {
                     self.set_spatial_tool(Tool::Object);
                     self.transform_ui.gizmo = Gizmo::Scale;
                 }
@@ -2194,7 +2423,7 @@ impl eframe::App for Editor {
         self.script_drop_begin(ctx);
         self.curve_step();
         self.toolbar(ctx);
-        if !self.play.capture || !self.showing_game() {
+        if !self.play.capture || !self.playing() {
             oxy_render::input::release_cursor(ctx);
         }
         self.status_bar(ctx);
@@ -2206,55 +2435,40 @@ impl eframe::App for Editor {
         };
         let animation = self.tab == Tab::Studio && self.studio.tab == StudioTab::Animation;
         let dock = !animation && (!compact || panel == CompactPanel::Library);
-        match self.tab {
-            Tab::Scene | Tab::Studio => {
-                if !compact || (panel == CompactPanel::Hierarchy && !animation) {
-                    self.hierarchy(ctx);
-                }
-                if !compact || panel == CompactPanel::Properties {
-                    if animation {
-                        self.animation_properties_panel(ctx);
-                    } else {
-                        self.properties(ctx);
-                    }
-                }
-                // Side panels first: the dock then spans only the central column.
-                if dock {
-                    self.dock(ctx);
-                }
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    if self.showing_game() {
-                        self.game(ui, dt);
-                    } else if self.tab == Tab::Studio {
-                        self.studio_ui(ui, dt);
-                    } else {
-                        self.viewport(ui, false);
-                    }
-                });
-            }
-            Tab::Logic => {
-                if !compact || panel == CompactPanel::Hierarchy {
-                    self.hierarchy(ctx);
-                }
-                if !compact || panel == CompactPanel::Properties {
-                    self.logic_properties_panel(ctx);
-                }
-                if dock {
-                    self.dock(ctx);
-                }
-                egui::CentralPanel::default().show(ctx, |ui| self.logic_view(ui));
+        if !compact || (panel == CompactPanel::Hierarchy && !animation) {
+            self.hierarchy(ctx);
+        }
+        if !compact || panel == CompactPanel::Properties {
+            if animation {
+                self.animation_properties_panel(ctx);
+            } else {
+                self.properties(ctx);
             }
         }
+        // Side panels first: the dock then spans only the central column.
+        if dock {
+            self.dock(ctx);
+        }
+        egui::CentralPanel::default().show(ctx, |ui| {
+            if self.playing() {
+                self.game(ui, dt);
+            } else if self.tab == Tab::Studio {
+                self.studio_ui(ui, dt);
+            } else {
+                self.viewport(ui, false);
+            }
+        });
         self.script_drop_end(ctx);
         self.camera_preview_window(ctx);
         self.library_dialogs(ctx);
+        self.model_update_dialog(ctx);
         self.script_drop_dialog(ctx);
         self.fit_dialog(ctx);
         self.diagnostics_ui(ctx);
         self.project_dialogs(ctx);
         self.export_dialog(ctx);
         self.preferences_ui(ctx);
-        self.logic_dialogs(ctx);
+        self.game_dialogs_ui(ctx);
         self.mesh_help(ctx);
         self.mesh_creation_dialog(ctx);
         self.texture_size_dialog(ctx);
@@ -2264,13 +2478,21 @@ impl eframe::App for Editor {
             self.pause();
             self.unsaved_dialog(ctx);
         }
+        if self.marks_area() {
+            crate::widgets::drop_clicked_label(ctx);
+        }
+        // What this frame changed under a floating piece: it lands before its image can leave
+        // the memory, below.
+        self.follow_paint_area();
+        self.keep_paint_options(ctx);
         if self.save_requested {
             self.save_requested = false;
             self.save();
         }
-        if !ctx.input(|i| i.pointer.any_down()) && !crate::graph_ui::text_input_active(ctx) {
+        self.was_typing = oxy_render::input::text_input_active(ctx);
+        if !ctx.input(|i| i.pointer.any_down()) && !self.was_typing {
             self.finish_history(true);
-        } else if crate::graph_ui::text_input_active(ctx) && !self.history.is_pending() {
+        } else if self.was_typing && !self.history.is_pending() {
             self.history
                 .begin("Editar valores", &self.state.project, &self.state.images);
         }
@@ -2283,22 +2505,19 @@ impl eframe::App for Editor {
             self.log(error);
             self.notice_last(false);
         }
-        let active_textures: Vec<Id> = if matches!(self.tab, Tab::Scene | Tab::Studio) {
-            self.selected
-                .as_deref()
-                .and_then(|id| self.scene().entity(id))
-                .map(|e| {
-                    e.material
-                        .texture
-                        .iter()
-                        .chain(e.ui.iter().filter_map(|u| u.texture.as_ref()))
-                        .cloned()
-                        .collect()
-                })
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
+        let active_textures: Vec<Id> = self
+            .selected
+            .as_deref()
+            .and_then(|id| self.scene().entity(id))
+            .map(|e| {
+                e.material
+                    .texture
+                    .iter()
+                    .chain(e.ui.iter().filter_map(|u| u.texture.as_ref()))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
         if let Err(error) = self
             .state
             .images
@@ -2312,7 +2531,7 @@ impl eframe::App for Editor {
         // stopped test included; frames come back to let it.
         let sounding = self.play.mixer.rest_when_quiet();
         if let Some(delay) = diagnostics::repaint_delay(
-            self.play.runtime.as_ref().is_some_and(|r| !r.paused) && self.showing_game(),
+            self.play.runtime.as_ref().is_some_and(|r| !r.paused),
             self.studio.playing
                 && self.tab == Tab::Studio
                 && self.studio.tab == StudioTab::Animation,
@@ -2383,6 +2602,48 @@ fn new_project_file(folder: &Path) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+/// Whether the notice of an agent's note (it organized the project in folders) waits to be
+/// dismissed. It only tells what was done, so it goes by itself after the seconds of a timed
+/// notice, instead of staying over the end of the bottom dock.
+pub(crate) const AGENT_NOTE_STAYS: bool = false;
+
+/// The note an agent's write that organized the project at `root` in folders left, as opening
+/// the project tells it: each line under the Agente mark, with whether its notice waits to be
+/// dismissed ([`AGENT_NOTE_STAYS`]).
+pub(crate) fn agent_note_notices(root: &Path) -> Vec<(String, bool)> {
+    conversion::agent_note(root)
+        .iter()
+        .map(|line| (library::agent_note_line(line), AGENT_NOTE_STAYS))
+        .collect()
+}
+
+/// The size of each file a save last raised a notice of, by file, since the project opened.
+#[derive(Debug, Default)]
+pub(crate) struct SizesTold(std::collections::HashMap<String, u64>);
+
+/// How the line at `index` of what a save tells is raised, the first `agent_lines` being an
+/// agent's note of organizing the project: `None` only logs it in the Console, `Some(stays)`
+/// raises a notice that waits to be dismissed or goes by itself. The agent's note goes by itself,
+/// as when the project opens with it; a file's size near the limit (one of `sizes`) raises a
+/// notice only when it is news (see [`persistence::size_is_news`]), noted in `told`; what else
+/// the save warns of waits.
+pub(crate) fn told_notice(
+    index: usize,
+    agent_lines: usize,
+    line: &str,
+    sizes: &[persistence::ToldSize],
+    told: &mut SizesTold,
+) -> Option<bool> {
+    let Some(size) = sizes.iter().find(|size| size.line == line) else {
+        return Some(index >= agent_lines || AGENT_NOTE_STAYS);
+    };
+    let news = persistence::size_is_news(size.bytes, told.0.get(&size.file).copied());
+    if news {
+        told.0.insert(size.file.clone(), size.bytes);
+    }
+    news.then_some(true)
+}
+
 /// What the Console says when an agent's tool was still writing the project after the editor
 /// waited for it to open or save it.
 const AGENT_WAS_WRITING: &str = "Um agente estava gravando este projeto nos arquivos; se algo \
@@ -2408,7 +2669,7 @@ mod native_perf;
 #[cfg(test)]
 mod play_tests {
     use super::*;
-    use oxy_core::graph::{Edge, Node};
+    use oxy_core::qa;
 
     /// A project in a new folder whose scene plays Bip, 50 ms long, as it starts.
     fn beeping() -> (Project, PathBuf) {
@@ -2426,25 +2687,15 @@ mod play_tests {
         }
         wav.finalize().unwrap();
         let mut project = Project::new("Som");
-        let asset = new_id();
         project.assets.push(Asset {
-            id: asset.clone(),
+            id: new_id(),
             name: "Bip".into(),
             path: "assets/bip.wav".into(),
             kind: AssetKind::Audio,
             model: None,
         });
         let mut speaker = Entity::new("Alto-falante", None);
-        let start = Node::new("event.scene_start", [0.; 2]);
-        let mut sound = Node::new("action.sound", [200., 0.]);
-        sound.params.insert("asset".into(), Value::Text(asset));
-        speaker.graph.edges.push(Edge {
-            from_node: start.id.clone(),
-            from_port: "exec".into(),
-            to_node: sound.id.clone(),
-            to_port: "exec".into(),
-        });
-        speaker.graph.nodes.extend([start, sound]);
+        qa::on(&mut speaker, "on_start", "audio.play('Bip')");
         project.scenes[0].entities.push(speaker);
         (project, root)
     }
@@ -2458,7 +2709,11 @@ mod play_tests {
             ..Default::default()
         };
         let jogar = |play: &mut PlaySession| {
-            play.runtime = Some(Runtime::with_options(&project, &scene, play.options(7)).unwrap());
+            let options = RuntimeOptions {
+                scripts: qa::sources(&project),
+                ..play.options(7)
+            };
+            play.runtime = Some(Runtime::with_options(&project, &scene, options).unwrap());
             assert!(play.update_audio(&root).is_empty());
             assert_eq!(play.mixer.voice_count(), 1);
         };
@@ -2524,6 +2779,17 @@ mod play_tests {
             test_scripts(&project, Some(&path)).unwrap_err(),
             "Contador: o script scripts/contador.luau não existe na pasta do projeto; restaure o \
              arquivo ou remova o script do objeto"
+        );
+        // Kept only by a model no object of the scene came from, it is a warning: the test
+        // goes on, and a script that places the model fails naming it.
+        let mut modeled = project.clone();
+        let scene = modeled.start_scene.clone();
+        modeled.save_model(&scene, &id, "Contador").unwrap();
+        modeled.scenes[0].entities.clear();
+        assert!(test_scripts(&modeled, Some(&path)).is_ok());
+        assert_eq!(
+            persistence::unplaced_script_warnings(&modeled, &root).len(),
+            1
         );
         // A project never saved has no folder for scripts; without any, it plays as always.
         assert!(

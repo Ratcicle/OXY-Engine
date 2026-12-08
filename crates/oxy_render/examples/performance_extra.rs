@@ -1,8 +1,8 @@
-//! Additional CPU operations; same source can run against the immutable baseline.
+//! Additional CPU operations: editing, and scripts that copy, wait, hit and switch an area.
 #[allow(dead_code)]
 #[path = "performance.rs"]
 mod standard;
-use oxy_core::{animation::*, document::*};
+use oxy_core::{animation::*, document::*, qa};
 use oxy_render::{CameraState, collider_debug};
 use std::{hint::black_box, time::Duration};
 fn history_phases(project: &Project) -> serde_json::Value {
@@ -44,62 +44,55 @@ fn history_phases(project: &Project) -> serde_json::Value {
     }
     result
 }
+/// On each press: two writes, a copy of Peça 1 and an attack; 0.025 s later the copy
+/// goes. The other two actions turn the area of Peça 2 on and off.
+const CYCLE: &str = r#"local M = {}
+function M.on_input(self, action, phase)
+    if phase ~= "pressed" then
+        return
+    end
+    if action == "Atacar" then
+        self.attr.Contador += 1
+        self.attr.Contador += 1
+        local copy = scene.get("Peça 1"):clone()
+        self.attr.Vida -= 10
+        self:after(0.025, M.finish, copy)
+    elseif action == "ligar" then
+        scene.get("Peça 2").collider.enabled = true
+    elseif action == "desligar" then
+        scene.get("Peça 2").collider.enabled = false
+    end
+end
+function M.finish(self, copy)
+    copy:destroy()
+end
+return M
+"#;
+/// The area hits Peça 3 once per activation, asked on the entry and again 0.1 s later.
+const AREA: &str = r#"local M = {}
+function M.on_area_enter(self, other)
+    M.hit(self)
+    self:after(0.1, M.hit)
+end
+function M.hit(self)
+    local target = scene.get("Peça 3")
+    if self:first_hit(target) then
+        target.attr.Vida -= 10
+    end
+end
+return M
+"#;
 fn cycle_project(n: usize) -> Project {
-    use oxy_core::graph::{Edge, Node};
     let mut p = standard::fixture(n, "static");
-    let template = p.scenes[0].entities[1].id.clone();
+    for action in ["ligar", "desligar"] {
+        p.input_bindings.insert(action.into(), String::new());
+    }
     let owner = &mut p.scenes[0].entities[0];
     owner
         .attributes
         .insert("Contador".into(), Value::Number(0.));
     owner.attributes.insert("Vida".into(), Value::Number(1e9));
-    let mut nodes: Vec<_> = [
-        "event.input",
-        "attribute.set",
-        "attribute.set",
-        "action.spawn",
-        "action.damage",
-        "control.wait",
-        "action.damage",
-        "action.remove",
-        "attribute.get",
-        "math.binary",
-    ]
-    .iter()
-    .enumerate()
-    .map(|(i, op)| {
-        let mut node = Node::new(op, [0.; 2]);
-        node.id = format!("00000000-0000-4000-8000-{:012x}", 20000 + i);
-        node
-    })
-    .collect();
-    for i in [1, 2, 8] {
-        nodes[i]
-            .params
-            .insert("attribute".into(), Value::Text("Contador".into()));
-    }
-    nodes[3]
-        .params
-        .insert("target".into(), Value::Object(Some(template)));
-    nodes[5]
-        .params
-        .insert("seconds".into(), Value::Number(0.025));
-    let mut connect = |a: usize, output: &str, b: usize, input: &str| {
-        owner.graph.edges.push(Edge {
-            from_node: nodes[a].id.clone(),
-            from_port: output.into(),
-            to_node: nodes[b].id.clone(),
-            to_port: input.into(),
-        })
-    };
-    for i in 0..7 {
-        connect(i, "exec", i + 1, "exec");
-    }
-    connect(8, "value", 9, "a");
-    connect(9, "value", 1, "value");
-    connect(9, "value", 2, "value");
-    connect(3, "created", 7, "target");
-    owner.graph.nodes = nodes;
+    qa::luau(owner, CYCLE);
     p
 }
 fn main() {
@@ -195,7 +188,7 @@ fn main() {
     let mut cycles = Vec::new();
     for n in [100, 400] {
         let p = cycle_project(n);
-        let mut runtime = oxy_core::runtime::Runtime::new(&p, &p.start_scene).unwrap();
+        let mut runtime = qa::runtime(&p);
         let input = oxy_core::runtime::InputFrame {
             released: Default::default(),
             pressed: ["atacar".into()].into(),
@@ -213,88 +206,30 @@ fn main() {
         }
         assert_eq!(runtime.scene().entities.len(), n);
         assert!(runtime.logs.is_empty(), "{:?}", runtime.logs);
-        cycles.push(serde_json::json!({"entities":n,"nodes":10,"edges":11,"sampled_step":timing,"after_drain":runtime.retained_counts(),"attributes":runtime.scene().entities[0].attributes}));
+        cycles.push(serde_json::json!({"entities":n,"sampled_step":timing,"after_drain":runtime.retained_counts(),"attributes":runtime.scene().entities[0].attributes}));
     }
     let mut soak_project = cycle_project(100);
-    {
-        use oxy_core::graph::{Edge, Node};
-        let target = &mut soak_project.scenes[0].entities[3];
-        target.collider = Some(Collider::default());
-        target.transform.position = [0.; 3];
-        target.attributes.insert("Vida".into(), Value::Number(1e9));
-        let target_id = target.id.clone();
-        let area = &mut soak_project.scenes[0].entities[2];
-        area.collider = Some(Collider {
-            is_trigger: true,
-            ..Default::default()
-        });
-        area.transform.position = [0.; 3];
-        let mut nodes: Vec<_> = [
-            "event.area_enter",
-            "action.damage",
-            "control.wait",
-            "action.damage",
-        ]
-        .iter()
-        .enumerate()
-        .map(|(i, op)| {
-            let mut node = Node::new(op, [0.; 2]);
-            node.id = format!("00000000-0000-4000-8000-{:012x}", 30000 + i);
-            node
-        })
-        .collect();
-        for i in [1, 3] {
-            nodes[i]
-                .params
-                .insert("target".into(), Value::Object(Some(target_id.clone())));
-        }
-        nodes[2].params.insert("seconds".into(), Value::Number(0.1));
-        for i in 0..3 {
-            area.graph.edges.push(Edge {
-                from_node: nodes[i].id.clone(),
-                from_port: "exec".into(),
-                to_node: nodes[i + 1].id.clone(),
-                to_port: "exec".into(),
-            });
-        }
-        area.graph.nodes = nodes;
-    }
-    {
-        use oxy_core::graph::{Edge, Node};
-        let area = soak_project.scenes[0].entities[2].id.clone();
-        let graph = &mut soak_project.scenes[0].entities[0].graph;
-        for (i, action, enabled) in [(0, "ativar_area", true), (1, "desativar_area", false)] {
-            let mut event = Node::new("event.input", [0.; 2]);
-            event.id = format!("00000000-0000-4000-8000-{:012x}", 40000 + i * 2);
-            event
-                .params
-                .insert("action".into(), Value::Text(action.into()));
-            let mut node = Node::new("action.component", [0.; 2]);
-            node.id = format!("00000000-0000-4000-8000-{:012x}", 40001 + i * 2);
-            node.params
-                .insert("target".into(), Value::Object(Some(area.clone())));
-            node.params
-                .insert("component".into(), Value::Text("collider".into()));
-            node.params.insert("enabled".into(), Value::Bool(enabled));
-            graph.edges.push(Edge {
-                from_node: event.id.clone(),
-                from_port: "exec".into(),
-                to_node: node.id.clone(),
-                to_port: "exec".into(),
-            });
-            graph.nodes.extend([event, node]);
-        }
-    }
-    let mut rt = oxy_core::runtime::Runtime::new(&soak_project, &soak_project.start_scene).unwrap();
+    let target = &mut soak_project.scenes[0].entities[3];
+    target.collider = Some(Collider::default());
+    target.transform.position = [0.; 3];
+    target.attributes.insert("Vida".into(), Value::Number(1e9));
+    let area = &mut soak_project.scenes[0].entities[2];
+    area.collider = Some(Collider {
+        is_trigger: true,
+        ..Default::default()
+    });
+    area.transform.position = [0.; 3];
+    qa::luau(area, AREA);
+    let mut rt = qa::runtime(&soak_project);
     let mut soak = Vec::new();
     let start = std::time::Instant::now();
     for step in 0..2000 {
         let mut pressed = std::collections::BTreeSet::from(["atacar".into()]);
         if step % 64 == 0 {
-            pressed.insert("desativar_area".into());
+            pressed.insert("desligar".into());
         }
         if step % 64 == 1 {
-            pressed.insert("ativar_area".into());
+            pressed.insert("ligar".into());
         }
         rt.advance(
             oxy_core::runtime::FIXED_DT,
@@ -316,7 +251,7 @@ fn main() {
         oxy_core::runtime::FIXED_DT,
         &oxy_core::runtime::InputFrame {
             released: Default::default(),
-            pressed: ["desativar_area".into()].into(),
+            pressed: ["desligar".into()].into(),
             ..Default::default()
         },
     );
@@ -329,17 +264,16 @@ fn main() {
         rt.scene().entities[0].attributes["Contador"],
         Value::Number(4000.)
     );
+    // One hit for each of the 32 times the area was turned on.
+    assert_eq!(
+        rt.scene().entities[3].attributes["Vida"],
+        Value::Number(1e9 - 320.)
+    );
     soak.push(serde_json::json!({"phase":"drained","retained":rt.retained_counts(),"objects":rt.scene().entities.len(),"owner_attributes":rt.scene().entities[0].attributes,"target_attributes":rt.scene().entities[3].attributes,"duration_ns":start.elapsed().as_nanos()}));
     rt.stop();
     soak.push(serde_json::json!({"phase":"stop","retained":rt.retained_counts()}));
     let mut equivalence = Vec::new();
-    for mode in [
-        "move",
-        "area_sparse",
-        "area_dense",
-        "graph_small",
-        "graph_large",
-    ] {
+    for mode in ["move", "area_sparse", "area_dense"] {
         let p = standard::fixture(200, mode);
         let mut runtime = oxy_core::runtime::Runtime::new(&p, &p.start_scene).unwrap();
         for _ in 0..60 {
@@ -348,16 +282,11 @@ fn main() {
                 &oxy_core::runtime::InputFrame {
                     released: Default::default(),
                     held: ["mover_direita".into()].into(),
-                    pressed: if mode.starts_with("graph") {
-                        ["atacar".into()].into()
-                    } else {
-                        Default::default()
-                    },
                     ..Default::default()
                 },
             );
         }
-        equivalence.push(serde_json::json!({"scenario":mode,"entities":runtime.scene().entities.iter().map(|e|(&e.id,&e.parent,&e.transform,&e.attributes)).collect::<Vec<_>>(),"logs":runtime.logs.iter().map(|l|&l.text).collect::<Vec<_>>(),"trace":runtime.traces.iter().map(|t|(&t.object,&t.node,&t.operation,t.time)).collect::<Vec<_>>()}));
+        equivalence.push(serde_json::json!({"scenario":mode,"entities":runtime.scene().entities.iter().map(|e|(&e.id,&e.parent,&e.transform,&e.attributes)).collect::<Vec<_>>(),"logs":runtime.logs.iter().map(|l|&l.text).collect::<Vec<_>>()}));
     }
     println!("{}",serde_json::to_string_pretty(&serde_json::json!({"method":"CPU only; seed 0; 16-piece chains; all pieces collidable and animated; 3 warmups, up to 101 samples, 3s soft cap; picking and overlays at 1280x720 logical points; preview includes scene clone and actual sampling/preparation; no GPU timing","rows":rows,"cycles":cycles,"soak":soak,"equivalence":equivalence})).unwrap());
 }

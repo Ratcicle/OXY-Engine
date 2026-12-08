@@ -196,11 +196,7 @@ pub fn mirror_about(
         return mirror::apply(mesh, axis, weld);
     }
     let i = axis as usize;
-    let mut shifted = mesh.data().clone();
-    for vertex in &mut shifted.vertices {
-        vertex.position[i] -= pivot;
-    }
-    let shifted = EditableMesh::new(shifted)?;
+    let shifted = shifted(mesh, axis, pivot)?;
     let mut output = mirror::apply(&shifted, axis, weld)?;
     let mut data = output.mesh.data().clone();
     for vertex in &mut data.vertices {
@@ -215,6 +211,37 @@ pub fn mirror_about(
     output.mesh = EditableMesh::new(data)?;
     Ok(output)
 }
+
+/// `mesh` with the plane through `pivot` on `axis` brought to the origin, where the core mirrors.
+fn shifted(mesh: &EditableMesh, axis: Axis, pivot: f32) -> Result<EditableMesh, String> {
+    let mut shifted = mesh.data().clone();
+    for vertex in &mut shifted.vertices {
+        vertex.position[axis as usize] -= pivot;
+    }
+    EditableMesh::new(shifted)
+}
+
+/// Whether `mesh` crosses the plane through `pivot` on `axis`, as [`mirror_about`] sees it: a
+/// weld there is refused (see [`mirror::crosses`]). The Estúdio's card and an agent's `mirror`
+/// without `weld` start with the weld off on such a piece, since a new shape is centred on its
+/// pivot.
+pub fn mirror_crosses(mesh: &EditableMesh, axis: Axis, pivot: f32) -> bool {
+    if pivot == 0. {
+        return mirror::crosses(mesh, axis);
+    }
+    shifted(mesh, axis, pivot).is_ok_and(|shifted| mirror::crosses(&shifted, axis))
+}
+
+/// Why a weld is refused when the plane given by the origin or by a coordinate (`about`) crosses
+/// the piece; through the pivot it is [`mirror::CROSSES`], which tells to move the pivot.
+pub const MIRROR_CROSSES_ABOUT: &str = "Com a solda ligada, a peça precisa ficar de um lado só do \
+    plano do espelho, e o plano nessa posição a atravessa: há vértices dos dois lados. Escolha em \
+    `about` a coordenada da borda onde as metades se encontram, corte a peça no plano e apague um \
+    dos lados, ou desligue a solda.";
+
+/// What a mirror asked for without `weld` tells when it left the weld off.
+pub const MIRROR_NOT_WELDED: &str = "A peça atravessa o plano do espelho: a cópia saiu sem solda, \
+    como uma casca separada";
 
 /// What the vertices welded by a merge come to: "8 vértices mesclados em 5".
 pub fn merge_summary(total: usize, removed: usize) -> String {
@@ -702,11 +729,13 @@ pub enum MeshEdit {
     Create,
     Triangulate,
     SwapDiagonal,
-    /// Espelhar geometria: the whole mesh, across the plane through `about` on `axis`.
+    /// Espelhar geometria: the whole mesh, across the plane through `about` on `axis`. Without
+    /// `weld`, the halves are welded only when the mesh does not cross the plane; asked for on
+    /// one that does, the weld is refused.
     Mirror {
         axis: AxisName,
-        #[serde(default = "yes")]
-        weld: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        weld: Option<bool>,
         #[serde(default)]
         about: MirrorAbout,
     },
@@ -1103,7 +1132,21 @@ pub fn edit(
                 MirrorAbout::Origin => 0.,
                 MirrorAbout::At(at) => *at,
             };
-            mirror_about(mesh, axis.axis(), *weld, at)?
+            // Not asked for, the weld is for the piece that stays on one side of the plane: a
+            // new shape is centred on its pivot, and the weld across the plane is refused.
+            let weld = weld.unwrap_or_else(|| {
+                let crosses = mirror_crosses(mesh, axis.axis(), at);
+                if crosses {
+                    notes.push(MIRROR_NOT_WELDED.to_owned());
+                }
+                !crosses
+            });
+            // Moving the pivot does nothing to a plane given by the origin or a number: the
+            // refusal names `about` instead (the same check the core's refusal makes).
+            if weld && *about != MirrorAbout::Pivot && mirror_crosses(mesh, axis.axis(), at) {
+                return Err(MIRROR_CROSSES_ABOUT.to_owned());
+            }
+            mirror_about(mesh, axis.axis(), weld, at)?
         }
         MeshEdit::Solidify { thickness } => solidify::apply(mesh, &selection, *thickness)?,
         MeshEdit::Transform {
@@ -1295,6 +1338,22 @@ mod tests {
         let (min, max) = welded.mesh.prepared().bounds.unwrap();
         assert_eq!((min.x, max.x), (-0.5, 1.5));
         assert_eq!((min.y, max.y, min.z, max.z), (-0.5, 0.5, -0.5, 0.5));
+        // Whether the piece crosses the plane is asked of the same plane: through the pivot of a
+        // new shape it does, and there the weld is refused; on its border or away it does not.
+        for (pivot, crosses) in [
+            (0., true),
+            (0.25, true),
+            (0.5, false),
+            (-0.5, false),
+            (2., false),
+        ] {
+            assert_eq!(mirror_crosses(&mesh, Axis::X, pivot), crosses, "{pivot}");
+            assert_eq!(
+                mirror_about(&mesh, Axis::X, true, pivot).err().as_deref(),
+                crosses.then_some(mirror::CROSSES),
+                "{pivot}"
+            );
+        }
         // A plane lying on the mirror has no other side to go to; off the pivot it has.
         let plane = primitives::generate(Primitive::Plane, 8, Default::default()).unwrap();
         let refused = mirror_about(&plane, Axis::Y, true, 0.).err().unwrap();

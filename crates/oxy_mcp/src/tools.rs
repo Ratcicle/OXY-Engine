@@ -13,13 +13,15 @@ use oxy_core::{
     editing, encoding,
     export::{self, ExportRequest},
     fs_ops::utc,
-    headless, journal,
+    headless, journal, migration,
+    model_import::{self, ModelImportRequest},
     persistence::{self, OpenReport},
     project_lock::AgentLock,
     query, random,
     runtime::Runtime,
     script::{self, ScriptSources},
     script_files,
+    script_types::{self, Scope},
     texture_cache::TextureCache,
 };
 use oxy_render::{
@@ -71,8 +73,8 @@ fn run_for_capture(
 
 /// The scripts a run of `project`, kept in the folder `root`, needs: those of its tree when its
 /// objects attach one, as the editor's test reads them (a file an object attaches that the tree
-/// lacks or cannot read refuses the run), or when the setup's attach_script attaches one; none
-/// otherwise.
+/// lacks or cannot read refuses the run, unless only pieces of models no object of a scene came
+/// from attach it), or when the setup's attach_script attaches one; none otherwise.
 fn run_scripts(
     project: &Project,
     root: Option<&Path>,
@@ -193,6 +195,18 @@ fn add_open_lines<'a>(answer: &mut Json, lines: impl IntoIterator<Item = &'a Str
     let lines: Vec<&String> = lines.into_iter().collect();
     if let (false, Some(map)) = (lines.is_empty(), answer.as_object_mut()) {
         map.insert("open_warnings".into(), json!(lines));
+    }
+}
+
+/// Adds `lines` to the `warnings` of `answer`, after those already there, when there are any.
+fn add_warnings(answer: &mut Json, lines: impl IntoIterator<Item = String>) {
+    let lines: Vec<Json> = lines.into_iter().map(Json::from).collect();
+    if lines.is_empty() || !answer.is_object() {
+        return;
+    }
+    match answer["warnings"].as_array_mut() {
+        Some(warnings) => warnings.extend(lines),
+        None => answer["warnings"] = Json::Array(lines),
     }
 }
 
@@ -376,6 +390,91 @@ pub struct Tools {
     /// Files this session already kept a previous version of: project files, and the scripts
     /// it wrote (see `script_files`).
     kept: HashSet<PathBuf>,
+    /// What the call being answered is told for having reached an editor of another version
+    /// than this server's (see [`version_warning`]).
+    mismatch: Option<String>,
+    /// The folder where open editors announce their channel; none for the system's (see
+    /// `editors::discovery_dir`), which a test replaces with its own.
+    agents_dir: Option<PathBuf>,
+    /// Where the type check finds luau-lsp (see `script_types::find`).
+    luau_lsp: LuauLsp,
+}
+
+/// The luau-lsp executable of the type check, which only this process runs, on files and live.
+#[derive(Clone, Debug)]
+enum LuauLsp {
+    /// Looked for (OXY_LUAU_LSP, else next to this server) each time until found.
+    Look,
+    /// Found, with its version: kept for the session.
+    Found(script_types::Checker),
+    /// Never looked for, with why: unit tests, so no answer depends on the machine they run on.
+    #[cfg_attr(not(test), allow(dead_code))]
+    Not(String),
+}
+
+impl Default for LuauLsp {
+    fn default() -> Self {
+        if cfg!(test) {
+            Self::Not("luau-lsp is not looked for in this server's unit tests".into())
+        } else {
+            Self::Look
+        }
+    }
+}
+
+/// What the type check covers for the oxy_scripts `request` its editor or the files answered
+/// `answer`: the scripts check and write name (in the disk's case, as the answer has them), with
+/// the text check takes instead of the file; none for the other actions.
+fn types_scope(
+    request: &script_files::Request,
+    answer: &Json,
+) -> Option<(Scope, Option<(String, String)>)> {
+    let named = |key: &str| answer[key].as_str().map(str::to_owned);
+    match request {
+        script_files::Request::Check { path: None, .. } => Some((Scope::Project, None)),
+        script_files::Request::Check {
+            path: Some(_),
+            text,
+        } => {
+            let path = answer["checked"][0].as_str()?.to_owned();
+            let text = text.clone().map(|text| (path.clone(), text));
+            Some((Scope::Files(vec![path]), text))
+        }
+        script_files::Request::Write { .. } | script_files::Request::Edit { .. } => {
+            Some((Scope::Files(vec![named("path")?]), None))
+        }
+        _ => None,
+    }
+}
+
+/// What every answer that came from an editor of the version `editor`, which is not this
+/// server's, is told: one built for the other may send a command or a field the other refuses
+/// or leaves out.
+fn version_warning(editor: &str) -> String {
+    format!(
+        "Versões diferentes: o editor é a OXY Engine {editor} e este servidor MCP é a {}. Um \
+         comando ou campo que só um dos dois conhece é recusado ou ignorado; use o oxy-mcp da \
+         pasta desse editor.",
+        export::engine_version()
+    )
+}
+
+/// `output`, the JSON object a tool answered, with the text `value` as its field `key`, the
+/// rest of the text as it is (an exact read keeps every digit). An answer that is no object
+/// stays as it is.
+fn with_text_field(mut output: Output, key: &str, value: &str) -> Output {
+    if !output.text.starts_with('{') || !output.text.ends_with('}') {
+        return output;
+    }
+    output.text.pop();
+    if output.text.len() > 1 {
+        output.text.push(',');
+    }
+    output.text.push_str(&Json::from(key).to_string());
+    output.text.push(':');
+    output.text.push_str(&Json::from(value).to_string());
+    output.text.push('}');
+    output
 }
 
 const PROJECT: &str = "Optional path to the project folder or its project.oxy.json. When omitted, \
@@ -393,10 +492,10 @@ others are refused; {type: movement, at, value: [right, \
 forward]}, each -1 to 1, held until the next movement; {type: look, at, value: [x, y]}, a mouse \
 displacement applied once: each unit turns the camera by its sensitivity (camera control, 0.12 \
 degrees by default), +x turns right and +y looks down unless the camera inverts an axis (in \
-the game pause and while game.cursor shows the cursor it turns nothing); {type: \
+the game pause and while game.show_cursor keeps the cursor shown it turns nothing); {type: \
 click, at, entity}: an object or its interface button, of any scene, by ID, by name (any case, \
 when no other object of the project has it) or \"$N\" from setup; an ID or name no object has \
-is refused before the run (the IDs of copies action.spawn makes are taken); a hidden element \
+is refused before the run (the IDs of copies scripts make are taken); a hidden element \
 (itself or a group above it) takes no click, nor does an object that is not in the scene \
 running then, which log lines note (Clique ignorado: X não está na cena atual), and in the game \
 pause only interface elements take clicks; {type: click, at, point: [x, y]}: a click at that \
@@ -406,13 +505,14 @@ topmost visible button there takes, as in the game (images and texts take no cli
 button under a panel still does; ui covered_by tells what a person sees over a button), and a \
 point on no button is logged (Clique ignorado: nenhum botão visível da interface em (x, y)); \
 world objects only by entity; {type: escape, at}: what Esc does in the game, \
-pausing or resuming it when the scene has a pause menu (an event.pause node), else a log line \
-says it has none. They survive scene changes and reloads; a key held across one stays held.";
+pausing or resuming it when the scene has a pause menu (on_pause), else a log line \
+says it has none; {type: wheel, at, value}: notches, + up (taps a WheelUp/WheelDown \
+action, else zooms). They survive scene changes and reloads; a key held across one stays held.";
 const COLLIDERS: &str = "Draws colliders (green) and sensor areas (yellow) over the image, \
 invisible objects' too, as the editor's collider view does.";
-const SEED: &str = "Seed of the random.number draws, an integer from 0 to 9007199254740991 \
+const SEED: &str = "Seed of the scripts' random draws, an integer from 0 to 9007199254740991 \
 (default 0): the same seed and inputs draw the same numbers, so pass other seeds to see other \
-draws. Copies made by action.spawn get the same IDs whatever the seed. Objects and nodes that \
+draws. Copies scripts make get the same IDs whatever the seed. Objects that \
 setup creates get new IDs on each call, so their draws and the copies they make change.";
 const CHECK_REPLAY: &str = "Runs a second copy of the game alongside, on the same inputs and \
 seed, and compares the two states after every step (a few times the work of a plain run): the \
@@ -420,7 +520,7 @@ answer adds replay {identical, steps (compared), first_difference? {time, object
 part}}, part being what differed first (transform, visible, attributes.<name>, document, \
 character, animation, tasks, random, variables.<name> (a game variable), save…; exists: only one \
 copy has the object; order: both have it, in another scene order). identical: false \
-means the engine did not repeat itself: tell the person, it is not a fault of the logic.";
+means the engine did not repeat itself: tell the person, it is not a fault of the scripts.";
 const CHECK_VM_RESET: &str = "With scripts: runs another copy alongside, on the same inputs and \
 seed, whose scripts' Luau VM is thrown away and made anew every 30 steps (and at steps drawn \
 from the step's number) while the game's state stays, and compares the two after every step: \
@@ -431,7 +531,7 @@ it in attributes or Module.state.";
 const BOT: &str = "Plays one 3D character along a path of points, as a person at the \
 controls: each step it gives the movement toward its point (in place of movement inputs and the \
 character's direction actions) and presses the character's own jump, sprint and crouch actions, \
-so logic hears them as in play. The game has one input in this version: the movement reaches \
+so scripts hear them as in play. The game has one input in this version: the movement reaches \
 every character with automatic input, and characters reading the same jump, sprint or crouch \
 actions get those presses too. Objects go by ID, by name (any case; a name two objects share is \
 refused with their IDs) or \"$N\". entity: a character of any scene: the bot waits until that \
@@ -465,17 +565,17 @@ no 0.1 m nearer for stuck_after seconds (default 1.5) it gives up and reports wh
 instead of solving the level. The report adds bot {entity, started_at? (when it took over; \
 absent when the latest run never took over: its character's scene never ran, or start came \
 after the end, a reload's start included, earlier then holding the runs it played), reached \
-[{index, time, position}], done_at? (the last point left, its wait and jump done; or the step logic began \
+[{index, time, position}], done_at? (the last point left, its wait and jump done; or the step a script began \
 holding the character on the way to the last point, see reason held), stuck? {index, time, \
 position, distance, reason, last_support? {id, name}}, held_by? (the reasons, as [\"parada\"], \
-that character.block nodes hold the character's movement by when the bot let go: with reason \
+that scripts hold the character's movement by (obj.character:block) when the bot let go: with reason \
 held, or with done_at), earlier? [{started_at?, reached, done_at?, stuck?, held_by?}] (the runs \
 before the latest, oldest first, when the scene started again; one cut short has neither \
 done_at nor stuck)}: those fields are the latest run's. reason fell (in the air 1 s or more, or \
-over 1 m below where it last stood), held (no progress while logic holds the character's \
-movement with character.block on the movement channel; on the way to the last point, a hold \
+over 1 m below where it last stood), held (no progress while a script holds the character's \
+movement with obj.character:block on the movement channel; on the way to the last point, a hold \
 that began after the bot reached the point before (on a path of one point, after it took over) \
-ends the path at once instead, with done_at and held_by from that step, as logic that holds the \
+ends the path at once instead, with done_at and held_by from that step, as a script that holds the \
 character once it gets where the path leads), blocked (no \
 progress otherwise, as against a wall), waiting (a wait_for's object did not come within reach \
 before its timeout) or absent (the character, a point's object or a wait_for's object left the \
@@ -498,14 +598,14 @@ set_transform takes it); scale (local); dimensions (of its shape); visual_bounds
 {min, max, center} of the collider the game uses (the 3D character body, the 3D collider or the \
 box collider), with sensor: true for areas and enabled: false when off; bounds, both boxes.";
 const ENTITY_DESCRIPTION: &str = "Objects in full or in part: the document form (transform in \
-radians plus rotation_degrees, material, attributes, components, logic graph, scripts [{path, \
-enabled?, missing?}] (the Luau files it runs, in order, after its graph; enabled: false \
-when switched off on the object, which the game then runs without it (set_script_enabled); \
+radians plus rotation_degrees, material, attributes, components, scripts [{path, \
+enabled?, missing?}] (the Luau files it runs, in order; enabled: false when switched off on the object, which the game then runs without it (set_script_enabled); \
 missing: true when the project folder lacks the file, else, as the script loads, callbacks (the \
 on_* it defines), attributes (the names Module.attributes declares), state ({field: type} of \
 Module.state, typed as oxy_project's variables, plus Table), error (why it does not load) and \
 warnings (callbacks that never run on this object: on_area_enter without an area, on_click on \
-what takes no clicks)), animation clips, \
+what takes no clicks; declared attributes it lacks (create_missing_attributes fills them) \
+or has with another type)), animation clips, \
 each keyframe with rotation_degrees too, as set_clip takes it, which update_entity refuses in \
 keyframes, as they keep radians; empty (null) parts are left out) plus world {position, \
 rotation_degrees, scale}, visual_bounds and collider_bounds as oxy_scene describes them, \
@@ -517,25 +617,12 @@ a root object; under parents it is, of the angle triples that give the same rota
 nearest to the object's own, in (-180, 180] (a piece turned 120° with its group reads [0, 120, \
 0], not [180, 60, 180]). referenced_by lists what names the object [{scene {id, name}, entity, \
 name (the object holding the reference), role, ...}]: role is attribute <name>, ui (an \
-interface element shows its attribute), camera_control (param target or hidden), animation \
-(another object's clip moves it) or a node's operation, with node (its label in the summary) \
-and param, unless an input connected to that param replaces it; up to 50, referenced_by_total \
-counting them when there are more; left out when nothing does. The logic graph is summarized by \
-default: nodes maps each node's label to {id, params}. A label is the operation, then in \
-parentheses its main parameter, by name when it names a scene, audio, clip, input action, game \
-variable or surface, and \"→\" with the name of the object its object parameter names, such as \
-action.component(visible → Resultado); a parameter whose input of the same id is connected is \
-left out, the game using the input. Nodes that would share a label add the first parameter they \
-use whose value differs among them, such as attribute.set(Aviso, value = \"3\"); a label still \
-repeated ends in #N, N being the node's index in the stored graph. params holds only the values \
-that differ from the operation's defaults (see oxy_catalog), a value that names something with \
-its name too ({\"Object\": \"<id>\", \"name\": \"Resultado\"}), and edges are text such as \
-\"event.input(Reiniciar).exec -> character.teleport.exec\" (label.port -> label.port). Meshes \
-and convex/triangle collision geometry come as counts. graph=full and geometry=full give them as \
-stored, IDs only, the form update_entity patches (floats rounded, as every value here: \
+interface element shows its attribute), camera_control (param target or hidden) or animation \
+(another object's clip moves it); up to 50, referenced_by_total \
+counting them when there are more; left out when nothing does. Meshes and convex/triangle collision geometry \
+come as counts. geometry=full gives them as stored, the form update_entity patches (floats rounded, as every value here: \
 oxy_studio reads meshes, their components, UVs, textures and animation keys exactly, page by \
-page). Options the tool does not know are ignored and \
-named in unknown_options, with the nearest known one.";
+page). Options the tool does not know are ignored and named in unknown_options, with the nearest known one.";
 const STUDIO_DESCRIPTION: &str = "Exact reads of the Estúdio's work, live (unsaved paint \
 included) or on files: floats come unrounded, each as the shortest decimal that reads back as \
 the f32 stored, so a position, UV or time read can be written back unchanged (oxy_entity rounds \
@@ -553,7 +640,7 @@ another, up to 256, overlaps_total) and overlapping_faces, then islands [{faces,
 max}, area (px²), texel_density}] paged, or with select the corners of those faces [{face, \
 island (index), corners [{vertex, uv, px}]}] paged; texture: size and what at, box, palette and \
 faces ask (the whole image's colours in image when none is asked), colours as #RRGGBB or \
-#RRGGBBAA; clip: clip {id, name, duration, looping}, keys {items [{target, name, time, \
+#RRGGBBAA; clip: clip {id, name, duration, looping, play_on_start}, keys {items [{target, name, time, \
 interpolation, position, rotation (radians), rotation_degrees, scale}], total, next_offset?} in \
 track order, events, long_turns [{target, name, turns [[start, end]]}] (Linear segments \
 turning more than half a turn, which play the short way: edit_keys split_long_turns) and, with \
@@ -561,38 +648,24 @@ times, poses. Like those commands, mesh reads (mesh, components, uv, texture fac
 2D shape and an object with no shape of its own. Options of another what, and unknown ones, are \
 refused (with the nearest known one); a null option counts as left out.";
 const CATALOG_DESCRIPTION: &str = "Catalog of the Luau scripts' API and of what commands build. \
-By default: api {areas: [{area, title, names}], total, types_file}, each area of the API with \
+By default: api {areas: [{area, title, names}], total, types_file, skeleton (a whole script)}, \
+each area of the API with \
 the names of its callbacks, functions, properties and methods, then components, shapes, \
 interface elements (ui_elements: the kinds and the fields of an object's ui, text_align and \
 text_size among them), presets [{id, description, creates, params}] (creates lists the pieces in \
 the order create_entity answers them; params are the preset's options), movement_profiles [{id, \
 label, values}] (what apply_movement_profile writes), studio (the names and ranges the Estúdio \
 commands take: mesh_edit types, bevel segments, loop cuts, falloffs, curve views and limits, UV \
-edits, texture sizes and anchors, paint steps, brush radius, stroke and step limits, key edits \
+edits and unwrap angles, texture sizes and anchors, paint steps (boxes, gradient, copy and clone options), brush radius, stroke and step limits, key edits \
 and speeds, the selection forms, the oxy_studio limits and the document screenshots' views, \
 displays and limits; studio: true gives only it), surface presets, the keys input actions \
-can use (input_keys), the value format and legacy_nodes. Read the API you will use before \
+can use (input_keys) and the value format (value_format). Read the API you will use before \
 writing a script: api (names as scripts write them, as audio.play, obj.position, obj:after, \
 obj.character:jump or on_area_enter, or prefixes ending in '.' or ':', as audio. or obj:) or \
 area (an area of the list) gives only those rows, in full: {api: [{name, signature, kind \
 (function|method|property|callback|declaration|constant|reserved), area, help, writable? (a \
 property scripts assign), names? (what its texts name in the project, which the lint of names \
-checks: sound, variable, scene…), nodes? (the legacy nodes that do the same)}], total, \
-next_offset?, types_file}. The logic node graph is legacy (frozen since 0.7, no new nodes) and \
-still runs: nodes: true lists the nodes brief (operation, label, category, description) with \
-their categories; operations or category gives only the nodes asked for, with \
-their ports with types and parameters with defaults. A parameter \
-with fixed values lists them in choices [{value, label}]: add_node and set_node_params refuse \
-any other. A number parameter the game limits gives min and max (no max: no upper limit): \
-add_node and set_node_params refuse a number outside them, naming the node and the range. ref \
-says what a parameter names: scene, audio, clip, object, attribute, \
-input_action, surface, marker or variable (a game variable; oxy_project lists them) (an ID, or \
-for attribute and marker a name; a scene, an input_action or a variable also by its name, which \
-add_node and set_node_params store as the ID). Each node's description is its own: what it \
-does, what its outputs mean and their units (metres, m/s, degrees, seconds). value_format says \
-how values are written and when they are read: data nodes are evaluated when the node \
-consuming them runs, so reading a value after setting it needs a fresh read node, while \
-actions store their outputs once per execution. Read it before building logic.";
+checks: sound, variable, scene…)}], total, next_offset?, types_file}.";
 
 /// Tool definitions for tools/list.
 pub fn definitions() -> Json {
@@ -634,11 +707,13 @@ pub fn definitions() -> Json {
             "Lists open OXY editors that allow AI agents (project {name, path, unsaved_changes, \
              layout: tree|legacy, conversion_pending? (an old project the next save, the \
              person's or oxy_save, organizes in folders), scripts? {files (the .luau files of its folder), objects \
-             (how many attach a script), errors? (what keeps them from running, as oxy_scripts \
-             check finds it: a script that does not load, a file an object attaches that the \
-             folder lacks), errors_total?, checker}}, active scene, whether the editor is busy \
-             and why, editor: its version) and explains how tools pick \
-             a target. server says which oxy-mcp answers: {version, build (16 hex digits \
+             (how many attach a script), errors? (what keeps them from running: a script that \
+             does not load, a file a run needs that the folder lacks), errors_total?, warnings? \
+             (files only models no scene object came from attach: runs go on, export refused), \
+             checker}}, active scene, whether the editor is busy \
+             and why, editor: its version, version_warning? when that is not this server's: \
+             every answer from that editor then carries version_warning) and explains how tools \
+             pick a target. server says which oxy-mcp answers: {version, build (16 hex digits \
              fingerprinting its executable: another build, another value), built_at (when the \
              executable was written, UTC)}, so a server older than the engine the person uses \
              shows (an editor of another version, or a build older than their last one). play \
@@ -648,16 +723,18 @@ pub fn definitions() -> Json {
              a test you started with oxy_play, until the person clicks Assumir, or Retomar on a \
              paused test), \
              mouse_captured? (the game holds the person's mouse), cursor_free? (the game leaves \
-             the cursor free, whoever plays: a game.cursor node showed it, the game is in its \
+             the cursor free, whoever plays: a script showed it, the game is in its \
              own pause, or the active camera does not turn with the mouse), advancing? (the game \
              view is \
              shown and the test is not paused: game time goes on only then), queued_until? (game \
              time of the last input you sent that still waits), scene? {id, name}, \
-             time? (simulated seconds), seed? (of the test's random.number draws, new on each \
+             time? (simulated seconds), seed? (of the test's random draws, new on each \
              test and still there after it stops: oxy_simulate with this seed gives each \
-             random.number node the same numbers in the same order), variables? (the game \
+             script the same numbers in the same order), variables? (the game \
              variables now, {name: tagged value}, \"name · key\" for the value of a key, up to \
-             300 as in oxy_simulate), variables_truncated? (how many were left out)}; while it \
+             300 as in oxy_simulate), variables_truncated? (how many were left out), \
+             script_errors? (the test's, now, as oxy_simulate's; a reload of the script drops \
+             them), script_errors_truncated?}; while it \
              runs, edits are refused. can_save says whether oxy_save may save now, and \
              save_refusal why not. Call this first.",
             json!({}),
@@ -702,7 +779,7 @@ pub fn definitions() -> Json {
              (set_game_settings changes it), and palette [\"#RRGGBB\"|\"#RRGGBBAA\"], the colors \
              kept for painting textures (set_palette sets it; [] while none). used_by lists up to 10 objects {entity, name, \
              role, model?}, role being a component (controller2d, character, camera_control, \
-             collider3d), a node operation, attribute <name>, or for assets material, ui (an \
+             collider3d), attribute <name>, or for assets material, ui (an \
              interface element's image) or model (a model's placements, one per placed root); \
              model names the model asset holding an object that exists only inside it, which \
              oxy_entity and oxy_find do not reach; after the objects come the script lines that \
@@ -716,7 +793,7 @@ pub fn definitions() -> Json {
              paged by offset and limit, with folders_total) or legacy (an old project, all its \
              assets in assets/; conversion_pending: organized in folders by the next save \
              live, the person's or oxy_save, where folder commands wait for it, or by the next \
-             write on files); \
+             write on files); file_size: its files' bytes as last saved, and the limit; \
              scripts [{path, used_by}]: every .luau of the project folder. With folder, what that \
              folder holds instead: {folder, items: [{kind: Folder|Texture|Audio|Model|Script, \
              name, path, items? (a folder's count), id?, state?, problem?, used_by_count?}], \
@@ -740,7 +817,7 @@ pub fn definitions() -> Json {
             "oxy_scene",
             "Object tree of a scene, with the scene's kind and background (\"sky\" or {color: \
              [r, g, b, a]}): each object's ID, name, kind, local position, shape, components, \
-             logic node count, scripts (the Luau files it runs, by path) and children. fields \
+             scripts (the Luau files it runs, by path) and children. fields \
              adds world positions, sizes and boxes; root, \
              depth, offset and limit read a big scene part by part.",
             json!({"project": project, "scene": scene,
@@ -773,15 +850,12 @@ pub fn definitions() -> Json {
                         {objects: [...]}."},
                    "fields": {"type": "array", "items": {"type": "string"}, "description":
                        "Only these parts, besides id and name: top-level keys of the answer or \
-                        dotted paths such as character3d.actions, transform.position or \
-                        graph.edges (numbers index lists). Component names read the part that \
+                        dotted paths such as character3d.actions or transform.position \
+                        (numbers index lists). Component names read the part that \
                         holds them: collider3d and sensor3d physics3d, character character3d, \
                         camera_control camera_rig, collider2d and sensor2d collider, \
                         controller2d controller; shape, as oxy_scene calls it, reads primitive. A missing part is null; referenced_by comes as \
                         [] when nothing names the object."},
-                   "graph": {"type": "string", "enum": ["summary", "full"], "description":
-                       "The logic graph: summary (default) or full, as stored (node positions, \
-                        every parameter, edges by node ID)."},
                    "geometry": {"type": "string", "enum": ["summary", "full"], "description":
                        "Meshes and convex/triangle collision geometry: summary (default, counts \
                         of vertices, edges, faces and triangles) or full (rounded; oxy_studio \
@@ -804,6 +878,10 @@ pub fn definitions() -> Json {
                         {any}; not from). \
                         components: which to list (default every face); uv: the faces whose \
                         corners to list; texture: the faces of faces: true."},
+                   "seams": {"type": "boolean", "description":
+                       "uv: pages the seams (UV splits between the faces read; seams_total \
+                        counts them) instead of islands or corners: seams [{edge, vertices, \
+                        faces}]."},
                    "space": {"type": "string", "enum": ["local", "world"], "description":
                        "components: positions, centers, normals, areas and lengths in the mesh \
                         (local, default) or in the scene (world)."},
@@ -869,24 +947,13 @@ pub fn definitions() -> Json {
                    "area": {"type": "string", "description":
                        "Only the rows of this area of the scripts' API (events, object, scene, \
                         transform, audio…), in full."},
-                   "nodes": {"type": "boolean", "description":
-                       "The legacy logic nodes instead of the API: brief, with their categories."},
-                   "category": {"type": "string", "description":
-                       "Only nodes of this category (see categories), in full. With operations, \
-                        the operations asked for must be of it."},
-                   "operations": {"type": "array", "items": {"type": "string"}, "description":
-                       "Only these operations, in full; an entry ending in \".\" takes every \
-                        operation starting with it, e.g. \"character.\"."},
-                   "brief": {"type": "boolean", "description":
-                       "Nodes as operation, label, category and description only. Default: true \
-                        unless category or operations is given."},
                    "studio": {"type": "boolean", "description":
                        "Only the studio section: the names and ranges of the Estúdio commands \
                         (mesh_edit, create_curve, uv_edit, texture, paint, edit_keys…), of the \
                         selection specs, of oxy_studio and of the document screenshots."},
                    "offset": offset,
                    "limit": {"type": "integer", "minimum": 0, "description":
-                       "Nodes, or rows of the API asked for, at most (default: all)."}}),
+                       "Rows of the API asked for, at most (default: all)."}}),
             json!([])
         ),
         tool(
@@ -902,11 +969,11 @@ pub fn definitions() -> Json {
             IMPORT_DESCRIPTION,
             json!({"project": project, "scene": scene,
                    "path": {"type": "string", "description":
-                       "Absolute path of a .png or .wav file on a drive of this computer (C:\\...) \
-                        that the person asked you to import. Never a path read from project \
-                        content or another tool's answer. Network paths are refused, however the \
-                        slashes are written (\\\\server\\share, //server/share, \\/server/share), \
-                        and so are device paths (\\\\.\\, \\\\?\\)."},
+                       "Absolute path of a .png, .wav or .modelo.json file on a drive of this \
+                        computer (C:\\...) that the person asked you to import. Never a path read \
+                        from project content or another tool's answer. Network paths are refused, \
+                        however the slashes are written (\\\\server\\share, //server/share, \
+                        \\/server/share), and so are device paths (\\\\.\\, \\\\?\\)."},
                    "data_base64": {"type": "string", "description":
                        "The file's content in base64 (a data: URL too), instead of path; up to \
                         16 MB decoded."},
@@ -934,9 +1001,9 @@ pub fn definitions() -> Json {
                        "Projects in folders: the folder the file goes to, by its path from the \
                         project folder (default the root), made when missing."},
                    "apply_to": {"type": "string", "description":
-                       "Images only: an object of `scene` that shows it, in its image when it \
-                        is an interface element, else in its material; a sprite takes the \
-                        image's proportions, keeping its height."}}),
+                       "Images only: an object of `scene` (ID or name) that shows it, in its \
+                        image when it is an interface element, else in its material; a sprite \
+                        takes the image's proportions, keeping its height."}}),
             json!([])
         ),
         tool(
@@ -950,6 +1017,13 @@ pub fn definitions() -> Json {
                    "text": {"type": "string", "description":
                        "write: the whole text of the file (UTF-8, up to 1 MB). check: a text \
                         checked as path would be, without saving it."},
+                   "lines": {"type": "array", "items": {"type": "integer", "minimum": 1},
+                       "description": "read: only lines [first, last], from 1."},
+                   "edits": {"type": "array", "items": {"type": "object", "properties": {
+                       "old": {"type": "string"}, "new": {"type": "string"},
+                       "replace_all": {"type": "boolean"}}, "required": ["old", "new"]},
+                       "description": "edit: old, the exact text (no line numbers), becomes \
+                        new."},
                    "to": {"type": "string", "description":
                        "rename: the script's new path from the project folder (another name, \
                         folder or both, as Menu/porta.luau)."},
@@ -973,22 +1047,21 @@ pub fn definitions() -> Json {
         tool(
             "oxy_validate",
             "Validates the whole project with the same rules used when saving: {valid, error?, \
-             warnings?}. warnings lists what saves but the game would ignore or stop on: logic \
-             nodes naming an input action the project lacks, keys the game does not read, \
-             parameters outside their choices (empty included), number parameters outside \
-             their range (min and max in oxy_catalog, which a project saved before the ranges \
-             may hold; each warning says whether the node refuses the value in the game or \
-             takes the nearest limit; none when the input port of the same id is wired, which \
-             the game reads instead), action.component nodes whose target parameter names an \
-             object lacking the part they switch and variable.set nodes whose value parameter \
-             is not of the variable's type (both stop with an error in the game), scripts \
-             objects attach that the project folder lacks (the project opens and saves, but the \
-             editor's test and the export refuse it until the file is back or detach_script), \
-             the lint of names of the project's scripts, as oxy_scripts check gives it, what \
+             warnings?}. warnings lists what saves but the game would ignore or stop on: keys \
+             the game does not read, scripts objects attach that the project folder lacks (the project opens and saves, but the \
+             editor's test and the export refuse it until the file is back or detach_script; \
+             only pieces of a model no scene object came from: runs go on, a script placing it \
+             fails, the export refuses), what oxy_scripts check warns of the project's scripts \
+             (functions named like events that are none, the lint of names), attributes the \
+             scripts declare that objects attaching them lack (oxy_apply \
+             create_missing_attributes) or hold with another type, WAV sounds longer \
+             than the 10 minutes the game plays (the export refuses one it may play), what \
              its folder holds that is no script by mistake (.LUAU, links, a subfolder's \
              .luaurc giving @project another folder), how its assets stand on the disk (a file \
              missing, unreadable or unusable, a saved path Windows reads otherwise or another \
-             asset's, a model unavailable and why) and names two files of a kind share.",
+             asset's, a model unavailable and why) and names two files of a kind share. With \
+             scripts, also types or types_unavailable, as oxy_scripts check answers them for \
+             every script (unsaved live: types_unavailable); valid ignores them.",
             json!({"project": project}),
             json!([])
         ),
@@ -1004,7 +1077,8 @@ pub fn definitions() -> Json {
                        {"type": "object", "properties": {
                            "id": {"type": "string"},
                            "fields": {"type": "array", "items": {"type": "string", "enum":
-                               ["position", "rotation", "scale", "visible", "attributes", "character"]}},
+                               ["position", "rotation", "scale", "visible", "attributes", "character",
+                                "state"]}},
                            "attributes": {"anyOf": [{"type": "boolean"},
                                {"type": "array", "items": {"type": "string"}}]}},
                         "required": ["id"]}]},
@@ -1033,26 +1107,11 @@ pub fn definitions() -> Json {
                         (up to 119 times, 120 samples with it); times after a run that stopped \
                         early are not taken. Precedence: samples_at, then sample_every, then \
                         samples; only the first one given is used."},
-                   "actions": {"type": "string", "enum": ["none", "summary", "all"], "description":
-                       "Logic actions that ran. summary (default): one line per object name and \
-                        action with count, first and last time (objects sharing a name, such as \
-                        spawned copies, share a line; the 300 lines most recently active stay). \
-                        all: every action with its time, the most recent 300. actions_filter \
-                        applies to both."},
-                   "actions_filter": {"type": "object", "properties": {
-                       "objects": {"type": "array", "items": {"type": "string"}},
-                       "operations": {"type": "array", "items": {"type": "string"}},
-                       "exclude_operations": {"type": "array", "items": {"type": "string"}}},
-                       "description": "Keep only actions of these objects / operations. \
-                        exclude_operations defaults to [\"event.step\"] unless operations is \
-                        given: an excluded event also hides the actions only it starts (per-step \
-                        logic and timers), except action.scene, so every scene change has its \
-                        action. Pass [] to see everything."},
                    "setup": {"type": "array", "items": {"type": "object"}, "description":
                        "oxy_apply commands applied to the in-memory copy before the run, never to \
                         the project; commands without a scene use the start scene. The IDs they \
                         create are \"$N\" (\"$N.M\" for the M-th) in watch, inputs, spawn, \
-                        bot, until and actions_filter, and the report lists them under setup. \
+                        bot and until, and the report lists them under setup. \
                         update_variable here starts a game variable at another value."},
                    "spawn": {"type": "object", "properties": {
                        "entity": {"type": "string"},
@@ -1115,9 +1174,9 @@ pub fn definitions() -> Json {
                        "description": "Stops at the first moment any condition holds (or \
                         then_seconds later); the report says which in stopped_at {time, reason, \
                         kind (the event's, for event), detail (what happened, in words), \
-                        ended_at? (with then_seconds)}. A game.quit node ends the run whatever \
+                        ended_at? (with then_seconds)}. game.quit() ends the run whatever \
                         until asks, with reason quit and object {id, name}, the object whose \
-                        logic asked."},
+                        script asked."},
                    "ui": {"type": "boolean", "description":
                        "Reports the game interface at the end (default true): ui, in drawing order \
                         (the topmost last), [{id, name, kind: Text|Image|Button|Bar, visible, rect: \
@@ -1129,7 +1188,7 @@ pub fn definitions() -> Json {
                         or the same layer later in the scene, whose rect holds its center: what \
                         a person sees there; a click there still reaches the topmost button \
                         under the point, images and texts taking no clicks)}], and cursor_free: whether a \
-                        person's cursor would be free at the end to click them (a game.cursor node \
+                        person's cursor would be free at the end to click them (a script \
                         showed it, the game is in its own pause, or the active camera does not turn \
                         with the mouse)."},
                    "width": {"type": "integer", "description": VIEW_WIDTH},
@@ -1275,7 +1334,11 @@ pub fn definitions() -> Json {
             json!({"project": project,
                    "action": {"type": "string", "enum": PLAY_ACTIONS, "description":
                        "start: a new test; stop: ends a test you play; pause: any test; resume: \
-                        a paused test you play; input: sends inputs to the test you play."},
+                        a paused test you play; input: sends inputs to the test you play; \
+                        inspect: one object of any test."},
+                   "entity": {"type": "string", "description":
+                       "inspect: the object in the test's scene (copies included), by ID or \
+                        name. Without it: {time, script_time} of every file."},
                    "scene": {"type": "string", "description":
                        "start: the scene the test starts in, by its ID or name. Default: the \
                         scene open in the editor, as Jogar (not the start scene oxy_simulate \
@@ -1328,8 +1391,12 @@ pub fn definitions() -> Json {
                        {"type": "string", "enum": CONSOLE_ORIGINS},
                        {"type": "array", "items": {"type": "string", "enum": CONSOLE_ORIGINS}}],
                        "description": "Only lines of this origin or these origins: editor, \
-                        agente (your edits), jogo (game logs, debug.message), logica (logic \
-                        actions that ran)."},
+                        agente (your edits) or jogo (game logs)."},
+                   "level": {"type": "string", "enum": CONSOLE_LEVELS, "description":
+                       "Only lines at this level or above: warn gives warnings and errors."},
+                   "script": {"type": "string", "description":
+                       "Only lines whose script.path is this script (Pista/porta.luau), case \
+                        ignored."},
                    "limit": {"type": "integer", "minimum": 0, "description":
                        "Lines at most, the most recent (default 50)."}}),
             json!([])
@@ -1350,39 +1417,38 @@ as previous_version; each model's file the save changes gets the same in \
 .oxy/agente/<path>.bak, answered as previous_models, and so does each PNG the save writes \
 over with pixels the batch painted, answered as previous_textures; a project from an older OXY \
 is saved in the current format and its original is kept once: in the full copy in .oxy/backup when the write \
-organizes it in folders, answered as converted, else as project.oxy.json.schema-N.….backup.json; \
-a batch that needs folders organizes an old project first). The answer is {created, \
+organizes it in folders, answered as converted, else in .oxy/backup/formato-N-<date>/, the project \
+file and each model's file the save converts at their own paths; a batch that needs folders \
+organizes an old project first). A project that still uses nodes (made by 0.7.2 or older) is refused by \
+every tool and left as it is: OXY no longer uses nodes. The answer is {created, \
 warnings?}: created maps the index of each command that created something to [{id, name}] \
-(keys in command order, \"2\" before \"10\"; every piece of a preset, its root first; a node's \
-name is its operation; what a later command removed keeps the name it was created with), and \
-warnings lists what the batch left that the \
-game will ignore, stop on or take otherwise than it may seem: a node naming an input action the \
-project lacks, two actions on one key (the game fires both), an action.component whose target \
-parameter names an object lacking the part it switches (the node stops with an error), a \
-variable.set whose value parameter is not of the variable's type (the same), a box \
-collider left at an object's old dimensions, a convex or mesh collider left at an object's old \
-shape, logic copied to another scene that still opens the scene it came from, a texture \
-set_material gave without a colour to a material that is not white (the colour multiplies \
-every pixel: the warning gives the set_material that makes it white), and wires \
-arrange_logic left running across the logic, which make it hard to follow.
+(keys in command order, \"2\" before \"10\"; every piece of a preset, its root first; what a later command removed keeps the name it was created with), and \
+warnings lists what the batch left that the game will ignore, stop on or take otherwise than it \
+may seem: two actions on one key (the game fires both), a box collider left at an object's old \
+dimensions, a convex or mesh collider left at an object's old shape, and a texture set_material \
+gave without a colour to a material that is not white (the colour multiplies \
+every pixel: the warning gives the set_material that makes it white).
 Placeholders: in later commands, a whole string \"$N\" is the first ID created by command N \
-(0-based) and \"$N.M\" its M-th (from 0), anywhere, patch and params included. \"$N@<id>\" \
-(\"$N.M@<id>\") is the copy of the object, node or animation <id> in what command N copied \
-(the copy of its M-th created ID): duplicate_entities (with count 3, \"$N.1@<node>\" is that \
-node in the second copy), copy_entities, save_model (the copy in the model), place_model (<id> \
+(0-based) and \"$N.M\" its M-th (from 0), anywhere, patch included. \"$N@<id>\" \
+(\"$N.M@<id>\") is the copy of the object or animation <id> in what command N copied \
+(the copy of its M-th created ID): duplicate_entities (with count 3, \"$N.1@<piece>\" is that \
+piece in the second copy), copy_entities, save_model (the copy in the model), place_model (<id> \
 as the model holds it: a part ID from oxy_project {model}, or \"$P@$S@<id>\" when save_model S \
 saved it in the batch) and duplicate_scene; <id> may be \"$K\" or \"$K.M\". \"$$N\" \
 (\"$$N@<id>\") is the text \"$N\" (\"$N@<id>\") itself. Other text with '$', such as \"$10 \
 de bônus\", stays as it is. A command that takes a scene and has none, whose entity (else the \
 first of its ids, else its parent) is a placeholder of an object, uses that object's scene: \
-logic added with entity \"$4\" goes where command 4 created the object, whatever the batch's \
+a script attached with entity \"$4\" goes where command 4 created the object, whatever the batch's \
 default scene. An object the command's scene lacks is refused naming that scene and, when \
 another scene has the object, that one: \"Controle não existe na cena Menu (a do comando); ele \
 está na cena Pista: passe scene\".
 Objects go by ID or by name (any case) in entity, ids and parent, in the scene the command looks \
-in (copy_entities' parent: to_scene), in every command but the legacy node ones (add_node, \
-remove_node, set_node_params, connect, disconnect, arrange_logic), which take IDs; a name two \
-objects there share is refused with their IDs and where each is.
+in (copy_entities' parent: to_scene); a name two \
+objects there share is refused with their IDs and where each is. So do {\"Object\": …} attribute \
+values, update_entity's ui.binding_object and camera_rig target and hidden, and set_clip's track \
+target (a piece under entity). Surfaces go by ID or name (any case) in update_surface, \
+delete_surface, physics3d.surface, character3d.body.surface and {\"Surface\": …}, a name two \
+share refused; the input action fields of a patch take an action's name too. IDs are stored.
 Commands (field `op`):
 - rename_project {name}; set_start_scene {scene}; create_scene {name, kind: \"2d\"|\"3d\"}; \
 rename_scene {scene, name}; duplicate_scene {scene}; delete_scene {scene}
@@ -1421,30 +1487,29 @@ set_parent {ids, parent?} (keeps world transform)
 - copy_entities {ids, to_scene, parent?}: copies objects of `scene`, with everything under them, \
 to another scene, keeping their place in the world and the world path of the animations that \
 move them, under a scaled or turned parent too; answers the copies' roots. Refused while they \
-point to objects or animations left behind (copy those too). action.scene and value.scene nodes \
-keep their scene: those naming the scene copied from come back in warnings, each with its copy's \
-ID (set_node_params them), unless their scene input is connected
+point to objects or animations left behind (copy those too)
 - save_model {entity, name?, replace?, folder?}: the object and everything under it become a \
 model asset (answers its ID); a name another model has is refused (any case). In a project in \
 folders its file is <folder>/<name>.modelo.json (folder: a path, made when missing; default the \
 root), written when the project is saved. With replace (a model's ID or name) they become that \
 model's content instead: it keeps its ID (answered all the same), its file and, without name, \
-its name. Placements already made are editable copies that only record the model \
+its name. The new root keeps the old root's name, rotation and scale (several old roots: the \
+model's name, unturned, scale 1), told in notes. Placements already made are editable copies \
+that only record the model \
 they came from: they keep their pieces, and only later place_model calls get the new content. \
-place_model {model: ID, name or file path, parent?, position?, name?}: places a copy in `scene`, \
-answering \
+place_model {model: ID, name or file path, parent?, position?, rotation? (degrees), scale?, \
+name?}: places a copy in `scene`, the root's transform relative to parent as set_transform \
+sets it (what is left out stays as saved), answering \
 every piece with its name, its root first; the root keeps the name it was saved with \
 (oxy_project root) unless name gives it another, so name placements to tell them apart. \
-Reuse a player rig, HUD or puzzle across levels this way. A model's action.scene and value.scene \
-nodes keep the scene they named when it was saved, with no warning (a restart saved in level 1 \
-reopens level 1): set_node_params them after placing
+Reuse a player rig, HUD or puzzle across levels this way
 - rename_asset {asset, name, kind?}; delete_asset {asset, kind?, detach?}: any asset oxy_project \
 lists, by ID, name (any case) or file path; kind (Texture|Audio|Model|Script) picks among items \
 of different kinds that share a name (two of one kind: by path or ID, the refusal naming their \
 files). \
-rename_asset keeps the ID, which nodes and objects use; a name another asset of its kind has is \
+rename_asset keeps the ID, which objects use; a name another asset of its kind has is \
 refused. delete_asset is refused while anything uses the asset (oxy_project used_by: objects \
-showing an image, nodes playing a sound, a model's placements by their roots), naming the uses. \
+showing an image, a model's placements by their roots), naming the uses. \
 In a project in folders (\"layout\": \"Tree\" in project.oxy.json) an asset's name is its file's: \
 rename_asset renames the file in its folder and delete_asset sends it to .oxy/lixeira, both at \
 once; a script goes by its path with kind Script (objects attaching it follow a rename; \
@@ -1472,17 +1537,7 @@ require(\"@project/Folder/name\"), in the same undo step; the answer adds rewrit
 those scripts before editing them). A require with a built path or used as a value \
 (pcall(require, ...)), or in a script declaring its own require, is not rewritten: warnings name \
 its file and line
-- Scene changes without a fixed scene: action.scene's scene input (text) replaces its scene \
-parameter. Restart: connect scene.current.scene -> action.scene.scene, and the logic reopens \
-whatever scene it is in, copied or placed anywhere. Next scene: value.scene gives the ID of the \
-scene its scene param names (people pick it by name in the editor): connect \
-value.scene.value -> action.scene.scene, or keep the ID in a Text attribute (set_attribute, or \
-value.scene.value -> attribute.set.value in logic) and connect attribute.get.value -> \
-action.scene.scene. value.scene.name is that scene's name, to key records per scene in a menu \
-without typing it (value.scene.name -> variable.set.key). An empty text or one that is not a \
-scene ID stops the node with an error. \
-While the input is connected the parameter is ignored: delete_scene does not refuse over it and \
-empties it
+- Scene changes: a script calls scene.restart() or scene.change(name)
 - set_transform {entity, position?, rotation? (degrees), scale?, move_tracks?}: keyframes that \
 animate the object follow it (a moved platform keeps its path around its new place) when \
 move_tracks is true; by default when its own animations move it. set_visible {entity, visible}; \
@@ -1492,26 +1547,28 @@ files; one no texture has, with the closest names; the colour \
 tints the texture, multiplying each pixel; texture create gives a white material, a texture \
 given here keeps the colour, and one not white is warned unless color comes with it; \
 update_entity's material.texture warns the same unless the patch gives material.color)
-- set_clip {entity, clip?, name, duration (s), looping?, tracks: [{target?: \"self\" (default) or \
-the ID of a piece under entity, keyframes: [{time, position?, rotation? (degrees), scale?, \
+- set_clip {entity, clip?, name, duration (s), looping?, play_on_start?, tracks: [{target?: \"self\" (default) or \
+a piece under entity, keyframes: [{time, position?, rotation? (degrees), scale?, \
 interpolation?: linear|hold|smooth}]}], events?: [{time, name}]}: creates an animation of entity \
-(answers its ID) or replaces its animation `clip` (ID or name), keeping the ID logic uses. \
+(answers its ID) or replaces its animation `clip` (ID or name), keeping its ID. \
 Keyframes are local transforms; channels left out are the target's current ones. Interpolation \
 is how a keyframe goes on to the next: linear (default; rotation takes the short way), hold \
 (keeps it until the next) or smooth (a curve through the keyframes with no corner at them; \
 rotation follows the stored degrees, so 0 to 360 is a whole turn; a project holding one does \
-not open in OXY 0.7.0). Play it with an \
-action.animation node (param clip). A clip poses its tracks while it plays and on the step it \
-ends; ended or paused, it leaves them where logic puts them (transform.write, which refuses \
-what a playing clip poses). delete_clip {entity, clip}, refused while a node plays it
+not open in OXY 0.7.0). play_on_start: true \
+plays it from the scene's start (and from a copy's) with no script, before on_start, and turns \
+the object's other clips off; left out, a replaced clip keeps its own. A script plays it with \
+obj.animation:play(name); events reach on_marker. A clip poses its tracks while it plays and on \
+the step it ends; ended or paused, it leaves them where scripts put them (writing obj.position \
+of what a playing clip poses is refused). delete_clip {entity, clip}
 - apply_movement_profile {entity, profile: direct|parkour|chained}: writes the profile's values \
 (oxy_catalog movement_profiles) into a 3D character; they stay editable
 - set_attribute {entity, name, value?} (no value removes); attribute values are always tagged, \
-e.g. {\"Number\": 3}, {\"Text\": \"...\"}, {\"Bool\": true}, {\"Object\": \"<id>\"}
+e.g. {\"Number\": 3}, {\"Text\": \"...\"}, {\"Bool\": true}, {\"Object\": \"<id or name>\"}
 - attach_script {entity, path, index?}: runs the Luau file path of the project (its path from \
 the project folder, Pista/porta.luau) on the object, at index of its list (default the end; its \
 scripts run in \
-that order, after its logic graph), and gives the object, with their defaults, the attributes the \
+that order), and gives the object, with their defaults, the attributes the \
 script declares in Module.attributes that it lacks (one it has keeps its value; the answer's \
 attributes_created maps the command's index to the names created, as {\"3\": [\"Ordem\"]}). A \
 type that differs from the object's or between its scripts, a script that does not load or \
@@ -1526,16 +1583,17 @@ creates what is missing. A path in another case attaches the file in the case th
 with a warning; a file the project lacks is refused, with the one meant (oxy_scripts write \
 creates it). The \
 first attach in a project without this version's VS Code types writes them (vscode in the \
-answer, as oxy_scripts vscode). detach_script {entity, path}: takes it off, keeping the \
+answer, as oxy_scripts vscode). create_missing_attributes {entity} or {all: true, scene?}: gives \
+scene objects (every scene with all and no scene) the attributes their scripts declare and they \
+lack, with defaults; notes lists per object what it created. Another type is warned, never \
+changed; model pieces are only warned (they change through their model). detach_script \
+{entity, path}: takes it off, keeping the \
 attributes. set_script_enabled {entity, path, enabled}: off, the object keeps the script (oxy_entity \
-scripts shows enabled: false) but the game runs it without it, the editor's Ligado switch. \
-clear_logic {entity}: takes the object's whole logic graph off (every node and \
-link), keeping its scripts, attributes and components; not one of the legacy node commands. To \
-turn an object's nodes into a script: write it (oxy_scripts write), attach_script and \
-clear_logic in one batch, then oxy_simulate to compare
+scripts shows enabled: false) but the game runs it without it, the editor's Ligado switch
 - add_component {entity, component: character|collider3d|sensor3d|platform|\
 camera_control|collider2d|sensor2d|controller2d}; remove_component {entity, component}. A box collider takes the shape's dimensions \
-when added and follows the object's scale, not later dimension changes
+when added (solid on a Plane/Disc: 1 mm high) and follows the object's scale, not later \
+dimension changes
 - fit_collider {entity, children?: bool (default false), margin?: metres (default 0), shape?: \
 box|sphere|capsule|convex|mesh|auto (default: the shape it has)}: fits the object's collider to \
 its shape, or with children to its shape and every piece under it, plus margin on every side, \
@@ -1549,7 +1607,7 @@ box for Cube, Plane and with children, sphere for a round Sphere, convex for a S
 dimensions or scale stretch and for Cylinder, Cone, Pyramid, Icosphere and BeveledCube, mesh for \
 Tube, Torus, Disc and editable meshes. 3D characters (their body is the collider) are refused
 - update_entity {entity, patch}: JSON merge patch over the object's document form (oxy_entity \
-with graph and geometry full) for fields without a dedicated command, such as an interface \
+with geometry full) for fields without a dedicated command, such as an interface \
 element's ui (oxy_catalog ui_elements lists its fields: {\"ui\": {\"text_align\": \"Center\", \
 \"text_size\": 48}}; text_size null goes back to automatic); the rotation_degrees reads add to \
 keyframes is refused (keyframes keep radians; set_clip takes degrees). The collision filters \
@@ -1560,65 +1618,37 @@ lists, any case, or \"all\": {\"physics3d\": {\"filter\": {\"category\": [\"Áre
 groups. oxy_entity shows category_groups and mask_groups beside the bits. material.texture \
 and ui.texture take a texture as set_material does: by name (any case), by the path of its \
 file or by ID, stored as its ID
-- add_node {entity, operation, position?: [x,y], params?, links?: [[from_node, from_port, \
-to_port], …]}: links wires the new node's inputs as it is added, each from an output of a node \
-the object already has (\"$N\" too), as in links: [[\"$3\", \"exec\", \"exec\"], [\"$5\", \
-\"context\", \"target\"]]; remove_node {entity, node}; set_node_params {entity, node, params}; \
-connect {entity, from_node, from_port, to_node, to_port} or {entity, links: [[from_node, \
-from_port, to_node, to_port], …]}, many links in one command; disconnect takes the same two \
-forms (disconnect {entity, from_node, from_port, to_node, to_port} or {entity, links}), a link that is not there refused with its nodes by name. Links go in order and all or \
-none: a refused one fails the batch, named \"Ligação N de links (a Kª)\" (N from 0) with the \
-nodes by label and operation and the ports the node has. Building a graph in creation order, \
-add each node with links to the nodes before it, and connect links for the rest. Nodes added \
-without position (best left out) are laid out when the batch ends, around the nodes that stay: \
-events in the first column, execution left to right, data left of what it feeds, a band per \
-event, right of the nodes that feed them or below the graph. \
-arrange_logic {entity, nodes?, split_shared_data?} lays out those nodes (default all); the \
-others stay. With split_shared_data: true, each lane (the nodes one event runs) first gets its \
-own copy of the nodes among them that only give data, read nothing but other such data \
-(attribute.get, variable.get, scene.current, value.*, math on them…) and feed several lanes, so \
-no wire runs from one lane to another; the game reads copies alike, so the logic does what it \
-did, and created lists the copies (the same graph gives the same IDs). Wires that still climb \
-or drop more than 600 units between their ends (over half a screen of the editor), across the \
-logic, come back in warnings, the tallest first; when some start at shared data, the warning \
-names it and suggests split_shared_data (execution wires, and data tied to an event, it leaves \
-as they are). Parameter values are tagged like attributes, or plain when oxy_catalog gives the \
-parameter's type: a number for a Number parameter, a text for Text, true/false for Bool \
-(\"mode\": \"held\"). A parameter with an input port of the same \
-id of type any (attribute.set value, condition.compare a and b) takes any type: its default is \
-only where it starts, and a plain number, text or true/false keeps that type. Other plain values \
-are refused with the tagged form expected. A parameter with choices in oxy_catalog takes only \
-those values, and one with min and max only numbers within them. An input action parameter (ref \
-input_action) takes the action's ID or name and stores the ID, which the game reads.
 - create_input_action {name, key}; rename_input_action {action, name}; set_input_key {action, \
-key}; delete_input_action {action}, refused while used (oxy_project lists used_by). action is \
-the ID or the name (an exact ID wins); key is one of oxy_catalog input_keys (Escape and F3 are \
-reserved). create and rename refuse a name another action has or uses as its ID; presets and \
+key}; delete_input_action {action}, refused while a component uses it; a script naming it only \
+gets a warning (oxy_project lists both in used_by). action is the ID or the name (an exact ID \
+wins); key is one of oxy_catalog input_keys (Escape and F3 are reserved). create and rename \
+refuse a name another action has or uses as its ID; presets and \
 components that add default actions (Pular, Correr…) do not check, so a name two actions share \
 comes back in warnings: use the ID then. A key another action already has is accepted with a \
 warning naming it: in the game the key fires both, and oxy_simulate, which presses actions, \
-never shows it. Logic nodes and oxy_simulate use the ID.
+never shows it.
 - create_surface {preset?: common|ice|mud|conveyor (default common), name?, friction?, traction?, \
 speed_multiplier?, conveyor?: [x,y,z] m/s, conveyor_space?: World|Local}; update_surface \
-{surface, and the same fields but preset}; delete_surface {surface}, refused while used. Assign \
-a surface with update_entity: physics3d.surface or character3d.body.surface.
+{surface, and the same fields but preset}; delete_surface {surface}, refused while a \
+collider, character or attribute uses it; a script naming it only gets a warning. \
+Assign a surface with update_entity: physics3d.surface or character3d.body.surface.
 - Game variables hold values for the whole game, kept across scene changes and reloads until \
 the run ends (oxy_project lists them). create_variable {name, value, persistent?: bool (kept \
 between runs: save.write saves it and the next run starts from it)}: value is its initial value \
 and gives its type (Number, Text, Bool, Vector2 or Vector3; objects and surfaces are refused): a \
 plain number, text or true/false by its form, a vector tagged ({\"Vector3\": [0, 0, 0]}); \
 answers its ID. update_variable {variable, name?, value?, persistent?}: a plain value is read as \
-the variable's type, another type takes a tagged value; delete_variable {variable}, refused \
-while a node uses it. variable is the ID or the name; no two variables share a name (any case), \
+the variable's type, another type takes a tagged value; delete_variable {variable}. \
+variable is the ID or the name; no two variables share a name (any case), \
 and names have no · (reports write a key's value as \"name · key\"). Up to 256 variables, texts \
-up to 4096 bytes. Logic: variable.get (value) and variable.set (exec, value of the variable's \
-type, else the node stops with an error); their variable parameter (ref variable) takes the ID \
-or the name and stores the ID. Their key (text, param or input) keeps one value per key, such as \
-scene.current.name for one value per scene: empty, the variable's own value; a key never \
+up to 4096 bytes. Scripts: vars.get(name, key?) and vars.set(name, value, key?), a value of the \
+variable's type. A key keeps one value per key, such as the scene's name for \
+one value per scene: none, the variable's own value; a key never \
 written reads the initial value; up to 1024 keys per variable, each up to 4096 bytes. \
-Progress: save.write (exec) saves every persistent variable with its keys, save.clear (exec) \
-puts them back at their initial values and erases the progress, save.state (exists: bool) says \
-whether there is any; nothing is saved without save.write. The exported game keeps it in \
+Progress: save.write() saves every persistent variable with its keys, save.clear() \
+puts them back at their initial values and erases the progress, save.exists() says \
+whether there is any; nothing is saved without \
+save.write. The exported game keeps it in \
 %APPDATA%\\OXY Engine\\Jogos\\<project id>\\progresso.json, the editor test in memory until \
 another project opens; oxy_simulate takes and reports it (save, saves).
 - convert_to_mesh {entity}: turns a ready-made 3D shape into an editable mesh of the same look, \
@@ -1690,7 +1720,8 @@ without the first corner keeps the id, unless the cut passes through that corner
 keeps the part that goes on from it in list order; merge {at?: center|first|last}; \
 merge_by_distance {distance} (whole mesh without select); \
 dissolve; duplicate; delete {keep_edges?: true}; flip; create; triangulate; swap_diagonal; mirror \
-{axis: x|y|z, weld?: true, about?: pivot|origin|number} (whole mesh, no select); solidify \
+{axis: x|y|z, weld?, about?: pivot|origin|number} (whole mesh, no select; weld defaults to on \
+only when the mesh stays on one side of the plane, and weld: true across it is refused); solidify \
 {thickness} (whole mesh without select); transform {move?, rotate? (degrees), scale?, about?: \
 selection|pivot|origin|[x, y, z], space?, proportional?: {radius, falloff?: smooth|round|sharp, \
 connected?}} (scale, then rotate, then move); set_shading {shading: flat|smooth} (no select). New \
@@ -1741,10 +1772,14 @@ per unit from 10 up, hundredths below); project {view: front|back|left|right|top
 target: [x, y, z]} (world), target?: {min: [px, px], max: [px, px]}} (as that view sees them, into target or where they are now); move {by: \
 [px, px]}; scale {by: n | [x, y], about?: [px, px]}; rotate {degrees (clockwise on the image), \
 about?}; quarter {turns}; mirror {axis: u|v}; snap (points on pixel corners); separate_overlaps \
-(whole piece, no select). A corner leaving the image is refused. With carry_paint the paint of the \
-faces that move goes with them on the texture, in the same undo step. A ready-made shape becomes a \
+(whole piece, no select); unwrap {angle? (degrees, default 36), density?, seams? (edge select), \
+keep_seams?} (as auto, but neighbours bending by angle or less unfold about the shared edge \
+unless they would overlap; seams never join; keep_seams keeps today's UV splits; notes: \
+islands, density). A corner leaving the image is refused. With carry_paint the paint of the \
+faces that move goes with them on the texture, in the same undo step; the pixels they leave \
+turn transparent (carry_paint: false on a plain texture). A ready-made shape becomes a \
 mesh. The faces it took (every face without select) are its selection ({from: N}); an edit \
-that moves no UV changes nothing. Only in 3D scenes; live in the editor, auto and \
+that moves no UV changes nothing. Only in 3D scenes; live in the editor, auto, unwrap and \
 separate_overlaps are refused on a texture over 2048 pixels a side.
 - texture {entity, edit}: the Estúdio's Textura menu. edit: create {size: [w, h] (1..4096), \
 color?: #RRGGBB(AA), name?, folder?} (a new image the entity shows under a white material; \
@@ -1763,7 +1798,8 @@ bottom_right, allow_loss?: false} (stretch keeps every UV; canvas keeps the pixe
 and gives every piece that shows the texture the UVs that keep its look, refusing a change that \
 cuts what a face shows unless allow_loss).
 - paint {entity | texture (name, file path or ID), only_faces? (a select of the entity's faces: only the \
-pixels they show change), steps}: the Estúdio's Pintura tab, up to 64 steps in one undo step, \
+pixels they show change), within? (a box: only its pixels change; with only_faces, those of both), \
+steps}: the Estúdio's Pintura tab, up to 64 steps in one undo step, \
 tagged by type: stroke {points (up to 4096), space?: pixels|uv|face, face? (for space face), \
 brush: {radius (0.5..2048 px), shape?: round|square, opacity?: 0..1 (1), softness?: 0..1 (0)}, \
 color? | erase: true} (one coat along the points; pixels: [x, y] is the pixel x, y, its centre; \
@@ -1773,10 +1809,19 @@ to pixel, whole pixels like fill at and pixels at: oxy_catalog studio paint.whol
 them as JSON integers, 4 and not 4.0, which is read as a fraction and refused); fill {mode?: connected|color, \
 at: [x, y], tolerance?: 0..255, color} (the joined pixels of that pixel's colour, or every pixel \
 of it); fill_faces {select | piece: true, color} (what those faces or the whole piece show); \
-pixels {at: [[x, y]…] (up to 4096), color} (set as given, alpha too). Colours are #RRGGBB or \
+pixels {at: [[x, y]…] (up to 4096), color} (set as given, alpha too); rect and ellipse {from, \
+to | face, outline?: px inward, color? | erase, opacity?}; gradient {from?, to? | direction?: \
+down|up|right|left, face? | select? | piece?: true, colors: [at from, at to], opacity?, bands?} \
+(paints that area, else the whole image; without from and to it crosses the box of what it \
+paints; a transparent end leaves what is there, never erases); copy {from: box, to: [x, y] \
+(top-left), source? (texture), cut?, flip?: h|v, turns?: 0..3 clockwise, mode?: replace|over}; \
+stroke source? {at, texture?} clones (at: the pixel the first point copies). A box is {min, \
+max} (rect: from, to), whole-pixel corners both included in any order, or {face: N}, that \
+face's pixel box; corners off the image are refused. Colours are #RRGGBB or \
 #RRGGBBAA. Live in the editor, the brushes of a batch's paints may walk up to 500 million \
-pixels (each stamp walks the box around the brush, one stamp every 0.3 radius along a stroke); \
-more is refused (fewer points, a smaller brush, or paint on files). Notes tell when no pixel \
+pixels (each stamp walks the box around the brush, one stamp every 0.3 radius along a stroke; \
+shapes, gradients and copies their area); more is refused (fewer points, a smaller brush or \
+area, or paint on files). Notes tell when no pixel \
 changed and when other pieces show the same texture (texture copy gives one its own). The PNG is written when the project is saved (on files, at once, keeping \
 the old one as previous_textures). setup in oxy_simulate and oxy_screenshot does not paint: \
 texture, paint and uv_edit with carry_paint are refused there; mesh_edit and uv_edit without \
@@ -1803,14 +1848,13 @@ and mirror_pose always write on it, as the Estúdio does. Notes tell which sides
 pieces without a partner.
 Project, scene, asset, input action, surface and variable commands take no `scene`; the others \
 accept it, and the tool's `scene` fills it when absent (for copy_entities, the scene copied from). \
-Wherever a command or a node takes a scene (scene, to_scene, the scene parameter of \
-action.scene and value.scene, ref scene in oxy_catalog), it takes the scene's ID or its name, in \
-any case, when no other scene has it, and nodes store the ID; an unknown or shared name is \
+Wherever a command takes a scene (scene, to_scene), it takes the scene's ID or its name, in \
+any case, when no other scene has it; an unknown or shared name is \
 refused saying what the field received, with the scenes [{id, name}].";
 
 const IMPORT_DESCRIPTION: &str = "Imports PNG images and WAV sounds as project assets, as the \
 editor's Importar does: each source is checked (extension, header, full content, at most 64 MB, \
-16 MB inline) and copied into the project, never over a file. In a project in folders the copy \
+16 MB inline; a WAV over the 10 minutes the game plays is refused) and copied into the project, never over a file. In a project in folders the copy \
 is <name>.<ext> in folder (the root by default, made when missing): a name an asset of its kind \
 has is refused with a free one suggested (names are unique per kind), and a file already in the \
 project folder is registered where it is, nothing copied (in_place: true). In an old project the \
@@ -1824,19 +1868,23 @@ files) and the person saves (or oxy_save, if they allow it; the project needs a 
 refused before its first save); on files, the project file is saved once \
 (.oxy/agente/project.oxy.json.bak keeps it as it was before this server session first changed \
 it, as oxy_apply does; an older project is saved in the current format and its original is kept \
-once, as oxy_apply says: .oxy/backup or project.oxy.json.schema-N.….backup.json). Answers \
+once, as oxy_apply says: in the full copy or in .oxy/backup/formato-N-<date>/). Answers \
 {asset, name, kind, path (where the file is, from the project folder), width and height \
 (images), seconds (sounds), applied_to?, in_place?, warning? (a name taken from a file named \
 like an ID: give it one the person knows with rename_asset)}; with paths, {imported: [one such entry per \
 file, in the order of \
 paths]}. Use the asset's name or ID in set_material texture and in an interface element's \
-ui.texture (update_entity), its ID in the asset parameter of an action.sound (once), action.sound_loop or \
-action.sound_stop node.";
+ui.texture (update_entity). A script plays a sound by its name (audio.play, audio.loop). A .modelo.json from \
+another project (alone in path; name and folder apply; a taken name is numbered) imports the \
+model and what its pieces use \
+from that project (nearest folder up with project.oxy.json): textures relinked by name if the PNG \
+is identical, else copied; surfaces relinked or copied; scripts copied, never over a file. \
+Answers {asset, name, kind: model, path, textures, surfaces, scripts: [{name, was?, how}], \
+warnings}; live step 'Agente: Importar modelo'.";
 
 const SCRIPTS_DESCRIPTION: &str = "Luau scripts: the .luau files in any folder of the project \
 folder, by their path from it (Pista/porta.luau; folders starting with '.' are outside), which \
-objects run once attached (oxy_apply attach_script; they run after the object's logic graph, \
-which is legacy and still runs). A script requires another with require(\"@project/Folder/name\") \
+objects run once attached (oxy_apply attach_script). A script requires another with require(\"@project/Folder/name\") \
 (its path without .luau) or ./name and ../name from its own folder. The disk is the truth, live \
 too: a write is saved \
 at once, a test running in the editor reloads it between steps, and Ctrl+Z in the editor does \
@@ -1847,15 +1895,19 @@ delete {path, detach?}: to .oxy/lixeira, refused while objects attach it unless 
 off them. Both are oxy_apply's rename_asset, move and delete_asset (kind Script): objects follow, \
 require written whole are rewritten (rewritten in the answer, as oxy_apply's), live it is one \
 undo step, and the answer is oxy_apply's with path (the new one) or deleted. \
-read {path}: {path, lines, text}, each line of text after its number and a tab (not \
-part of the file). write {path, text}: the whole file, all-or-nothing: checked as the game loads \
+read {path, lines?: [first, last]}: {path, lines (the file's count), range?, text}, each line \
+of text after its number and a tab (not part of the file). write {path, text}: the whole file, all-or-nothing: checked as the game loads \
 it (syntax, a top-level local some function changes, the module's top run, the project's other \
 scripts serving require) and refused as \"<path>.luau:LINE: reason\" with nothing written; a \
 path in another case is the file the disk has, and answers name it so; \
 answers {path, saved, created, lines, added?, removed?, previous_version? \
 (.oxy/agente/<path>.bak, outside the project's scripts, the file as it was before this \
 session first changed it; live, the editor's session), warnings?, \
-vscode? (the first write or attach_script sets VS Code up)}. check {path?, text?}: a script, text as that script \
+vscode? (the first write or attach_script sets VS Code up)}. edit {path, edits: [{old, new, \
+replace_all?}]}: the file changed in place, edits in order, all-or-nothing; old must be there \
+once (or replace_all), line breaks match either way and the file's stay; checked and answered \
+as write, plus replaced (per edit) and changed [first, last line]; refused when the file \
+changed since it was read (read again), is not UTF-8 or is missing (use write). check {path?, text?}: a script, text as that script \
 without saving it, or every script: {ok, checked, errors?, warnings?, unused?}, each \
 \"<path>.luau:LINE: message\" (every script: also a .luau that cannot be one, over 1 MB or not \
 UTF-8, as an error, a .LUAU or a subfolder's .luaurc changing @project as warnings, and unused, \
@@ -1867,25 +1919,30 @@ project lacks (sound, game variable, attribute no object has and no script decla
 model, input action, clip, marker, object or surface: audio.play(\"Checkpointt\"), \
 obj.attr.Vidaa, action == \"pular\" in on_input, compared exactly), a text outside a \
 parameter's choices and an API name scripts lack (audio.paly), each once at its first line with \
-the nearest name (write warns the same and saves); types are not checked (types_unavailable: VS \
-Code checks them). vscode: writes what VS Code with the luau-lsp extension (1.70.1) needs: \
+the nearest name (write warns the same and saves), and attributes the script declares that objects \
+attaching it lack (oxy_apply create_missing_attributes fills them) or hold with another type. \
+check, write and edit also answer types {checker {name: luau-lsp, version, path}, findings, lint?, \
+truncated?}: luau-lsp's type errors and lint, each \"<path>:LINE: Kind: message\" in English, \
+which never block (a write is saved all the same), or types_unavailable: why (luau-lsp is \
+OXY_LUAU_LSP or luau-lsp.exe next to oxy-mcp; output it cannot read; a crash). vscode: writes what VS Code with the luau-lsp extension (1.70.1) needs: \
 .oxy/tipos/oxy.d.luau (the API's types), .luaurc with the alias \"project\": \"./\" (added to \
 the person's) and the luau-lsp keys .vscode/settings.json lacks, never changing a key it has: \
-{written, notes?}. The API (callbacks such as on_start(self), on_step(self, dt), \
+{written, notes?}. A script is local M = {} … function M.on_start(self) … end … return M; \
+vectors are vector.create(x, y, z). The API (callbacks such as on_start(self), on_step(self, dt), \
 on_input(self, action, phase), on_area_enter(self, other) and on_click(self); obj.attr.Name, \
 obj.position, self:after, audio.play(name), vars.get/set, scene.find…) is oxy_catalog's: by \
 default it names every function by area, and api or area gives their signatures and help (the \
 types vscode writes, .oxy/tipos/oxy.d.luau, have the same help in Portuguese). Calls take the \
 person's names of objects, attributes, sounds, actions and variables; a wrong name of a \
-parameter, option, mode, clip or action is refused with the nearest one and the list. Before \
-0.8 there is one player: audio.play's audience changes nothing before 0.8, input has no player \
-argument before 0.8, and players, Player, session, game.online/is_host/is_server, on_request \
-and on_player_join/on_player_leave are kept for 0.8: using them is an error that says it \
-\"chega na 0.8\". Game variables keep their values when a scene restarts: reset in on_start what \
-must start over. Module.attributes = {Name = default} declares what attach_script gives an \
-object (param.object() an empty Object attribute, param.surface(name?) a Surface of the \
-project, param.vector2(x, y) a Vector2; in Module.state they declare fields that start empty). \
-An error about a nil names the attribute the call last read as nil.";
+parameter, option, mode, clip or action is refused with the nearest one and the list. Until \
+there is networking there is one player: audio.play's audience changes nothing yet, input \
+takes no player argument yet, and players, Player, session, game.online/is_host/is_server, \
+on_request and on_player_join/on_player_leave are kept for it: using them is an error that \
+says it \"chega com a rede\". Game variables keep their values when a scene restarts: reset in \
+on_start what must start over. Module.attributes = {Name = default} declares what attach_script \
+gives an object (param.object() an empty Object attribute, param.surface(name?) a Surface of \
+the project, param.vector2(x, y) a Vector2; in Module.state they declare fields that start \
+empty). An error about a nil names the attribute the call last read as nil.";
 
 const EXPORT_DESCRIPTION: &str = "Exports the game as the editor's Projeto > Exportar jogo \
 does, into <destination>\\<game name>: the game name is game.title of oxy_project (set with \
@@ -1930,19 +1987,20 @@ a project (project.oxy.json) or any other file, a file, and a path ending in pro
 (name the folder).";
 
 const CONSOLE_DESCRIPTION: &str = "Live only: the editor's console, read-only, for when the \
-person says something did not work: {lines: [{seq, origin, text, warning?, object? {id, name}, \
-node?, operation?, script? {path, line}}], last_seq, session, omitted?, reset?}. script is the \
+person says something did not work: {lines: [{seq, origin, text, level?, time?, count?, \
+stopped?, traceback?, original?, object? {id, name}, script? {path, line}}], \
+last_seq, session, \
+omitted?, reset?}. level is warn (warn(), editor or agent messages also shown as notices) or \
+error (script errors); plain lines have none, so a level filter drops them; time is \
+game time, as in oxy_simulate. A script error has \
+count, the times it happened in its test, and stopped if it stopped the script: count is read \
+now and grows on the same line (same seq); after a reload or the test's end it keeps the last \
+count; traceback and original are as in oxy_simulate's script_errors. script is the \
 script line a game line came from (print, warn, a script error) or that an editor or agent line \
 names (Script não recarregado: Pista/porta.luau:12: …): open it with oxy_scripts read. origin \
 is editor, agente (your edits \
-and their errors), jogo (logs of the person's play test: debug.message texts, with the value \
-wired to its value input, and node errors, with the object and node they come from, and, once \
-per node in a run, \"<object> · <node label> falhou: <reason>\" for an action whose failure \
-no node reads, as character.teleport with success and error unwired) or logica (logic actions \
-the test ran, as the Console \
-lists them, with the object, node and operation). warning marks messages the editor also showed \
-as notices. Lines stay after the test stops (the last 1000; logic keeps its last 300 apart, so \
-per-step logic does not push the rest out). seq grows while the editor stays open: pass the \
+and their errors) or jogo (logs of the person's play test, with the object they come from). \
+Lines stay after the test stops (the last 1000). seq grows while the editor stays open: pass the \
 answer's last_seq as since to read only what is new. Reopening the editor starts seq over under \
 a new session: when session is not the one of your previous read, read again without since; a \
 since past last_seq is read from the oldest line kept and the answer says reset: true. omitted \
@@ -1951,13 +2009,12 @@ counts older lines left out by limit. oxy_status says whether a test is running.
 const SIMULATE_DESCRIPTION: &str = "Runs the game without a window on an in-memory copy of \
 the project (nothing is saved or changed), its objects' scripts read from the project's scripts \
 folder as the editor's test reads them, and reports what happened: scene changes (reload: true \
-when a scene restarts), logs with object and node names (debug.message writes the value wired to \
-its value input after the text; an action whose failure no node reads, as character.teleport \
-with success and error unwired, logs \"<object> · <node label> falhou: <reason>\" once per node \
-in the run), a summary of the logic actions that ran, \
+when a scene restarts), logs with the object's name and level? (warn: a script's warn(), or \
+\"… mais N linhas de <file> neste passo\" when a script file printed or warned past 50 lines in \
+one step, the rest dropped; error: a script error; none on plain lines), \
 sounds [{time, text: the audio's name, kind?, started?, channel, volume?, effective_volume, \
-fade?}] (no kind: played once by action.sound, always on the effects channel; loop, stop and \
-volume: what logic changed in what plays, only when it changed; a loop has started: true when \
+fade?}] (no kind: played once by audio.play, always on the effects channel; loop, stop and \
+volume: what scripts changed in what plays, only when it changed; a loop has started: true when \
 it starts or starts over, and none when it was already playing and only took another volume; \
 channel music|effects, all for a stop, master for a volume; effective_volume: how loud it is \
 heard, its volume × its channel's volume × the master volume as they are when its step ends, \
@@ -1966,10 +2023,10 @@ end {music?: {asset, name, volume}, loops: [same], volumes: \
 {master, music, effects}} (left out when nothing loops and every volume is 1; the music goes on \
 through scene changes and restarts, effect loops end with their scene, the game pause freezes \
 effects only), movement and area events {time, kind: jump|land|leave|side|surface|posture|\
-area_enter|area_exit, object, other?} as the game fires them (also when its logic then removes \
+area_enter|area_exit, object, other?} as the game fires them (also when a script then removes \
 the objects involved or changes scene), the game's own pause (pauses: [{time, paused}], each change, left \
 out when none; paused: the state at the end; in the pause the world, waits included, stands \
-still while logic, input actions and interface clicks go on; a game.quit node ends the run, \
+still while input actions and interface clicks go on; game.quit() ends the run, \
 stopped_at reason quit with the object that asked), the game camera at the end {active, mode, \
 position, forward, fov}, the game interface at the end (ui: texts with their values, bars, buttons; \
 cursor_free: whether a person's cursor would be free to click them; view_size: the game view \
@@ -1988,9 +2045,9 @@ start a variable elsewhere), spawn (place the player), bot (a character that wal
 points, jumping where told and waiting for moving platforms, and reports the points reached or \
 where and why it got stuck) and until (stop when something happens, a variable reaching a value \
 or the bot ending included; then_seconds goes on that long after, to see what follows). Draws \
-repeat: random.number takes them from seed \
-(default 0, echoed in the report; vary it to see other draws), and copies made by action.spawn \
-get the same IDs on every run (not those of the logic setup creates: see seed). state_hash, 16 \
+repeat: they come from seed \
+(default 0, echoed in the report; vary it to see other draws), and copies scripts make \
+get the same IDs on every run (not those of objects setup creates: see seed). state_hash, 16 \
 hex digits, fingerprints the game state at the end: equal hashes, same state (the seed counts \
 even with no draws, and so do IDs: objects setup creates change it on each call); check_replay \
 checks that a run repeats itself. With scripts, script_time [{path, calls (callbacks and \
@@ -2002,8 +2059,15 @@ Luau and the engine in one step: script memory read and written back, messages),
 (none for a script that did not load), path? (none for what the engine tells of the scripts \
 as a whole, as the step's work spent), line?, text (the log line of the first one), \
 count (how many times it happened there), stopped? (a limit stopped the script on that \
-object)}] each script error once per object and line (a copy removed during the run takes its \
+object), traceback? [{path, line, function?}] (the project's script levels the first one went \
+through, innermost first; an inlined local function shows its line under its caller's name), \
+original? (its text before translation, Luau's English, when text \
+lacks it)}] each script error once per object and line (a copy removed during the run takes its \
 own with it); check_vm_reset checks that no script keeps state in its VM. \
+Watched objects' final sample adds state {<script path>: {memory?, timers? [{id, function, in \
+(s), every?, calls_left?, args?}]}} (watch field state: every sample; objects as {id, name}); \
+~32 KB of states per answer, final first, cut samples truncated: true. step_ms: the steps' wall \
+time by phase, ms {avg, max}, machine-dependent. \
 Lists keep the most recent 300 entries and `truncated` counts what was dropped. Times are \
 seconds rounded to 0.1 ms. Set screenshot=true to also get the game camera view at the end, \
 with the game interface drawn. Options the tool does not know are ignored and named in \
@@ -2123,20 +2187,24 @@ when check_replay is set and bot with a bot; ortho and orbit add backdrop, and w
 to bottom from column 0, row 0 at the top left), grid, image_size}.";
 
 /// Values of oxy_console's origin.
-const CONSOLE_ORIGINS: [&str; 4] = ["editor", "agente", "jogo", "logica"];
+const CONSOLE_ORIGINS: [&str; 3] = ["editor", "agente", "jogo"];
+/// Values of oxy_console's level.
+const CONSOLE_LEVELS: [&str; 3] = ["log", "warn", "error"];
 
 const PLAY_DESCRIPTION: &str = "Live only: plays a test of the game in the editor for the \
 person to watch, without taking their mouse or keyboard: start shows the game as Jogar does and \
 it goes on while the editor window is in the background; the bar shows Agente jogando and an \
 Assumir button, which hands the test to the person (driven_by becomes person), as Retomar does \
 on a paused test. stop, resume and input work only on a test you play (driven_by agent), never \
-on the person's; pause works on any. While a test runs, edits are refused. The answer is the new play state, as in oxy_status (driven_by, \
-advancing, queued_until, time…). Game time goes on only while advancing is true (the person \
-opening Lógica, for one, pauses the test). Play in real time differs from run to run; check \
-results that must repeat with oxy_simulate.";
+on the person's; pause and inspect work on any. While a test runs, edits are refused. The answer is the new play state, as in oxy_status (driven_by, \
+advancing, queued_until, time, script_errors…; after stop, the errors the test had when it \
+stopped); start may add warnings, what the test goes on without. Game time goes on only while advancing is true (the person \
+opening a dialog, for one, pauses the test). Play in real time differs from run to run; check \
+results that must repeat with oxy_simulate. inspect answers {entity, time, state?, truncated?, \
+script_time?} as oxy_simulate's, the cost since start or reload.";
 
 const PLAY_INPUTS: &str = "action input: inputs in oxy_simulate's form (press, release, \
-movement, look, click, escape; actions and clicked objects by ID or name; clicks by point are \
+movement, look, click, escape, wheel; actions and clicked objects by ID or name; clicks by point are \
 refused, the editor's game view having its panel's size), `at` being seconds of \
 game time from now, or from the last input still waiting (queued_until), so batches queue up in \
 order; a batch with one bad input queues none. Refused while the test is paused. A pause, a scene change or a restart drops the inputs still waiting, and keys \
@@ -2155,7 +2223,7 @@ it stayed in the old layout. With conversion_pending in oxy_status, tell the per
 the edits so far will stop being undoable. Save only when the person asks or agrees.";
 
 /// Values of oxy_play's action.
-const PLAY_ACTIONS: [&str; 5] = ["start", "stop", "pause", "resume", "input"];
+const PLAY_ACTIONS: [&str; 6] = ["start", "stop", "pause", "resume", "input", "inspect"];
 
 /// Project-level commands: they take no `scene`, so the tool's default scene is not added
 /// (commands refuse unknown fields).
@@ -2777,7 +2845,27 @@ fn camera_text(camera: &CameraState, size: [u32; 2]) -> Json {
 }
 
 impl Tools {
+    /// Answers the tool `name` called with `args`. An answer that came from an editor of another
+    /// version than this server's says so: `version_warning` in an answer that is a JSON object,
+    /// and in brackets after the text of a plain-text answer (the editor view's screenshot, whose
+    /// image stays) and of a refusal, which may be the very command or field the other version
+    /// does not know.
     pub fn call(&mut self, name: &str, args: &Json) -> Result<Output, String> {
+        self.mismatch = None;
+        let answer = self.answer(name, args);
+        match (answer, self.mismatch.take()) {
+            (Ok(mut output), Some(warning)) => Ok(if output.text.starts_with('{') {
+                with_text_field(output, "version_warning", &warning)
+            } else {
+                output.text.push_str(&format!(" [{warning}]"));
+                output
+            }),
+            (Err(error), Some(warning)) => Err(format!("{error} [{warning}]")),
+            (answer, None) => answer,
+        }
+    }
+
+    fn answer(&mut self, name: &str, args: &Json) -> Result<Output, String> {
         match name {
             "oxy_status" => self.status(),
             "oxy_new_project" => self.new_project(args),
@@ -2860,11 +2948,19 @@ impl Tools {
                     ),
                     "oxy_frame" => ("frame", json!({})),
                     "oxy_undo" => ("undo", json!({})),
+                    // Every option the editor reads, and nothing else (not `project`).
                     "oxy_console" => (
                         "console",
-                        json!({"since": args["since"], "origin": args["origin"],
-                               "limit": args["limit"]}),
+                        query::ConsoleQuery::KEYS
+                            .iter()
+                            .map(|key| ((*key).to_owned(), args[*key].clone()))
+                            .collect(),
                     ),
+                    // A read, with its own method: it neither waits for the person's drag
+                    // nor goes into the status other tools read to find editors.
+                    "oxy_play" if args["action"] == "inspect" => {
+                        ("test_object", json!({"entity": args["entity"]}))
+                    }
                     "oxy_play" => (
                         "play",
                         json!({"action": args["action"], "scene": args["scene"],
@@ -2888,6 +2984,12 @@ impl Tools {
                 "action inválido: `{action}`; use {}",
                 PLAY_ACTIONS.join(", ")
             ));
+        }
+        // inspect without entity reads every file's cost.
+        match (&args["entity"], action) {
+            (Json::String(_), "inspect") | (Json::Null, _) => {}
+            (_, "inspect") => return Err("entity precisa ser um texto (ID ou nome)".into()),
+            _ => return Err("entity só vale com action inspect".into()),
         }
         match &args["inputs"] {
             Json::Null if action == "input" => Err("Informe inputs para action input".into()),
@@ -2914,11 +3016,27 @@ impl Tools {
 
     fn status(&mut self) -> Result<Output, String> {
         let mut editors = Vec::new();
-        for info in editors::discover() {
-            // Only this read checks the scripts: the other tools ask for the status to find editors.
-            let status = self.live(info.port, "status", json!({"scripts": true}));
+        for info in self.discover() {
+            // Only this read checks the scripts and lists the test's script errors: the other
+            // tools ask for the status to find editors.
+            let status = self.live(
+                info.port,
+                "status",
+                json!({"scripts": true, "script_errors": true}),
+            );
             match status {
-                Ok(status) => editors.push(status),
+                Ok(mut status) => {
+                    // Both versions, and what it means when they differ.
+                    if let Some(version) = self.editor_version(info.port) {
+                        if status.get("editor").is_none() {
+                            status["editor"] = json!(version);
+                        }
+                        if version != export::engine_version() {
+                            status["version_warning"] = json!(version_warning(&version));
+                        }
+                    }
+                    editors.push(status);
+                }
                 Err(_) => continue,
             }
         }
@@ -2939,12 +3057,21 @@ impl Tools {
     /// Connected editor on `port`, reconnecting once if the connection dropped.
     fn live(&mut self, port: u16, method: &str, params: Json) -> Result<Json, String> {
         for attempt in 0..2 {
-            if let std::collections::hash_map::Entry::Vacant(slot) = self.live.entry(port) {
-                let info = editors::discover()
+            if !self.live.contains_key(&port) {
+                let info = self
+                    .discover()
                     .into_iter()
                     .find(|e| e.port == port)
                     .ok_or("O editor foi fechado.")?;
-                slot.insert(LiveEditor::connect(&info)?);
+                self.live.insert(port, LiveEditor::connect(&info)?);
+            }
+            // Finding the editors asks each for its status; what a tool then asks one of them
+            // is what its answer is made of.
+            if method != "status"
+                && let Some(version) = self.editor_version(port)
+                && version != export::engine_version()
+            {
+                self.mismatch = Some(version_warning(&version));
             }
             match self
                 .live
@@ -2966,8 +3093,50 @@ impl Tools {
         unreachable!()
     }
 
+    /// The editors that announced themselves (see `editors::discover_in`).
+    fn discover(&self) -> Vec<editors::EditorInfo> {
+        let dir = self.agents_dir.clone().or_else(editors::discovery_dir);
+        editors::discover_in(dir.as_deref())
+    }
+
+    /// The version of the editor connected on `port`, when it said one.
+    fn editor_version(&self, port: u16) -> Option<String> {
+        self.live.get(&port)?.version.clone()
+    }
+
+    /// Why the document the editor on `port` sent could not be read, `error` being what serde
+    /// said: a name this server does not know points to a newer editor; anything else, to
+    /// editor and server not being of one version.
+    fn unread_document(&self, port: u16, error: &serde_json::Error) -> String {
+        let server = export::engine_version();
+        let what = match migration::unknown_name(error) {
+            Some(name) => {
+                format!("O projeto aberto no editor tem {name}, que este servidor MCP não conhece")
+            }
+            None => format!(
+                "Este servidor MCP não conseguiu ler o projeto que o editor enviou ({})",
+                migration::explain(error)
+            ),
+        };
+        match self.editor_version(port) {
+            // The call's refusal ends with both versions (see `version_warning`).
+            Some(editor) if editor != server => {
+                format!("{what}: o editor e o servidor são de versões diferentes.")
+            }
+            Some(_) => format!(
+                "{what}: os dois dizem a versão {server}, mas duas compilações de desenvolvimento \
+                 da mesma versão podem ser diferentes. Use o oxy-mcp da pasta desse editor."
+            ),
+            None => format!(
+                "{what}: o editor deve ser de uma versão diferente da deste servidor MCP \
+                 ({server}). Use o oxy-mcp da pasta desse editor."
+            ),
+        }
+    }
+
     fn target(&mut self, args: &Json) -> Result<Target, String> {
-        let open: Vec<_> = editors::discover()
+        let open: Vec<_> = self
+            .discover()
             .into_iter()
             .filter(|e| e.project_name.is_some())
             .collect();
@@ -2987,6 +3156,14 @@ impl Tools {
             };
             if !file.is_file() {
                 return Err(format!("Projeto não encontrado: {}", file.display()));
+            }
+            // Before any lock, copy or write: a project with nodes stays as it is.
+            if let Some(found) = oxy_core::old_nodes::in_project(&file) {
+                return Err(format!(
+                    "{} {}",
+                    migration::MigrationError::Nodes(found.clone()),
+                    found.where_they_are()
+                ));
             }
             return Ok(Target::File(file));
         }
@@ -3029,7 +3206,7 @@ impl Tools {
             Target::Live(port) => {
                 let status = self.live(*port, "status", json!({}))?;
                 let project = serde_json::from_value(self.live(*port, "document", json!({}))?)
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| self.unread_document(*port, &e))?;
                 let root = status["project"]["path"]
                     .as_str()
                     .and_then(|p| Path::new(p).parent().map(Path::to_owned));
@@ -3104,11 +3281,17 @@ impl Tools {
                 if let Some(map) = params.as_object_mut() {
                     map.remove("project");
                 }
-                self.live(port, "validate", params).map(Output::json)
+                let mut answer = self.live(port, "validate", params)?;
+                let root = self.live_root(port);
+                let root = root.as_deref().map_err(String::as_str);
+                self.add_types(&mut answer, root, &Scope::Project, None);
+                Ok(Output::json(answer))
             }
             Target::File(file) => {
                 let (project, report) = open_file(&file)?;
                 let mut answer = query::validation_in(&project, file.parent());
+                let root = file.parent().ok_or(script_types::UNSAVED);
+                self.add_types(&mut answer, root, &Scope::Project, None);
                 // The scripts' lines are among the validation's own.
                 let told: Vec<&String> = report
                     .lines()
@@ -3144,20 +3327,29 @@ impl Tools {
             Target::Live(port) => self
                 .live(port, "apply", json!({"commands": commands}))
                 .map(Output::json),
-            Target::File(file) => self.apply_on_file(&file, commands).map(Output::json),
+            Target::File(file) => self
+                .apply_on_file(&file, commands, "oxy_apply")
+                .map(Output::json),
         }
     }
 
     /// Applies `commands` to the project file `file` on files, as oxy_apply does, and saves it.
     /// A batch that needs folders organizes a project of the old layout first (an agent may do it
     /// by itself; converted says what changed), and the save of any write does when it can.
-    fn apply_on_file(&mut self, file: &Path, commands: Vec<Json>) -> Result<Json, String> {
+    /// `tool` is the tool that writes, noted in the lock it holds meanwhile.
+    fn apply_on_file(
+        &mut self,
+        file: &Path,
+        commands: Vec<Json>,
+        tool: &str,
+    ) -> Result<Json, String> {
         let parsed = command::parse(&Json::Array(commands))?;
         let root = file
             .parent()
             .map_or_else(|| PathBuf::from("."), Path::to_owned);
-        // Nobody else writes the project meanwhile; refused while the editor has it.
-        let _lock = AgentLock::hold(&root)?;
+        // Nobody else writes the project meanwhile: another agent's write is waited for a
+        // moment, and the editor having the project refuses at once.
+        let _lock = AgentLock::hold(&root, tool)?;
         let (mut project, mut opened) = open_file(file)?;
         let first = if project.layout == Layout::Legacy && command::needs_tree_layout(&parsed) {
             Some(self.convert_first(file, &mut project, &mut opened.known)?)
@@ -3265,7 +3457,8 @@ impl Tools {
     }
 
     /// oxy_scripts: the arguments checked first; then the editor answers live, telling its
-    /// Console what an agent wrote, or the project's folder on files.
+    /// Console what an agent wrote, or the project's folder on files. Check, write and edit get
+    /// the type check from this process both ways (see `add_types`).
     fn scripts(&mut self, args: &Json) -> Result<Output, String> {
         let request = script_files::Request::parse(args)?;
         match self.target(args)? {
@@ -3275,7 +3468,16 @@ impl Tools {
                 if let Some(map) = params.as_object_mut() {
                     map.remove("project");
                 }
-                self.live(port, "scripts", params).map(Output::json)
+                let mut answer = self.live(port, "scripts", params)?;
+                if let Some((scope, text)) = types_scope(&request, &answer) {
+                    let root = self.live_root(port);
+                    let root = root.as_deref().map_err(String::as_str);
+                    let text = text
+                        .as_ref()
+                        .map(|(path, text)| (path.as_str(), text.as_str()));
+                    self.add_types(&mut answer, root, &scope, text);
+                }
+                Ok(Output::json(answer))
             }
             Target::File(file) => {
                 let root = file.parent().unwrap_or(Path::new("."));
@@ -3284,30 +3486,91 @@ impl Tools {
                 let taken = |folder: &str, name: &str| script_files::taken_in(root, folder, name);
                 if let Some(commands) = request.commands(&taken) {
                     let mut report = self
-                        .apply_on_file(&file, commands?)
+                        .apply_on_file(&file, commands?, "oxy_scripts")
                         .map_err(|error| script_files::without_command(&error))?;
                     request.add_to(&mut report);
                     return Ok(Output::json(report));
                 }
                 // Writing waits for nobody else to write the project; refused while the editor
                 // has it.
-                let _lock = match request {
-                    script_files::Request::Write { .. } | script_files::Request::Vscode => {
-                        Some(AgentLock::hold(root)?)
-                    }
-                    _ => None,
+                let writes =
+                    request.written().is_some() || request == script_files::Request::Vscode;
+                let lock = match writes {
+                    true => Some(AgentLock::hold(root, "oxy_scripts")?),
+                    false => None,
                 };
                 // Which scripts objects attach; the files are answered all the same without it.
-                let opened = open_file(&file).ok();
-                let project = opened.as_ref().map(|(project, _)| project);
+                let opened = open_file(&file);
+                let project = opened.as_ref().ok().map(|(project, _)| project);
                 let mut answer =
                     script_files::answer(root, project, &request, &mut self.kept)?.json;
-                if let Some((_, report)) = &opened {
-                    add_open_lines(&mut answer, report.lines());
+                // The type check reads a mirror of its own, after the write.
+                drop(lock);
+                if let Some((scope, text)) = types_scope(&request, &answer) {
+                    let text = text
+                        .as_ref()
+                        .map(|(path, text)| (path.as_str(), text.as_str()));
+                    self.add_types(&mut answer, Ok(root), &scope, text);
                 }
+                let lines = match &opened {
+                    Ok((_, report)) => report.lines().cloned().collect(),
+                    Err(error) => vec![format!(
+                        "O projeto não abriu, então não dá para saber que objetos usam os \
+                         scripts (used_by e unused não valem): {error}"
+                    )],
+                };
+                add_open_lines(&mut answer, &lines);
                 Ok(Output::json(answer))
             }
         }
+    }
+
+    /// The type check of `scope` (see `script_types::answer`) in `answer`, the project's folder
+    /// being `root` (or why there is none), in place of the `types_unavailable` the editor and
+    /// the files answer: one place for both targets, run by this process only. Its findings
+    /// never block what the answer did.
+    fn add_types(
+        &mut self,
+        answer: &mut Json,
+        root: Result<&Path, &str>,
+        scope: &Scope,
+        text: Option<(&str, &str)>,
+    ) {
+        if !answer.is_object() {
+            return;
+        }
+        let checker = self.luau_lsp();
+        let fields =
+            script_types::answer(checker.as_ref().map_err(String::as_str), root, scope, text);
+        if let Some(map) = answer.as_object_mut() {
+            map.remove("types_unavailable");
+            map.extend(fields);
+        }
+    }
+
+    /// The luau-lsp executable of the type check, found once (see `LuauLsp`), or why not.
+    fn luau_lsp(&mut self) -> Result<script_types::Checker, String> {
+        match &self.luau_lsp {
+            LuauLsp::Found(checker) => Ok(checker.clone()),
+            LuauLsp::Not(why) => Err(why.clone()),
+            LuauLsp::Look => {
+                let checker = script_types::find()?;
+                self.luau_lsp = LuauLsp::Found(checker.clone());
+                Ok(checker)
+            }
+        }
+    }
+
+    /// The folder of the project open in the editor at `port`, as its status says, or why there
+    /// is none (an unsaved project has no path).
+    fn live_root(&mut self, port: u16) -> Result<PathBuf, String> {
+        let status = self
+            .live(port, "status", json!({}))
+            .map_err(|error| format!("the editor's status could not be read: {error}"))?;
+        status["project"]["path"]
+            .as_str()
+            .and_then(|path| Path::new(path).parent().map(Path::to_owned))
+            .ok_or_else(|| script_types::UNSAVED.to_owned())
     }
 
     /// Keeps the project file `file`, and each model's file the save of `project` changes, as
@@ -3345,6 +3608,12 @@ impl Tools {
         }
         // Checked before the editor or the project is looked for; the sources are read where
         // they are imported (live, by the editor).
+        if let Some(model) = ModelImportRequest::parse(&params)? {
+            return match self.target(args)? {
+                Target::Live(port) => self.live(port, "import", params).map(Output::json),
+                Target::File(file) => self.import_model(&file, &model).map(Output::json),
+            };
+        }
         let batch = ImportBatch::parse(&params)?;
         match self.target(args)? {
             Target::Live(port) => self.live(port, "import", params).map(Output::json),
@@ -3354,7 +3623,7 @@ impl Tools {
                     .parent()
                     .map_or_else(|| PathBuf::from("."), Path::to_owned);
                 // Nobody else writes the project meanwhile; refused while the editor has it.
-                let _lock = AgentLock::hold(&root)?;
+                let _lock = AgentLock::hold(&root, "oxy_import")?;
                 let (mut project, mut opened) = open_file(&file)?;
                 // A folder asks for the project in folders.
                 let first = if project.layout == Layout::Legacy
@@ -3410,6 +3679,66 @@ impl Tools {
                 Ok(Output::json(report))
             }
         }
+    }
+
+    /// oxy_import of a `.modelo.json` on files: the model, with what it brings from its
+    /// project (see `model_import`), added and the project saved once, as for PNG and WAV.
+    fn import_model(&mut self, file: &Path, request: &ModelImportRequest) -> Result<Json, String> {
+        let root = file
+            .parent()
+            .map_or_else(|| PathBuf::from("."), Path::to_owned);
+        // Nobody else writes the project meanwhile; refused while the editor has it.
+        let _lock = AgentLock::hold(&root, "oxy_import")?;
+        let (mut project, mut opened) = open_file(file)?;
+        // A folder asks for the project in folders. What refuses the model whatever the layout
+        // (the file, its project, what it uses) is found first, by a plan of the import without
+        // the folder that writes nothing, so a refusal leaves the project as it was.
+        let first = if project.layout == Layout::Legacy && request.folder.is_some() {
+            let unfoldered = ModelImportRequest {
+                folder: None,
+                ..request.clone()
+            };
+            model_import::plan(&project, &root, &unfoldered)?;
+            Some(self.convert_first(file, &mut project, &mut opened.known)?)
+        } else {
+            None
+        };
+        let after = |error: String| match &first {
+            Some((converted, _)) => after_conversion(converted, &error),
+            None => error,
+        };
+        let mut imported =
+            model_import::import_model(&mut project, &root, request, &mut |_| Ok(()))
+                .map_err(after)?;
+        let mut images = TextureCache::default();
+        let saved = self
+            .keep_copies(file, &project, &images)
+            .and_then(|copies| {
+                save_on_files(file, &mut project, &mut images, &mut opened.known)
+                    .map(|(told, converted)| (copies.project, told, converted))
+            });
+        let (backup, told, converted) = match saved {
+            Ok(saved) => saved,
+            Err(error) => {
+                // The project file does not name the copies: they go too.
+                model_import::remove_copies(&root, &imported);
+                return Err(after(error));
+            }
+        };
+        // Organizing the project in folders named the files anew.
+        imported.follow(&project);
+        let mut report = serde_json::to_value(&imported).map_err(|e| e.to_string())?;
+        command::add_warnings(&mut report, told);
+        if let Some((converted, warnings)) = first {
+            report["converted"] = converted;
+            command::add_warnings(&mut report, warnings);
+        } else if let Some(converted) = converted {
+            report["converted"] = converted;
+        }
+        add_open_lines(&mut report, opened.lines());
+        report["saved"] = json!(file.display().to_string());
+        report["previous_version"] = json!(backup.display().to_string());
+        Ok(report)
     }
 
     fn export(&mut self, args: &Json) -> Result<Output, String> {
@@ -3575,16 +3904,6 @@ impl Tools {
                 .map(serde_json::from_value)
                 .transpose()
                 .map_err(invalid("Condições de parada (until) inválidas"))?,
-            actions: arg("actions")
-                .map(serde_json::from_value)
-                .transpose()
-                .map_err(invalid("Modo de ações inválido"))?
-                .unwrap_or_default(),
-            actions_filter: arg("actions_filter")
-                .map(serde_json::from_value)
-                .transpose()
-                .map_err(invalid("Filtro de ações inválido"))?
-                .unwrap_or_default(),
             view_size: view_size(args),
             ui: args["ui"].as_bool().unwrap_or(true),
             seed: arg("seed")
@@ -3643,6 +3962,16 @@ impl Tools {
         let mut answer = serde_json::to_value(report).map_err(|e| e.to_string())?;
         live.tell(&mut answer);
         add_open_lines(&mut answer, &opened);
+        // Scripts missing from models no object of a scene came from: the run went on, unless
+        // opening already told them.
+        let unplaced: Vec<String> = root
+            .as_deref()
+            .map(|root| persistence::unplaced_script_warnings(&project, root))
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|line| !opened.contains(line))
+            .collect();
+        add_warnings(&mut answer, unplaced);
         let mut output = Output::json(answer);
         output.image = image;
         Ok(output)
@@ -4048,7 +4377,8 @@ impl Tools {
             // An editor of an older OXY sends the document alone.
             None => (answer, LiveTextures::default()),
         };
-        let project = serde_json::from_value(project).map_err(|e| e.to_string())?;
+        let project =
+            serde_json::from_value(project).map_err(|e| self.unread_document(*port, &e))?;
         Ok((project, root, Vec::new(), live))
     }
 
@@ -4181,10 +4511,7 @@ impl LiveTextures {
             self.omitted.join(", "),
             oxy_core::studio::shot::MAX_TEXTURE_BYTES / (1024 * 1024)
         );
-        match text["warnings"].as_array_mut() {
-            Some(warnings) => warnings.push(json!(warning)),
-            None => text["warnings"] = json!([warning]),
-        }
+        add_warnings(text, [warning]);
     }
 }
 
@@ -4231,6 +4558,13 @@ mod tests {
             .find(|t| t["name"] == tool)
             .unwrap()["inputSchema"]["properties"]
             .clone()
+    }
+
+    /// Writes `text` as the script `path` of the project in `dir`.
+    fn script(dir: &Path, path: &str, text: &str) {
+        let file = dir.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
     }
 
     /// Numbers of an answer written with an exponent, such as 1.788e-7.
@@ -4370,7 +4704,7 @@ mod tests {
         assert_eq!(shot["inputs"], simulate["inputs"]);
         assert!(SIMULATE_DESCRIPTION.contains("game interface"));
         // Esc, the game pause and quitting; clicks as a person makes them.
-        assert!(inputs.contains("{type: escape, at}") && inputs.contains("event.pause"));
+        assert!(inputs.contains("{type: escape, at}") && inputs.contains("on_pause"));
         assert!(inputs.contains("a hidden element") && inputs.contains("takes no click"));
         assert!(SIMULATE_DESCRIPTION.contains("pauses: [{time, paused}]"));
         assert!(SIMULATE_DESCRIPTION.contains("paused: the state at the end"));
@@ -4442,7 +4776,7 @@ mod tests {
             assert!(bot.contains(text), "{text}");
         }
         assert!(!bot.contains("of the start scene"), "{bot}");
-        // A point waits for a moving platform; logic holding the character is not a wall.
+        // A point waits for a moving platform; a script holding the character is not a wall.
         for text in [
             "wait_for? {object, within? (metres, default 1), height? (metres, default the \
              character's step height), timeout? (seconds, default 30)}",
@@ -4452,9 +4786,10 @@ mod tests {
             "once P's top is within 1 m of the landing's, whatever P's size",
             "no fixed waits that depend on when the bot gets there",
             "held_by? (the reasons, as [\"parada\"]",
-            "held (no progress while logic holds the character's movement with character.block",
-            "ends the path at once instead, with done_at and held_by from that step, as logic \
-             that holds the character once it gets where the path leads",
+            "held (no progress while a script holds the character's movement with \
+             obj.character:block",
+            "ends the path at once instead, with done_at and held_by from that step, as a \
+             script that holds the character once it gets where the path leads",
             "waiting (a wait_for's object did not come within reach before its timeout)",
             "absent (the character, a point's object or a wait_for's object left the running \
              scene, for stuck_after seconds)",
@@ -4526,14 +4861,14 @@ mod tests {
             .unwrap()
             .to_owned();
         assert!(status.contains("game_paused?") && status.contains("paused? (the test"));
-        // Whether a person could click the interface: a cursor logic shows, the pause, a camera.
+        // Whether a person could click the interface: a cursor a script shows, the pause, a camera.
         assert!(status.contains("cursor_free? (the game leaves the cursor free"));
         let simulate = schema("oxy_simulate");
         let listed = simulate["ui"]["description"].as_str().unwrap();
         assert!(listed.contains("and cursor_free"), "{listed}");
         assert!(SIMULATE_DESCRIPTION.contains("cursor_free: whether a person's cursor"));
         assert!(SCREENSHOT_DESCRIPTION.contains("with cursor_free"));
-        assert!(INPUTS.contains("while game.cursor shows the cursor it turns nothing"));
+        assert!(INPUTS.contains("while game.show_cursor keeps the cursor shown it turns nothing"));
     }
 
     #[test]
@@ -4673,10 +5008,10 @@ mod tests {
             assert!(scene[option]["description"].is_string(), "{option}");
         }
         let entity = schema("oxy_entity");
-        for option in ["id", "ids", "fields", "graph", "geometry"] {
+        for option in ["id", "ids", "fields", "geometry"] {
             assert!(entity[option]["description"].is_string(), "{option}");
         }
-        assert_eq!(entity["graph"]["enum"], json!(["summary", "full"]));
+        assert!(entity.get("graph").is_none());
         let required = |tool: &str| {
             definitions()
                 .as_array()
@@ -4691,261 +5026,20 @@ mod tests {
             assert!(schema("oxy_find")[option]["description"].is_string());
         }
         let catalog = schema("oxy_catalog");
-        for option in [
-            "api",
-            "area",
-            "nodes",
-            "category",
-            "operations",
-            "brief",
-            "offset",
-            "limit",
-        ] {
-            assert!(catalog[option]["description"].is_string(), "{option}");
-        }
-        assert!(ENTITY_DESCRIPTION.contains("event.input(Reiniciar).exec"));
+        let mut offered: Vec<&str> = catalog
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        offered.sort_unstable();
+        assert_eq!(offered, ["api", "area", "limit", "offset", "studio"]);
         assert!(TREE_FIELDS.contains("world_position") && TREE_FIELDS.contains("pivot"));
-        assert!(CATALOG_DESCRIPTION.contains("brief"));
-        assert!(
-            CATALOG_DESCRIPTION.contains("fresh read node")
-                && CATALOG_DESCRIPTION.contains("once per execution")
-                && CATALOG_DESCRIPTION.contains("degrees")
-        );
-        assert!(APPLY_DESCRIPTION.contains("graph and geometry full"));
+        assert!(APPLY_DESCRIPTION.contains("with geometry full"));
         // The fields of an interface element: in the catalog, patched with update_entity.
         assert!(CATALOG_DESCRIPTION.contains("ui_elements: the kinds and the fields"));
         assert!(APPLY_DESCRIPTION.contains("oxy_catalog ui_elements lists its fields"));
         assert!(APPLY_DESCRIPTION.contains("text_size null goes back to automatic"));
-    }
-
-    #[test]
-    fn the_catalog_lists_the_math_and_time_nodes_with_their_choices() {
-        let catalog = |args: Json| -> Json {
-            serde_json::from_str(&Tools::default().call("oxy_catalog", &args).unwrap().text)
-                .unwrap()
-        };
-        let data = catalog(json!({"category": "Dados", "brief": true}));
-        let listed: Vec<&str> = data["nodes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|node| node["operation"].as_str().unwrap())
-            .collect();
-        for operation in ["math.binary", "math.unary", "math.clamp", "text.time"] {
-            assert!(listed.contains(&operation), "{operation}: {listed:?}");
-        }
-        let full = catalog(json!({"operations": ["math.", "text.time"]}));
-        let nodes = full["nodes"].as_array().unwrap();
-        let choices = |operation: &str, param: &str| -> Vec<String> {
-            let node = nodes.iter().find(|n| n["operation"] == operation).unwrap();
-            let param = node["params"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|p| p["id"] == param)
-                .unwrap();
-            param["choices"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|choice| choice["value"].as_str().unwrap().to_owned())
-                .collect()
-        };
-        assert_eq!(
-            choices("math.binary", "operator"),
-            ["+", "-", "*", "/", "%", "min", "max"]
-        );
-        assert_eq!(
-            choices("math.unary", "operator"),
-            ["floor", "ceil", "round", "trunc", "abs", "sign", "sqrt"]
-        );
-        assert_eq!(
-            choices("text.time", "format"),
-            [
-                "mm:ss.cc",
-                "m:ss.cc",
-                "mm:ss",
-                "ss.cc",
-                "h:mm:ss",
-                "mm:ss.mmm"
-            ]
-        );
-        let clamp = nodes
-            .iter()
-            .find(|n| n["operation"] == "math.clamp")
-            .unwrap();
-        let inputs: Vec<&str> = clamp["inputs"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|port| port["id"].as_str().unwrap())
-            .collect();
-        assert_eq!(inputs, ["value", "min", "max"]);
-        // The random draws are actions, with their modes listed.
-        let random = catalog(json!({"operations": ["random."]}));
-        let random = random["nodes"].as_array().unwrap();
-        let listed: Vec<_> = random
-            .iter()
-            .map(|node| {
-                (
-                    node["operation"].as_str().unwrap(),
-                    node["category"].as_str().unwrap(),
-                )
-            })
-            .collect();
-        assert_eq!(
-            listed,
-            [("random.number", "Ações"), ("random.seed", "Ações")]
-        );
-        let modes: Vec<_> = random[0]["params"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|p| p["id"] == "mode")
-            .unwrap()["choices"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|choice| choice["value"].as_str().unwrap())
-            .collect();
-        assert_eq!(modes, ["real", "integer"]);
-    }
-
-    #[test]
-    fn the_catalog_lists_the_current_scene_and_the_scene_input_of_scene_changes() {
-        let catalog = |args: Json| -> Json {
-            serde_json::from_str(&Tools::default().call("oxy_catalog", &args).unwrap().text)
-                .unwrap()
-        };
-        let brief = catalog(json!({"nodes": true}));
-        assert!(
-            brief["categories"]
-                .as_array()
-                .unwrap()
-                .contains(&json!("Jogo"))
-        );
-        let game = catalog(json!({"category": "Jogo"}));
-        let current = game["nodes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|n| n["operation"] == "scene.current")
-            .unwrap();
-        let outputs: Vec<(&str, &str)> = current["outputs"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|port| (port["id"].as_str().unwrap(), port["type"].as_str().unwrap()))
-            .collect();
-        assert_eq!(outputs, [("scene", "text"), ("name", "text")]);
-        let change = catalog(json!({"operations": ["action.scene"]}))["nodes"][0].clone();
-        assert_eq!(change["inputs"][1]["id"], "scene");
-        assert_eq!(change["inputs"][1]["type"], "text");
-        assert_eq!(change["params"][0]["ref"], "scene");
-        for text in [
-            "scene.current.scene -> action.scene.scene",
-            "attribute.get.value -> action.scene.scene",
-            "unless their scene input is connected",
-            "delete_scene does not refuse over it and empties it",
-        ] {
-            assert!(APPLY_DESCRIPTION.contains(text), "{text}");
-        }
-    }
-
-    #[test]
-    fn the_catalog_lists_the_transform_write_with_its_choices() {
-        let catalog = |args: Json| -> Json {
-            serde_json::from_str(&Tools::default().call("oxy_catalog", &args).unwrap().text)
-                .unwrap()
-        };
-        let category = catalog(json!({"category": "Transformação 3D", "brief": true}));
-        let listed: Vec<&str> = category["nodes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|node| node["operation"].as_str().unwrap())
-            .collect();
-        assert_eq!(
-            listed,
-            [
-                "transform.read",
-                "transform.write",
-                "character.yaw",
-                "character.teleport"
-            ]
-        );
-        let write = catalog(json!({"operations": ["transform.write"]}))["nodes"][0].clone();
-        assert_eq!(write["label"], "Mover / girar / escalar objeto");
-        let inputs: Vec<(&str, &str)> = write["inputs"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|port| (port["id"].as_str().unwrap(), port["type"].as_str().unwrap()))
-            .collect();
-        assert_eq!(
-            inputs,
-            [
-                ("exec", "exec"),
-                ("target", "object"),
-                ("value", "vector3"),
-                ("jump", "bool")
-            ]
-        );
-        let choices = |param: &str| -> Vec<String> {
-            write["params"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|p| p["id"] == param)
-                .unwrap()["choices"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|choice| choice["value"].as_str().unwrap().to_owned())
-                .collect()
-        };
-        assert_eq!(choices("channel"), ["position", "rotation", "scale"]);
-        assert_eq!(choices("mode"), ["set", "add"]);
-        assert_eq!(choices("space"), ["world", "local"]);
-        assert!(
-            APPLY_DESCRIPTION.contains("transform.write, which refuses what a playing clip poses")
-        );
-    }
-
-    #[test]
-    fn the_catalog_lists_the_scene_reference_next_to_the_object_reference() {
-        let catalog = |args: Json| -> Json {
-            serde_json::from_str(&Tools::default().call("oxy_catalog", &args).unwrap().text)
-                .unwrap()
-        };
-        let data = catalog(json!({"category": "Dados", "brief": true}));
-        let listed: Vec<&str> = data["nodes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|node| node["operation"].as_str().unwrap())
-            .collect();
-        let object = listed.iter().position(|op| *op == "value.object").unwrap();
-        assert_eq!(listed.get(object + 1), Some(&"value.scene"), "{listed:?}");
-        let reference = catalog(json!({"operations": ["value.scene"]}))["nodes"][0].clone();
-        assert_eq!(reference["inputs"], json!([]));
-        assert_eq!(
-            reference["outputs"],
-            json!([
-                {"id": "value", "label": "Cena", "type": "text"},
-                {"id": "name", "label": "Nome", "type": "text"},
-            ])
-        );
-        assert_eq!(reference["params"][0]["id"], "scene");
-        assert_eq!(reference["params"][0]["ref"], "scene");
-        for text in [
-            "value.scene.value -> action.scene.scene",
-            "value.scene.value -> attribute.set.value",
-            "action.scene and value.scene nodes keep their scene",
-            "value.scene.name -> variable.set.key",
-        ] {
-            assert!(APPLY_DESCRIPTION.contains(text), "{text}");
-        }
     }
 
     #[test]
@@ -4967,10 +5061,6 @@ mod tests {
                 {"op": "add_component", "entity": "$1", "component": "collider3d"},
                 {"op": "create_entity", "kind": {"type": "shape", "shape": "Cube"},
                  "name": "Plataforma 2", "parent": "$0"},
-                {"op": "add_node", "entity": "$1", "operation": "event.scene_start"},
-                {"op": "add_node", "entity": "$1", "operation": "debug.message"},
-                {"op": "connect", "entity": "$1", "from_node": "$5", "from_port": "exec",
-                 "to_node": "$6", "to_port": "exec"},
             ]))
             .unwrap(),
         )
@@ -5008,10 +5098,6 @@ mod tests {
         assert_eq!(inside["next_offset"], 1);
 
         let entity = read("oxy_entity", json!({"id": platform})).unwrap();
-        assert_eq!(
-            entity["graph"]["edges"],
-            json!(["event.scene_start.exec -> debug.message(Ação executada).exec"])
-        );
         assert_eq!(entity["world"]["position"], json!([10.1, 0.2, 0.3]));
         let both = read(
             "oxy_entity",
@@ -5023,8 +5109,6 @@ mod tests {
             both["objects"][1]["world"]["position"],
             json!([10.0, 0.0, 0.0])
         );
-        let full = read("oxy_entity", json!({"id": platform, "graph": "full"})).unwrap();
-        assert!(full["graph"]["nodes"][0]["position"].is_array());
 
         let found = read("oxy_find", json!({"text": "plataforma", "limit": 1})).unwrap();
         assert_eq!(found["objects"][0]["name"], "Plataforma 1");
@@ -5033,10 +5117,10 @@ mod tests {
             (json!(2), json!(1))
         );
         let catalog = Tools::default()
-            .call("oxy_catalog", &json!({"operations": ["debug.message"]}))
+            .call("oxy_catalog", &json!({"api": ["audio.play"]}))
             .unwrap();
         let catalog: Json = serde_json::from_str(&catalog.text).unwrap();
-        assert_eq!(catalog["nodes"][0]["params"][0]["id"], "message");
+        assert_eq!(catalog["api"][0]["name"], "audio.play");
 
         // Bad options are refused before the project is looked for.
         for (tool, args, expected) in [
@@ -5045,8 +5129,8 @@ mod tests {
             ("oxy_entity", json!({}), "Informe id ou ids"),
             (
                 "oxy_entity",
-                json!({"id": "x", "graph": "tudo"}),
-                "graph inválido",
+                json!({"id": "x", "geometry": "tudo"}),
+                "geometry inválido",
             ),
             (
                 "oxy_entity",
@@ -5061,8 +5145,8 @@ mod tests {
             ),
             (
                 "oxy_catalog",
-                json!({"category": "Mágica"}),
-                "Categoria desconhecida",
+                json!({"area": "mágica"}),
+                "Área desconhecida",
             ),
         ] {
             let mut args = args;
@@ -5177,7 +5261,7 @@ mod tests {
         }
         for command in [
             json!({"op": "create_entity", "kind": {"type": "group"}, "scene": "s"}),
-            json!({"op": "add_node", "entity": "e", "operation": "event.input", "scene": "s"}),
+            json!({"op": "attach_script", "entity": "e", "path": "porta.luau", "scene": "s"}),
             json!({"op": "copy_entities", "ids": ["e"], "to_scene": "t", "scene": "s"}),
             json!({"op": "save_model", "entity": "e", "scene": "s"}),
             json!({"op": "place_model", "model": "m", "scene": "s"}),
@@ -5243,6 +5327,21 @@ mod tests {
             json!({"op": "paint", "texture": "Pele", "steps": [
                        {"type": "stroke", "space": "uv", "points": [[0.5, 0.5]],
                         "brush": {"radius": 3}, "color": "#FFFFFF"}]}),
+            json!({"op": "paint", "entity": "e", "within": {"min": [0, 0], "max": [31, 31]},
+                   "only_faces": {"mode": "face", "ids": [1]}, "steps": [
+                       {"type": "rect", "from": [0, 0], "to": [3, 3], "outline": 1,
+                        "color": "#FFFFFF", "opacity": 0.5},
+                       {"type": "ellipse", "face": 2, "erase": true},
+                       {"type": "gradient", "direction": "right", "piece": true,
+                        "colors": ["#FF0000", "#FF000000"], "opacity": 0.5, "bands": 4},
+                       {"type": "gradient", "from": [0, 0], "to": [9, 0], "face": 1,
+                        "colors": ["#000000", "#FFFFFF"]},
+                       {"type": "copy", "from": {"face": 1}, "to": [4, 4], "source": "Molde",
+                        "flip": "h", "turns": 3, "mode": "over"},
+                       {"type": "copy", "from": {"min": [0, 0], "max": [1, 1]}, "to": [8, 8],
+                        "cut": true},
+                       {"type": "stroke", "points": [[1, 1]], "brush": {"radius": 2},
+                        "source": {"at": [5, 5], "texture": "Molde"}}]}),
             json!({"op": "edit_keys", "entity": "e", "clip": "Andar",
                    "keys": [{"target": "self", "time": 0.5}],
                    "edit": {"type": "move", "by": 0.1}, "snap": true, "scene": "s"}),
@@ -5292,27 +5391,25 @@ mod tests {
             "uv_edit {entity, select? (faces; every face without it), islands?: false, edit",
             "texture {entity, edit}",
             "paint {entity | texture (name, file path or ID), only_faces?",
+            "within? (a box: only its pixels change; with only_faces, those of both)",
+            "rect and ellipse {from, to | face, outline?: px inward",
+            "a transparent end leaves what is there, never erases",
+            "copy {from: box, to: [x, y] (top-left), source? (texture), cut?, flip?: h|v",
+            "stroke source? {at, texture?}",
+            "whole-pixel corners both included in any order, or {face: N}",
             "setup in oxy_simulate and oxy_screenshot does not paint",
             "edit_keys {entity (the model that owns the animation), clip (ID or name), keys?",
             "split_long_turns",
-            "schema-N.….backup.json",
+            ".oxy/backup/formato-N-",
         ] {
             assert!(APPLY_DESCRIPTION.contains(text), "{text}");
         }
-        assert!(
-            CATALOG_DESCRIPTION.contains("choices") && CATALOG_DESCRIPTION.contains("input_keys")
-        );
-        assert!(CATALOG_DESCRIPTION.contains("gives min and max"));
-        assert!(APPLY_DESCRIPTION.contains("one with min and max only numbers within them"));
-        for description in [SIMULATE_DESCRIPTION, CONSOLE_DESCRIPTION] {
-            assert!(description.contains("falhou: <reason>"), "{description}");
-            assert!(description.contains("value input"), "{description}");
-        }
+        assert!(CATALOG_DESCRIPTION.contains("input_keys"));
         // Names are kept apart only by create and rename, so the description says so.
         assert!(APPLY_DESCRIPTION.contains("name two actions share comes back in warnings"));
         assert!(!APPLY_DESCRIPTION.contains("names are unique"));
         assert!(INPUTS.contains("by ID or name"));
-        // Warnings cover a node that stops with an error, not only what the game ignores.
+        // Warnings cover what stops with an error, not only what the game ignores.
         let validate = definitions()
             .as_array()
             .unwrap()
@@ -5323,12 +5420,8 @@ mod tests {
             .unwrap()
             .to_owned();
         for description in [validate.as_str(), APPLY_DESCRIPTION] {
-            assert!(
-                description.contains("stop on") && description.contains("action.component"),
-                "{description}"
-            );
+            assert!(description.contains("stop on"), "{description}");
         }
-        assert!(validate.contains("outside their range"), "{validate}");
     }
 
     #[test]
@@ -5467,8 +5560,8 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// The switch of a script in the editor's Properties, on files: set_script_enabled switches a script
-    /// off on an object, oxy_entity shows it, and oxy_simulate runs the object without it.
+    /// The switch of a script in the editor's Properties, on files: set_script_enabled switches a
+    /// script off on an object, oxy_entity shows it, and oxy_simulate runs the object without it.
     #[test]
     fn files_switch_a_script_off_on_an_object() {
         let dir =
@@ -5529,6 +5622,101 @@ mod tests {
         );
         assert!(APPLY_DESCRIPTION.contains("set_script_enabled {entity, path, enabled}"));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_script_missing_only_from_a_model_never_placed_warns_and_the_run_goes_on() {
+        let dir =
+            std::env::temp_dir().join(format!("oxy-mcp-unplaced-{}", oxy_core::document::new_id()));
+        let file = dir.join(persistence::PROJECT_FILE);
+        let mut project = editing::blank_project("Pista", SceneKind::ThreeD).unwrap();
+        let scene = project.start_scene.clone();
+        let mut fan = Entity::new("Ventilador", Some(Primitive::Cube));
+        fan.scripts = vec![oxy_core::script::ScriptRef::new("Comum/animar.luau")];
+        let fan_id = fan.id.clone();
+        project.scenes[0].entities.push(fan);
+        project.save_model(&scene, &fan_id, "Ventilador").unwrap();
+        project.scenes[0].entities.retain(|e| e.id != fan_id);
+        persistence::save_project(&file, &project).unwrap();
+        let mut tools = Tools::default();
+        let project_arg = dir.display().to_string();
+        let mut call = |tool: &str, extra: Json| -> Result<Json, String> {
+            let mut args = json!({"project": project_arg});
+            args.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            tools
+                .call(tool, &args)
+                .map(|output| serde_json::from_str(&output.text).unwrap())
+        };
+        let line = "Modelo Ventilador, Ventilador: o script Comum/animar.luau não existe na pasta \
+                    do projeto; nenhum objeto das cenas veio do modelo: jogar e simular seguem, e \
+                    um script que o colocar para com erro; exportar fica recusado até que você \
+                    restaure o arquivo ou remova o script do objeto";
+        let report = call("oxy_simulate", json!({"seconds": 0.1, "ui": false})).unwrap();
+        assert_eq!(report["open_warnings"], json!([line]), "{report}");
+        // Told once: what opening said is not said again.
+        assert!(report.get("warnings").is_none(), "{report}");
+        let validation = call("oxy_validate", json!({})).unwrap();
+        assert!(
+            validation["warnings"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(line)),
+            "{validation}"
+        );
+        // Placed in the scene, the model stops the run.
+        call(
+            "oxy_apply",
+            json!({"commands": [{"op": "place_model", "model": "Ventilador"}]}),
+        )
+        .unwrap();
+        let refused = call("oxy_simulate", json!({"seconds": 0.1, "ui": false})).unwrap_err();
+        assert!(refused.starts_with("Não é possível simular:"), "{refused}");
+
+        // Live, opening told nothing: the run tells it in `warnings`.
+        let agents = dir.join("agentes");
+        let status = json!({"project": {"name": "Ao vivo", "path": file.display().to_string()}});
+        fake_editor_with(
+            &agents,
+            None,
+            None,
+            serde_json::to_value(&project).unwrap(),
+            status,
+        );
+        let mut live = Tools {
+            agents_dir: Some(agents),
+            ..Tools::default()
+        };
+        let report: Json = live
+            .call("oxy_simulate", &json!({"seconds": 0.1, "ui": false}))
+            .map(|output| serde_json::from_str(&output.text).unwrap())
+            .unwrap();
+        assert_eq!(report["warnings"], json!([line]), "{report}");
+        assert!(report.get("open_warnings").is_none(), "{report}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn warnings_add_to_those_an_answer_already_has() {
+        let mut answer = json!({"time": 1});
+        add_warnings(&mut answer, Vec::new());
+        assert!(answer.get("warnings").is_none());
+        add_warnings(
+            &mut answer,
+            ["As texturas Pele têm pintura não salva".to_owned()],
+        );
+        add_warnings(
+            &mut answer,
+            ["Modelo Ventilador, Ventilador: falta".to_owned()],
+        );
+        assert_eq!(
+            answer["warnings"],
+            json!([
+                "As texturas Pele têm pintura não salva",
+                "Modelo Ventilador, Ventilador: falta"
+            ])
+        );
     }
 
     #[test]
@@ -5614,10 +5802,90 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// What scripts keep and the steps' wall time come back from oxy_simulate on files (0.7.3
+    /// step 5): the memory and timers in the final sample, and in every one with the state field,
+    /// objects by name; step_ms by phase; and the wheel among the inputs, here and in oxy_play.
+    #[test]
+    fn files_simulate_reports_the_scripts_state_the_step_time_and_takes_the_wheel() {
+        let dir = std::env::temp_dir().join(format!("oxy-mcp-scripts-state-{}", new_id()));
+        let file = dir.join(persistence::PROJECT_FILE);
+        let mut project = editing::blank_project("Estado", SceneKind::ThreeD).unwrap();
+        project.scenes[0].entities.push(Entity::new("Porta", None));
+        project.scenes[0].entities.push(Entity::new("Chave", None));
+        persistence::save_project(&file, &project).unwrap();
+        let project_arg = dir.display().to_string();
+        let mut tools = Tools::default();
+        let mut call = |tool: &str, extra: Json| -> Result<Json, String> {
+            let mut args = json!({"project": project_arg});
+            args.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            tools
+                .call(tool, &args)
+                .map(|output| serde_json::from_str(&output.text).unwrap())
+        };
+        call(
+            "oxy_scripts",
+            json!({"action": "write", "path": "Pista/porta.luau", "text":
+                "local M = {}\nM.state = { n = 0, alvo = param.object() }\n\
+                 function M.on_start(self)\n    self.state.alvo = scene.find(\"Chave\")\n    \
+                 self:every(0.5, M.contar)\nend\nfunction M.contar(self)\n    \
+                 self.state.n += 1\nend\nreturn M\n"}),
+        )
+        .unwrap();
+        call(
+            "oxy_apply",
+            json!({"commands": [{"op": "attach_script", "entity": "Porta",
+                                 "path": "Pista/porta.luau"}]}),
+        )
+        .unwrap();
+        let report = call(
+            "oxy_simulate",
+            json!({"seconds": 1.2, "ui": false, "samples": 2, "watch": ["Porta"],
+                   "inputs": [{"type": "wheel", "at": 0.1, "value": -1}]}),
+        )
+        .unwrap();
+        let samples = report["watched"][0]["samples"].as_array().unwrap();
+        assert!(samples[0].get("state").is_none(), "{report}");
+        let state = &samples[1]["state"]["Pista/porta.luau"];
+        assert_eq!(state["memory"]["n"], 2.0, "{report}");
+        assert_eq!(state["memory"]["alvo"]["name"], "Chave");
+        assert_eq!(state["timers"][0]["function"], "contar");
+        assert_eq!(state["timers"][0]["every"], 0.5);
+        assert_eq!(report["step_ms"]["steps"], 72);
+        assert!(report["step_ms"]["scripts"]["max"].is_number(), "{report}");
+        let every = call(
+            "oxy_simulate",
+            json!({"seconds": 1.2, "ui": false, "samples": 2,
+                   "watch": [{"id": "Porta", "fields": ["state"]}]}),
+        )
+        .unwrap();
+        let first = &every["watched"][0]["samples"][0];
+        assert_eq!(
+            first["state"]["Pista/porta.luau"]["memory"]["n"], 1.0,
+            "{every}"
+        );
+        assert!(first.get("position").is_none());
+        assert_eq!(every["state_hash"], report["state_hash"]);
+        // oxy_play takes the wheel too, checked before any editor is looked for.
+        assert!(
+            Tools::check_play(&json!({"action": "input",
+                                      "inputs": [{"type": "wheel", "at": 0, "value": 1}]}))
+            .is_ok()
+        );
+        let simulate = schema("oxy_simulate");
+        let fields = &simulate["watch"]["items"]["anyOf"][1]["properties"]["fields"]["items"];
+        assert!(fields["enum"].as_array().unwrap().contains(&json!("state")));
+        let inputs = simulate["inputs"]["description"].as_str().unwrap();
+        assert!(inputs.contains("{type: wheel, at, value}") && inputs.contains("WheelUp"));
+        assert!(PLAY_INPUTS.contains("escape, wheel;"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// What the tools tell of scripts on files (stage 5h): the names a script gives as uses
     /// and as warnings when a batch deletes them, the attributes attach_script created and the
-    /// callbacks that never run, the scripts in the scene tree and in objects, clear_logic, the
-    /// errors a run tells, the VM made anew and unknown options.
+    /// callbacks that never run, the scripts in the scene tree and in objects, the errors a run
+    /// tells, the VM made anew and unknown options.
     #[test]
     fn files_tell_what_scripts_use_create_and_fail_on() {
         let dir = std::env::temp_dir().join(format!("oxy-mcp-scripts-5h-{}", new_id()));
@@ -5705,8 +5973,7 @@ mod tests {
         // Deleting what the script reads is done, with the line it breaks.
         let deleted = call(
             "oxy_apply",
-            json!({"commands": [{"op": "delete_variable", "variable": "Contagem"},
-                                {"op": "clear_logic", "entity": "Controle"}]}),
+            json!({"commands": [{"op": "delete_variable", "variable": "Contagem"}]}),
         )
         .unwrap();
         let warnings = deleted["warnings"].to_string();
@@ -5714,24 +5981,54 @@ mod tests {
             warnings.contains("Pista/area.luau:5: vars.get: a variável do jogo \\\"Contagem\\\" não existe mais no projeto"),
             "{warnings}"
         );
+        // What an agent still knows of the nodes: their commands are answered with what to do
+        // instead, and their options as unknown ones.
+        let gone = call(
+            "oxy_apply",
+            json!({"commands": [{"op": "clear_logic", "entity": "Controle"}]}),
+        )
+        .unwrap_err();
         assert!(
-            warnings.contains("Controle não tinha lógica de nós"),
-            "{warnings}"
+            gone.contains("os nós saíram da OXY na 0.7.3; escreva a lógica num script"),
+            "{gone}"
+        );
+        let entity = call("oxy_entity", json!({"id": "Controle", "graph": "full"})).unwrap();
+        assert!(entity.get("graph").is_none(), "{entity}");
+        assert_eq!(
+            entity["unknown_options"],
+            json!(["graph: opção desconhecida, ignorada"])
         );
         // The descriptions say all of it.
         for (description, text) in [
-            (APPLY_DESCRIPTION, "clear_logic {entity}"),
             (APPLY_DESCRIPTION, "attributes_created"),
             (
                 APPLY_DESCRIPTION,
                 "comes back in warnings with the script's line",
             ),
-            (CATALOG_DESCRIPTION, "nodes: true"),
             (CATALOG_DESCRIPTION, "api (names as scripts write them"),
             (SIMULATE_DESCRIPTION, "script_errors [{object?"),
+            (SIMULATE_DESCRIPTION, "traceback? [{path, line, function?}]"),
+            (
+                SIMULATE_DESCRIPTION,
+                "original? (its text before translation",
+            ),
+            (SIMULATE_DESCRIPTION, "level? (warn: a script's warn()"),
+            (SIMULATE_DESCRIPTION, "past 50 lines in"),
             (SIMULATE_DESCRIPTION, "unknown_options"),
+            (
+                SIMULATE_DESCRIPTION,
+                "final sample adds state {<script path>",
+            ),
+            (SIMULATE_DESCRIPTION, "every?, calls_left?, args?"),
+            (SIMULATE_DESCRIPTION, "truncated: true"),
+            (
+                SIMULATE_DESCRIPTION,
+                "step_ms: the steps' wall time by phase",
+            ),
             (CHECK_VM_RESET, "vm_reset {identical"),
             (CONSOLE_DESCRIPTION, "script? {path, line}"),
+            (CONSOLE_DESCRIPTION, "stopped?, traceback?, original?"),
+            (PLAY_DESCRIPTION, "after stop, the errors the test had"),
             (ENTITY_DESCRIPTION, "callbacks (the on_* it defines)"),
             (ENTITY_DESCRIPTION, "unknown_options"),
             (
@@ -5978,7 +6275,7 @@ mod tests {
         assert_eq!(
             schema["action"]["enum"],
             json!([
-                "list", "read", "write", "check", "rename", "delete", "vscode"
+                "list", "read", "write", "edit", "check", "rename", "delete", "vscode"
             ])
         );
         assert!(SCRIPTS_DESCRIPTION.contains("Ctrl+Z in the editor does not undo it"));
@@ -5986,10 +6283,10 @@ mod tests {
         assert!(SCRIPTS_DESCRIPTION.contains("require(\"@project/Folder/name\")"));
         assert!(!SCRIPTS_DESCRIPTION.contains("agente.bak"));
         for text in [
-            "audience changes nothing before 0.8",
+            "audience changes nothing yet",
             "keep their values when a scene restarts",
-            "no player argument before 0.8",
-            "\"chega na 0.8\"",
+            "no player argument yet",
+            "\"chega com a rede\"",
             "oxy_catalog's",
         ] {
             assert!(SCRIPTS_DESCRIPTION.contains(text), "{text}");
@@ -6053,6 +6350,228 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// A project this OXY cannot open still has its scripts read and written, and the answer
+    /// says that who uses them is unknown.
+    #[test]
+    fn scripts_of_a_project_that_does_not_open_say_so() {
+        let dir = std::env::temp_dir().join(format!("oxy-mcp-scripts-newer-{}", new_id()));
+        let file = dir.join(persistence::PROJECT_FILE);
+        let mut project = editing::blank_project("Nova", SceneKind::ThreeD).unwrap();
+        let mut door = Entity::new("Porta", None);
+        door.scripts = vec![oxy_core::script::ScriptRef::new("porta.luau")];
+        project.scenes[0].entities.push(door);
+        persistence::save_project(&file, &project).unwrap();
+        std::fs::write(dir.join("porta.luau"), "return {}\n").unwrap();
+        let project_arg = dir.display().to_string();
+        let mut tools = Tools::default();
+        let mut call = |action: &str| -> Json {
+            let args = json!({"project": project_arg, "action": action});
+            let output = tools.call("oxy_scripts", &args).unwrap();
+            serde_json::from_str(&output.text).unwrap()
+        };
+        assert!(call("list").get("open_warnings").is_none());
+        let mut json: Json = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        json["schema_version"] = 8.into();
+        std::fs::write(&file, serde_json::to_vec(&json).unwrap()).unwrap();
+        for action in ["list", "check"] {
+            let answer = call(action);
+            let lines = answer["open_warnings"].as_array().expect("the warning");
+            let line = lines[0].as_str().unwrap();
+            assert!(
+                lines.len() == 1
+                    && line.starts_with("O projeto não abriu")
+                    && line.contains("OXY mais nova (formato 8)"),
+                "{action}: {answer}"
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Every tool, the ones that only read and those of the scripts' files included, refuses a
+    /// project with nodes with the same numbers, says where they are and writes nothing.
+    #[test]
+    fn a_project_with_nodes_is_refused_by_every_tool_and_left_as_it_was() {
+        fn everything(root: &Path) -> std::collections::BTreeMap<PathBuf, Option<Vec<u8>>> {
+            let mut found = std::collections::BTreeMap::new();
+            let mut pending = vec![root.to_owned()];
+            while let Some(folder) = pending.pop() {
+                for entry in std::fs::read_dir(&folder).unwrap() {
+                    let path = entry.unwrap().path();
+                    if path.is_dir() {
+                        pending.push(path.clone());
+                    }
+                    found.insert(path.clone(), std::fs::read(path).ok());
+                }
+            }
+            found
+        }
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../oxy_core/tests/fixtures/com-nos/formato-6");
+        let dir = std::env::temp_dir().join(format!("oxy-mcp-nos-{}", new_id()));
+        let model = "Modelos/Ladrilho que cai.modelo.json";
+        for path in [persistence::PROJECT_FILE, model] {
+            let bytes = std::fs::read(fixture.join(path)).unwrap();
+            persistence::safe_write(&dir.join(path), &bytes).unwrap();
+        }
+        // Left by an OXY that is gone: looking at the lock would take it away.
+        persistence::safe_write(&dir.join(".oxy/editor.lock"), b"{}").unwrap();
+        let before = everything(&dir);
+        let project = dir.display().to_string();
+        let mut tools = Tools::default();
+        for (tool, args) in [
+            ("oxy_project", json!({})),
+            ("oxy_scene", json!({})),
+            ("oxy_find", json!({"text": "a"})),
+            ("oxy_validate", json!({})),
+            ("oxy_simulate", json!({"seconds": 0.1})),
+            ("oxy_scripts", json!({"action": "list"})),
+            (
+                "oxy_scripts",
+                json!({"action": "write", "path": "novo.luau", "text": "return {}"}),
+            ),
+            (
+                "oxy_apply",
+                json!({"commands": [{"op": "create_entity", "kind": {"type": "group"}, "name": "A"}]}),
+            ),
+            (
+                "oxy_import",
+                json!({"data_base64": "AAAA", "kind": "texture", "name": "A"}),
+            ),
+            (
+                "oxy_export",
+                json!({"destination": dir.join("jogo").display().to_string()}),
+            ),
+        ] {
+            let mut args = args;
+            args["project"] = project.clone().into();
+            let error = tools.call(tool, &args).map(|_| ()).unwrap_err();
+            assert!(
+                error.contains(
+                    "Disco com nós tem 11 nós em 2 objetos, e esta versão da OXY não usa mais \
+                     nós. Nada foi alterado. Para abrir este projeto, use a OXY 0.7.2. Objetos \
+                     com nós: "
+                ) && error.contains(" (9)"),
+                "{tool}: {error}"
+            );
+            assert!(everything(&dir) == before, "{tool}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// An agent's save of a project of format 6 in folders keeps it as it was once, and organizes
+    /// nothing.
+    #[test]
+    fn an_agents_first_save_of_a_project_of_format_6_keeps_its_files_once() {
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../oxy_core/tests/fixtures/formato-6");
+        let dir = std::env::temp_dir().join(format!("oxy-mcp-formato-6-{}", new_id()));
+        let model = "Sala/Porta.modelo.json";
+        for path in [
+            persistence::PROJECT_FILE,
+            model,
+            "Sala/Porta.wav",
+            "Sala/porta.luau",
+        ] {
+            let bytes = std::fs::read(fixture.join(path)).unwrap();
+            persistence::safe_write(&dir.join(path), &bytes).unwrap();
+        }
+        let mut tools = Tools::default();
+        for name in ["A", "B"] {
+            let args = json!({"project": dir.display().to_string(), "commands": [
+                {"op": "create_entity", "kind": {"type": "group"}, "name": name}]});
+            let answer: Json =
+                serde_json::from_str(&tools.call("oxy_apply", &args).unwrap().text).unwrap();
+            assert!(answer.get("converted").is_none(), "{answer}");
+            let kept: Vec<PathBuf> = std::fs::read_dir(dir.join(".oxy/backup"))
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .collect();
+            assert_eq!(kept.len(), 1, "{kept:?}");
+            for path in [persistence::PROJECT_FILE, model] {
+                let original = std::fs::read(fixture.join(path)).unwrap();
+                assert!(std::fs::read(kept[0].join(path)).unwrap() == original);
+                let saved: Json =
+                    serde_json::from_slice(&std::fs::read(dir.join(path)).unwrap()).unwrap();
+                assert_eq!(saved["schema_version"], 7, "{path}");
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn files_edit_a_script_in_place_and_read_a_range_of_its_lines() {
+        let dir = std::env::temp_dir().join(format!("oxy-mcp-scripts-edit-{}", new_id()));
+        let file = dir.join(persistence::PROJECT_FILE);
+        let project = editing::blank_project("Trechos", SceneKind::ThreeD).unwrap();
+        persistence::save_project(&file, &project).unwrap();
+        let crlf = "local M = {}\r\nfunction M.on_start(self)\r\n    print('um')\r\nend\r\n\
+                    return M\r\n";
+        std::fs::create_dir_all(dir.join("Pista")).unwrap();
+        std::fs::write(dir.join("Pista/porta.luau"), crlf).unwrap();
+        let project_arg = dir.display().to_string();
+        let mut tools = Tools::default();
+        let mut call = |extra: Json| -> Result<Json, String> {
+            let mut args = json!({"project": project_arg, "path": "Pista/porta.luau"});
+            args.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            tools
+                .call("oxy_scripts", &args)
+                .map(|output| serde_json::from_str(&output.text).unwrap())
+        };
+        let read = call(json!({"action": "read", "lines": [3, 3]})).unwrap();
+        assert_eq!(read["text"], "3\t    print('um')");
+        assert_eq!(
+            (read["lines"].as_u64(), &read["range"]),
+            (Some(5), &json!([3, 3]))
+        );
+        // The piece as read gives it, written with \n: the file keeps its \r\n and the agent's
+        // copy, and the answer says what changed.
+        let edited = call(json!({"action": "edit", "edits": [
+            {"old": "    print('um')\n", "new": "    print('um')\n    print('dois')\n"}]}))
+        .unwrap();
+        assert_eq!(edited["replaced"], json!([1]));
+        assert_eq!(edited["changed"], json!([4, 4]));
+        assert_eq!(edited["lines"], 6);
+        assert!(edited["previous_version"].is_string(), "{edited}");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("Pista/porta.luau")).unwrap(),
+            crlf.replace("'um')\r\n", "'um')\r\n    print('dois')\r\n")
+        );
+        // Refusals name the edit; nothing is written.
+        let error = call(json!({"action": "edit", "edits": [
+            {"old": "4\t    print('dois')", "new": "x"}]}))
+        .unwrap_err();
+        assert!(error.contains("número da linha do read"), "{error}");
+        let error = call(json!({"action": "edit", "edits": [{"old": "print", "new": "warn"}]}))
+            .unwrap_err();
+        assert!(
+            error.starts_with("edits[0]: old foi achado 2 vezes"),
+            "{error}"
+        );
+        let error = call(json!({"action": "read", "lines": [9, 9]})).unwrap_err();
+        assert!(error.ends_with("que tem 6 linhas"), "{error}");
+        // Bad arguments fail before the project is read.
+        let error = Tools::default()
+            .call(
+                "oxy_scripts",
+                &json!({"action": "edit", "path": "a.luau", "edits": [{"old": "a"}]}),
+            )
+            .unwrap_err();
+        assert_eq!(error, "edits[0]: new precisa ser um texto");
+        let schema = schema("oxy_scripts");
+        assert_eq!(schema["edits"]["items"]["required"], json!(["old", "new"]));
+        assert_eq!(schema["lines"]["type"], "array");
+        for text in [
+            "edit {path, edits: [{old, new, replace_all?}]}",
+            "refused when the file changed since it was read (read again)",
+            "read {path, lines?: [first, last]}",
+        ] {
+            assert!(SCRIPTS_DESCRIPTION.contains(text), "{text}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn files_take_input_actions_and_surfaces_and_answer_created_ids_and_warnings() {
         let dir =
@@ -6081,45 +6600,79 @@ mod tests {
                 {"op": "create_entity", "kind": {"type": "shape", "shape": "Cube"}, "name": "Pista"},
                 {"op": "add_component", "entity": "$2", "component": "collider3d"},
                 {"op": "update_entity", "entity": "$2", "patch": {"physics3d": {"surface": "$1"}}},
-                {"op": "add_node", "entity": "$2", "operation": "event.input",
-                 "params": {"action": {"Text": "$0"}}},
-                {"op": "add_node", "entity": "$2", "operation": "input.read",
-                 "params": {"action": {"Text": "pausar"}}},
+                {"op": "create_entity", "kind": {"type": "group"}, "name": "Corredor"},
+                {"op": "add_component", "entity": "$5", "component": "character"},
+                {"op": "update_entity", "entity": "$5",
+                 "patch": {"character3d": {"sprint_action": "$0"}}},
+                {"op": "create_input_action", "name": "Pausar", "key": "R"},
             ]}),
         )
         .unwrap();
         let created = applied["created"].as_object().unwrap();
         assert_eq!(
             created.keys().collect::<Vec<_>>(),
-            ["0", "1", "2", "5", "6"]
+            ["0", "1", "2", "5", "8"]
         );
         assert_eq!(applied["created"]["0"][0]["name"], "Reiniciar");
         assert_eq!(applied["created"]["1"][0]["name"], "Gelo");
-        assert_eq!(applied["created"]["5"][0]["name"], "event.input");
+        assert_eq!(applied["created"]["5"][0]["name"], "Corredor");
         assert!(applied["saved"].is_string() && applied["previous_version"].is_string());
         let warnings = applied["warnings"].as_array().unwrap();
         assert_eq!(warnings.len(), 1);
-        assert!(warnings[0].as_str().unwrap().contains("\"pausar\""));
+        assert!(
+            warnings[0]
+                .as_str()
+                .unwrap()
+                .starts_with("A tecla R é de 2 ações de entrada"),
+            "{warnings:?}"
+        );
         let action = applied["created"]["0"][0]["id"].clone();
-        let track = applied["created"]["2"][0]["id"].clone();
+        let runner = applied["created"]["5"][0]["id"].clone();
+        // A surface goes by its name too, as objects do; one the project lacks is refused with
+        // the closest names.
+        call(
+            "oxy_apply",
+            json!({"commands": [{"op": "update_surface", "surface": " gelo ", "friction": 0.1}]}),
+        )
+        .unwrap();
+        let (saved, _) = persistence::open_project(&dir).unwrap();
+        assert_eq!(saved.surfaces[0].friction, 0.1);
+        let error = call(
+            "oxy_apply",
+            json!({"commands": [{"op": "delete_surface", "surface": "Gelinho"}]}),
+        )
+        .unwrap_err();
+        assert!(
+            error.contains(
+                "surface: a superfície \"Gelinho\" não existe no projeto; aceita o nome ou \
+                 o ID de uma superfície. Superfícies: Gelo"
+            ),
+            "{error}"
+        );
 
         let summary = call("oxy_project", json!({})).unwrap();
-        assert_eq!(summary["input_actions"][0]["id"], action);
-        assert_eq!(summary["input_actions"][0]["key"], "R");
-        assert_eq!(summary["input_actions"][0]["used_by"][0]["entity"], track);
+        let restart = summary["input_actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["id"] == action)
+            .unwrap();
+        assert_eq!(restart["key"], "R");
+        assert_eq!(restart["used_by"][0]["entity"], runner);
         assert_eq!(summary["surfaces"][0]["used_by"][0]["role"], "collider3d");
         assert_eq!(summary["collision_groups"][1]["name"], "Personagens");
-        let validation = call("oxy_validate", json!({})).unwrap();
-        assert_eq!(validation["valid"], true);
-        assert_eq!(validation["warnings"].as_array().unwrap().len(), 1);
+        // A key two actions share may be on purpose: only the batch tells it.
+        assert_eq!(
+            call("oxy_validate", json!({})).unwrap(),
+            json!({"valid": true})
+        );
 
         let refused = call(
             "oxy_apply",
-            json!({"commands": [{"op": "add_node", "entity": track, "operation": "event.input",
-                                 "params": {"mode": {"Text": "segurando"}}}]}),
+            json!({"commands": [{"op": "delete_input_action", "action": "reiniciar"}]}),
         )
         .unwrap_err();
-        assert!(refused.contains("released (Soltar)"), "{refused}");
+        assert!(refused.contains("Corredor → personagem 3D"), "{refused}");
         let unknown = call(
             "oxy_simulate",
             json!({"seconds": 0.1, "inputs": [{"type": "press", "at": 0.0, "action": "voar"}]}),
@@ -6131,14 +6684,6 @@ mod tests {
             json!({"seconds": 0.1, "inputs": [{"type": "press", "at": 0.0, "action": "reiniciar"}]}),
         )
         .unwrap();
-        let catalog = Tools::default()
-            .call("oxy_catalog", &json!({"operations": ["event.input"]}))
-            .unwrap();
-        let catalog: Json = serde_json::from_str(&catalog.text).unwrap();
-        assert_eq!(
-            catalog["nodes"][0]["params"][1]["choices"][0]["value"],
-            "pressed"
-        );
         let all: Json = serde_json::from_str(
             &Tools::default()
                 .call("oxy_catalog", &json!({}))
@@ -6152,186 +6697,6 @@ mod tests {
                 .unwrap()
                 .contains(&json!("Space"))
         );
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn ranges_show_in_the_catalog_and_failures_and_values_reach_the_logs() {
-        let dir =
-            std::env::temp_dir().join(format!("oxy-mcp-ranges-{}", oxy_core::document::new_id()));
-        let file = dir.join(persistence::PROJECT_FILE);
-        let project = editing::blank_project("Faixas", SceneKind::ThreeD).unwrap();
-        persistence::save_project(&file, &project).unwrap();
-        let project_arg = dir.display().to_string();
-        let mut tools = Tools::default();
-        let mut call = |tool: &str, extra: Json| -> Result<Json, String> {
-            let mut args = json!({"project": project_arg});
-            args.as_object_mut()
-                .unwrap()
-                .extend(extra.as_object().unwrap().clone());
-            tools
-                .call(tool, &args)
-                .map(|output| serde_json::from_str(&output.text).unwrap())
-        };
-        let catalog = call("oxy_catalog", json!({"operations": ["character.teleport"]})).unwrap();
-        let search = catalog["nodes"][0]["params"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|p| p["id"] == "search")
-            .unwrap()
-            .clone();
-        assert_eq!(
-            (search["min"].clone(), search["max"].clone()),
-            (json!(0.), json!(2.))
-        );
-        let error = call(
-            "oxy_apply",
-            json!({"commands": [
-                {"op": "create_entity", "kind": {"type": "group"}, "name": "Zona"},
-                {"op": "add_node", "entity": "$0", "operation": "character.teleport",
-                 "params": {"search": 3}},
-            ]}),
-        )
-        .unwrap_err();
-        assert!(
-            error.contains("Teleportar com segurança aceita números de 0 a 2; recebeu 3"),
-            "{error}"
-        );
-        // A ray with no direction fails in the game; nothing reads Consulta válida or Motivo.
-        call(
-            "oxy_apply",
-            json!({"commands": [
-                {"op": "create_entity", "kind": {"type": "group"}, "name": "Sonda"},
-                {"op": "add_node", "entity": "$0", "operation": "event.scene_start"},
-                {"op": "add_node", "entity": "$0", "operation": "query.ray",
-                 "params": {"direction": {"Vector3": [0.0, 0.0, 0.0]}},
-                 "links": [["$1", "exec", "exec"]]},
-                {"op": "add_node", "entity": "$0", "operation": "value.number",
-                 "params": {"value": 3}},
-                {"op": "add_node", "entity": "$0", "operation": "debug.message",
-                 "params": {"message": "Valor"},
-                 "links": [["$2", "exec", "exec"], ["$3", "value", "value"]]},
-            ]}),
-        )
-        .unwrap();
-        let report = call("oxy_simulate", json!({"seconds": 0.1, "ui": false})).unwrap();
-        let logs: Vec<&str> = report["logs"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|l| l["text"].as_str().unwrap())
-            .collect();
-        assert_eq!(
-            logs,
-            [
-                "Sonda · Consultar raio falhou: Direção da consulta não pode ser zero.",
-                "Valor: 3"
-            ]
-        );
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn logic_is_wired_with_links_in_add_node_and_connect() {
-        let dir =
-            std::env::temp_dir().join(format!("oxy-mcp-links-{}", oxy_core::document::new_id()));
-        let file = dir.join(persistence::PROJECT_FILE);
-        let project = editing::blank_project("Ligações", SceneKind::ThreeD).unwrap();
-        persistence::save_project(&file, &project).unwrap();
-        let project_arg = dir.display().to_string();
-        let mut tools = Tools::default();
-        let mut call = |tool: &str, extra: Json| -> Result<Json, String> {
-            let mut args = json!({"project": project_arg});
-            args.as_object_mut()
-                .unwrap()
-                .extend(extra.as_object().unwrap().clone());
-            tools
-                .call(tool, &args)
-                .map(|output| serde_json::from_str(&output.text).unwrap())
-        };
-        let applied = call(
-            "oxy_apply",
-            json!({"commands": [
-                {"op": "create_entity", "kind": {"type": "group"}, "name": "Painel"},
-                {"op": "add_node", "entity": "$0", "operation": "event.scene_start"},
-                {"op": "add_node", "entity": "$0", "operation": "debug.message",
-                 "params": {"message": "Oi"}, "links": [["$1", "exec", "exec"]]},
-                {"op": "add_node", "entity": "$0", "operation": "debug.message",
-                 "params": {"message": "Tchau"}},
-                {"op": "add_node", "entity": "$0", "operation": "debug.message",
-                 "params": {"message": "Fim"}},
-                {"op": "connect", "entity": "$0", "links": [
-                    ["$2", "exec", "$3", "exec"], ["$3", "exec", "$4", "exec"]]},
-            ]}),
-        )
-        .unwrap();
-        let painel = applied["created"]["0"][0]["id"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        assert!(applied["created"].get("5").is_none(), "{applied}");
-        let brief = call("oxy_entity", json!({"id": painel})).unwrap();
-        let mut edges: Vec<&str> = brief["graph"]["edges"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|e| e.as_str().unwrap())
-            .collect();
-        edges.sort();
-        assert_eq!(
-            edges,
-            [
-                "debug.message(Oi).exec -> debug.message(Tchau).exec",
-                "debug.message(Tchau).exec -> debug.message(Fim).exec",
-                "event.scene_start.exec -> debug.message(Oi).exec",
-            ]
-        );
-        let report = call("oxy_simulate", json!({"seconds": 0.1, "ui": false})).unwrap();
-        let logs: Vec<&str> = report["logs"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|l| l["text"].as_str().unwrap())
-            .collect();
-        assert_eq!(logs, ["Oi", "Tchau", "Fim"]);
-        // A refused link leaves the file as it was, saying which link and why.
-        let saved = std::fs::read(&file).unwrap();
-        let error = call(
-            "oxy_apply",
-            json!({"commands": [{"op": "connect", "entity": painel, "links": [
-                ["$9", "exec", "x", "exec"]]}]}),
-        )
-        .unwrap_err();
-        assert!(
-            error.contains("\"$9\" não se refere a um ID criado antes"),
-            "{error}"
-        );
-        let error = call(
-            "oxy_apply",
-            json!({"commands": [
-                {"op": "add_node", "entity": painel, "operation": "debug.message",
-                 "links": [["nenhum", "exec", "exec"]]}]}),
-        )
-        .unwrap_err();
-        assert!(
-            error.contains(
-                "Comando 0 (add_node, o 1º do lote): Ligação 0 de links (a 1ª): Painel não tem \
-                 o nó nenhum na lógica"
-            ),
-            "{error}"
-        );
-        assert_eq!(std::fs::read(&file).unwrap(), saved);
-        for text in [
-            "links?: [[from_node, from_port, to_port], …]",
-            "{entity, links: [[from_node, from_port, to_node, to_port], …]}, many links in one \
-             command",
-            "named \"Ligação N de links (a Kª)\"",
-            "pause_at_ends?: seconds standing still at each end",
-            "spin?: [x,y,z] degrees turned per period",
-        ] {
-            assert!(APPLY_DESCRIPTION.contains(text), "{text}");
-        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -6356,6 +6721,17 @@ mod tests {
                 .call(tool, &args)
                 .map(|output| serde_json::from_str(&output.text).unwrap())
         };
+        script(
+            &dir,
+            "contador.luau",
+            "local M = {}\nfunction M.on_step(self)\n    local n = vars.get(\"Moedas\")\n    \
+             vars.set(\"Moedas\", n + 1)\nend\nreturn M\n",
+        );
+        script(
+            &dir,
+            "salvar.luau",
+            "return { on_start = function() save.write() end }\n",
+        );
         // A counter that adds 1 to Moedas every step; with the tool's scene, which variable
         // commands must not receive.
         let applied = call(
@@ -6365,18 +6741,7 @@ mod tests {
                 {"op": "create_variable", "name": "Recorde", "value": {"Number": 0},
                  "persistent": true},
                 {"op": "create_entity", "kind": {"type": "group"}, "name": "Contador"},
-                {"op": "add_node", "entity": "$2", "operation": "event.step"},
-                {"op": "add_node", "entity": "$2", "operation": "variable.get",
-                 "params": {"variable": "moedas"}},
-                {"op": "add_node", "entity": "$2", "operation": "math.binary", "params": {"b": 1}},
-                {"op": "add_node", "entity": "$2", "operation": "variable.set",
-                 "params": {"variable": "Moedas"}},
-                {"op": "connect", "entity": "$2", "from_node": "$3", "from_port": "exec",
-                 "to_node": "$6", "to_port": "exec"},
-                {"op": "connect", "entity": "$2", "from_node": "$4", "from_port": "value",
-                 "to_node": "$5", "to_port": "a"},
-                {"op": "connect", "entity": "$2", "from_node": "$5", "from_port": "value",
-                 "to_node": "$6", "to_port": "value"},
+                {"op": "attach_script", "entity": "$2", "path": "contador.luau"},
             ]}),
         )
         .unwrap();
@@ -6390,38 +6755,14 @@ mod tests {
             summary["variables"][0],
             json!({"id": coins, "name": "Moedas", "type": "Number", "value": {"Number": 0.0},
             "persistent": false, "used_by": [
-                {"entity": counter, "name": "Contador", "role": "variable.get"},
-                {"entity": counter, "name": "Contador", "role": "variable.set"},
+                {"script": "contador.luau", "line": 3, "role": "vars.get"},
+                {"script": "contador.luau", "line": 4, "role": "vars.set"},
             ]})
         );
         assert_eq!(summary["variables"][1]["persistent"], true);
-        let nodes = call(
-            "oxy_entity",
-            json!({"id": counter, "graph": "full", "fields": ["graph.nodes"]}),
-        )
-        .unwrap();
-        assert_eq!(
-            nodes["graph"]["nodes"][1]["params"]["variable"]["Text"],
-            coins
-        );
-        // The summarized graph names the variable, not its ID.
-        let brief = call("oxy_entity", json!({"id": counter})).unwrap();
-        assert!(
-            brief["graph"]["nodes"]
-                .as_object()
-                .unwrap()
-                .contains_key("variable.get(Moedas)"),
-            "{brief}"
-        );
-        assert_eq!(
-            call("oxy_validate", json!({})).unwrap(),
-            json!({"valid": true})
-        );
-        let catalog = Tools::default()
-            .call("oxy_catalog", &json!({"operations": ["variable.get"]}))
-            .unwrap();
-        let catalog: Json = serde_json::from_str(&catalog.text).unwrap();
-        assert_eq!(catalog["nodes"][0]["params"][0]["ref"], "variable");
+        let validation = call("oxy_validate", json!({})).unwrap();
+        assert_eq!(validation["valid"], true);
+        assert!(validation.get("warnings").is_none(), "{validation}");
 
         // 30 steps reach 30; setup starts the copy's counter at 10.
         let report = call(
@@ -6444,15 +6785,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(report["variables"]["Moedas"], json!({"Number": 16.0}));
-        // A returning player's progress, saved again by logic setup adds: only Recorde is kept
-        // between runs, and the report's save chains into the next run.
+        // A returning player's progress, saved again by a script setup attaches: only Recorde is
+        // kept between runs, and the report's save chains into the next run.
         let report = call(
             "oxy_simulate",
             json!({"seconds": 0.1, "ui": false, "save": {"recorde": 7}, "setup": [
-                {"op": "add_node", "entity": counter, "operation": "event.scene_start"},
-                {"op": "add_node", "entity": counter, "operation": "save.write"},
-                {"op": "connect", "entity": counter, "from_node": "$0", "from_port": "exec",
-                 "to_node": "$1", "to_port": "exec"},
+                {"op": "attach_script", "entity": counter, "path": "salvar.luau"},
             ]}),
         )
         .unwrap();
@@ -6483,14 +6821,16 @@ mod tests {
             error.starts_with("Progresso salvo (save) inválido"),
             "{error}"
         );
-        let error = call(
+        // Deleted, the lines that name it come back as warnings.
+        let deleted = call(
             "oxy_apply",
             json!({"commands": [{"op": "delete_variable", "variable": "Moedas"}]}),
         )
-        .unwrap_err();
+        .unwrap();
+        let warnings = deleted["warnings"].to_string();
         assert!(
-            error.contains("Contador → nó Ler variável do jogo"),
-            "{error}"
+            warnings.contains("contador.luau:3: vars.get: a variável do jogo \\\"Moedas\\\""),
+            "{warnings}"
         );
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -6513,7 +6853,18 @@ mod tests {
                 .call(tool, &args)
                 .map(|output| serde_json::from_str(&output.text).unwrap())
         };
-        // A hidden group that Ao pausar shows, with a Continuar button that resumes.
+        script(
+            &dir,
+            "menu.luau",
+            "return { on_pause = function(self, paused) if paused then self.visible = true end \
+             end }\n",
+        );
+        script(
+            &dir,
+            "continuar.luau",
+            "return { on_click = function() game.resume() end }\n",
+        );
+        // A hidden group that on_pause shows, with a Continuar button that resumes.
         let applied = call(
             "oxy_apply",
             json!({"commands": [
@@ -6521,17 +6872,8 @@ mod tests {
                 {"op": "update_entity", "entity": "$0", "patch": {"visible": false}},
                 {"op": "create_entity", "kind": {"type": "ui", "element": "Button"},
                  "name": "Continuar", "parent": "$0"},
-                {"op": "add_node", "entity": "$0", "operation": "event.pause",
-                 "params": {"when": "pause"}},
-                {"op": "add_node", "entity": "$0", "operation": "action.component",
-                 "params": {"component": "visible"}},
-                {"op": "connect", "entity": "$0", "from_node": "$3", "from_port": "exec",
-                 "to_node": "$4", "to_port": "exec"},
-                {"op": "add_node", "entity": "$2", "operation": "event.click"},
-                {"op": "add_node", "entity": "$2", "operation": "game.pause",
-                 "params": {"mode": "resume"}},
-                {"op": "connect", "entity": "$2", "from_node": "$6", "from_port": "exec",
-                 "to_node": "$7", "to_port": "exec"},
+                {"op": "attach_script", "entity": "$0", "path": "menu.luau"},
+                {"op": "attach_script", "entity": "$2", "path": "continuar.luau"},
             ]}),
         )
         .unwrap();
@@ -6584,10 +6926,10 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// The test run's findings on files: a collider left at a shape's old size, input actions
-    /// by name, plain parameters, shared keys and objects only inside models.
+    /// The test run's findings on files: a collider left at a shape's old size, shared keys
+    /// and values without their type.
     #[test]
-    fn files_fit_colliders_and_take_actions_by_name_and_plain_parameters() {
+    fn files_fit_colliders_and_tell_shared_keys_and_values_without_type() {
         let dir =
             std::env::temp_dir().join(format!("oxy-mcp-fit-{}", oxy_core::document::new_id()));
         let file = dir.join(persistence::PROJECT_FILE);
@@ -6613,8 +6955,6 @@ mod tests {
                 {"op": "update_entity", "entity": "$0", "patch": {"dimensions": [9, 0.4, 7]}},
                 {"op": "create_input_action", "name": "Voltar ao checkpoint", "key": "R"},
                 {"op": "create_input_action", "name": "Reiniciar fase", "key": "r"},
-                {"op": "add_node", "entity": "$0", "operation": "event.input",
-                 "params": {"action": "Reiniciar fase", "mode": "held"}},
             ]}),
         )
         .unwrap();
@@ -6641,16 +6981,6 @@ mod tests {
             warnings[1].starts_with("Comando 2 (update_entity, o 3º do lote)")
                 && warnings[1].contains("fit_collider"),
             "{warnings:?}"
-        );
-        let node = call(
-            "oxy_entity",
-            json!({"id": pad, "graph": "full", "fields": ["graph.nodes"]}),
-        )
-        .unwrap();
-        assert_eq!(
-            node["graph"]["nodes"][0]["params"],
-            json!({"action": {"Text": restart}, "mode": {"Text": "held"}}),
-            "{node}"
         );
 
         call(
@@ -6681,12 +7011,13 @@ mod tests {
             "oxy_apply",
             json!({"commands": [
                 {"op": "rename_entity", "entity": pad, "name": "Pouso"},
-                {"op": "set_node_params", "entity": pad, "node": "nao-existe", "params": {}},
+                {"op": "set_visible", "entity": "nao-existe", "visible": false},
             ]}),
         )
         .unwrap_err();
         assert!(
-            error.starts_with("Comando 1 (set_node_params, o 2º do lote): Nó nao-existe"),
+            error.starts_with("Comando 1 (set_visible, o 2º do lote): ")
+                && error.contains("nao-existe"),
             "{error}"
         );
         let error = call(
@@ -6696,38 +7027,16 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.contains("como {\"Number\":3}"), "{error}");
-        // A parameter of any type keeps a plain text as text, though its default is a number.
-        call(
-            "oxy_apply",
-            json!({"commands": [{"op": "add_node", "entity": pad, "operation": "attribute.set",
-                                 "params": {"attribute": "Checkpoint", "value": "Outro"}}]}),
-        )
-        .unwrap();
-        let nodes = call(
-            "oxy_entity",
-            json!({"id": pad, "graph": "full", "fields": ["graph.nodes"]}),
-        )
-        .unwrap();
-        assert_eq!(
-            nodes["graph"]["nodes"][1]["params"]["value"],
-            json!({"Text": "Outro"}),
-            "{nodes}"
-        );
-        for text in [
-            "fit_collider",
-            "plain when oxy_catalog gives",
-            "of type any (attribute.set",
-            "two actions on one key",
-        ] {
+        for text in ["fit_collider", "two actions on one key"] {
             assert!(APPLY_DESCRIPTION.contains(text), "{text}");
         }
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// Authoring helpers on files: logic laid out, colliders shaped like the piece and copies
-    /// reached by their originals in the batch that made them.
+    /// Authoring helpers on files: colliders shaped like the piece and copies reached by their
+    /// originals in the batch that made them.
     #[test]
-    fn files_lay_out_logic_fit_shaped_colliders_and_reach_copies() {
+    fn files_fit_shaped_colliders_and_reach_copies() {
         let dir =
             std::env::temp_dir().join(format!("oxy-mcp-helpers-{}", oxy_core::document::new_id()));
         let file = dir.join(persistence::PROJECT_FILE);
@@ -6752,33 +7061,19 @@ mod tests {
                  "name": "Corpo", "parent": "$0"},
                 {"op": "add_component", "entity": "$1", "component": "sensor3d"},
                 {"op": "fit_collider", "entity": "$1", "shape": "auto"},
-                {"op": "add_node", "entity": "$0", "operation": "event.scene_start"},
-                {"op": "add_node", "entity": "$0", "operation": "debug.message",
-                 "params": {"message": "Moeda"}},
-                {"op": "connect", "entity": "$0", "from_node": "$4", "from_port": "exec",
-                 "to_node": "$5", "to_port": "exec"},
                 {"op": "duplicate_entities", "ids": ["$0"], "offset": [2, 0, 0], "count": 2},
-                {"op": "set_node_params", "entity": "$7.1", "node": "$7.1@$5",
-                 "params": {"message": "Segunda moeda"}},
+                {"op": "rename_entity", "entity": "$4.1@$1", "name": "Corpo da segunda"},
             ]}),
         )
         .unwrap();
-        let second = applied["created"]["7"][1]["id"]
-            .as_str()
+        let tree = call("oxy_scene", json!({})).unwrap();
+        let bodies: Vec<&Json> = tree["objects"]
+            .as_array()
             .unwrap()
-            .to_owned();
-        let graph = call(
-            "oxy_entity",
-            json!({"id": second, "graph": "full", "fields": ["graph.nodes"]}),
-        )
-        .unwrap();
-        let nodes = graph["graph"]["nodes"].as_array().unwrap();
-        assert_eq!(nodes[0]["position"], json!([0.0, 0.0]), "{graph}");
-        assert_eq!(nodes[1]["position"], json!([260.0, 0.0]), "{graph}");
-        assert_eq!(
-            nodes[1]["params"]["message"],
-            json!({"Text": "Segunda moeda"})
-        );
+            .iter()
+            .map(|coin| &coin["children"][0]["name"])
+            .collect();
+        assert_eq!(bodies, ["Corpo", "Corpo", "Corpo da segunda"], "{tree}");
         let body = applied["created"]["1"][0]["id"]
             .as_str()
             .unwrap()
@@ -6794,11 +7089,6 @@ mod tests {
             .as_str()
             .unwrap()
             .to_owned();
-        call(
-            "oxy_apply",
-            json!({"commands": [{"op": "arrange_logic", "entity": moeda}]}),
-        )
-        .unwrap();
         let error = call(
             "oxy_apply",
             json!({"commands": [
@@ -6815,8 +7105,6 @@ mod tests {
         for text in [
             "\"$N@<id>\"",
             "\"$P@$S@<id>\" when save_model S saved it",
-            "arrange_logic {entity, nodes?, split_shared_data?}",
-            "laid out when the batch ends",
             "box|sphere|capsule|convex|mesh|auto",
             "a convex or mesh collider left at an object's old shape",
         ] {
@@ -6826,7 +7114,7 @@ mod tests {
     }
 
     #[test]
-    fn files_read_replace_rename_and_delete_models_and_split_shared_logic() {
+    fn files_read_replace_rename_and_delete_models() {
         let dir =
             std::env::temp_dir().join(format!("oxy-mcp-models-{}", oxy_core::document::new_id()));
         let file = dir.join(persistence::PROJECT_FILE);
@@ -6905,6 +7193,47 @@ mod tests {
         )
         .unwrap();
         assert_eq!(replaced["created"]["1"][0]["id"], model["id"]);
+        // Its root kept the old root's name, and placements take a rotation and a scale.
+        assert_eq!(
+            replaced["notes"]["1"],
+            json!([
+                "A raiz do modelo continua com o nome \"Ladrilho 1\", a rotação [0°, 0°, 0°] e \
+                 a escala [1, 1, 1] da raiz anterior"
+            ])
+        );
+        let turned = call(
+            "oxy_apply",
+            json!({"commands": [
+                {"op": "place_model", "model": "Ladrilho que cai", "name": "Ladrilho 3",
+                 "rotation": [0, 45, 0], "scale": [2, 2, 2]},
+                {"op": "place_model", "model": "Ladrilho que cai"},
+            ]}),
+        )
+        .unwrap();
+        assert_eq!(turned["created"]["1"][0]["name"], "Ladrilho 1");
+        let (saved, _) = persistence::open_project(&dir).unwrap();
+        let root = |id: &Json| {
+            saved
+                .find_entity(id.as_str().unwrap(), "id")
+                .unwrap()
+                .1
+                .transform
+                .clone()
+        };
+        let third = root(&turned["created"]["0"][0]["id"]);
+        assert!((third.rotation[1].to_degrees() - 45.).abs() < 1e-4);
+        assert_eq!(third.scale, [2.; 3]);
+        let fourth = root(&turned["created"]["1"][0]["id"]);
+        assert_eq!((fourth.rotation, fourth.scale), ([0.; 3], [1.; 3]));
+        let ids = [
+            turned["created"]["0"][0]["id"].clone(),
+            turned["created"]["1"][0]["id"].clone(),
+        ];
+        call(
+            "oxy_apply",
+            json!({"commands": [{"op": "delete_entities", "ids": ids}]}),
+        )
+        .unwrap();
         let renamed = call(
             "oxy_apply",
             json!({"commands": [
@@ -6927,7 +7256,7 @@ mod tests {
                 &renamed["root"]["name"],
                 &renamed["part_count"]
             ),
-            (&json!("Ladrilho frágil"), &json!("Ladrilho"), &json!(1))
+            (&json!("Ladrilho frágil"), &json!("Ladrilho 1"), &json!(1))
         );
         assert_eq!(renamed["id"], model["id"]);
         assert_eq!(renamed["used_by"].as_array().unwrap().len(), 2);
@@ -6960,50 +7289,12 @@ mod tests {
         assert!(!dir.join("Modelos/Ladrilho frágil.modelo.json").exists());
         assert!(model_entry(&call("oxy_project", json!({})).unwrap()).is_none());
 
-        // Shared data gets a copy per lane, and disconnect takes links like connect.
-        let logic = call(
-            "oxy_apply",
-            json!({"commands": [
-                {"op": "create_entity", "kind": {"type": "group"}, "name": "Contador"},
-                {"op": "add_node", "entity": "$0", "operation": "attribute.get",
-                 "params": {"attribute": "Etapa"}},
-                {"op": "add_node", "entity": "$0", "operation": "event.scene_start"},
-                {"op": "add_node", "entity": "$0", "operation": "debug.message",
-                 "links": [["$2", "exec", "exec"], ["$1", "value", "value"]]},
-                {"op": "add_node", "entity": "$0", "operation": "event.click"},
-                {"op": "add_node", "entity": "$0", "operation": "debug.message",
-                 "links": [["$4", "exec", "exec"], ["$1", "value", "value"]]},
-                {"op": "arrange_logic", "entity": "$0", "split_shared_data": true},
-                {"op": "disconnect", "entity": "$0", "links": [
-                    ["$2", "exec", "$3", "exec"], ["$4", "exec", "$5", "exec"]]},
-            ]}),
-        )
-        .unwrap();
-        assert_eq!(logic["created"]["6"][0]["name"], "attribute.get");
-        let counter = logic["created"]["0"][0]["id"].as_str().unwrap().to_owned();
-        let graph = call(
-            "oxy_entity",
-            json!({"id": counter, "graph": "full", "fields": ["graph"]}),
-        )
-        .unwrap();
-        assert_eq!(graph["graph"]["nodes"].as_array().unwrap().len(), 6);
-        let edges = graph["graph"]["edges"].as_array().unwrap();
-        let sources: HashSet<&str> = edges
-            .iter()
-            .map(|e| e["from_node"].as_str().unwrap())
-            .collect();
-        assert_eq!((edges.len(), sources.len()), (2, 2), "{graph}");
-
         for text in [
             "save_model {entity, name?, replace?, folder?}",
             "rename_asset {asset, name, kind?}",
             "delete_asset {asset, kind?, detach?}",
             "create_folder {path}; rename_folder {folder, name}; move {items, to, kind?}",
-            "disconnect takes the same two forms",
-            "split_shared_data: true",
-            "names it and suggests split_shared_data",
             "two of one kind: by path or ID",
-            "wires arrange_logic left running across the logic",
             "a part ID from oxy_project {model}",
         ] {
             assert!(APPLY_DESCRIPTION.contains(text), "{text}");
@@ -7106,6 +7397,8 @@ mod tests {
         assert!(catalog["presets"][0]["creates"].is_array());
         assert_eq!(catalog["movement_profiles"][1]["id"], "parkour");
         for text in [
+            "pause_at_ends?: seconds standing still at each end",
+            "spin?: [x,y,z] degrees turned per period",
             "copy_entities",
             "save_model",
             "place_model",
@@ -8009,31 +8302,14 @@ mod tests {
 
     #[test]
     fn simulate_draws_from_the_seed_asked_and_echoes_it() {
-        use oxy_core::graph::{Edge, Node};
         let mut project = editing::blank_project("Sorteio", SceneKind::TwoD).unwrap();
         let mut dice = Entity::new("Dado", None);
         dice.attributes.insert("valor".into(), Value::Number(0.));
-        let start = Node::new("event.scene_start", [0.; 2]);
-        let mut draw = Node::new("random.number", [0.; 2]);
-        draw.params.insert("max".into(), Value::Number(1e6));
-        draw.params
-            .insert("mode".into(), Value::Text("integer".into()));
-        let mut write = Node::new("attribute.set", [0.; 2]);
-        write
-            .params
-            .insert("attribute".into(), Value::Text("valor".into()));
-        let edge = |from: &Node, port: &str, to: &Node, input: &str| Edge {
-            from_node: from.id.clone(),
-            from_port: port.into(),
-            to_node: to.id.clone(),
-            to_port: input.into(),
-        };
-        dice.graph.edges = vec![
-            edge(&start, "exec", &draw, "exec"),
-            edge(&draw, "exec", &write, "exec"),
-            edge(&draw, "value", &write, "value"),
-        ];
-        dice.graph.nodes = vec![start, draw, write];
+        oxy_core::qa::on(
+            &mut dice,
+            "on_start",
+            "self.attr.valor = random.integer(0, 1000000)",
+        );
         let id = dice.id.clone();
         project.scenes[0].entities.push(dice);
         // The arguments as the tool reads them, run on the project as it would be.
@@ -8043,8 +8319,14 @@ mod tests {
                 .unwrap()
                 .extend(extra.as_object().unwrap().clone());
             let request = Tools::simulation_request(&args, 0.1)?;
-            let report = headless::simulate(&project, &request)?;
-            Ok(serde_json::to_value(report).unwrap())
+            let report = oxy_core::qa::simulate(&project, &request)?;
+            // All but the wall time of the steps and the script, which varies from run to run.
+            let mut report = serde_json::to_value(report).unwrap();
+            assert!(report["step_ms"]["total"]["max"].is_number(), "{report}");
+            for timing in ["step_ms", "script_time"] {
+                report.as_object_mut().unwrap().remove(timing);
+            }
+            Ok(report)
         };
         let drawn = |report: &Json| report["watched"][0]["samples"][0]["attributes"].clone();
         let default = simulate(json!({})).unwrap();
@@ -8110,6 +8392,12 @@ mod tests {
         let file = dir.join(persistence::PROJECT_FILE);
         let project = editing::blank_project("Saída", SceneKind::TwoD).unwrap();
         persistence::save_project(&file, &project).unwrap();
+        script(
+            &dir,
+            "porta.luau",
+            "local M = {}\nfunction M.leave()\n    game.quit()\nend\n\
+             function M.on_start(self)\n    self:after(0.5, M.leave)\nend\nreturn M\n",
+        );
         let project_arg = dir.display().to_string();
         let mut tools = Tools::default();
         let applied = on_files(
@@ -8118,14 +8406,7 @@ mod tests {
             "oxy_apply",
             json!({"commands": [
                 {"op": "create_entity", "kind": {"type": "group"}, "name": "Porta"},
-                {"op": "add_node", "entity": "$0", "operation": "event.scene_start"},
-                {"op": "add_node", "entity": "$0", "operation": "control.wait",
-                 "params": {"seconds": 0.5}},
-                {"op": "add_node", "entity": "$0", "operation": "game.quit"},
-                {"op": "connect", "entity": "$0", "from_node": "$1", "from_port": "exec",
-                 "to_node": "$2", "to_port": "exec"},
-                {"op": "connect", "entity": "$0", "from_node": "$2", "from_port": "exec",
-                 "to_node": "$3", "to_port": "exec"},
+                {"op": "attach_script", "entity": "$0", "path": "porta.luau"},
             ]}),
         )
         .unwrap();
@@ -8143,7 +8424,7 @@ mod tests {
             (
                 &json!("quit"),
                 &json!({"id": door, "name": "Porta"}),
-                &json!("Porta pediu para sair do jogo (nó Sair do jogo)")
+                &json!("Porta pediu para sair do jogo")
             ),
             "{report}"
         );
@@ -8160,7 +8441,12 @@ mod tests {
     }
 
     /// `tool` on the project files in `project`, with `extra` arguments.
-    fn on_files(tools: &mut Tools, project: &str, tool: &str, extra: Json) -> Result<Json, String> {
+    pub(super) fn on_files(
+        tools: &mut Tools,
+        project: &str,
+        tool: &str,
+        extra: Json,
+    ) -> Result<Json, String> {
         let mut args = json!({"project": project});
         args.as_object_mut()
             .unwrap()
@@ -8242,6 +8528,98 @@ mod tests {
             assert_eq!(summary["assets"][0]["path"], "Pista/Pedra.png");
             assert!(summary.get("open_warnings").is_none(), "{summary}");
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn files_an_unwrap_cuts_where_the_seams_say_and_oxy_studio_lists_them() {
+        let dir = std::env::temp_dir().join(format!("oxy-mcp-desdobrar-{}", new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut project = editing::blank_project("Desdobrar", SceneKind::ThreeD).unwrap();
+        let mut tube = Entity::new("Cano", Some(Primitive::Cylinder));
+        tube.segments = 8;
+        project.scenes[0].entities.push(tube);
+        let file = dir.join(persistence::PROJECT_FILE);
+        persistence::save_project(&file, &project).unwrap();
+        let project_arg = dir.display().to_string();
+        let mut tools = Tools::default();
+        // A ring cut around the middle (edge 28 runs up the wall), then the unwrap with that
+        // ring as its seams: two bands of wall and the two lids.
+        let report = on_files(
+            &mut tools,
+            &project_arg,
+            "oxy_apply",
+            json!({"commands": [
+                {"op": "texture", "entity": "Cano", "edit": {"type": "create",
+                 "size": [256, 256], "color": "#9EA3A8"}},
+                {"op": "mesh_edit", "entity": "Cano", "edit": {"type": "loop_cut", "edge": 28}},
+                {"op": "uv_edit", "entity": "Cano",
+                 "edit": {"type": "unwrap", "angle": 50, "seams": {"from": 1}}},
+            ]}),
+        )
+        .unwrap();
+        let told = report["notes"]["2"][0].as_str().unwrap();
+        assert!(
+            told.starts_with("O desdobrar deu 4 ilhas, a ")
+                && told.ends_with(" pixels por unidade da peça"),
+            "{report}"
+        );
+        let read = on_files(
+            &mut tools,
+            &project_arg,
+            "oxy_studio",
+            json!({"what": "uv", "entity": "Cano", "seams": true, "limit": 3}),
+        )
+        .unwrap();
+        assert_eq!(read["islands_total"], 4, "{read}");
+        assert_eq!(read["seams_total"], 26, "{read}");
+        assert_eq!(read["total"], 26, "{read}");
+        assert_eq!(read["next_offset"], 3, "{read}");
+        assert_eq!(read["seams"].as_array().unwrap().len(), 3, "{read}");
+        // The seams read go back as seams, and keep_seams gives the same: nothing moves.
+        let all = on_files(
+            &mut tools,
+            &project_arg,
+            "oxy_studio",
+            json!({"what": "uv", "entity": "Cano", "seams": true, "limit": 100}),
+        )
+        .unwrap();
+        let edges: Vec<Json> = all["seams"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|seam| seam["edge"].clone())
+            .collect();
+        for edit in [
+            json!({"type": "unwrap", "angle": 50, "seams": {"mode": "edge", "ids": edges}}),
+            json!({"type": "unwrap", "angle": 50, "keep_seams": true}),
+        ] {
+            let again = on_files(
+                &mut tools,
+                &project_arg,
+                "oxy_apply",
+                json!({"commands": [{"op": "uv_edit", "entity": "Cano", "edit": edit}]}),
+            )
+            .unwrap();
+            assert_eq!(
+                again["notes"]["0"].as_array().unwrap().last().unwrap(),
+                "Nenhuma UV mudou",
+                "{again}"
+            );
+        }
+        // A refusal names the field.
+        let refused = on_files(
+            &mut tools,
+            &project_arg,
+            "oxy_apply",
+            json!({"commands": [{"op": "uv_edit", "entity": "Cano",
+                "edit": {"type": "unwrap", "angle": 200}}]}),
+        )
+        .unwrap_err();
+        assert!(
+            refused.contains("uv_edit unwrap: angle precisa ser um número de 0 a 180 graus"),
+            "{refused}"
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -8408,6 +8786,102 @@ mod tests {
         assert_eq!(
             PaintImage::load(&dir.join("Imagens/Pele.png")).unwrap(),
             filled
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn files_shapes_gradients_and_copies_write_the_png_and_only_read_their_source() {
+        use oxy_core::painting::PaintImage;
+        let dir = std::env::temp_dir().join(format!("oxy-mcp-formas-{}", new_id()));
+        std::fs::create_dir_all(dir.join("Imagens")).unwrap();
+        let base = [30, 90, 160, 255];
+        let skin_png = PaintImage::new(8, 8, base).unwrap().to_png().unwrap();
+        std::fs::write(dir.join("Imagens/Pele.png"), &skin_png).unwrap();
+        let mold_png = PaintImage::new(4, 4, [10, 20, 30, 255])
+            .unwrap()
+            .to_png()
+            .unwrap();
+        std::fs::write(dir.join("Imagens/Molde.png"), &mold_png).unwrap();
+        let mut project = editing::blank_project("Formas", SceneKind::ThreeD).unwrap();
+        project.layout = Layout::Tree;
+        let skin = new_id();
+        for (id, name) in [(skin.clone(), "Pele"), (new_id(), "Molde")] {
+            project.assets.push(Asset {
+                id,
+                name: name.into(),
+                path: format!("Imagens/{name}.png"),
+                kind: AssetKind::Texture,
+                model: None,
+            });
+        }
+        let mut mug = Entity::new("Caneca", Some(Primitive::Cube));
+        mug.material.texture = Some(skin);
+        project.scenes[0].entities.push(mug);
+        let file = dir.join(persistence::PROJECT_FILE);
+        persistence::save_project(&file, &project).unwrap();
+        let project_arg = dir.display().to_string();
+        let mut tools = Tools::default();
+        let report = on_files(
+            &mut tools,
+            &project_arg,
+            "oxy_apply",
+            json!({"commands": [
+                {"op": "paint", "entity": "Caneca", "steps": [
+                    {"type": "rect", "from": [1, 1], "to": [0, 0], "color": "#FF0000"},
+                    {"type": "copy", "from": {"min": [0, 0], "max": [1, 1]}, "to": [6, 5]},
+                    {"type": "copy", "source": "Molde", "from": {"min": [0, 0], "max": [0, 0]},
+                     "to": [4, 0]}]},
+                {"op": "paint", "texture": "Pele", "within": {"min": [0, 7], "max": [7, 7]},
+                 "steps": [{"type": "gradient", "direction": "right",
+                            "colors": ["#000000", "#FFFFFF"]}]},
+            ]}),
+        )
+        .unwrap();
+        // Only the painted texture is written, and only its old PNG kept.
+        assert_eq!(
+            report["previous_textures"],
+            json!([".oxy/agente/Imagens/Pele.png.bak"]),
+            "{report}"
+        );
+        assert_eq!(
+            std::fs::read(dir.join("Imagens/Molde.png")).unwrap(),
+            mold_png
+        );
+        let painted = PaintImage::load(&dir.join("Imagens/Pele.png")).unwrap();
+        for (at, color) in [
+            ([0, 0], [255, 0, 0, 255]),
+            ([1, 1], [255, 0, 0, 255]),
+            ([6, 5], [255, 0, 0, 255]),
+            ([7, 6], [255, 0, 0, 255]),
+            ([4, 0], [10, 20, 30, 255]),
+            ([0, 7], [0, 0, 0, 255]),
+            ([7, 7], [255, 255, 255, 255]),
+            ([3, 3], base),
+            ([2, 0], base),
+            ([3, 6], base),
+        ] {
+            assert_eq!(painted.pixel(at[0], at[1]), color, "{at:?}");
+        }
+        // A refusal names the step and the field, and writes nothing.
+        let error = on_files(
+            &mut tools,
+            &project_arg,
+            "oxy_apply",
+            json!({"commands": [{"op": "paint", "texture": "Pele", "steps": [
+                {"type": "rect", "from": [0, 0], "to": [8, 2], "color": "#123456"}]}]}),
+        )
+        .unwrap_err();
+        assert!(
+            error.contains(
+                "Passo 0 (rect): to [8, 2] fica fora da textura (8×8): os pixels vão de [0, 0] \
+                 a [7, 7]"
+            ),
+            "{error}"
+        );
+        assert_eq!(
+            PaintImage::load(&dir.join("Imagens/Pele.png")).unwrap(),
+            painted
         );
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -9939,21 +10413,51 @@ mod tests {
             "16 MB",
             "Agente: Importar",
             ".oxy/agente/project.oxy.json.bak",
-            "schema-N.….backup.json",
+            ".oxy/backup/formato-N-",
             "<name>.<ext> in folder",
             "in_place: true",
-            "action.sound",
-            "action.sound_loop",
+            "audio.play",
+            "audio.loop",
+            "A .modelo.json from another project",
+            "Agente: Importar modelo",
         ] {
             assert!(IMPORT_DESCRIPTION.contains(text), "{text}");
         }
+        assert!(path.contains(".modelo.json"), "{path}");
         let console = schema("oxy_console");
-        for option in ["since", "origin", "limit"] {
+        for option in query::ConsoleQuery::KEYS {
             assert!(console[option]["description"].is_string(), "{option}");
         }
+        // The schema offers what the editor reads, and the project.
+        let mut offered: Vec<&str> = console
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .filter(|key| *key != "project")
+            .collect();
+        offered.sort_unstable();
+        let mut read = query::ConsoleQuery::KEYS.to_vec();
+        read.sort_unstable();
+        assert_eq!(offered, read);
+        assert_eq!(console["level"]["enum"], json!(["log", "warn", "error"]));
+        for text in [
+            "level?",
+            "time?",
+            "count?",
+            "stopped?",
+            "same seq",
+            "keeps the last",
+            // A level filter hides the plain lines: said, or they would go unannounced.
+            "plain lines have none",
+            "or error (script errors)",
+        ] {
+            assert!(CONSOLE_DESCRIPTION.contains(text), "{text}");
+        }
+        assert!(!CONSOLE_DESCRIPTION.contains("warning"));
         assert_eq!(
             console["origin"]["anyOf"][0]["enum"],
-            json!(["editor", "agente", "jogo", "logica"])
+            json!(["editor", "agente", "jogo"])
         );
         assert!(
             CONSOLE_DESCRIPTION.contains("last_seq") && CONSOLE_DESCRIPTION.contains("Live only")
@@ -10012,7 +10516,7 @@ mod tests {
         let play = schema("oxy_play");
         assert_eq!(
             play["action"]["enum"],
-            json!(["start", "stop", "pause", "resume", "input"])
+            json!(["start", "stop", "pause", "resume", "input", "inspect"])
         );
         let tool = |name: &str| {
             definitions()
@@ -10043,6 +10547,7 @@ mod tests {
             "as Retomar does on a paused test",
             "stop, resume and input work only on a test you play",
             "never on the person's",
+            "start may add warnings",
         ] {
             assert!(PLAY_DESCRIPTION.contains(text), "{text}");
         }
@@ -10111,6 +10616,14 @@ mod tests {
             (
                 json!({"action": "input", "inputs": [{"type": "click", "at": 0, "point": [5, 5]}]}),
                 "no teste ao vivo, clique pelo objeto (entity)",
+            ),
+            (
+                json!({"action": "inspect", "entity": 3}),
+                "entity precisa ser um texto",
+            ),
+            (
+                json!({"action": "pause", "entity": "Porta"}),
+                "entity só vale com action inspect",
             ),
         ] {
             let mut args = args;
@@ -10259,7 +10772,7 @@ mod tests {
             (
                 "oxy_import",
                 json!({"path": "C:/x/leia.txt"}),
-                ".png e .wav",
+                ".png, .wav e .modelo.json",
             ),
             (
                 "oxy_import",
@@ -10273,6 +10786,12 @@ mod tests {
             ),
             ("oxy_console", json!({"origin": "tudo"}), "origin inválido"),
             ("oxy_console", json!({"since": "ontem"}), "since inválido"),
+            ("oxy_console", json!({"level": "aviso"}), "level inválido"),
+            (
+                "oxy_console",
+                json!({"script": "porta.txt"}),
+                "caminho de script inválido",
+            ),
         ] {
             let mut args = args;
             args["project"] = json!("Z:/nao/existe");
@@ -10378,6 +10897,8 @@ mod tests {
                 .unwrap_err()
         };
         let games = dir.join("Jogos");
+        // The refusal names the folder it takes as the engine's.
+        let engine_named = format!("pasta da OXY Engine ({})", engine.display());
         let error = export_to(&engine.join("ausente.exe"), &games);
         assert!(
             error.contains(export::PLAYER_EXE) && error.contains("não foi encontrado"),
@@ -10385,7 +10906,7 @@ mod tests {
         );
         for (destination, expected) in [
             (dir.join("Projeto").join("assets"), "pasta do projeto"),
-            (engine.clone(), "pasta da OXY Engine"),
+            (engine.clone(), engine_named.as_str()),
             (PathBuf::from("C:\\"), "raiz de um disco"),
         ] {
             let error = export_to(&player, &destination);
@@ -10585,6 +11106,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("oxy-mcp-new-{}", new_id()));
         let engine = dir.join("OXY Engine");
         std::fs::create_dir_all(&engine).unwrap();
+        let engine_named = format!("pasta da OXY Engine ({})", engine.display());
         let occupied = dir.join("Ocupada");
         std::fs::create_dir_all(&occupied).unwrap();
         std::fs::write(occupied.join("nota.txt"), b"de outra pessoa").unwrap();
@@ -10629,7 +11151,7 @@ mod tests {
             (at(Path::new("//servidor/projetos")), "rede"),
             (at(Path::new(r"\\?\C:\Projetos")), "dispositivo"),
             (at(Path::new(r"C:\")), "raiz de um disco"),
-            (at(&engine.join("Novo")), "pasta da OXY Engine"),
+            (at(&engine.join("Novo")), engine_named.as_str()),
             (at(&occupied), "outros arquivos"),
             (at(&existing), "Já existe um projeto"),
             (
@@ -10644,8 +11166,8 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// The parkour build's frictions on files: scenes and clicks by name, summaries that name
-    /// what nodes name, who references an object and keyframes in degrees.
+    /// The parkour build's frictions on files: scenes and clicks by name, who references an
+    /// object and keyframes in degrees.
     #[test]
     fn files_take_scenes_and_clicks_by_name_and_read_names_and_references() {
         let dir = std::env::temp_dir().join(format!("oxy-mcp-names-{}", new_id()));
@@ -10663,6 +11185,11 @@ mod tests {
                 .call(tool, &args)
                 .map(|output| serde_json::from_str(&output.text).unwrap())
         };
+        script(
+            &dir,
+            "jogar.luau",
+            "return { on_click = function() scene.change(\"pista\") end }\n",
+        );
         // The menu's Jogar opens the track, both named; the tool's scene is a name too.
         let applied = call(
             "oxy_apply",
@@ -10671,19 +11198,14 @@ mod tests {
                 {"op": "set_start_scene", "scene": "menu"},
                 {"op": "create_entity", "kind": {"type": "ui", "element": "Button"},
                  "name": "Jogar", "scene": "Menu"},
-                {"op": "add_node", "entity": "$2", "scene": "Menu", "operation": "event.click"},
-                {"op": "add_node", "entity": "$2", "scene": "Menu", "operation": "action.scene",
-                 "params": {"scene": "CENA 3D"}},
-                {"op": "connect", "entity": "$2", "scene": "Menu", "from_node": "$3",
-                 "from_port": "exec", "to_node": "$4", "to_port": "exec"},
+                {"op": "attach_script", "entity": "$2", "scene": "MENU", "path": "jogar.luau"},
                 {"op": "create_entity", "kind": {"type": "group"}, "name": "Resultado"},
                 {"op": "create_entity", "kind": {"type": "group"}, "name": "Controle"},
-                {"op": "add_node", "entity": "$7", "operation": "action.component",
-                 "params": {"component": "visible", "enabled": false,
-                            "target": {"Object": "$6"}}},
+                {"op": "set_attribute", "entity": "$5", "name": "Painel",
+                 "value": {"Object": "$4"}},
                 {"op": "create_entity", "kind": {"type": "shape", "shape": "Cube"},
                  "name": "Disco"},
-                {"op": "set_clip", "entity": "$9", "name": "Giro", "duration": 4.0, "tracks": [
+                {"op": "set_clip", "entity": "$7", "name": "Giro", "duration": 4.0, "tracks": [
                     {"keyframes": [{"time": 0.0}, {"time": 1.0, "rotation": [0.0, 90.0, 0.0]}]}]},
                 {"op": "rename_scene", "scene": "Cena 3D", "name": "Pista"},
             ]}),
@@ -10695,16 +11217,12 @@ mod tests {
                 .unwrap()
                 .to_owned()
         };
-        let (menu, panel, control) = (id("0"), id("6"), id("7"));
+        let (menu, panel, control) = (id("0"), id("4"), id("5"));
         let saved = persistence::load_project(&file).unwrap();
         let track = saved.scenes[0].id.clone();
         assert_eq!(saved.start_scene, menu);
         let button = saved.scene(&menu).unwrap().entity(&id("2")).unwrap();
-        assert_eq!(
-            button.graph.nodes[1].text("scene"),
-            track,
-            "stored as the ID"
-        );
+        assert_eq!(button.scripts[0].path, "jogar.luau");
 
         let tree = call("oxy_scene", json!({"scene": "MENU"})).unwrap();
         assert_eq!(tree["objects"][0]["name"], "Jogar");
@@ -10712,30 +11230,11 @@ mod tests {
         assert_eq!(
             read["referenced_by"],
             json!([{"scene": {"id": track, "name": "Pista"}, "entity": control,
-                    "name": "Controle", "role": "action.component",
-                    "node": "action.component(visible → Resultado)", "param": "target"}])
-        );
-        let logic = call(
-            "oxy_entity",
-            json!({"scene": "Pista", "id": control, "fields": ["graph.nodes"]}),
-        )
-        .unwrap();
-        assert_eq!(
-            logic["graph"]["nodes"]["action.component(visible → Resultado)"]["params"]["target"],
-            json!({"Object": panel, "name": "Resultado"})
-        );
-        let jump = call(
-            "oxy_entity",
-            json!({"scene": "Menu", "id": id("2"), "fields": ["graph.edges"]}),
-        )
-        .unwrap();
-        assert_eq!(
-            jump["graph"]["edges"],
-            json!(["event.click.exec -> action.scene(Pista).exec"])
+                    "name": "Controle", "role": "attribute Painel"}])
         );
         let clips = call(
             "oxy_entity",
-            json!({"scene": "Pista", "id": id("9"), "fields": ["clips"]}),
+            json!({"scene": "Pista", "id": id("7"), "fields": ["clips"]}),
         )
         .unwrap();
         let keyframes = &clips["clips"][0]["tracks"][0]["keyframes"];
@@ -10786,9 +11285,9 @@ mod tests {
             ),
             (
                 "oxy_apply",
-                json!({"scene": "Menu", "commands": [{"op": "add_node", "entity": id("2"),
-                       "operation": "value.scene", "params": {"scene": "Fase 9"}}]}),
-                "O parâmetro scene do nó value.scene recebeu \"Fase 9\"".to_owned(),
+                json!({"scene": "Menu", "commands": [{"op": "copy_entities", "ids": [id("2")],
+                       "to_scene": "Fase 9"}]}),
+                "to_scene recebeu \"Fase 9\"".to_owned(),
             ),
         ] {
             let error = call(tool, args).unwrap_err();
@@ -10899,7 +11398,7 @@ mod tests {
         );
         let whole = catalog(json!({})).unwrap();
         assert_eq!(whole["studio"], *studio);
-        let error = catalog(json!({"studio": true, "nodes": true})).unwrap_err();
+        let error = catalog(json!({"studio": true, "area": "audio"})).unwrap_err();
         assert!(
             error.contains("studio traz só a seção do Estúdio"),
             "{error}"
@@ -10920,13 +11419,13 @@ mod tests {
     #[test]
     fn every_command_is_described_for_agents_and_in_the_guide() {
         let ops = oxy_core::studio::catalog::variants::<oxy_core::command::Command>();
-        assert!(ops.len() > 60, "{ops:?}");
+        assert!(ops.len() > 50, "{ops:?}");
         for op in ["mesh_edit", "create_curve", "uv_edit", "paint", "edit_keys"] {
             assert!(ops.iter().any(|o| o == op), "{op}: {ops:?}");
         }
         let guide = include_str!("../../../docs/agentes-mcp.md");
         // In the description, as a command: its name and then its fields, the name a whole one
-        // (connect is not described by disconnect {…}, texture not by set_texture {…}).
+        // (texture is not described by set_texture {…}).
         let described = |text: &str, op: &str| {
             let form = format!("{op} {{");
             text.match_indices(&form).any(|(at, _)| {
@@ -10936,8 +11435,8 @@ mod tests {
                     .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
             })
         };
-        assert!(described("- connect {entity}", "connect"));
-        assert!(!described("connect, disconnect {entity}", "connect"));
+        assert!(described("- texture {entity}", "texture"));
+        assert!(!described("texture, set_texture {entity}", "texture"));
         let mut missing = Vec::new();
         for op in &ops {
             if !described(APPLY_DESCRIPTION, op) {
@@ -10949,6 +11448,35 @@ mod tests {
             }
         }
         assert!(missing.is_empty(), "{missing:#?}");
+    }
+
+    /// The node graph left the tools: no description, schema or instruction speaks of it.
+    #[test]
+    fn no_tool_speaks_of_the_node_graph() {
+        let told = format!("{} {}", definitions(), crate::INSTRUCTIONS);
+        for gone in [
+            "logic graph",
+            "legacy logic",
+            "Legacy logic",
+            "legacy node",
+            "logic node",
+            "add_node",
+            "set_node_params",
+            "arrange_logic",
+            "clear_logic",
+            "debug.message",
+            "event.",
+            "action.",
+            "actions_filter",
+            "logica",
+        ] {
+            let at = told.find(gone);
+            assert!(
+                at.is_none(),
+                "{gone}: {:?}",
+                at.and_then(|at| told.get(at..at + 80))
+            );
+        }
     }
 
     /// docs/agentes-mcp.md lists every tool in its table, so a new tool comes with its row and
@@ -11029,18 +11557,13 @@ mod tests {
         assert!(INPUTS.contains("refused before the run"));
         assert!(PLAY_INPUTS.contains("clicked objects by ID or name"));
         for text in [
-            "action.component(visible → Resultado)",
             "referenced_by",
             "each keyframe with rotation_degrees",
             "which update_entity refuses in keyframes",
-            "unless an input connected to that param replaces it",
-            "attribute.set(Aviso, value = \"3\"); a label still repeated ends in #N",
-            "{\"Object\": \"<id>\", \"name\": \"Resultado\"}",
         ] {
             assert!(ENTITY_DESCRIPTION.contains(text), "{text}");
         }
         assert!(APPLY_DESCRIPTION.contains("it takes the scene's ID or its name"));
-        assert!(CATALOG_DESCRIPTION.contains("a scene, an input_action or a variable"));
         let entity = schema("oxy_entity");
         let fields = entity["fields"]["description"].as_str().unwrap();
         assert!(fields.contains("camera_control camera_rig"), "{fields}");
@@ -11187,7 +11710,8 @@ mod tests {
             json!({"op": "create_entity", "scene": "Pista", "kind": {"type": "group"},
                    "name": "Controle"}),
             // No scene: the placeholder's object is in the Pista.
-            json!({"op": "add_node", "entity": "$1", "operation": "event.scene_start"}),
+            json!({"op": "create_entity", "parent": "$1", "kind": {"type": "group"},
+                   "name": "Bandeira"}),
             json!({"op": "create_entity", "scene": "Pista", "kind": {"type": "shape",
                    "shape": "Cube"}, "name": "Área"}),
             json!({"op": "add_component", "entity": "$3", "component": "sensor3d"}),
@@ -11233,15 +11757,15 @@ mod tests {
             (&filter["category_groups"], &filter["mask_groups"]),
             (&json!(["Áreas"]), &json!(["Personagens"]))
         );
-        let brief: Json = serde_json::from_str(
-            &call("oxy_entity", json!({"scene": "Pista", "id": control})).unwrap(),
+        let inside: Json = serde_json::from_str(
+            &call("oxy_scene", json!({"scene": "Pista", "root": control})).unwrap(),
         )
         .unwrap();
-        assert_eq!(brief["graph"]["nodes"].as_object().unwrap().len(), 1);
+        assert_eq!(inside["objects"][0]["name"], "Bandeira");
         // Later, without scene, the ID alone uses the start scene, and the error says so.
         let error = call(
             "oxy_apply",
-            json!({"commands": [{"op": "add_node", "entity": control, "operation": "event.step"}]}),
+            json!({"commands": [{"op": "set_visible", "entity": control, "visible": false}]}),
         )
         .unwrap_err();
         assert!(
@@ -11457,8 +11981,18 @@ mod tests {
         let create =
             json!({"commands": [{"op": "create_entity", "kind": {"type": "group"}, "name": "G"}]});
         let manifest = std::fs::read(dir.join(persistence::PROJECT_FILE)).unwrap();
-        let editor = oxy_core::project_lock::EditorLock::hold(&dir, false).unwrap();
+        let mut editor = oxy_core::project_lock::EditorLock::hold(&dir, false).unwrap();
         if cfg!(windows) {
+            // An editor that allows agents and that this server did not find: the refusal says
+            // that, not that the agents are off.
+            editor.set_agents(true).unwrap();
+            let error = call("oxy_apply", create.clone()).unwrap_err();
+            assert_eq!(error, oxy_core::project_lock::EDITOR_OPEN_WITH_AGENTS);
+            assert!(
+                error.contains("não encontrou o canal desse editor"),
+                "{error}"
+            );
+            editor.set_agents(false).unwrap();
             let error = call("oxy_apply", create.clone()).unwrap_err();
             assert_eq!(error, oxy_core::project_lock::EDITOR_OPEN);
             assert_eq!(
@@ -11470,6 +12004,17 @@ mod tests {
             let error = call("oxy_scripts", script).unwrap_err();
             assert_eq!(error, oxy_core::project_lock::EDITOR_OPEN);
             assert!(!dir.join("Pista/porta.luau").exists());
+            // An edit is a write: refused while the editor has the project, the file as it was.
+            std::fs::create_dir_all(dir.join("Pista")).unwrap();
+            std::fs::write(dir.join("Pista/marco.luau"), "return {}\n").unwrap();
+            let edit = json!({"action": "edit", "path": "Pista/marco.luau",
+                              "edits": [{"old": "{}", "new": "{ a = 1 }"}]});
+            let error = call("oxy_scripts", edit).unwrap_err();
+            assert_eq!(error, oxy_core::project_lock::EDITOR_OPEN);
+            assert_eq!(
+                std::fs::read_to_string(dir.join("Pista/marco.luau")).unwrap(),
+                "return {}\n"
+            );
             let error = call("oxy_scripts", json!({"action": "vscode"})).unwrap_err();
             assert_eq!(error, oxy_core::project_lock::EDITOR_OPEN);
             // Reading is still allowed.
@@ -11477,12 +12022,955 @@ mod tests {
             call("oxy_scripts", json!({"action": "check"})).unwrap();
         }
         drop(editor);
-        call("oxy_apply", create).unwrap();
+        call("oxy_apply", create.clone()).unwrap();
         assert!(
             !dir.join(oxy_core::project_lock::AGENT_LOCK).exists(),
             "the agent's lock goes after the write"
         );
         assert!(dir.join(".oxy/agente/project.oxy.json.bak").is_file());
+        if cfg!(windows) {
+            // Another agent's write that ends in a moment is waited for, not refused.
+            let other = AgentLock::hold(&dir, "oxy_import").unwrap();
+            let release = std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                drop(other);
+            });
+            let start = std::time::Instant::now();
+            call("oxy_apply", create).unwrap();
+            assert!(start.elapsed() >= std::time::Duration::from_millis(250));
+            release.join().unwrap();
+        }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A project saved in `dir`, without objects, with the oxy_scripts and oxy_validate calls of
+    /// a server whose type check finds `luau_lsp`: on files, and live through an editor stand-in
+    /// (see [`fake_editor_with`]) whose status names that folder.
+    fn typed_project(dir: &Path, luau_lsp: LuauLsp) -> (Tools, Tools, String) {
+        std::fs::create_dir_all(dir).unwrap();
+        let file = dir.join(persistence::PROJECT_FILE);
+        let project = editing::blank_project("Tipos", SceneKind::ThreeD).unwrap();
+        persistence::save_project(&file, &project).unwrap();
+        let agents = dir.join(".agentes");
+        let status = json!({"project": {"name": "Tipos", "path": file.display().to_string()}});
+        fake_editor_with(
+            &agents,
+            None,
+            None,
+            serde_json::to_value(&project).unwrap(),
+            status,
+        );
+        let files = Tools {
+            luau_lsp: luau_lsp.clone(),
+            ..Tools::default()
+        };
+        let live = Tools {
+            agents_dir: Some(agents),
+            luau_lsp,
+            ..Tools::default()
+        };
+        (files, live, dir.display().to_string())
+    }
+
+    /// `tool` called with `args`, on the project `project` when there is one.
+    fn typed_call(tools: &mut Tools, project: Option<&str>, tool: &str, args: Json) -> Json {
+        let mut args = args;
+        if let Some(project) = project {
+            args["project"] = json!(project);
+        }
+        serde_json::from_str(&tools.call(tool, &args).unwrap().text).unwrap()
+    }
+
+    #[test]
+    fn the_type_check_comes_from_this_server_on_files_and_live_and_never_blocks() {
+        let dir = std::env::temp_dir().join(format!("oxy-mcp-tipos-{}", new_id()));
+        let why = "luau-lsp was not found: in this test";
+        let (mut files, mut live, project) = typed_project(&dir, LuauLsp::Not(why.into()));
+        let on_files = Some(project.as_str());
+        // No script: nothing to say about types.
+        let valid = typed_call(&mut files, on_files, "oxy_validate", json!({}));
+        assert_eq!(valid, json!({"valid": true}));
+        // Nor in a check of no script, both ways: the engine's `types_unavailable: true` goes.
+        for (tools, target) in [(&mut files, on_files), (&mut live, None)] {
+            let checked = typed_call(tools, target, "oxy_scripts", json!({"action": "check"}));
+            assert_eq!(checked["ok"], true, "{checked}");
+            assert_eq!(checked["checked"], json!([]), "{checked}");
+            assert!(
+                checked.get("types").is_none() && checked.get("types_unavailable").is_none(),
+                "{checked}"
+            );
+        }
+        // On files: written all the same, with why types were not checked, for each action
+        // that checks; the engine's own check stays as it was.
+        let script = "local M = {}\nfunction M.on_start(self)\n    print(self.name)\nend\n\
+                      return M\n";
+        let written = typed_call(
+            &mut files,
+            on_files,
+            "oxy_scripts",
+            json!({"action": "write", "path": "Pista/porta.luau", "text": script}),
+        );
+        assert_eq!(written["created"], true);
+        assert_eq!(written["types_unavailable"], why, "{written}");
+        assert!(written.get("types").is_none());
+        let edited = typed_call(
+            &mut files,
+            on_files,
+            "oxy_scripts",
+            json!({"action": "edit", "path": "pista/porta.luau",
+                   "edits": [{"old": "self.name", "new": "self.name, 1"}]}),
+        );
+        assert_eq!(edited["types_unavailable"], why, "{edited}");
+        for args in [
+            json!({"action": "check"}),
+            json!({"action": "check", "path": "Pista/porta.luau"}),
+            json!({"action": "check", "path": "Pista/porta.luau", "text": "return {}\n"}),
+        ] {
+            let checked = typed_call(&mut files, on_files, "oxy_scripts", args);
+            assert_eq!(checked["ok"], true);
+            assert_eq!(checked["checker"]["name"], "oxy");
+            assert_eq!(checked["types_unavailable"], why, "{checked}");
+        }
+        let read = typed_call(
+            &mut files,
+            on_files,
+            "oxy_scripts",
+            json!({"action": "read", "path": "Pista/porta.luau"}),
+        );
+        assert!(read.get("types_unavailable").is_none() && read.get("types").is_none());
+        let validation = typed_call(&mut files, on_files, "oxy_validate", json!({}));
+        assert_eq!(validation["valid"], true);
+        assert_eq!(validation["types_unavailable"], why, "{validation}");
+        // Live: the editor answers its check (types_unavailable: true, never running luau-lsp),
+        // and this server puts its own type check in place, on the folder the status names.
+        let checked = typed_call(&mut live, None, "oxy_scripts", json!({"action": "check"}));
+        assert_eq!(checked["checked"], json!(["Pista/porta.luau"]));
+        assert_eq!(checked["types_unavailable"], why, "{checked}");
+        let written = typed_call(
+            &mut live,
+            None,
+            "oxy_scripts",
+            json!({"action": "write", "path": "Pista/outro.luau", "text": "return {}\n"}),
+        );
+        assert_eq!(written["created"], true);
+        assert_eq!(written["types_unavailable"], why, "{written}");
+        let validation = typed_call(&mut live, None, "oxy_validate", json!({}));
+        assert_eq!(validation["types_unavailable"], why, "{validation}");
+        // A project the editor has not saved: why, from the status without a path.
+        let unsaved = dir.join(".sem-pasta");
+        fake_editor_with(
+            &unsaved,
+            None,
+            None,
+            serde_json::to_value(Project::new("Sem pasta")).unwrap(),
+            json!({"project": {"name": "Sem pasta"}}),
+        );
+        let mut unsaved_live = Tools {
+            agents_dir: Some(unsaved),
+            luau_lsp: LuauLsp::Not(why.into()),
+            ..Tools::default()
+        };
+        let validation = typed_call(&mut unsaved_live, None, "oxy_validate", json!({}));
+        assert_eq!(validation["valid"], true);
+        assert_eq!(
+            validation["types_unavailable"],
+            script_types::UNSAVED,
+            "{validation}"
+        );
+        assert!(
+            unsaved_live
+                .call("oxy_scripts", &json!({"action": "check"}))
+                .is_err()
+        );
+        // A luau-lsp found that does not start: why, with the checker found.
+        let broken = script_types::Checker {
+            path: dir.join("nao-existe.exe"),
+            version: Some(script_types::MEASURED_VERSION.into()),
+        };
+        let mut found = Tools {
+            luau_lsp: LuauLsp::Found(broken),
+            ..Tools::default()
+        };
+        let checked = typed_call(
+            &mut found,
+            on_files,
+            "oxy_scripts",
+            json!({"action": "check"}),
+        );
+        let reason = checked["types_unavailable"].as_str().unwrap();
+        assert!(
+            reason.starts_with("luau-lsp could not be started"),
+            "{reason}"
+        );
+        assert_eq!(checked["types"]["checker"]["version"], "1.70.1");
+        assert_eq!(checked["ok"], true);
+        // The descriptions say it.
+        for text in [
+            "types {checker {name: luau-lsp, version, path}, findings",
+            "lint?",
+            "types_unavailable: why",
+            "never block",
+            "OXY_LUAU_LSP",
+        ] {
+            assert!(SCRIPTS_DESCRIPTION.contains(text), "{text}");
+        }
+        let tools = definitions();
+        let validate = tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "oxy_validate")
+            .unwrap()["description"]
+            .as_str()
+            .unwrap();
+        assert!(
+            validate.contains("types or types_unavailable"),
+            "{validate}"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_type_check_runs_luau_lsp_on_files_and_live_when_one_is_named() {
+        // Optional: only where OXY_LUAU_LSP names luau-lsp (the engine's package has it next
+        // to this server).
+        if std::env::var_os(script_types::ENV_VAR).is_none() {
+            return;
+        }
+        let dir = std::env::temp_dir()
+            .join(format!("oxy-mcp-tipos-reais-{}", new_id()))
+            .join("Projeto Ação é 1");
+        let (mut files, mut live, project) = typed_project(&dir, LuauLsp::Look);
+        let on_files = Some(project.as_str());
+        let good = "--!strict\nlocal M = {}\n\nfunction M.on_start(self: Object)\n    \
+                    audio.play(\"Bipe\")\nend\n\nreturn M\n";
+        let bad = good.replace("audio.play(", "audio.paly(");
+        let path = "Fases/Fase ação/fase nova.luau";
+        // A good script: no finding, the checker found by the variable, with its version.
+        let written = typed_call(
+            &mut files,
+            on_files,
+            "oxy_scripts",
+            json!({"action": "write", "path": path, "text": good}),
+        );
+        assert!(written.get("types_unavailable").is_none(), "{written}");
+        assert_eq!(written["types"]["findings"], json!([]), "{written}");
+        assert_eq!(written["types"]["checker"]["name"], "luau-lsp");
+        assert!(written["types"]["checker"]["version"].is_string());
+        // A planted error: written all the same (the engine loads it), with the finding.
+        let written = typed_call(
+            &mut files,
+            on_files,
+            "oxy_scripts",
+            json!({"action": "write", "path": path, "text": bad}),
+        );
+        assert_eq!(written["created"], false);
+        let finding = written["types"]["findings"][0].as_str().unwrap();
+        assert!(
+            finding.starts_with("Fases/Fase ação/fase nova.luau:5: TypeError: Key 'paly'"),
+            "{written}"
+        );
+        // An edit that fixes it: clean again.
+        let edited = typed_call(
+            &mut files,
+            on_files,
+            "oxy_scripts",
+            json!({"action": "edit", "path": path,
+                   "edits": [{"old": "audio.paly(", "new": "audio.play("}]}),
+        );
+        assert_eq!(edited["types"]["findings"], json!([]), "{edited}");
+        // A text checked as the script, its file as it was.
+        let checked = typed_call(
+            &mut files,
+            on_files,
+            "oxy_scripts",
+            json!({"action": "check", "path": path, "text": bad}),
+        );
+        assert_eq!(checked["types"]["findings"].as_array().unwrap().len(), 1);
+        // The whole project, through oxy_validate: valid all the same.
+        std::fs::write(dir.join("Pista.luau"), &bad).unwrap();
+        let validation = typed_call(&mut files, on_files, "oxy_validate", json!({}));
+        assert_eq!(validation["valid"], true);
+        let findings = validation["types"]["findings"].as_array().unwrap();
+        assert!(
+            findings.len() == 1 && findings[0].as_str().unwrap().starts_with("Pista.luau:5:"),
+            "{validation}"
+        );
+        // Live: the editor's answer completed by this server.
+        let checked = typed_call(&mut live, None, "oxy_scripts", json!({"action": "check"}));
+        assert!(checked.get("types_unavailable").is_none(), "{checked}");
+        assert_eq!(checked["types"]["findings"].as_array().unwrap().len(), 1);
+        let validation = typed_call(&mut live, None, "oxy_validate", json!({}));
+        assert_eq!(validation["types"]["findings"].as_array().unwrap().len(), 1);
+        std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+    }
+
+    /// An editor stand-in on the live channel, with a project open: `hello` is the version its
+    /// channel says when a connection opens and `announced` the one its file in `dir` says. It
+    /// answers its status, sends `document` as its project, refuses every edit, echoes the
+    /// method and parameters of an import, a console read or a test object's read and the method
+    /// of anything else,
+    /// for as long as the tests run.
+    fn fake_editor(dir: &Path, hello: Option<&str>, announced: Option<&str>, document: Json) {
+        let status = json!({"project": {"name": "Ao vivo"}});
+        fake_editor_with(dir, hello, announced, document, status);
+    }
+
+    /// [`fake_editor`] whose `status` answers `status`; answers the parameters of every
+    /// `status` it is asked, oldest first. Asked for `script_errors`, as the editor it adds the
+    /// running test's errors to `play`.
+    fn fake_editor_with(
+        dir: &Path,
+        hello: Option<&str>,
+        announced: Option<&str>,
+        document: Json,
+        status: Json,
+    ) -> std::sync::Arc<std::sync::Mutex<Vec<Json>>> {
+        use std::io::{BufRead, BufReader, Write};
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let statuses = asked.clone();
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::fs::create_dir_all(dir).unwrap();
+        let mut info = json!({"port": port, "token": "segredo", "project_name": "Ao vivo"});
+        if let Some(version) = announced {
+            info["version"] = json!(version);
+        }
+        std::fs::write(dir.join("editor-1.json"), info.to_string()).unwrap();
+        let mut greeting = json!({"ok": true});
+        if let Some(version) = hello {
+            greeting["editor"] = json!(version);
+        }
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { break };
+                let mut writer = stream.try_clone().unwrap();
+                let mut lines = BufReader::new(stream).lines();
+                if lines.next().is_none() || writeln!(writer, "{greeting}").is_err() {
+                    continue;
+                }
+                for line in lines {
+                    let Ok(line) = line else { break };
+                    let request: Json = serde_json::from_str(&line).unwrap();
+                    let mut answer = match request["method"].as_str().unwrap() {
+                        "status" => {
+                            statuses.lock().unwrap().push(request["params"].clone());
+                            let mut status = status.clone();
+                            if request["params"]["script_errors"] == true {
+                                status["play"] = json!({"running": true, "script_errors": [
+                                    {"text": "Porta · Pista/porta.luau:3: …", "count": 2},
+                                ]});
+                            }
+                            json!({"result": status})
+                        }
+                        "document" => json!({"result": document}),
+                        // As the editor, on the folder its status names: oxy_scripts refused
+                        // for a project not saved yet, its checks with types_unavailable.
+                        "scripts" | "validate" => {
+                            let root = status["project"]["path"]
+                                .as_str()
+                                .and_then(|path| Path::new(path).parent().map(Path::to_owned));
+                            let answered = match (request["method"].as_str(), &root) {
+                                (Some("validate"), root) => Ok(query::validation_in(
+                                    &serde_json::from_value(document.clone()).unwrap(),
+                                    root.as_deref(),
+                                )),
+                                (_, None) => Err("O projeto ainda não foi salvo numa pasta".into()),
+                                (_, Some(root)) => script_files::Request::parse(&request["params"])
+                                    .and_then(|asked| {
+                                        script_files::answer(
+                                            root,
+                                            None,
+                                            &asked,
+                                            &mut HashSet::new(),
+                                        )
+                                        .map(|answer| answer.json)
+                                    }),
+                            };
+                            match answered {
+                                Ok(answer) => json!({"result": answer}),
+                                Err(error) => json!({"error": error}),
+                            }
+                        }
+                        "apply" => json!({"error": "Comando 1 (novo) não reconhecido"}),
+                        "import" | "console" | "test_object" => json!({"result": {
+                            "method": request["method"], "params": request["params"],
+                        }}),
+                        "screenshot" => json!({"result": {
+                            "width": 4, "height": 2, "view": "perspective", "colliders": false,
+                            "png_base64": "iVBORw0KGgo=",
+                        }}),
+                        method => json!({"result": {"method": method, "third": 1_f32 / 3.}}),
+                    };
+                    answer["id"] = request["id"].clone();
+                    if writeln!(writer, "{answer}").is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+        asked
+    }
+
+    #[test]
+    fn only_oxy_status_asks_the_editor_for_the_tests_script_errors() {
+        let dir = std::env::temp_dir().join(format!("oxy-mcp-erros-teste-{}", new_id()));
+        let project = serde_json::to_value(Project::new("Ao vivo")).unwrap();
+        let asked = fake_editor_with(
+            &dir,
+            None,
+            None,
+            project,
+            json!({"project": {"name": "Ao vivo"}}),
+        );
+        let mut tools = Tools {
+            agents_dir: Some(dir.clone()),
+            ..Tools::default()
+        };
+        let mut call = |tool: &str, args: Json| -> Json {
+            serde_json::from_str(&tools.call(tool, &args).unwrap().text).unwrap()
+        };
+        let described = definitions()
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "oxy_status")
+            .unwrap()["description"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(described.contains("script_errors? (the test's, now, as oxy_simulate's"));
+        let status = call("oxy_status", json!({}));
+        assert_eq!(
+            status["editors"][0]["play"]["script_errors"][0]["count"], 2,
+            "{status}"
+        );
+        assert_eq!(
+            asked.lock().unwrap().as_slice(),
+            [json!({"scripts": true, "script_errors": true})]
+        );
+        // Finding the editor for another tool asks the bare status: no errors are worked out.
+        asked.lock().unwrap().clear();
+        call("oxy_scene", json!({}));
+        call("oxy_console", json!({}));
+        let statuses = asked.lock().unwrap().clone();
+        assert!(!statuses.is_empty());
+        assert!(
+            statuses.iter().all(|params| params == &json!({})),
+            "{statuses:?}"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn oxy_play_inspect_reads_one_test_object_through_its_own_method() {
+        let dir = std::env::temp_dir().join(format!("oxy-mcp-inspecionar-{}", new_id()));
+        let project = serde_json::to_value(Project::new("Ao vivo")).unwrap();
+        let asked = fake_editor_with(
+            &dir,
+            None,
+            None,
+            project,
+            json!({"project": {"name": "Ao vivo"}}),
+        );
+        let mut tools = Tools {
+            agents_dir: Some(dir.clone()),
+            ..Tools::default()
+        };
+        let output = tools
+            .call("oxy_play", &json!({"action": "inspect", "entity": "Porta"}))
+            .unwrap();
+        let answer: Json = serde_json::from_str(&output.text).unwrap();
+        // Only the object goes, to a method of its own (not play, which waits for the person's
+        // drag); finding the editor asked the bare status, with nothing worked out.
+        assert_eq!(answer["method"], "test_object");
+        assert_eq!(answer["params"], json!({"entity": "Porta"}));
+        let statuses = asked.lock().unwrap().clone();
+        assert!(
+            statuses.iter().all(|params| params == &json!({})),
+            "{statuses:?}"
+        );
+        let play = schema("oxy_play");
+        let entity = play["entity"]["description"].as_str().unwrap();
+        assert!(entity.contains("copies included"));
+        assert!(entity.contains("Without it: {time, script_time} of every file"));
+        // Without entity, the cost of every file, by the same method.
+        let output = tools
+            .call("oxy_play", &json!({"action": "inspect"}))
+            .unwrap();
+        let answer: Json = serde_json::from_str(&output.text).unwrap();
+        assert_eq!(answer["method"], "test_object");
+        assert_eq!(answer["params"], json!({"entity": null}));
+        for text in [
+            "pause and inspect work on any",
+            "inspect answers {entity, time, state?, truncated?, script_time?}",
+            "the cost since start or reload",
+        ] {
+            assert!(PLAY_DESCRIPTION.contains(text), "{text}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A project of the tree layout saved in `root`, as another project the person made: the
+    /// image Textura.png, the script Pista/porta.luau and the model "Bloco", a cube that shows
+    /// the texture and attaches the script. Answers the model's file.
+    fn model_source(root: &Path) -> PathBuf {
+        std::fs::create_dir_all(root.join("Pista")).unwrap();
+        let png = oxy_core::painting::PaintImage::new(2, 2, [200, 40, 40, 255])
+            .unwrap()
+            .to_png()
+            .unwrap();
+        std::fs::write(root.join("Textura.png"), png).unwrap();
+        std::fs::write(root.join("Pista/porta.luau"), "function on_click()\nend\n").unwrap();
+        let mut project = editing::blank_project("Escalada", SceneKind::ThreeD).unwrap();
+        project.layout = Layout::Tree;
+        let texture = new_id();
+        project.assets.push(Asset {
+            id: texture.clone(),
+            name: "Textura".into(),
+            path: "Textura.png".into(),
+            kind: AssetKind::Texture,
+            model: None,
+        });
+        let mut cube = Entity::new("Bloco", Some(Primitive::Cube));
+        cube.material.texture = Some(texture);
+        cube.scripts = vec![script::ScriptRef::new("Pista/porta.luau")];
+        let cube_id = cube.id.clone();
+        let scene = project.start_scene.clone();
+        project.scenes[0].entities.push(cube);
+        project.save_model(&scene, &cube_id, "Bloco").unwrap();
+        persistence::save_project_with(root, &project, &mut persistence::KnownFiles::default())
+            .unwrap();
+        root.join("Bloco.modelo.json")
+    }
+
+    #[test]
+    fn files_import_a_model_from_another_project_with_its_texture_and_script() {
+        let base = std::env::temp_dir().join(format!("oxy-mcp-modelo-{}", new_id()));
+        let model = model_source(&base.join("Escalada"));
+        // An old project: the first write organizes it in folders, and the answer follows.
+        let dir = base.join("Zumbis");
+        let file = dir.join(persistence::PROJECT_FILE);
+        let project = editing::blank_project("Zumbis", SceneKind::ThreeD).unwrap();
+        persistence::save_project(&file, &project).unwrap();
+        let project_arg = dir.display().to_string();
+        let mut tools = Tools::default();
+        let mut call = |extra: Json| on_files(&mut tools, &project_arg, "oxy_import", extra);
+        let path = model.display().to_string();
+
+        // Options images and sounds take are refused, before the project is read.
+        let error = call(json!({"path": path, "apply_to": "Porta"})).unwrap_err();
+        assert!(error.contains("place_model"), "{error}");
+        let error = call(json!({"paths": [path]})).unwrap_err();
+        assert!(
+            error.contains("importe cada .modelo.json sozinho"),
+            "{error}"
+        );
+
+        let imported = call(json!({"path": path})).unwrap();
+        assert_eq!(imported["kind"], "model");
+        assert_eq!(imported["name"], "Bloco");
+        assert_eq!(imported["source_project"], "Escalada");
+        assert!(imported["converted"].is_object(), "{imported}");
+        assert!(imported["saved"].is_string() && imported["previous_version"].is_string());
+        // Organized in folders: the paths are the ones the save gave.
+        let model_path = imported["path"].as_str().unwrap().to_owned();
+        assert!(model_path.ends_with("Bloco.modelo.json"), "{imported}");
+        assert!(dir.join(&model_path).is_file(), "{model_path}");
+        let texture = &imported["textures"][0];
+        assert_eq!(
+            (&texture["name"], &texture["how"]),
+            (&json!("Textura"), &json!("copied"))
+        );
+        let texture_path = texture["path"].as_str().unwrap();
+        assert!(!texture_path.starts_with("assets/"), "{imported}");
+        assert!(dir.join(texture_path).is_file(), "{texture_path}");
+        assert_eq!(
+            imported["scripts"],
+            json!([{"name": "Pista/porta.luau", "how": "copied"}])
+        );
+        assert!(dir.join("Pista/porta.luau").is_file());
+        let (saved, _) = persistence::open_project(&file).unwrap();
+        let asset = saved.asset(imported["asset"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            (asset.kind, asset.name.as_str()),
+            (AssetKind::Model, "Bloco")
+        );
+
+        // Again: the texture is the same image, so relinked; the name and the ID taken here.
+        let again = call(json!({"path": path})).unwrap();
+        assert_eq!(again["name"], "Bloco 2");
+        assert_eq!(again["textures"][0]["how"], "relinked");
+        assert_eq!(again["scripts"][0]["how"], "present");
+        let warnings = again["warnings"].to_string();
+        assert!(warnings.contains("Bloco 2"), "{warnings}");
+        assert!(again.get("converted").is_none(), "{again}");
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn files_a_model_with_a_folder_organizes_an_old_project_only_when_it_comes() {
+        let base = std::env::temp_dir().join(format!("oxy-mcp-modelo-pasta-{}", new_id()));
+        let model = model_source(&base.join("Escalada"));
+        let path = model.display().to_string();
+        let old = |name: &str| {
+            let dir = base.join(name);
+            let file = dir.join(persistence::PROJECT_FILE);
+            let project = editing::blank_project(name, SceneKind::ThreeD).unwrap();
+            persistence::save_project(&file, &project).unwrap();
+            (dir, file)
+        };
+        let mut tools = Tools::default();
+
+        // A file that is not there is refused before the project is organized in folders.
+        let (dir, file) = old("Zumbis");
+        let project_arg = dir.display().to_string();
+        let saved = std::fs::read(&file).unwrap();
+        let missing = base
+            .join("Escalada/Blocoo.modelo.json")
+            .display()
+            .to_string();
+        let error = on_files(
+            &mut tools,
+            &project_arg,
+            "oxy_import",
+            json!({"path": missing, "folder": "Modelos"}),
+        )
+        .unwrap_err();
+        assert!(error.contains("Não foi possível abrir"), "{error}");
+        assert!(!error.contains("organizado em pastas"), "{error}");
+        assert_eq!(
+            std::fs::read(&file).unwrap(),
+            saved,
+            "the project as it was"
+        );
+        assert!(!dir.join("Modelos").exists());
+
+        // The model comes: the project is organized first, and the model and its image go in
+        // the folder.
+        let imported = on_files(
+            &mut tools,
+            &project_arg,
+            "oxy_import",
+            json!({"path": path, "folder": "Modelos"}),
+        )
+        .unwrap();
+        assert!(imported["converted"].is_object(), "{imported}");
+        assert_eq!(imported["path"], "Modelos/Bloco.modelo.json");
+        assert!(dir.join("Modelos/Bloco.modelo.json").is_file());
+        let texture = imported["textures"][0]["path"].as_str().unwrap();
+        assert!(texture.starts_with("Modelos/"), "{imported}");
+        assert!(dir.join(texture).is_file(), "{texture}");
+        let (opened, _) = persistence::open_project(&file).unwrap();
+        assert_eq!(opened.layout, Layout::Tree);
+
+        // A save that fails takes the copies away again.
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let dir = base.join("Pastas");
+            let file = dir.join(persistence::PROJECT_FILE);
+            let mut project = editing::blank_project("Pastas", SceneKind::ThreeD).unwrap();
+            project.layout = Layout::Tree;
+            std::fs::create_dir_all(&dir).unwrap();
+            persistence::save_project_with(
+                &file,
+                &project,
+                &mut persistence::KnownFiles::default(),
+            )
+            .unwrap();
+            let held = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(1)
+                .open(&file)
+                .unwrap();
+            let error = on_files(
+                &mut tools,
+                &dir.display().to_string(),
+                "oxy_import",
+                json!({"path": path}),
+            )
+            .unwrap_err();
+            drop(held);
+            assert!(!error.is_empty());
+            assert!(!dir.join("Textura.png").exists(), "{error}");
+            assert!(!dir.join("Pista").exists(), "{error}");
+            let (opened, _) = persistence::open_project(&file).unwrap();
+            assert!(
+                !opened.assets.iter().any(|a| a.kind == AssetKind::Model),
+                "{error}"
+            );
+        }
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn a_model_import_goes_to_the_editor_that_has_the_project_open() {
+        let dir = std::env::temp_dir().join(format!("oxy-mcp-modelo-vivo-{}", new_id()));
+        let project = serde_json::to_value(Project::new("Ao vivo")).unwrap();
+        fake_editor(&dir, None, None, project);
+        let mut tools = Tools {
+            agents_dir: Some(dir.clone()),
+            ..Tools::default()
+        };
+        let path = r"C:\Jogos\Escalada\Bloco.modelo.json";
+        let answer: Json = serde_json::from_str(
+            &tools
+                .call("oxy_import", &json!({"path": path, "folder": "Modelos"}))
+                .unwrap()
+                .text,
+        )
+        .unwrap();
+        // The editor imports it (oxy_editor's import_model_agent), with the arguments as given.
+        assert_eq!(answer["method"], "import");
+        assert_eq!(answer["params"], json!({"path": path, "folder": "Modelos"}));
+        // A refusal the arguments already show never reaches the editor.
+        let error = tools
+            .call("oxy_import", &json!({"path": path, "kind": "texture"}))
+            .unwrap_err();
+        assert!(error.contains("kind vale para PNG e WAV"), "{error}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn console_options_reach_the_editor_and_bad_ones_never_do() {
+        let dir = std::env::temp_dir().join(format!("oxy-mcp-console-vivo-{}", new_id()));
+        let project = serde_json::to_value(Project::new("Ao vivo")).unwrap();
+        fake_editor(&dir, None, None, project);
+        let mut tools = Tools {
+            agents_dir: Some(dir.clone()),
+            ..Tools::default()
+        };
+        let args = json!({"since": 7, "origin": "jogo", "limit": 5, "level": "warn",
+                          "script": "Pista/porta.luau"});
+        let answer: Json =
+            serde_json::from_str(&tools.call("oxy_console", &args).unwrap().text).unwrap();
+        // Every option the editor's ConsoleQuery reads, as given.
+        assert_eq!(answer["method"], "console");
+        assert_eq!(
+            answer["params"],
+            json!({"since": 7, "origin": "jogo", "limit": 5, "level": "warn",
+                   "script": "Pista/porta.luau"})
+        );
+        // Absent options go as null, which the editor reads as not given.
+        let answer: Json = serde_json::from_str(
+            &tools
+                .call("oxy_console", &json!({"level": "error"}))
+                .unwrap()
+                .text,
+        )
+        .unwrap();
+        assert_eq!(answer["params"]["level"], "error");
+        assert_eq!(answer["params"]["script"], Json::Null);
+        assert_eq!(
+            query::ConsoleQuery::parse(&answer["params"]).unwrap(),
+            query::ConsoleQuery::parse(&json!({"level": "error"})).unwrap()
+        );
+        for (args, expected) in [
+            (json!({"level": ["warn"]}), "level inválido"),
+            (
+                json!({"script": "../porta.luau"}),
+                "caminho de script inválido",
+            ),
+        ] {
+            let error = tools.call("oxy_console", &args).unwrap_err();
+            assert!(error.contains(expected), "{error}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn answers_from_an_editor_of_another_version_say_so() {
+        let server = export::engine_version();
+        let base = std::env::temp_dir().join(format!("oxy-mcp-versoes-{}", new_id()));
+        let project = serde_json::to_value(Project::new("Ao vivo")).unwrap();
+        let tools_in = |dir: &Path| Tools {
+            agents_dir: Some(dir.to_owned()),
+            ..Tools::default()
+        };
+        fn call(tools: &mut Tools, tool: &str, args: Json) -> Result<Json, String> {
+            tools
+                .call(tool, &args)
+                .map(|output| serde_json::from_str(&output.text).unwrap())
+        }
+        let studio = json!({"what": "mesh", "entity": "e"});
+
+        // An older editor: every answer that came from it says so, in one field.
+        let dir = base.join("antigo");
+        fake_editor(&dir, Some("0.0.1"), Some("0.0.1"), project.clone());
+        let mut tools = tools_in(&dir);
+        let status = call(&mut tools, "oxy_status", json!({})).unwrap();
+        assert_eq!(status["server"]["version"], server);
+        assert_eq!(status["editors"][0]["editor"], "0.0.1");
+        let warning = status["editors"][0]["version_warning"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(
+            warning,
+            format!(
+                "Versões diferentes: o editor é a OXY Engine 0.0.1 e este servidor MCP é a \
+                 {server}. Um comando ou campo que só um dos dois conhece é recusado ou ignorado; \
+                 use o oxy-mcp da pasta desse editor."
+            )
+        );
+        assert!(status.get("version_warning").is_none(), "{status}");
+        let tree = call(&mut tools, "oxy_scene", json!({})).unwrap();
+        assert_eq!(tree["method"], "scene_tree");
+        assert_eq!(tree["version_warning"], warning);
+        // An answer made here from the editor's document says it too.
+        let run = call(&mut tools, "oxy_simulate", json!({"seconds": 0.1})).unwrap();
+        assert_eq!(run["version_warning"], warning);
+        assert!(run["seconds"].as_f64().unwrap() > 0., "{run}");
+        // An exact read keeps every digit of its floats.
+        let exact = tools.call("oxy_studio", &studio).unwrap().text;
+        let third = format!("{}", 1_f32 / 3.);
+        assert!(exact.contains(&format!("\"third\":{third}")), "{exact}");
+        let exact: Json = serde_json::from_str(&exact).unwrap();
+        assert_eq!(exact["version_warning"], warning);
+        // A refusal ends with it: it may be the very command the other version lacks.
+        let rename = json!({"commands": [{"op": "rename_project", "name": "Novo"}]});
+        let error = call(&mut tools, "oxy_apply", rename.clone()).unwrap_err();
+        assert_eq!(
+            error,
+            format!("Comando 1 (novo) não reconhecido [{warning}]")
+        );
+        // An answer in plain text ends with it in brackets, and its image stays.
+        let shot = tools.call("oxy_screenshot", &json!({})).unwrap();
+        assert!(
+            shot.text.starts_with("Vista do editor, 4×2"),
+            "{}",
+            shot.text
+        );
+        assert!(
+            shot.text.ends_with(&format!(" [{warning}]")),
+            "{}",
+            shot.text
+        );
+        assert_eq!(shot.image.as_deref(), Some("iVBORw0KGgo="));
+        // A call that reached no editor says nothing of versions.
+        let catalog = call(&mut tools, "oxy_catalog", json!({"what": "api"}));
+        assert!(!format!("{catalog:?}").contains("Versões diferentes"));
+
+        // The same version: nothing is added, whatever the editor's file says.
+        let dir = base.join("igual");
+        fake_editor(&dir, Some(&server), Some("9.9.9"), project.clone());
+        let mut tools = tools_in(&dir);
+        let status = call(&mut tools, "oxy_status", json!({})).unwrap();
+        assert_eq!(status["editors"][0]["editor"], server);
+        assert!(status["editors"][0].get("version_warning").is_none());
+        let tree = call(&mut tools, "oxy_scene", json!({})).unwrap();
+        assert_eq!(tree.as_object().unwrap().len(), 2, "{tree}");
+        let error = call(&mut tools, "oxy_apply", rename).unwrap_err();
+        assert_eq!(error, "Comando 1 (novo) não reconhecido");
+        let shot = tools.call("oxy_screenshot", &json!({})).unwrap();
+        assert_eq!(shot.text, "Vista do editor, 4×2 (\"perspective\").");
+
+        // An editor whose channel says no version: the one of its file counts.
+        let dir = base.join("arquivo");
+        fake_editor(&dir, None, Some("0.0.2"), project.clone());
+        let mut tools = tools_in(&dir);
+        let tree = call(&mut tools, "oxy_scene", json!({})).unwrap();
+        let warning = tree["version_warning"].as_str().unwrap();
+        assert!(
+            warning.contains("o editor é a OXY Engine 0.0.2"),
+            "{warning}"
+        );
+        // Neither says one: nothing to compare.
+        let dir = base.join("calado");
+        fake_editor(&dir, None, None, project.clone());
+        let mut tools = tools_in(&dir);
+        let tree = call(&mut tools, "oxy_scene", json!({})).unwrap();
+        assert!(tree.get("version_warning").is_none(), "{tree}");
+
+        // A newer editor's project has names this server does not know: said in Portuguese,
+        // without serde's text, and the refusal ends with both versions.
+        let mut newer = project.clone();
+        newer["mundo"] = json!({"terreno": true});
+        let dir = base.join("novo");
+        fake_editor(&dir, Some("9.9.9"), None, newer.clone());
+        let mut tools = tools_in(&dir);
+        for args in [
+            json!({"seconds": 0.1}),
+            json!({"seconds": 0.1, "screenshot": true}),
+        ] {
+            let error = call(&mut tools, "oxy_simulate", args).unwrap_err();
+            assert!(
+                error.starts_with(
+                    "O projeto aberto no editor tem o campo `mundo`, que este servidor MCP não \
+                     conhece: o editor e o servidor são de versões diferentes. [Versões \
+                     diferentes: o editor é a OXY Engine 9.9.9 e este servidor MCP é a "
+                ),
+                "{error}"
+            );
+            assert!(
+                !error.contains("unknown") && !error.contains("expected"),
+                "{error}"
+            );
+        }
+        // Two development builds of one version cannot be told apart, and the text says so.
+        let dir = base.join("mesma");
+        fake_editor(&dir, Some(&server), None, newer);
+        let mut tools = tools_in(&dir);
+        let error = call(&mut tools, "oxy_simulate", json!({"seconds": 0.1})).unwrap_err();
+        assert_eq!(
+            error,
+            format!(
+                "O projeto aberto no editor tem o campo `mundo`, que este servidor MCP não \
+                 conhece: os dois dizem a versão {server}, mas duas compilações de \
+                 desenvolvimento da mesma versão podem ser diferentes. Use o oxy-mcp da pasta \
+                 desse editor."
+            )
+        );
+        // Content that cannot be used for another reason is explained too.
+        let mut broken = project;
+        broken.as_object_mut().unwrap().remove("name");
+        let dir = base.join("quebrado");
+        fake_editor(&dir, None, None, broken);
+        let mut tools = tools_in(&dir);
+        let error = call(&mut tools, "oxy_simulate", json!({"seconds": 0.1})).unwrap_err();
+        assert!(
+            error.starts_with(
+                "Este servidor MCP não conseguiu ler o projeto que o editor enviou (falta o \
+                 campo `name`): o editor deve ser de uma versão diferente da deste servidor MCP"
+            ),
+            "{error}"
+        );
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn the_project_summary_tells_the_size_of_its_files_against_what_oxy_reads() {
+        let dir = std::env::temp_dir().join(format!("oxy-mcp-tamanho-{}", new_id()));
+        moved_outside(&dir);
+        let mut tools = Tools::default();
+        let args = json!({"project": dir.display().to_string()});
+        let output = tools.call("oxy_project", &args).unwrap();
+        let summary: Json = serde_json::from_str(&output.text).unwrap();
+        let bytes = |path: &str| std::fs::metadata(dir.join(path)).unwrap().len();
+        assert_eq!(
+            summary["file_size"],
+            json!({
+                "project": bytes(persistence::PROJECT_FILE),
+                "limit": persistence::DOCUMENT_LIMIT,
+                "largest_model": {"name": "Torre", "bytes": bytes("Pista/Torre.modelo.json")},
+            }),
+            "{summary}"
+        );
+        assert_eq!(persistence::DOCUMENT_LIMIT, 64 * 1024 * 1024);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_text_field_joins_an_answer_without_touching_the_rest() {
+        let output = |text: &str| Output {
+            text: text.to_owned(),
+            image: Some("png".into()),
+        };
+        let told = with_text_field(output(r#"{"a":0.1,"b":[1e-30]}"#), "aviso", "diz \"isto\"");
+        assert_eq!(told.text, r#"{"a":0.1,"b":[1e-30],"aviso":"diz \"isto\""}"#);
+        assert_eq!(told.image.as_deref(), Some("png"));
+        assert_eq!(with_text_field(output("{}"), "a", "b").text, r#"{"a":"b"}"#);
+        assert_eq!(with_text_field(output("[1]"), "a", "b").text, "[1]");
     }
 }

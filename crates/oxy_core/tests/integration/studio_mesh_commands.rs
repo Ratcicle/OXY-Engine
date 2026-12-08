@@ -744,16 +744,70 @@ fn transform_scales_turns_and_moves_as_the_gizmo_does() {
 
 #[test]
 fn mirror_solidify_and_shading_work_on_the_whole_mesh() {
-    // Across the pivot, as Espelhar geometria.
+    // Across the pivot, as Espelhar geometria. With the piece on one side of the plane the
+    // halves are welded without asking, as the card opens there.
     let mut project = with_shape("Cube", "Caixa");
     named_mut(&mut project, "Caixa").transform.pivot = [0.5, 0., 0.];
-    same_as_core(
+    let report = same_as_core(
         &mut project,
         "Caixa",
         None,
         json!({"type": "mirror", "axis": "x"}),
         |mesh, _| studio_mesh::mirror_about(mesh, Axis::X, true, 0.5).unwrap(),
     );
+    assert!(report.get("notes").is_none(), "{report}");
+    // A new shape is centred on its pivot, across the plane: without `weld` the copy comes as a
+    // shell of its own, and the answer says so.
+    let mut project = with_shape("Cube", "Caixa");
+    let report = same_as_core(
+        &mut project,
+        "Caixa",
+        None,
+        json!({"type": "mirror", "axis": "x"}),
+        |mesh, _| studio_mesh::mirror_about(mesh, Axis::X, false, 0.).unwrap(),
+    );
+    assert_eq!(
+        report["notes"]["0"],
+        json!([studio_mesh::MIRROR_NOT_WELDED])
+    );
+    // Asked for there, the weld is refused with what to do, wherever the plane was put across
+    // the piece; with the plane on its border it is the weld of the card.
+    for about in [json!("pivot"), json!("origin"), json!(0.2)] {
+        let mut project = with_shape("Cube", "Caixa");
+        let before = project.clone();
+        let error = apply(
+            &mut project,
+            json!([{"op": "mesh_edit", "entity": "Caixa",
+                    "edit": {"type": "mirror", "axis": "x", "weld": true, "about": about}}]),
+        )
+        .unwrap_err();
+        for said in ["de um lado só do plano do espelho", "desligue a solda"] {
+            assert!(error.contains(said), "{about}: {error}");
+        }
+        // Through the pivot, moving it is the way; by the origin or a number, `about` is.
+        if about == "pivot" {
+            assert!(error.contains("pivô"), "{about}: {error}");
+        } else {
+            assert!(
+                error.contains(studio_mesh::MIRROR_CROSSES_ABOUT),
+                "{about}: {error}"
+            );
+            assert!(
+                error.contains("about") && !error.contains("pivô"),
+                "{error}"
+            );
+        }
+        assert!(project == before, "{about}");
+    }
+    let mut project = with_shape("Cube", "Caixa");
+    let report = same_as_core(
+        &mut project,
+        "Caixa",
+        None,
+        json!({"type": "mirror", "axis": "x", "weld": true, "about": -0.5}),
+        |mesh, _| studio_mesh::mirror_about(mesh, Axis::X, true, -0.5).unwrap(),
+    );
+    assert!(report.get("notes").is_none(), "{report}");
     let mut project = with_shape("Cube", "Caixa");
     same_as_core(
         &mut project,
@@ -840,6 +894,44 @@ fn painted(side: u32) -> (Project, TextureCache, Id) {
     // As read from its PNG: nothing to save.
     images.mark_saved();
     (project, images, texture)
+}
+
+/// An unwrap carries the paint with the faces and leaves their old places transparent: an
+/// extrude that gets its walls there says so, naming them.
+#[test]
+fn new_faces_on_a_transparent_part_of_the_texture_are_told() {
+    let extrude = json!({"op": "mesh_edit", "entity": "Caixa", "select": top(),
+                         "edit": {"type": "extrude", "distance": 0.5}});
+    for carry in [true, false] {
+        let (mut project, mut images, texture) = painted(128);
+        let unwrap = json!({"op": "uv_edit", "entity": "Caixa", "carry_paint": carry,
+                            "edit": {"type": "unwrap", "angle": 90, "density": 24}});
+        let report = run(&mut project, &mut images, json!([unwrap, extrude.clone()])).unwrap();
+        if !carry {
+            assert!(report["notes"].get("1").is_none(), "{report}");
+            continue;
+        }
+        let note = report["notes"]["1"][0].as_str().expect("the note");
+        assert!(
+            note.starts_with(
+                "4 faces novas de Caixa ficaram numa parte transparente da textura e não aparecem"
+            ),
+            "{note}"
+        );
+        // The select the note gives paints them.
+        let select = &note[note.find('{').unwrap()..=note.rfind('}').unwrap()];
+        let select: Json = serde_json::from_str(select).unwrap();
+        assert_eq!(select["ids"].as_array().unwrap().len(), 4);
+        let fill = json!({"op": "paint", "entity": "Caixa", "steps": [
+            {"type": "fill_faces", "select": select, "color": "#FF0000"}]});
+        run(&mut project, &mut images, json!([fill])).unwrap();
+        let image = images.get(&texture).unwrap();
+        let red = image
+            .pixels
+            .chunks_exact(4)
+            .filter(|p| **p == [255, 0, 0, 255]);
+        assert!(red.count() > 100);
+    }
 }
 
 /// The inset of the top face that needs room for its walls, and a texture side on which that

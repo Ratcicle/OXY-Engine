@@ -1,5 +1,5 @@
 {
-  "schema_version": 6,
+  "schema_version": 7,
   "layout": "Tree",
   "id": "02000000-0000-4000-8000-00000000012c",
   "name": "Guia de scripts · Carta e energia",
@@ -64,10 +64,6 @@
           "controller": null,
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
@@ -125,10 +121,6 @@
           "controller": null,
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
@@ -217,10 +209,6 @@
             "binding_attribute": "",
             "max_value": 100.0
           },
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "scripts": [
             {
               "path": "carta.luau"
@@ -301,10 +289,6 @@
             "binding_attribute": "Energia",
             "max_value": 100.0
           },
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
@@ -379,10 +363,6 @@
             "binding_object": "02000000-0000-4000-8000-000000000137",
             "binding_attribute": "Vida",
             "max_value": 100.0
-          },
-          "graph": {
-            "nodes": [],
-            "edges": []
           },
           "clips": [],
           "model_source": null

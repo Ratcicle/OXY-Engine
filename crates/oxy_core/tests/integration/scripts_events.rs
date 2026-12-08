@@ -1,11 +1,10 @@
 //! Scripts hear events through callbacks with fixed names, as tasks of the runtime: on each
-//! object's turn in scene order, after its graph and in the order of its list of scripts. A
-//! script adds its tasks and nothing else to a graph project's state.
+//! object's turn in scene order, in the order of its list of scripts. A script that only reads
+//! adds nothing to the state but its place in the document.
 use oxy_core::{
     animation::{AnimationEvent, Clip},
     character::{CharacterConfig, MovementEvent},
     document::*,
-    graph::{Edge, Node},
     physics3d::{Collider3d, CollisionShape},
     runtime::{FIXED_DT, InputFrame, Runtime, RuntimeOptions},
     script::{ScriptRef, ScriptSources},
@@ -26,29 +25,6 @@ fn step(rt: &mut Runtime, steps: usize) {
     }
 }
 
-fn node(e: &mut Entity, operation: &str, params: &[(&str, Value)]) -> Id {
-    let mut node = Node::new(operation, [0.; 2]);
-    for (key, value) in params {
-        node.params.insert((*key).into(), value.clone());
-    }
-    let id = node.id.clone();
-    e.graph.nodes.push(node);
-    id
-}
-
-fn link(e: &mut Entity, from: &Id, to: &Id) {
-    e.graph.edges.push(Edge {
-        from_node: from.clone(),
-        from_port: "exec".into(),
-        to_node: to.clone(),
-        to_port: "exec".into(),
-    });
-}
-
-fn text(text: &str) -> Value {
-    Value::Text(text.into())
-}
-
 fn attach(e: &mut Entity, paths: &[&str]) {
     e.scripts = paths.iter().copied().map(ScriptRef::new).collect();
 }
@@ -67,19 +43,15 @@ fn attribute(rt: &Runtime, id: &str, name: &str) -> Value {
 }
 
 #[test]
-fn each_object_runs_its_graph_then_its_scripts_in_scene_order() {
+fn each_object_runs_its_scripts_in_the_order_of_its_list_in_scene_order() {
     let mut project = Project::new("Ordem");
-    let mut ids = Vec::new();
-    for name in ["A", "B"] {
+    // The second object lists its scripts the other way round.
+    for (name, paths) in [
+        ("A", ["scripts/um.luau", "scripts/dois.luau"]),
+        ("B", ["scripts/dois.luau", "scripts/um.luau"]),
+    ] {
         let mut e = Entity::new(name, None);
-        let start = node(&mut e, "event.scene_start", &[]);
-        let started = node(&mut e, "debug.message", &[("message", text("início"))]);
-        link(&mut e, &start, &started);
-        let tick = node(&mut e, "event.step", &[]);
-        let ticked = node(&mut e, "debug.message", &[("message", text("passo"))]);
-        link(&mut e, &tick, &ticked);
-        attach(&mut e, &["scripts/um.luau", "scripts/dois.luau"]);
-        ids.push((e.id.clone(), started, ticked));
+        attach(&mut e, &paths);
         project.scenes[0].entities.push(e);
     }
     let script = |name: &str| {
@@ -93,22 +65,13 @@ fn each_object_runs_its_graph_then_its_scripts_in_scene_order() {
         &project,
         &[("scripts/um.luau", &one), ("scripts/dois.luau", &two)],
     );
-    let expected = |what: &str, graph_node: fn(&(Id, Id, Id)) -> &Id| -> Vec<String> {
-        ids.iter()
-            .zip(["A", "B"])
-            .flat_map(|(ids, name)| {
-                [
-                    format!("[{} / {}] {what}", ids.0, graph_node(ids)),
-                    format!("{name} · um {what}"),
-                    format!("{name} · dois {what}"),
-                ]
-            })
-            .collect()
+    let expected = |what: &str| {
+        ["A · um", "A · dois", "B · dois", "B · um"].map(|who| format!("{who} {what}"))
     };
-    assert_eq!(lines_since(&rt, 0), expected("início", |ids| &ids.1));
+    assert_eq!(lines_since(&rt, 0), expected("início"));
     let from = rt.logs_written();
     step(&mut rt, 1);
-    assert_eq!(lines_since(&rt, from), expected("passo", |ids| &ids.2));
+    assert_eq!(lines_since(&rt, from), expected("passo"));
 }
 
 const LISTENER: &str = r#"local M = {}
@@ -165,7 +128,7 @@ fn every_callback_hears_its_event() {
         ],
     );
     assert_eq!(lines_since(&rt, 0), ["Ouvinte · start"]);
-    // A script that hears on_pause gives the scene a pause menu, as the node does.
+    // A script that hears on_pause gives the scene a pause menu.
     assert!(rt.has_pause_menu());
     let from = rt.logs_written();
     rt.play_animation(&listener_id, &clip_id, true).unwrap();
@@ -336,121 +299,133 @@ fn characters_tell_their_own_scripts_how_they_move() {
 }
 
 #[test]
+fn the_character_event_has_the_properties_names_and_keeps_the_nodes_names() {
+    // L16: own_velocity, horizontal_velocity, support_point and support_normal as the
+    // properties read them; relative, horizontal, point and normal kept as synonyms. In a side
+    // event, point and normal are the contact's: contact_point and contact_normal name them,
+    // and support_point and support_normal stay the support's.
+    let mut project = Project::new("Evento");
+    let scene = &mut project.scenes[0];
+    scene.kind = SceneKind::ThreeD;
+    let mut floor = Entity::new("Chão", Some(Primitive::Cube));
+    floor.dimensions = [40., 1., 40.];
+    floor.transform.position = [0., -0.5, 0.];
+    floor.physics3d = Some(Collider3d {
+        shape: CollisionShape::Box {
+            size: floor.dimensions,
+        },
+        ..Default::default()
+    });
+    let mut wall = Entity::new("Parede", Some(Primitive::Cube));
+    wall.dimensions = [0.4, 3., 6.];
+    wall.transform.position = [2., 1.5, 0.];
+    wall.physics3d = Some(Collider3d {
+        shape: CollisionShape::Box {
+            size: wall.dimensions,
+        },
+        ..Default::default()
+    });
+    let mut body = Entity::new("Corredor", None);
+    body.character3d = Some(CharacterConfig::default());
+    body.transform.position[1] = 1.;
+    attach(&mut body, &["scripts/corpo.luau"]);
+    scene.entities.extend([floor, wall, body]);
+    let source = r#"--!strict
+local M = {}
+function M.on_step(self: Object, dt: number)
+    if self.character.grounded then
+        self.character:set_velocity(vector.create(3, 0, 0))
+    end
+end
+function M.on_character(self: Object, event: CharacterEvent)
+    local synonyms = event.own_velocity == event.relative
+        and event.horizontal_velocity == event.horizontal
+    if event.kind == "land" then
+        print("land", synonyms, event.support_point == event.point,
+            event.support_normal == event.normal, event.support_normal.y > 0.9,
+            event.contact_point == nil, event.contact_normal == nil)
+    elseif event.kind == "side" then
+        local point, normal = event.contact_point, event.contact_normal
+        print("side", synonyms, point == event.point, normal == event.normal,
+            normal ~= nil and math.abs(normal.x) > 0.9, event.contact and event.contact.name,
+            event.support_normal.y > 0.9, event.support_point ~= point)
+    end
+end
+return M
+"#;
+    let mut rt = run(&project, &[("scripts/corpo.luau", source)]);
+    step(&mut rt, 120);
+    let all: Vec<&str> = rt.logs.iter().map(|l| l.text.as_str()).collect();
+    assert!(
+        all.contains(&"Corredor · land true true true true true true"),
+        "{all:?}"
+    );
+    assert!(
+        all.contains(&"Corredor · side true true true true Parede true true"),
+        "{all:?}"
+    );
+    assert_eq!(rt.script_errors().count(), 0, "{all:?}");
+}
+
+#[test]
 fn copies_hear_on_start_once_the_queue_reaches_them() {
     let mut project = Project::new("Cópias");
     let mut mould = Entity::new("Molde", None);
     attach(&mut mould, &["scripts/molde.luau"]);
     let mut factory = Entity::new("Fábrica", None);
-    let start = node(&mut factory, "event.scene_start", &[]);
-    let copy = node(
-        &mut factory,
-        "action.spawn",
-        &[("target", Value::Object(Some(mould.id.clone())))],
-    );
-    let after = node(
-        &mut factory,
-        "debug.message",
-        &[("message", text("copiou"))],
-    );
-    link(&mut factory, &start, &copy);
-    link(&mut factory, &copy, &after);
-    let factory_id = factory.id.clone();
+    attach(&mut factory, &["scripts/fabrica.luau"]);
     project.scenes[0].entities.extend([factory, mould]);
+    let copies = "local M = {}\nfunction M.on_start(self)\n    scene.get('Molde'):clone()\n    \
+                  print('copiou')\nend\nreturn M\n";
     let source = "local M = {}\nfunction M.on_start(self) print('nasceu') end\nreturn M\n";
-    let rt = run(&project, &[("scripts/molde.luau", source)]);
-    let lines = lines_since(&rt, 0);
-    // The factory's flow goes on first; then the Molde's own start, then the copy's.
-    assert_eq!(lines.len(), 3, "{lines:?}");
-    assert!(lines[0].starts_with(&format!("[{factory_id} / ")) && lines[0].ends_with("copiou"));
-    assert_eq!(lines[1..], ["Molde · nasceu", "Molde (cópia) · nasceu"]);
-}
-
-#[test]
-fn a_graph_that_stops_leaves_the_objects_scripts_running() {
-    let mut project = Project::new("Misto");
-    let mut broken = Entity::new("Quebrado", None);
-    broken.attributes.insert("Passos".into(), Value::Number(0.));
-    let tick = node(&mut broken, "event.step", &[]);
-    let fail = node(
-        &mut broken,
-        "attribute.set",
-        &[("attribute", text("Nada")), ("value", Value::Number(1.))],
-    );
-    link(&mut broken, &tick, &fail);
-    attach(&mut broken, &["scripts/conta.luau"]);
-    // Turning the graph off once the script's timer waits leaves the scripts and their timers.
-    let mut off = Entity::new("Desligado", None);
-    off.attributes.insert("Passos".into(), Value::Number(0.));
-    let start = node(&mut off, "event.scene_start", &[]);
-    let wait = node(
-        &mut off,
-        "control.wait",
-        &[("seconds", Value::Number(0.05))],
-    );
-    let stop = node(
-        &mut off,
-        "action.component",
+    let rt = run(
+        &project,
         &[
-            ("component", text("behavior")),
-            ("enabled", Value::Bool(false)),
+            ("scripts/fabrica.luau", copies),
+            ("scripts/molde.luau", source),
         ],
     );
-    link(&mut off, &start, &wait);
-    link(&mut off, &wait, &stop);
-    attach(&mut off, &["scripts/conta.luau"]);
-    let (broken_id, off_id) = (broken.id.clone(), off.id.clone());
-    project.scenes[0].entities.extend([broken, off]);
-    let source = "local M = {}\nfunction M.on_start(self) self:every(0.1, M.tick) end\n\
-                  function M.on_step(self) self.attr.Passos += 1 end\nfunction M.tick(self) \
-                  self.attr.Passos += 100 end\nreturn M\n";
-    let mut rt = run(&project, &[("scripts/conta.luau", source)]);
-    step(&mut rt, 60);
-    assert!(
-        rt.logs
-            .iter()
-            .any(|l| l.text.ends_with("Comportamento interrompido.")),
-        "{:?}",
-        rt.logs
+    // The factory's call goes on first; then the Molde's own start, then the copy's.
+    assert_eq!(
+        lines_since(&rt, 0),
+        [
+            "Fábrica · copiou",
+            "Molde · nasceu",
+            "Molde (cópia) · nasceu"
+        ]
     );
-    for id in [&broken_id, &off_id] {
-        assert_eq!(attribute(&rt, id, "Passos"), Value::Number(60. + 1000.));
-    }
 }
 
 #[test]
-fn a_script_adds_nothing_but_its_document_to_a_graph_projects_state() {
+fn a_script_that_only_reads_adds_nothing_but_its_document_to_the_state() {
     let mut project = Project::new("Contador");
     let mut counter = Entity::new("Contador", None);
     counter
         .attributes
         .insert("Passos".into(), Value::Number(0.));
-    let tick = node(&mut counter, "event.step", &[]);
-    let wait = node(
-        &mut counter,
-        "control.wait",
-        &[("seconds", Value::Number(0.2))],
-    );
-    let message = node(&mut counter, "debug.message", &[("message", text("tique"))]);
-    link(&mut counter, &tick, &wait);
-    link(&mut counter, &wait, &message);
+    attach(&mut counter, &["scripts/tique.luau"]);
     project.scenes[0].entities.push(counter);
-    let mut scripted = project.clone();
+    let mut watched = project.clone();
     attach(
-        &mut scripted.scenes[0].entities[0],
-        &["scripts/quieto.luau"],
+        &mut watched.scenes[0].entities[0],
+        &["scripts/tique.luau", "scripts/quieto.luau"],
     );
-    let source = "local M = {}\nfunction M.on_start(self) local _ = self.attr.Passos end\n\
-                  function M.on_step(self, dt) local _ = self.attr.Passos + dt end\nreturn M\n";
-    let digest = |with_script: bool| {
-        let project = if with_script { &scripted } else { &project };
-        let mut rt = run(project, &[("scripts/quieto.luau", source)]);
-        assert_eq!(rt.has_script_host(), with_script);
+    let tick = "local M = {}\nfunction M.on_start() end\nfunction M.on_step(self)\n    \
+                self.attr.Passos += 1\n    self:after(0.2, M.tick)\nend\n\
+                function M.tick(self) print('tique', self.attr.Passos) end\nreturn M\n";
+    let quiet = "local M = {}\nfunction M.on_start(self) local _ = self.attr.Passos end\n\
+                 function M.on_step(self, dt) local _ = self.attr.Passos + dt end\nreturn M\n";
+    let digest = |project: &Project| {
+        let files = [("scripts/tique.luau", tick), ("scripts/quieto.luau", quiet)];
+        let mut rt = run(project, &files);
         step(&mut rt, 45);
+        assert!(rt.logs.len() > 20 && rt.script_errors().count() == 0);
+        assert!(rt.pending_tasks() > 0);
         rt.state_digest()
             .parts
             .into_iter()
             .filter(|p| p.name != "document")
             .collect::<Vec<_>>()
     };
-    assert_eq!(digest(true), digest(false));
+    assert_eq!(digest(&watched), digest(&project));
 }

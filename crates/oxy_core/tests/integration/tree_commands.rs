@@ -78,11 +78,14 @@ fn files(root: &Path) -> BTreeMap<String, Vec<u8>> {
     found
 }
 
+/// The script of the fixture's door.
+const DOOR: &[u8] = b"return { on_start = function() audio.play(\"Pulo\") end }\n";
+
 /// A project in folders saved in a folder of its own: the image `Imagens/Pedra.png` on the box
-/// Caixa, the sound `Sons/Pulo.wav` a node of the box plays, the unused sounds `Sons/Bip.wav`
-/// and `Menu/Clique.wav`, `scripts/porta.luau` attached to Porta and to the block of the model
-/// Torre (`Torre.modelo.json`, placed once), and in Menu a Thumbs.db, a `.vscode` folder and
-/// notes whose name the root has too.
+/// Caixa, the sound `Sons/Pulo.wav`, the unused sounds `Sons/Bip.wav` and `Menu/Clique.wav`,
+/// `scripts/porta.luau`, which plays Pulo, attached to Porta and to the block of the model Torre
+/// (`Torre.modelo.json`, placed once), and in Menu a Thumbs.db, a `.vscode` folder and notes
+/// whose name the root has too.
 struct Fixture {
     root: PathBuf,
 }
@@ -98,7 +101,7 @@ impl Fixture {
         put(&root, "Menu/notas.txt", b"notas do menu");
         put(&root, "Menu/.vscode/settings.json", b"{}");
         put(&root, "notas.txt", b"notas da raiz");
-        put(&root, "scripts/porta.luau", b"return {}\n");
+        put(&root, "scripts/porta.luau", DOOR);
         let mut project = Project::new("Árvore");
         project.layout = Layout::Tree;
         let scene = project.start_scene.clone();
@@ -114,14 +117,11 @@ impl Fixture {
             id
         };
         let image = add("Pedra", "Imagens/Pedra.png", AssetKind::Texture);
-        let sound = add("Pulo", "Sons/Pulo.wav", AssetKind::Audio);
+        add("Pulo", "Sons/Pulo.wav", AssetKind::Audio);
         add("Bip", "Sons/Bip.wav", AssetKind::Audio);
         add("Clique", "Menu/Clique.wav", AssetKind::Audio);
         let mut cube = Entity::new("Caixa", Some(Primitive::Cube));
         cube.material.texture = Some(image);
-        let mut play = oxy_core::graph::Node::new("action.sound", [0., 0.]);
-        play.params.insert("asset".into(), Value::Text(sound));
-        cube.graph.nodes.push(play);
         let mut door = Entity::new("Porta", Some(Primitive::Cube));
         door.scripts.push(ScriptRef::new("scripts/porta.luau"));
         let group = Entity::new("Torre", None);
@@ -314,7 +314,7 @@ fn each_tree_command_moves_its_files_and_references_and_undoes_and_redoes() {
     assert_eq!(session.asset("Pulo").path, "Corrida/Pulo.wav");
     assert_eq!(session.scripts("Porta"), ["Corrida/porta.luau"]);
     assert!(root.join("Corrida/Sons").is_dir());
-    // A sound renamed renames its file; nodes keep its ID.
+    // A sound renamed renames its file and keeps its ID.
     let pulo = session.asset("Pulo").id.clone();
     step(
         &mut session,
@@ -1100,5 +1100,47 @@ fn the_trash_says_what_it_holds_and_each_step_what_it_did_to_the_files() {
     assert_eq!(
         fs_ops::trash_contents(root).unwrap(),
         fs_ops::Emptied::default()
+    );
+}
+
+#[test]
+fn a_model_replaced_from_a_turned_copy_keeps_its_root_in_its_file() {
+    // As the editor runs an agent's batch on a project in folders: placed turned and scaled,
+    // edited, replaced from that copy, saved and opened again, the model places as before.
+    let fixture = Fixture::new("raiz");
+    let root = &fixture.root;
+    let mut session = Session::open(root);
+    session
+        .run(json!([
+            {"op": "create_scene", "name": "Pátio", "kind": "3d"},
+            {"op": "place_model", "scene": "Pátio", "model": "Torre", "name": "Torre girada",
+             "rotation": [0.0, 90.0, 0.0], "scale": [2.0, 2.0, 2.0]},
+            {"op": "create_entity", "kind": {"type": "shape", "shape": "Cube"},
+             "name": "Ameia", "parent": "$1", "position": [0.0, 1.0, 0.0]},
+        ]))
+        .unwrap();
+    let replaced = session
+        .run(
+            json!([{"op": "save_model", "scene": "Pátio", "entity": "Torre girada",
+                      "replace": "Torre"}]),
+        )
+        .unwrap();
+    assert_eq!(
+        replaced["notes"]["0"][0],
+        "A raiz do modelo continua com o nome \"Torre\", a rotação [0°, 0°, 0°] e a escala \
+         [1, 1, 1] da raiz anterior"
+    );
+    session.save();
+    let mut session = Session::open(root);
+    let placed = session
+        .run(json!([{"op": "place_model", "scene": "Pátio", "model": "Torre"}]))
+        .unwrap();
+    let id = placed["created"]["0"][0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(placed["created"]["0"][0]["name"], "Torre");
+    assert_eq!(placed["created"]["0"].as_array().unwrap().len(), 3);
+    let again = session.project.find_entity(&id, "id").unwrap().1;
+    assert_eq!(
+        (again.transform.rotation, again.transform.scale),
+        ([0.; 3], [1.; 3])
     );
 }

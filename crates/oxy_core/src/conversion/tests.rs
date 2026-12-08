@@ -217,7 +217,7 @@ fn converts_in_place_with_a_full_backup_and_the_names_of_the_library() {
     let text = fs::read_to_string(&file).unwrap();
     fs::write(
         &file,
-        text.replacen("\"schema_version\": 6", "\"schema_version\": 5", 1),
+        text.replacen("\"schema_version\": 7", "\"schema_version\": 5", 1),
     )
     .unwrap();
     let before = files(&old.root);
@@ -259,12 +259,6 @@ fn converts_in_place_with_a_full_backup_and_the_names_of_the_library() {
         Some(&pieces),
         old.asset(&old.project, "checkpoint-modelo").model.as_ref()
     );
-    // No backup of the format beside the project file: the copy below keeps it.
-    assert!(
-        after.keys().all(|path| !path.contains(".schema-")),
-        "{:?}",
-        after.keys()
-    );
     // The strict load reads it whole, and so does opening, without a word.
     let loaded = persistence::load_project(&old.root).unwrap();
     assert_eq!(&loaded, project);
@@ -272,7 +266,7 @@ fn converts_in_place_with_a_full_backup_and_the_names_of_the_library() {
     assert_eq!(&opened, project);
     assert!(report.warnings.is_empty(), "{:?}", report.warnings);
     assert!(!old.root.join(JOURNAL).exists());
-    // The copy of the project as it was, which opens as it did.
+    // The copy of the project as it was, which opens as it did, and no other of its format.
     let backup = backup_of(&old.root);
     let name = backup.file_name().unwrap().to_string_lossy().into_owned();
     assert!(name.starts_with("antes-das-pastas-2"), "{name}");
@@ -306,8 +300,9 @@ fn converts_in_place_with_a_full_backup_and_the_names_of_the_library() {
     assert_eq!(moved["models"], json!(["Modelos/Checkpoint.modelo.json"]));
 }
 
-#[test]
-fn a_crash_at_any_point_is_finished_or_undone_at_the_next_opening() {
+/// A crash at one step in every four of a conversion, from the step `first`, is finished or
+/// undone at the next opening. The four tests below run side by side and take every step.
+fn assert_crashes_recover(first: usize) {
     quiet_crashes();
     let template = Old::new("modelo");
     let start = files(&template.root);
@@ -340,7 +335,7 @@ fn a_crash_at_any_point_is_finished_or_undone_at_the_next_opening() {
     ] {
         assert!(steps.iter().any(phase), "{steps:?}");
     }
-    for step in steps {
+    for step in steps.into_iter().skip(first).step_by(4) {
         let old = template.copy("queda");
         let crashed = catch_unwind(AssertUnwindSafe(|| {
             convert_with(
@@ -393,6 +388,26 @@ fn a_crash_at_any_point_is_finished_or_undone_at_the_next_opening() {
             assert_eq!(files(&old.root), done, "{step:?}");
         }
     }
+}
+
+#[test]
+fn a_crash_at_any_point_is_finished_or_undone_at_the_next_opening_1() {
+    assert_crashes_recover(0);
+}
+
+#[test]
+fn a_crash_at_any_point_is_finished_or_undone_at_the_next_opening_2() {
+    assert_crashes_recover(1);
+}
+
+#[test]
+fn a_crash_at_any_point_is_finished_or_undone_at_the_next_opening_3() {
+    assert_crashes_recover(2);
+}
+
+#[test]
+fn a_crash_at_any_point_is_finished_or_undone_at_the_next_opening_4() {
+    assert_crashes_recover(3);
 }
 
 #[cfg(windows)]
@@ -524,13 +539,24 @@ fn a_folder_with_other_files_stays_in_the_old_layout() {
     assert_eq!(files(&old.root), before);
     assert!(!old.root.join(".oxy").exists());
     let told = preview(&old.root, &old.project);
-    assert!(told.text.contains("continua nele ao salvar"), "{told:?}");
-    // Moving the photos is the person's to do: the editor's notice stays until dismissed.
-    assert!(!told.informational);
+    // The person's save asks what to do with the photos, so the notice only tells that.
+    assert_eq!(
+        told.text,
+        "Este projeto está no formato antigo da OXY. A pasta tem 2 imagens, sons ou modelos que \
+         ele não usa (assets/fundo.png, Fotos/praia.png): ao salvar, a OXY pergunta se os inclui \
+         ou se organiza o projeto numa pasta nova."
+    );
+    assert!(told.informational);
+    // One alone is told as one, here and in the refusal.
+    fs::remove_file(old.root.join("assets/fundo.png")).unwrap();
+    let told = preview(&old.root, &old.project).text;
+    assert!(told.contains("tem 1 imagem, som ou modelo que ele não usa (Fotos/praia.png)"));
+    assert!(told.contains("pergunta se o inclui"), "{told}");
+    let error = old.convert(Who::Person).unwrap_err().to_string();
+    assert!(error.contains("mova esse arquivo para fora"), "{error}");
     // The note and the scripts are no reason: without the photos, it says what saving does,
     // only information, which goes away by itself.
     fs::remove_dir_all(old.root.join("Fotos")).unwrap();
-    fs::remove_file(old.root.join("assets/fundo.png")).unwrap();
     let told = preview(&old.root, &old.project);
     assert!(told.text.contains("Ao salvar, a OXY o organiza em pastas (1 imagem em Imagens/, 3 sons em Sons/, 1 modelo em Modelos/, os scripts ficam onde estão)"), "{told:?}");
     assert!(told.informational);
@@ -679,11 +705,22 @@ fn pixels_not_saved_yet_go_to_the_new_name() {
 #[test]
 fn an_agent_conversion_leaves_a_note_for_the_editor() {
     let old = Old::new("agente");
-    let converted = old.convert(Who::Agent).unwrap();
+    let mut converted = old.convert(Who::Agent).unwrap();
     let summary = converted.summary.clone().unwrap();
     assert!(
         summary.starts_with("O agente organizou o projeto em pastas"),
         "{summary}"
+    );
+    // The note comes first in the lines told, the warnings after it.
+    assert!(!converted.notes.is_empty());
+    converted.warnings.push("Um aviso".into());
+    let note: Vec<&String> = std::iter::once(&summary).chain(&converted.notes).collect();
+    let lines: Vec<&String> = converted.lines().collect();
+    assert_eq!(converted.note_lines(), note.len());
+    assert_eq!(lines[..converted.note_lines()], note[..]);
+    assert_eq!(
+        lines[converted.note_lines()..],
+        converted.warnings.iter().collect::<Vec<_>>()[..]
     );
     let note = agent_note(&old.root);
     assert_eq!(note[0], summary);
@@ -715,6 +752,29 @@ fn a_document_of_the_old_layout_never_goes_over_a_project_organized_meanwhile() 
         "{error}"
     );
     assert_eq!(fs::read(old.root.join(PROJECT_FILE)).unwrap(), saved);
+}
+
+/// 0.6 puts nodes in a project of the old layout that this OXY has open: no opening takes it any
+/// more, and organizing it in folders does not write over it.
+#[test]
+fn a_project_that_got_nodes_outside_is_not_organized() {
+    let old = Old::new("nos-de-fora");
+    let file = old.root.join(PROJECT_FILE);
+    let mut saved: Json = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    saved["schema_version"] = 5.into();
+    saved["scenes"][0]["entities"][0]["graph"] = json!({"nodes": [{}]});
+    fs::write(&file, serde_json::to_vec(&saved).unwrap()).unwrap();
+    let before = files(&old.root);
+    for who in [Who::Person, Who::Agent] {
+        let error = old.convert(who).unwrap_err();
+        assert!(
+            matches!(&error, ConversionError::Kept(why) if why.contains("tem 1 nó em 1 objeto")),
+            "{error}"
+        );
+    }
+    assert_eq!(files(&old.root), before);
+    assert!(!old.root.join(".oxy/backup").exists());
+    assert!(!old.root.join(JOURNAL).exists());
 }
 
 /// Converts `old` in place, stopping at `step` as a crash would.
@@ -974,10 +1034,10 @@ fn only_the_files_the_old_layout_named_after_ids_are_old_assets() {
 fn the_backup_is_named_by_its_date_and_numbered_when_taken() {
     let root = temp("data");
     let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_792_713_600 + 3723);
-    let first = free_backup(&root, at);
+    let first = dated(&root, BACKUP, at);
     assert_eq!(first, ".oxy/backup/antes-das-pastas-20261023-010203");
     fs::create_dir_all(root.join(&first)).unwrap();
-    assert_eq!(free_backup(&root, at), format!("{first}-2"));
+    assert_eq!(dated(&root, BACKUP, at), format!("{first}-2"));
     fs::remove_dir_all(root).unwrap();
 }
 

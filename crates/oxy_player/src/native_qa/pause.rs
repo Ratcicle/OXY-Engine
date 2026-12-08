@@ -80,7 +80,7 @@ impl PausePlayerQa {
         let fired = rt
             .logs
             .iter()
-            .filter(|line| line.text.ends_with("] disparo"))
+            .filter(|line| line.text == "Disparo · disparo")
             .count();
         let captured = oxy_render::input::cursor_captured(ctx);
         let engine_window = self.label("Jogo pausado").is_some();
@@ -319,10 +319,9 @@ fn native_player_game_pause_workflow() {
     isolate_progress();
     let output = oxy_core::qa::output_dir("v0.6/player-pause");
     std::fs::create_dir_all(&output).unwrap();
-    let fixture = std::env::temp_dir()
-        .join(format!("oxy-player-pause-{}", new_id()))
-        .join(persistence::PROJECT_FILE);
-    persistence::save_project(&fixture, &pause_menu::fixture()).unwrap();
+    let folder = std::env::temp_dir().join(format!("oxy-player-pause-{}", new_id()));
+    pause_menu::save(&folder, &pause_menu::fixture());
+    let fixture = folder.join(persistence::PROJECT_FILE);
     let report = Arc::new(Mutex::new(Report::default()));
     let shared = report.clone();
     let artifacts = output.clone();

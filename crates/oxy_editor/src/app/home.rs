@@ -110,6 +110,60 @@ const PARKOUR: Example = Example {
     source: "examples/parkour",
 };
 
+/// The sentence under the home screen's title.
+const OPENING: &str = "Cenas 2D e 3D · Modelagem · Pintura · Animação · Scripts em Luau";
+
+/// What a card of the home screen does when clicked.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum HomeAction {
+    NewProject,
+    OpenProject,
+    Parkour,
+    Sample,
+}
+
+/// A card of the home screen: its icon, its title (which native QA clicks by), the sentence
+/// that explains it and what it does.
+struct HomeCard {
+    icon: Icon,
+    title: &'static str,
+    text: &'static str,
+    action: HomeAction,
+}
+
+/// The two ways to start, the first in the accent colour.
+const START: [HomeCard; 2] = [
+    HomeCard {
+        icon: Icon::Plus,
+        title: "Novo projeto",
+        text: "Comece com uma cena 2D ou 3D vazia.",
+        action: HomeAction::NewProject,
+    },
+    HomeCard {
+        icon: Icon::Folder,
+        title: "Abrir projeto",
+        text: "Escolha o arquivo project.oxy.json de uma pasta.",
+        action: HomeAction::OpenProject,
+    },
+];
+
+/// The bundled examples, in the order of the screen.
+const EXAMPLES: [HomeCard; 2] = [
+    HomeCard {
+        icon: Icon::Game,
+        title: "OXY Parkour",
+        text: "Jogo completo em primeira pessoa, feito com scripts em Luau: menu, pista, \
+               cronômetro, pausa, recorde salvo e música.",
+        action: HomeAction::Parkour,
+    },
+    HomeCard {
+        icon: Icon::Examples,
+        title: "Projeto de exemplo",
+        text: "Três cenas para explorar. Abre como cópia; ao salvar, você escolhe a pasta.",
+        action: HomeAction::Sample,
+    },
+];
+
 fn bundled_example(exe: &Path, example: Example) -> Option<PathBuf> {
     let dir = exe.parent()?;
     let mut candidates = vec![dir.join(example.folder).join(persistence::PROJECT_FILE)];
@@ -179,21 +233,6 @@ impl Editor {
         if !self.home.visible {
             self.home.example_copy = true;
             self.log("Exemplo aberto como cópia. Salvar solicitará uma nova pasta; o exemplo original será preservado.");
-        }
-    }
-
-    fn open_laboratory(&mut self) {
-        let result = (|| {
-            let project = oxy_core::guide_recipes::movement_laboratory()?;
-            let path = std::env::temp_dir()
-                .join(format!("oxy-laboratory-{}", new_id()))
-                .join(persistence::PROJECT_FILE);
-            persistence::save_project(&path, &project)?;
-            Ok::<_, String>(path)
-        })();
-        match result {
-            Ok(path) => self.transition(Transition::Laboratory(path)),
-            Err(e) => self.home.error = Some(e),
         }
     }
 
@@ -317,49 +356,17 @@ impl Editor {
                 .font(theme::medium(22.))
                 .color(theme::TEXT),
         );
-        ui.label(
-            RichText::new("Cenas 2D e 3D · Modelagem · Pintura · Animação · Lógica visual")
-                .size(12.5)
-                .color(theme::TEXT_MUTED),
-        );
+        ui.label(RichText::new(OPENING).size(12.5).color(theme::TEXT_MUTED));
         ui.add_space(16.);
-        let start = [
-            (
-                Icon::Plus,
-                "Novo projeto",
-                "Comece com uma cena 2D ou 3D vazia.",
-            ),
-            (
-                Icon::Folder,
-                "Abrir projeto",
-                "Escolha o arquivo project.oxy.json de uma pasta.",
-            ),
-        ];
-        let examples = [
-            (
-                Icon::Examples,
-                "Projeto de exemplo",
-                "Três cenas para explorar. Abre como cópia; ao salvar, você escolhe a pasta.",
-            ),
-            (
-                Icon::Track,
-                "Laboratório 3D · movimento",
-                "Pista com rampas, gelo, plataformas e checkpoints feitos com nós.",
-            ),
-            (
-                Icon::Game,
-                "OXY Parkour",
-                "Parkour em primeira pessoa: pista com checkpoints, plataformas que giram, cronômetro, pausa, recorde salvo e música.",
-            ),
-        ];
-        let clicked = |ui: &mut egui::Ui, cards: &[(Icon, &str, &str)], first_primary: bool| {
+        let clicked = |ui: &mut egui::Ui, cards: &[HomeCard], first_primary: bool| {
             let mut clicked = None;
             if pairs {
                 let gap = 8.;
                 let width = (ui.available_width() - gap) / 2.;
+                // Every card of the group takes the height of the tallest.
                 let height = cards
                     .iter()
-                    .map(|(_, _, text)| action_card_height(ui, width, text))
+                    .map(|card| action_card_height(ui, width, card))
                     .fold(0., f32::max);
                 for (row, pair) in cards.chunks(2).enumerate() {
                     if row > 0 {
@@ -367,32 +374,39 @@ impl Editor {
                     }
                     ui.horizontal_top(|ui| {
                         ui.spacing_mut().item_spacing.x = gap;
-                        for (i, (icon, title, text)) in pair.iter().enumerate() {
-                            let index = 2 * row + i;
-                            let primary = first_primary && index == 0;
-                            if action_card(ui, *icon, title, text, primary, width, height).clicked()
-                            {
-                                clicked = Some(index);
+                        for (i, card) in pair.iter().enumerate() {
+                            let primary = first_primary && row == 0 && i == 0;
+                            if action_card(ui, card, primary, width, height).clicked() {
+                                clicked = Some(card.action);
                             }
                         }
                     });
                 }
             } else {
                 let width = ui.available_width();
-                for (i, (icon, title, text)) in cards.iter().enumerate() {
-                    let height = action_card_height(ui, width, text);
+                for (i, card) in cards.iter().enumerate() {
+                    let height = action_card_height(ui, width, card);
                     let primary = first_primary && i == 0;
-                    if action_card(ui, *icon, title, text, primary, width, height).clicked() {
-                        clicked = Some(i);
+                    if action_card(ui, card, primary, width, height).clicked() {
+                        clicked = Some(card.action);
                     }
                     ui.add_space(8. - ui.spacing().item_spacing.y);
                 }
             }
             clicked
         };
-        match clicked(ui, &start, true) {
-            Some(0) => self.new_project_dialog(),
-            Some(_) => {
+        let mut action = clicked(ui, &START, true);
+        ui.add_space(20.);
+        ui.label(
+            RichText::new("EXEMPLOS")
+                .font(theme::medium(11.))
+                .color(theme::TEXT_MUTED),
+        );
+        ui.add_space(4.);
+        action = clicked(ui, &EXAMPLES, false).or(action);
+        match action {
+            Some(HomeAction::NewProject) => self.new_project_dialog(),
+            Some(HomeAction::OpenProject) => {
                 if let Some(path) = rfd::FileDialog::new()
                     .set_title("Abrir projeto OXY")
                     .add_filter("Projeto OXY", &["json"])
@@ -401,19 +415,8 @@ impl Editor {
                     self.transition(Transition::Open(path));
                 }
             }
-            None => {}
-        }
-        ui.add_space(20.);
-        ui.label(
-            RichText::new("EXEMPLOS")
-                .font(theme::medium(11.))
-                .color(theme::TEXT_MUTED),
-        );
-        ui.add_space(4.);
-        match clicked(ui, &examples, false) {
-            Some(0) => self.open_example(SAMPLE),
-            Some(1) => self.open_laboratory(),
-            Some(_) => self.open_example(PARKOUR),
+            Some(HomeAction::Parkour) => self.open_example(PARKOUR),
+            Some(HomeAction::Sample) => self.open_example(SAMPLE),
             None => {}
         }
     }
@@ -726,21 +729,24 @@ fn action_card_text(ui: &egui::Ui, width: f32, text: &str) -> std::sync::Arc<egu
     )
 }
 
-fn action_card_height(ui: &egui::Ui, width: f32, text: &str) -> f32 {
-    let body = 18. + 2. + action_card_text(ui, width, text).size().y;
-    body.max(CARD_ICON) + 2. * 12.
+/// The height of the block of title and description.
+fn action_card_body(ui: &egui::Ui, width: f32, card: &HomeCard) -> f32 {
+    18. + 2. + action_card_text(ui, width, card.text).size().y
+}
+
+fn action_card_height(ui: &egui::Ui, width: f32, card: &HomeCard) -> f32 {
+    action_card_body(ui, width, card).max(CARD_ICON) + 2. * 12.
 }
 
 /// Large button with an icon tile, a title and one explaining sentence.
 fn action_card(
     ui: &mut egui::Ui,
-    icon: Icon,
-    title: &str,
-    text: &str,
+    card: &HomeCard,
     primary: bool,
     width: f32,
     height: f32,
 ) -> egui::Response {
+    let title = card.title;
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
     icons::register_qa(ui, title, rect);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, title));
@@ -778,12 +784,12 @@ fn action_card(
     icons::paint(
         ui,
         Rect::from_center_size(tile.center(), Vec2::splat(18.)),
-        icon,
+        card.icon,
         ink,
     );
-    let body = action_card_text(ui, width, text);
+    let body = action_card_text(ui, width, card.text);
     let left = tile.right() + 12.;
-    let top = rect.center().y - (18. + 2. + body.size().y) / 2.;
+    let top = rect.center().y - action_card_body(ui, width, card) / 2.;
     painter.text(
         egui::pos2(left, top),
         egui::Align2::LEFT_TOP,
@@ -798,6 +804,46 @@ fn action_card(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn each_card_does_what_its_title_says_in_the_order_of_the_screen() {
+        let cards = |cards: &[HomeCard]| -> Vec<(&str, HomeAction)> {
+            cards.iter().map(|c| (c.title, c.action)).collect()
+        };
+        assert_eq!(
+            cards(&START),
+            [
+                ("Novo projeto", HomeAction::NewProject),
+                ("Abrir projeto", HomeAction::OpenProject),
+            ]
+        );
+        assert_eq!(
+            cards(&EXAMPLES),
+            [
+                ("OXY Parkour", HomeAction::Parkour),
+                ("Projeto de exemplo", HomeAction::Sample),
+            ]
+        );
+        assert!(OPENING.ends_with("· Scripts em Luau"));
+    }
+
+    #[test]
+    fn the_example_cards_are_as_tall_as_their_descriptions() {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let mut heights = Vec::new();
+        for _ in 0..2 {
+            let _ = ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    heights = [436., 400.]
+                        .map(|width| EXAMPLES.map(|card| action_card_height(ui, width, &card)))
+                        .to_vec();
+                });
+            });
+        }
+        // Two by two (436 points) both descriptions take 2 lines; in the wide column (400
+        // points) the parkour's takes 3.
+        assert_eq!(heights, [[76., 76.], [92., 76.]]);
+    }
     #[test]
     fn recents_are_bounded_deduplicated_and_reordered() {
         let mut paths = Vec::new();
@@ -846,8 +892,167 @@ mod tests {
             );
         }
     }
+    /// The middle of the text `wanted`, when `shape` draws it.
+    fn text_at(shape: &egui::Shape, wanted: &str) -> Option<egui::Pos2> {
+        match shape {
+            egui::Shape::Text(text) if text.galley.text() == wanted => {
+                Some(text.visual_bounding_rect().center())
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| text_at(shape, wanted)),
+            _ => None,
+        }
+    }
+
+    /// Every file under `root`, OXY's own folder included, with its bytes.
+    fn everything(root: &Path) -> std::collections::BTreeMap<PathBuf, Option<Vec<u8>>> {
+        let mut found = std::collections::BTreeMap::new();
+        let mut pending = vec![root.to_owned()];
+        while let Some(folder) = pending.pop() {
+            for entry in std::fs::read_dir(&folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    pending.push(path.clone());
+                }
+                found.insert(path.clone(), std::fs::read(path).ok());
+            }
+        }
+        found
+    }
+
+    /// A project with nodes: a double click on its file (which the editor opens when it starts),
+    /// Abrir projeto and the recent projects, all [`Transition::Open`] but the first, tell so in
+    /// the dialog, leave the open project and its changes alone and write nothing.
     #[test]
-    fn examples_open_as_copies_in_folders_and_the_parkour_with_its_scripts() {
+    fn a_project_with_nodes_is_told_in_a_dialog_and_left_as_it_was() {
+        use crate::app::headless::Headless;
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../oxy_core/tests/fixtures");
+        let dir = std::env::temp_dir().join(format!("oxy-editor-nos-{}", new_id()));
+        for path in [
+            persistence::PROJECT_FILE,
+            "Modelos/Ladrilho que cai.modelo.json",
+        ] {
+            let bytes = std::fs::read(fixtures.join("com-nos/formato-6").join(path)).unwrap();
+            persistence::safe_write(&dir.join(path), &bytes).unwrap();
+        }
+        // Left by an OXY that is gone: looking at the lock would take it away.
+        persistence::safe_write(&dir.join(".oxy/editor.lock"), b"{}").unwrap();
+        let before = everything(&dir);
+        let file = dir.join(persistence::PROJECT_FILE);
+        let texts = [
+            "Este projeto usa nós",
+            "Disco com nós tem 11 nós em 2 objetos, e esta versão da OXY não usa mais nós.",
+            "Nada foi alterado. Para abrir este projeto, use a OXY 0.7.2.",
+            "Entendi",
+        ];
+        for home in [true, false] {
+            let project = oxy_core::document::Project::new("Aberto");
+            let mut h = Headless::new(project, Default::default(), None);
+            h.editor.home.visible = home;
+            h.frame(Vec::new());
+            // A change not saved, which nothing asks about.
+            h.editor.state.project.name = "Mudado".into();
+            let recent = h.editor.home.recent.clone();
+            type Open = fn(&mut Editor, PathBuf);
+            let opens: [(Open, egui::Key); 2] = [
+                (|editor, path| editor.open(path), egui::Key::Escape),
+                (
+                    |editor, path| editor.transition(Transition::Open(path)),
+                    egui::Key::Enter,
+                ),
+            ];
+            for (open, key) in opens {
+                for path in [&file, &dir] {
+                    open(&mut h.editor, path.clone());
+                    h.frame(Vec::new());
+                    h.frame(Vec::new());
+                    for text in texts {
+                        assert!(h.shows(text), "{text}: {:?}", h.texts);
+                    }
+                    assert!(!h.asks_to_save());
+                    assert_eq!(h.editor.state.project.name, "Mudado");
+                    assert_eq!(h.editor.home.visible, home);
+                    assert_eq!(h.editor.home.recent, recent);
+                    assert!(h.editor.path.is_none() && h.editor.lock.is_none());
+                    let told = h.editor.console.messages.last().unwrap();
+                    assert!(
+                        told.starts_with("Não foi possível abrir: Disco com nós tem 11 nós")
+                            && told.contains("Objetos com nós: "),
+                        "{told}"
+                    );
+                    assert!(everything(&dir) == before);
+                    h.key(key, egui::Modifiers::NONE);
+                    h.frame(Vec::new());
+                    assert!(!h.shows(texts[0]), "{:?}", h.texts);
+                }
+            }
+            h.editor.open(file.clone());
+            h.frame(Vec::new());
+            h.frame(Vec::new());
+            let at = h
+                .shapes
+                .iter()
+                .find_map(|clipped| text_at(&clipped.shape, "Entendi"))
+                .unwrap();
+            h.frame(vec![egui::Event::PointerMoved(at)]);
+            h.frame(vec![h.button(at, true)]);
+            h.frame(vec![h.button(at, false)]);
+            h.frame(Vec::new());
+            assert!(!h.shows(texts[0]), "{:?}", h.texts);
+        }
+        assert!(everything(&dir) == before);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A project of format 6, in folders, is saved at once: nothing asks to organize it.
+    #[test]
+    fn a_project_of_format_6_in_folders_is_saved_without_organizing_it_again() {
+        use crate::app::headless::Headless;
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../oxy_core/tests/fixtures/formato-6");
+        let dir = std::env::temp_dir().join(format!("oxy-editor-formato-6-{}", new_id()));
+        for path in [
+            persistence::PROJECT_FILE,
+            "Sala/Porta.modelo.json",
+            "Sala/Porta.wav",
+            "Sala/porta.luau",
+        ] {
+            let bytes = std::fs::read(fixture.join(path)).unwrap();
+            persistence::safe_write(&dir.join(path), &bytes).unwrap();
+        }
+        let project = oxy_core::document::Project::new("Vazio");
+        let mut h = Headless::new(project, Default::default(), None);
+        h.editor.open(dir.join(persistence::PROJECT_FILE));
+        h.frame(Vec::new());
+        let told = &h.editor.console.messages;
+        assert!(
+            told.iter().any(|line| line.contains(
+                "do formato 6. O original continua intacto. Ao salvar, os arquivos como estão \
+                 agora ficam guardados em .oxy/backup/; a OXY 0.7.2 e as anteriores não abrem o \
+                 novo formato."
+            )),
+            "{told:?}"
+        );
+        assert!(
+            told.iter().all(|line| !line.contains("formato antigo")),
+            "{told:?}"
+        );
+        assert!(!h.editor.organize_first());
+        assert!(h.editor.save());
+        let kept: Vec<PathBuf> = std::fs::read_dir(dir.join(".oxy/backup"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        for path in [persistence::PROJECT_FILE, "Sala/Porta.modelo.json"] {
+            let original = std::fs::read(fixture.join(path)).unwrap();
+            assert!(std::fs::read(kept[0].join(path)).unwrap() == original);
+            assert!(std::fs::read(dir.join(path)).unwrap() != original);
+        }
+        drop(h);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn examples_open_as_copies_in_folders_with_their_scripts() {
         let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         for example in [SAMPLE, PARKOUR] {
             let source = repository
@@ -882,17 +1087,15 @@ mod tests {
             let attached = oxy_core::script::attached_paths(&project);
             assert!(scripts.unreadable.is_empty(), "{:?}", scripts.unreadable);
             assert!(attached.iter().all(|path| scripts.files.contains_key(path)));
-            if example.folder == PARKOUR.folder {
-                // The parkour is in folders already and runs on scripts, every one of them
-                // copied as the example has it.
-                let theirs = persistence::load_scripts(source.parent().unwrap()).unwrap();
-                assert!(!attached.is_empty());
-                assert_eq!(scripts, theirs);
-                assert_eq!(
-                    persistence::load_project_lazy(&source).unwrap(),
-                    persistence::load_project_lazy(&copy).unwrap()
-                );
-            }
+            // The examples are in folders already and run on scripts, every one of them copied
+            // as the example has it.
+            let theirs = persistence::load_scripts(source.parent().unwrap()).unwrap();
+            assert!(!attached.is_empty());
+            assert_eq!(scripts, theirs);
+            assert_eq!(
+                persistence::load_project_lazy(&source).unwrap(),
+                persistence::load_project_lazy(&copy).unwrap()
+            );
             std::fs::remove_dir_all(root).unwrap();
         }
     }

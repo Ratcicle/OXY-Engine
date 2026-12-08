@@ -598,6 +598,16 @@ return M
         rt.disabled_scripts().collect::<Vec<_>>(),
         [(id.as_str(), PATH)]
     );
+    // The limit carries the stack where it was met, as the timers' does.
+    let errors = rt.script_error_counts();
+    assert_eq!(
+        errors[0].stack,
+        [oxy_core::script::StackFrame {
+            path: PATH.into(),
+            line: 4,
+            function: Some("on_message".into()),
+        }]
+    );
 
     // Scripts that each send a lot stop no one: past the scene's messages, a send fails.
     let crowd = "local M = {}\nfunction M.on_start(self)\n    for i = 1, 1000 do self:send(\"oi\") \
@@ -984,7 +994,6 @@ fn a_replay_and_a_vm_made_anew_with_memory_and_messages_stay_identical() {
         "seconds": 3,
         "check_replay": true,
         "check_vm_reset": true,
-        "actions": "none",
         "ui": false
     }))
     .unwrap();
@@ -1048,7 +1057,7 @@ return M
         object("Leve", &["scripts/leve.luau"]),
     ]);
     let request: SimulationRequest =
-        serde_json::from_value(json!({ "seconds": 0.5, "actions": "none", "ui": false })).unwrap();
+        serde_json::from_value(json!({ "seconds": 0.5, "ui": false })).unwrap();
     let (report, _) = headless::run_with_scripts(
         &project,
         sources(&[(PATH, source), ("scripts/leve.luau", light)]),
@@ -1071,15 +1080,13 @@ return M
 }
 
 #[test]
-fn graph_projects_stay_as_they_were_under_the_check_of_a_vm_made_anew() {
-    let project = persistence::load_project(&crate::parkour_example::fixture()).unwrap();
+fn projects_without_scripts_stay_as_they_were_under_the_check_of_a_vm_made_anew() {
+    let project = persistence::load_project(&crate::old_formats::fixture("formato-5")).unwrap();
     let request = |vm: bool| -> SimulationRequest {
         serde_json::from_value(json!({
             "seconds": 8,
             "check_vm_reset": vm,
-            "actions": "none",
-            "ui": false,
-            "inputs": [{ "type": "click", "at": 0.5, "entity": "Jogar" }]
+            "ui": false
         }))
         .unwrap()
     };

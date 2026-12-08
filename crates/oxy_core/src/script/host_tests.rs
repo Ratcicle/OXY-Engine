@@ -293,6 +293,14 @@ fn nothing_hidden_is_reachable_and_globals_cannot_be_written() {
             "scripts/teste.luau:1: variáveis globais não existem nos scripts (contador)"
         )
     );
+    // One named as a callback was meant for the module.
+    let (rt, _) = single("function on_start(self) end");
+    assert_eq!(
+        rt.logs[0].text,
+        "scripts/teste.luau:1: on_start é uma função do módulo: escreva function \
+         Modulo.on_start(self) na tabela que o script devolve (local Modulo = {} … return Modulo). \
+         Os objetos com este script ficam sem ele."
+    );
 }
 
 #[test]
@@ -569,7 +577,7 @@ fn a_script_that_does_not_load_is_told_once_and_its_objects_run_without_it() {
 
 #[test]
 fn projects_without_scripts_create_no_vm_and_keep_their_state_parts() {
-    let mut project = Project::new("Só grafo");
+    let mut project = Project::new("Sem scripts");
     project.scenes[0].entities.push(Entity::new("Caixa", None));
     let scene = project.start_scene.clone();
     let mut rt = Runtime::new(&project, &scene).unwrap();
@@ -679,8 +687,8 @@ return M
         ("infinite", "o atributo Numero não aceita infinito nem NaN"),
         (
             "missing",
-            "o atributo Novo não existe neste objeto; declare-o em Modulo.attributes (anexar o \
-             script de novo cria o que falta) ou crie-o no objeto",
+            "o atributo Novo não existe neste objeto; declare-o em Modulo.attributes e anexe o \
+             script de novo depois do teste, o que cria os que faltam, ou crie-o no objeto",
         ),
     ] {
         let e = failed(call(&mut rt, &id, function));

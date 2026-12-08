@@ -18,17 +18,49 @@ pub enum Axis {
     Z,
 }
 
+/// Why a weld is refused on a mesh that crosses the plane (see [`crosses`]), and what to do.
+pub const CROSSES: &str = "Com a solda ligada, a peça precisa ficar de um lado só do plano do \
+    espelho, e esta o atravessa: há vértices dos dois lados. Leve o pivô até a borda onde as \
+    metades se encontram, corte a peça no plano e apague um dos lados, ou desligue a solda.";
+
+/// How near the plane a vertex is welded on it: a hundred-thousandth of the size of the mesh.
+/// None for an empty mesh.
+fn tolerance(mesh: &EditableMesh) -> Option<f32> {
+    let (min, max) = mesh.prepared().bounds?;
+    Some(((max - min).max_element() * 1e-5).max(1e-7))
+}
+
+/// Whether `mesh` crosses the plane of the mirror: it has vertices on both sides of it, farther
+/// than the weld reaches. A welded copy of such a mesh would run through it, so [`apply`] refuses
+/// the weld there; without the weld the copy is a shell of its own, wherever it lands.
+pub fn crosses(mesh: &EditableMesh, axis: Axis) -> bool {
+    let Some(tolerance) = tolerance(mesh) else {
+        return false;
+    };
+    let axis = axis as usize;
+    let beyond = |sign: f32| {
+        mesh.data()
+            .vertices
+            .iter()
+            .any(|vertex| vertex.position[axis] * sign > tolerance)
+    };
+    beyond(1.) && beyond(-1.)
+}
+
 /// With `weld`, the two halves share the vertices on the plane and lose the faces lying on it,
-/// so half a model becomes a closed whole. Without it the copy is a separate shell. The copy is
-/// what comes back selected: one face for each face copied, or its triangles (see `reversed`).
+/// so half a model becomes a closed whole: the mesh has to be on one side of the plane, and one
+/// that crosses it is refused. Without it the copy is a separate shell. The copy is what comes
+/// back selected: one face for each face copied, or its triangles (see `reversed`).
 pub fn apply(mesh: &EditableMesh, axis: Axis, weld: bool) -> Result<Output, String> {
     let source = mesh.data();
     let prepared = mesh.prepared();
-    let Some((min, max)) = prepared.bounds else {
+    let Some(tolerance) = tolerance(mesh) else {
         return Err("A malha está vazia: não há o que espelhar.".into());
     };
+    if weld && crosses(mesh, axis) {
+        return Err(CROSSES.into());
+    }
     let axis = axis as usize;
-    let tolerance = ((max - min).max_element() * 1e-5).max(1e-7);
     let mut data = source.clone();
     let mut copies = HashMap::new();
     let mut positions = HashMap::new();
@@ -59,7 +91,9 @@ pub fn apply(mesh: &EditableMesh, axis: Axis, weld: bool) -> Result<Output, Stri
             .filter(|&&(f, _)| !on_plane(&source.faces[f]))
             .count();
         if sides > 1 && edge.vertices.iter().all(|v| copies[v] == *v) {
-            return Err("Com a solda ligada, a malha precisa ficar de um lado só do plano: uma aresta sobre ele já tem duas faces e ficaria com quatro. Corte o modelo ao meio ou desligue a solda.".into());
+            // The mesh is on one side (a mesh across the plane was refused above) and folds
+            // back to the plane there, like an open book lying against it.
+            return Err("Com a solda ligada, uma aresta sobre o plano do espelho já tem duas faces e ficaria com quatro. Afaste a peça do plano, apague uma das faces dessa aresta ou desligue a solda.".into());
         }
     }
     data.faces.retain(|face| !on_plane(face));

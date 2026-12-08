@@ -13,11 +13,16 @@ $projectResolved = (Resolve-Path -LiteralPath $projectCandidate).Path
 $manifestPath = if (Test-Path -LiteralPath $projectResolved -PathType Container) { Join-Path $projectResolved 'project.oxy.json' } else { $projectResolved }
 $dataRoot = Split-Path $manifestPath -Parent
 $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
-if ($manifest.schema_version -notin @(1,2,3,4,5,6)) { throw 'Versão incompatível: o pacote aceita schema_version 1 a 6.' }
+if ($manifest.schema_version -notin @(1,2,3,4,5,6,7)) { throw 'Versão incompatível: o pacote aceita schema_version 1 a 7.' }
 $destinationPath = [IO.Path]::GetFullPath($(if ([IO.Path]::IsPathRooted($Destination)) { $Destination } else { Join-Path $workspace $Destination }))
 if ($destinationPath.TrimEnd('\','/') -eq $workspace.TrimEnd('\','/') -or $destinationPath.TrimEnd('\','/') -eq $dataRoot.TrimEnd('\','/')) { throw 'Escolha uma pasta de pacote separada do projeto e do repositório.' }
 if ($destinationPath.TrimEnd('\','/') -eq [IO.Path]::GetPathRoot($destinationPath).TrimEnd('\','/')) { throw 'A raiz de um disco não pode ser pasta de pacote.' }
 if ($workspace.StartsWith($destinationPath.TrimEnd('\','/') + [IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase) -or $dataRoot.StartsWith($destinationPath.TrimEnd('\','/') + [IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)) { throw 'A pasta de pacote não pode conter o repositório ou os dados originais.' }
+# The logic nodes of the formats 1 to 6: the player refuses a game that has any.
+function Assert-NoNodes([int]$Format, [object[]]$Objects) {
+    if ($Format -le 6 -and @($Objects | Where-Object { $_.graph.nodes.Count }).Count) { throw 'O projeto usa nós, e esta versão da OXY não usa mais nós. Para abri-lo, use a OXY 0.7.2.' }
+}
+Assert-NoNodes $manifest.schema_version (@($manifest.scenes | ForEach-Object { $_.entities }) + @($manifest.assets | ForEach-Object { $_.model }))
 $files = @()
 foreach ($asset in $manifest.assets) {
     # A model's pieces are in the project file, except in the tree layout, where each model is a
@@ -27,6 +32,10 @@ foreach ($asset in $manifest.assets) {
     if ([string]::IsNullOrWhiteSpace($relative) -or [IO.Path]::IsPathRooted($relative) -or $relative.Contains(':') -or ($relative -split '[/\\]' -contains '..')) { throw "Caminho de asset inseguro: $relative" }
     $source = (Resolve-Path -LiteralPath (Join-Path $dataRoot $relative)).Path
     if (!$source.StartsWith($dataRoot.TrimEnd('\','/') + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) { throw "Asset sai da pasta de dados: $relative" }
+    if ($asset.kind -eq 'Model') {
+        $model = Get-Content -LiteralPath $source -Raw -Encoding UTF8 | ConvertFrom-Json
+        Assert-NoNodes $model.schema_version $model.entities
+    }
     $files += [PSCustomObject]@{ Source = $source; Relative = $relative }
 }
 # Every .luau of the project's tree goes, as the export takes them: objects name their files, in

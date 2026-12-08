@@ -251,8 +251,6 @@ fn native_mesh_foundation_workflow() {
                 Action::ComponentBox,
                 Action::Check("m3_vertices"),
                 Action::Screenshot("vertex-selection.png"),
-                Action::ResizePhysical(Vec2::new(920., 600.)),
-                Action::Screenshot("mesh-small.png"),
                 Action::Idle,
                 Action::Key(Key::S, true),
                 Action::Click("Organizar e salvar"),

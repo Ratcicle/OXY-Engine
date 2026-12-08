@@ -58,12 +58,8 @@ impl MeshPlayerQa {
                 }
             }
         }
-        if runtime
-            .logs
-            .iter()
-            .any(|line| line.text.contains("Comportamento interrompido"))
-        {
-            return Err("Runtime interrompeu o grafo da peça".into());
+        if let Some(error) = game_error(runtime) {
+            return Err(format!("O jogo teve um erro: {error}"));
         }
         if std::fs::read(&self.player.path).map_err(|e| e.to_string())? != self.original_bytes {
             return Err("Player modificou o documento portátil".into());
@@ -147,7 +143,7 @@ impl eframe::App for MeshPlayerQa {
             let mut report = self.report.lock().unwrap();
             report.done = true;
             report.screenshot = true;
-            report.steps.push("Cópia fora do repositório; grafo de início reproduziu animação rígida, captura GPU real, arquivo e vínculos intactos após reabrir".into());
+            report.steps.push("Cópia fora do repositório; Tocar ao iniciar reproduziu a animação rígida, captura GPU real, arquivo e vínculos intactos após reabrir".into());
             self.finished = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
@@ -177,16 +173,12 @@ fn native_player_final_authored_mesh() {
         "O fluxo final precisa de modelo editado e instância"
     );
     assert!(
-        scene.entities.iter().any(|e| !e.clips.is_empty()
-            && e.graph
-                .nodes
-                .iter()
-                .any(|n| n.operation == "event.scene_start")
-            && e.graph
-                .nodes
-                .iter()
-                .any(|n| n.operation == "action.animation")),
-        "A animação precisa iniciar pelo grafo comum do documento"
+        scene
+            .entities
+            .iter()
+            .flat_map(|e| &e.clips)
+            .any(|clip| clip.play_on_start),
+        "A animação precisa tocar ao iniciar a cena"
     );
     for asset in &base.assets {
         if !asset.path.is_empty() {

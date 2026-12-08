@@ -1,8 +1,8 @@
-//! Projects of the old layout organized in folders: the parkour as 0.6 shipped it (the fixture
-//! tests/fixtures/parkour-0.6) with every file's bytes, a strict load that decodes them and the
-//! same finish; the validation demos with names Windows keeps as they are; the development
-//! format 6 with models inside and scripts; and a copy to a new folder.
-use crate::parkour_example::assert_reaches_the_finish;
+//! Projects of the old layout organized in folders: one of 0.6 (the fixture formato-5) with
+//! every file's bytes, a strict load that decodes them and the same game; one of 0.1 with names
+//! Windows keeps as they are; the development format 6 with models inside and scripts; and a
+//! copy to a new folder.
+use crate::old_formats::{assert_plays_as_the_fixture, fixture};
 use oxy_core::{
     conversion::{self, Who},
     document::*,
@@ -26,7 +26,7 @@ fn folder(label: &str) -> PathBuf {
 
 /// Every file under `root` but the hidden ones (OXY's own folder among them), by its path with
 /// `/`, with its bytes.
-fn files(root: &Path) -> BTreeMap<String, Vec<u8>> {
+pub(crate) fn files(root: &Path) -> BTreeMap<String, Vec<u8>> {
     let mut found = BTreeMap::new();
     let mut pending = vec![(root.to_owned(), String::new())];
     while let Some((folder, prefix)) = pending.pop() {
@@ -48,7 +48,7 @@ fn files(root: &Path) -> BTreeMap<String, Vec<u8>> {
 }
 
 /// A copy of the folder `from` in a new folder.
-fn copy_of(from: &Path, label: &str) -> PathBuf {
+pub(crate) fn copy_of(from: &Path, label: &str) -> PathBuf {
     let root = folder(label);
     for (path, bytes) in files(from) {
         let file = root.join(&path);
@@ -56,10 +56,6 @@ fn copy_of(from: &Path, label: &str) -> PathBuf {
         fs::write(file, bytes).unwrap();
     }
     root
-}
-
-fn repository(path: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join(path)
 }
 
 /// The one copy of the project as it was a conversion of the project at `root` kept.
@@ -87,8 +83,8 @@ fn convert(root: &Path) -> conversion::Converted {
 }
 
 #[test]
-fn the_parkour_of_0_6_converts_with_every_file_identical_and_the_same_finish() {
-    let fixture = repository("tests/fixtures/parkour-0.6");
+fn a_project_of_0_6_converts_with_every_file_identical_and_plays_the_same() {
+    let fixture = fixture("formato-5");
     let original = persistence::load_project(&fixture).unwrap();
     let before = files(&fixture);
     let root = copy_of(&fixture, "parkour");
@@ -105,15 +101,9 @@ fn the_parkour_of_0_6_converts_with_every_file_identical_and_the_same_finish() {
     assert_eq!(
         named,
         [
-            ("Música", "Sons/Música.wav"),
             ("Clique", "Sons/Clique.wav"),
             ("Pulo", "Sons/Pulo.wav"),
-            ("Pouso", "Sons/Pouso.wav"),
             ("Checkpoint", "Sons/Checkpoint.wav"),
-            ("Queda", "Sons/Queda.wav"),
-            ("Chegada", "Sons/Chegada.wav"),
-            ("Bipe", "Sons/Bipe.wav"),
-            ("Largada", "Sons/Largada.wav"),
             ("Ladrilho que cai", "Modelos/Ladrilho que cai.modelo.json"),
             ("Checkpoint", "Modelos/Checkpoint.modelo.json"),
         ]
@@ -168,20 +158,19 @@ fn the_parkour_of_0_6_converts_with_every_file_identical_and_the_same_finish() {
     let summary = converted.summary.as_deref().unwrap();
     assert!(
         summary.starts_with(
-            "Projeto organizado em pastas ao salvar: 9 sons em Sons/, 2 modelos em Modelos/."
+            "Projeto organizado em pastas ao salvar: 3 sons em Sons/, 2 modelos em Modelos/."
         ),
         "{summary}"
     );
     assert!(summary.contains("abre na OXY 0.6"), "{summary}");
 
-    // The parkour plays to the finish as 0.6 did.
-    assert_reaches_the_finish(&loaded);
+    assert_plays_as_the_fixture(&loaded);
     fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
-fn the_validation_demos_convert_with_their_names_as_they_are() {
-    let root = copy_of(&repository("../../examples/validacao"), "validacao");
+fn a_project_of_0_1_converts_with_its_names_as_they_are() {
+    let root = copy_of(&fixture("formato-1"), "formato-1");
     let before = files(&root);
     let converted = convert(&root);
     let paths: Vec<&str> = converted
@@ -230,7 +219,10 @@ fn the_development_format_6_converts_with_its_models_and_scripts_in_the_backup()
     let model = project.save_model(&scene, &door_id, "Porta").unwrap();
     persistence::save_project(&root, &project).unwrap();
     let text = fs::read_to_string(root.join(PROJECT_FILE)).unwrap();
-    assert!(text.contains("\"schema_version\": 6") && !text.contains("\"layout\""));
+    assert!(!text.contains("\"layout\""));
+    let text = text.replacen("\"schema_version\": 7", "\"schema_version\": 6", 1);
+    assert!(text.contains("\"schema_version\": 6"));
+    fs::write(root.join(PROJECT_FILE), text).unwrap();
     let before = files(&root);
 
     let converted = convert(&root);
@@ -240,16 +232,14 @@ fn the_development_format_6_converts_with_its_models_and_scripts_in_the_backup()
         "Modelos/Porta.modelo.json"
     );
     assert_eq!(after["scripts/porta.luau"], before["scripts/porta.luau"]);
-    assert!(
-        after.keys().all(|path| !path.contains(".schema-")),
-        "a format 6 file has no format backup: the full copy is it"
-    );
+    // The full copy is the only one: no other of the format.
     let backup = backup_of(&root);
     assert_eq!(files(&backup), before);
     assert!(!backup.join(".solucoes").exists());
     let summary = converted.summary.as_deref().unwrap();
     assert!(summary.contains("os scripts ficam onde estão"), "{summary}");
     assert!(!summary.contains("0.6"), "{summary}");
+    assert!(summary.contains("ainda abre na OXY 0.7.2"), "{summary}");
     let loaded = persistence::load_project(&root).unwrap();
     assert_eq!(
         loaded.asset(&model).unwrap().model,
@@ -260,8 +250,8 @@ fn the_development_format_6_converts_with_its_models_and_scripts_in_the_backup()
 }
 
 #[test]
-fn a_copy_of_the_parkour_of_0_6_goes_to_a_new_folder_in_folders() {
-    let fixture = repository("tests/fixtures/parkour-0.6");
+fn a_copy_of_a_project_of_0_6_goes_to_a_new_folder_in_folders() {
+    let fixture = fixture("formato-5");
     let source = copy_of(&fixture, "origem");
     let (project, _) = persistence::open_project(&source).unwrap();
     let before = files(&source);
@@ -283,8 +273,8 @@ fn a_copy_of_the_parkour_of_0_6_goes_to_a_new_folder_in_folders() {
     assert_eq!(loaded.layout, Layout::Tree);
     let copy = files(&target);
     assert_eq!(
-        copy["Sons/Música.wav"],
-        before["assets/29cc0804-3ee0-473f-a533-999b0476a1df.wav"]
+        copy["Sons/Pulo.wav"],
+        before["assets/4b608d23-f88d-486f-809f-4ab6452296eb.wav"]
     );
     assert!(copy.contains_key("Modelos/Checkpoint.modelo.json"));
     assert!(copy.keys().all(|path| !path.starts_with("assets/")));

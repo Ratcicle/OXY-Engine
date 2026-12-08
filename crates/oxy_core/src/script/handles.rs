@@ -21,17 +21,16 @@
 //! ([`FastMethod`]), and the other methods (the timers of `timers`, `obj:send` of `messages`,
 //! those of `objects`, and the views' of `character`, `views` and `game`) are mlua functions in
 //! the tables of methods, one per mark, made from the registry's rows. The properties read and
-//! write through the `Runtime`'s operations, as the nodes do:
+//! write through the `Runtime`'s operations:
 //! - `obj.attr`: its attributes, `obj.attr.Vida` (nil when it lacks one, or an empty Objeto or
 //!   Superfície) and `obj.attr.Vida = 3` (it must have it, with a value of the same type; a
 //!   Vetor2 takes a vector's x and y);
 //! - `obj.position`, `obj.world_position`, `obj.rotation` (degrees), `obj.orientation` (a
 //!   quaternion) and `obj.scale`: its transform, in its parent's axes as Properties shows it,
-//!   but for the world position of its pivot (a 3D character's origin); writing one moves it as
-//!   Mover / girar / escalar objeto does, refusing what that refuses (a 3D character, an object
-//!   a playing clip poses); `obj.yaw`, its horizontal turn in the world, only reads;
-//! - `obj.visible` and `obj.logic_enabled`, the switches of Ativar / desativar componente
-//!   (visible and behavior: the graph only), and `obj.id`, `obj.name` and `obj.parent`;
+//!   but for the world position of its pivot (a 3D character's origin); writing one moves it
+//!   through `Runtime::write_transform`, which refuses a 3D character and an object a playing
+//!   clip poses; `obj.yaw`, its horizontal turn in the world, only reads;
+//! - `obj.visible`, whether it shows, and `obj.id`, `obj.name` and `obj.parent`;
 //! - `self.state`, the memory of the script running (see `memory`);
 //! - `obj.character`, `obj.collider`, `obj.platform`, `obj.controller`, `obj.animation` and
 //!   `obj.ui`, its views, an error on an object without the component (see `views`).
@@ -39,7 +38,7 @@
 //! An object gone reads as an error, but for `obj:exists()`; when it is the object running,
 //! the call ends there instead (see `Shared::gone`).
 use super::errors::closest;
-use super::host::{Limit, NilRead, Phase, Shared, door, locate_raw, peek};
+use super::host::{Limit, NilRead, Phase, Shared, door, locate_raw, peek, stack_raw};
 use super::math;
 use super::memory::{self, Key, Memory, ScriptValue};
 use super::registry::{self, Imp, View};
@@ -114,7 +113,6 @@ pub(crate) enum Property {
     Name,
     Parent,
     Visible,
-    LogicEnabled,
     Attr,
     State,
     Position,
@@ -130,7 +128,7 @@ pub(crate) enum Property {
     Controller,
     Animation,
     Ui,
-    /// A value of the 3D character's state, by the name of the output of Ler personagem 3D.
+    /// A value of the 3D character's state, by the name `Runtime` gives it.
     CharacterState(&'static str),
     Posture,
     Aim,
@@ -151,7 +149,6 @@ impl Property {
         matches!(
             self,
             Self::Visible
-                | Self::LogicEnabled
                 | Self::Position
                 | Self::WorldPosition
                 | Self::Rotation
@@ -399,7 +396,6 @@ fn index(shared: &Shared, mark: u64, key: u64, name: Option<&[u8]>) -> Result<Ou
                     None => Out::Nil,
                 },
                 Property::Visible => Out::Bool(e.visible),
-                Property::LogicEnabled => Out::Bool(runtime.logic_enabled(&id)),
                 Property::Rotation => Out::Vector(e.transform.rotation.map(f32::to_degrees)),
                 Property::Orientation => Out::Quat(e.transform.quaternion().to_array()),
                 Property::Scale => Out::Vector(e.transform.scale),
@@ -427,6 +423,7 @@ fn index(shared: &Shared, mark: u64, key: u64, name: Option<&[u8]>) -> Result<Ou
             let e = runtime.entity(&id).expect("checked by object_id");
             let nil = |empty: bool| {
                 Out::NilFrom(NilRead {
+                    id: id.clone(),
                     object: e.name.clone(),
                     attribute: name.to_owned(),
                     empty,
@@ -760,7 +757,8 @@ pub(crate) fn missing_attribute(runtime: &Runtime, id: &str, name: &str, own: bo
     if own {
         format!(
             "o atributo {name} não existe neste objeto{near}; declare-o em Modulo.attributes \
-             (anexar o script de novo cria o que falta) ou crie-o no objeto"
+             e anexe o script de novo depois do teste, o que cria os que faltam, ou crie-o no \
+             objeto"
         )
     } else {
         let object = entity.map_or("o objeto", |e| e.name.as_str());
@@ -771,8 +769,8 @@ pub(crate) fn missing_attribute(runtime: &Runtime, id: &str, name: &str, own: bo
     }
 }
 
-/// `obj.property = value` for a property a script may write: it goes through the operation the
-/// node of the same work uses.
+/// `obj.property = value` for a property a script may write: it goes through the
+/// `Runtime`'s operations.
 fn write_property(
     shared: &Shared,
     key: u64,
@@ -780,18 +778,13 @@ fn write_property(
     name: &str,
     value: In,
 ) -> Result<(), String> {
-    let switch = match property {
-        Property::Visible => Some(ObjectComponent::Visible),
-        Property::LogicEnabled => Some(ObjectComponent::Behavior),
-        _ => None,
-    };
-    if let Some(component) = switch {
+    if property == Property::Visible {
         let In::Bool(on) = value else {
             return Err(format!("{name} recebe true ou false, não {}", value.kind()));
         };
         let runtime = door(shared)?;
         let id = object_id(shared, runtime, key)?;
-        return runtime.set_component_enabled(&id, component, on);
+        return runtime.set_component_enabled(&id, ObjectComponent::Visible, on);
     }
     if property == Property::Orientation {
         let In::Quat(q) = value else {
@@ -818,7 +811,6 @@ fn write_property(
             TransformSpace::Local,
             Vec3::from(angles),
             false,
-            false,
         );
     }
     let In::Vector(v) = value else {
@@ -835,7 +827,7 @@ fn write_property(
     };
     let runtime = door(shared)?;
     let id = object_id(shared, runtime, key)?;
-    runtime.write_transform(&id, part, space, Vec3::from(v), false, false)
+    runtime.write_transform(&id, part, space, Vec3::from(v), false)
 }
 
 fn run(
@@ -916,7 +908,7 @@ unsafe fn push_text(l: *mut ffi::lua_State, text: &str) {
 /// Called from a C function Luau runs, outside any `catch_unwind`.
 unsafe fn raise(l: *mut ffi::lua_State, shared: &Shared, message: String) -> ! {
     unsafe {
-        shared.place_overrun(locate_raw(l));
+        shared.place_overrun(|| stack_raw(l));
         raise_here(l, message)
     }
 }

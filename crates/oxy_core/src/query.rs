@@ -1,5 +1,5 @@
 //! Read-only views of a project as JSON, for agents and tools: a summary, the object tree of
-//! a scene, objects in full or in part, the catalog of logic nodes and components, and name
+//! a scene, objects in full or in part, the catalog of the scripts' API and components, and name
 //! search. The MCP server on files and the editor's live channel both answer through
 //! [`answer`], with the same arguments, so the two read alike.
 use crate::{
@@ -7,8 +7,8 @@ use crate::{
     collision::Aabb,
     command,
     document::*,
-    graph::{self, Graph, Node, OperationDef, ParamDef, PortType, Reference},
     input_actions,
+    runtime::LogLevel,
     scene_view::SceneView,
     spatial, surface, variables,
 };
@@ -215,15 +215,15 @@ pub fn project_summary(project: &Project) -> Json {
         .variables
         .iter()
         .map(|v| {
-            let mut variable = json!({
+            json!({
                 "id": v.id,
                 "name": v.name,
                 "type": variables::type_name(&v.value),
                 "value": v.value,
                 "persistent": v.persistent,
-            });
-            uses_json(&mut variable, variables::uses(project, &v.id));
-            variable
+                // Only scripts use one, and those come with the project's folder.
+                "used_by": [],
+            })
         })
         .collect();
     // The three groups named by default and the ones the project names; the others read
@@ -374,12 +374,15 @@ pub fn validation(project: &Project) -> Json {
 
 /// [`validation`] of the project saved in the folder `root`, whose warnings also name the
 /// scripts its objects attach that the tree lacks (see `persistence::script_warnings`), what
-/// the lint of names finds in the tree's scripts (see `script::lint`): names of the project
+/// loading the tree's scripts warns of as oxy_scripts check does (see `script::check_loading`:
+/// functions named like events that are none, attributes declared so that attaching creates
+/// none), what the lint of names finds in them (see `script::lint`): names of the project
 /// they give that it lacks, names of the API they read that it lacks; the `.luau` files that
 /// cannot be scripts (over 1 MB, not UTF-8 text, held by another program), and what the tree
 /// warns of (see `script_files::tree_warnings`): `.LUAU` files, links, names that are not UTF-8,
-/// a configuration that gives the project's alias another folder; and how its assets stand on
-/// the disk (see [`validation_with`]).
+/// a configuration that gives the project's alias another folder; the attributes the scripts
+/// objects attach declare that they lack or have with another type (see
+/// `script::attribute_gaps`); and how its assets stand on the disk (see [`validation_with`]).
 pub fn validation_in(project: &Project, root: Option<&std::path::Path>) -> Json {
     validation_with(project, root, &|_| false)
 }
@@ -407,18 +410,37 @@ pub fn validation_with(
         warnings.extend(crate::persistence::script_warnings(project, root));
         match crate::persistence::load_scripts_in_tree(root) {
             Ok((sources, tree)) => {
-                let paths = sources.files.keys().map(String::as_str);
-                warnings.extend(
-                    crate::script::lint(&sources, paths, Some(project))
-                        .iter()
-                        .map(ToString::to_string),
-                );
+                let paths: Vec<&str> = sources.files.keys().map(String::as_str).collect();
+                // What oxy_scripts check warns of, file by file: functions named like events
+                // that are none and attributes declared so that attaching creates none, then
+                // the names the lint finds.
+                let attached = crate::script::attached_paths(project);
+                let reports = crate::script::check_loading(&sources, paths.iter().copied(), |p| {
+                    attached.contains(p)
+                });
+                let linted = crate::script::lint(&sources, paths.iter().copied(), Some(project));
+                for report in &reports {
+                    warnings.extend(report.warnings.iter().map(ToString::to_string));
+                    warnings.extend(
+                        linted
+                            .iter()
+                            .filter(|w| w.path == report.path)
+                            .map(ToString::to_string),
+                    );
+                }
                 warnings.extend(
                     sources
                         .unreadable
                         .iter()
                         .map(|(path, reason)| format!("O script {path} {reason}")),
                 );
+                // Attributes the objects' scripts declare that the objects lack, or have with
+                // another type.
+                warnings.extend(crate::script::gap_warnings(&crate::script::attribute_gaps(
+                    project,
+                    &sources,
+                    |_| true,
+                )));
                 warnings.extend(crate::script_files::tree_warnings(root, &tree));
             }
             // A folder too large for a project, or one that cannot be listed now.
@@ -432,7 +454,7 @@ pub fn validation_with(
 }
 
 /// What `scene_tree` adds to each object, besides its ID, name, kind, local position, shape,
-/// components, logic size, scripts, visibility and children.
+/// components, scripts, visibility and children.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TreeField {
@@ -581,7 +603,7 @@ fn collider_box(view: &SceneView, e: &Entity) -> Option<Json> {
 }
 
 /// Object tree of a scene: each node has ID, name, kind, local position, shape, components,
-/// logic size, the fields asked for and its children. The answer holds at most `limit`
+/// the fields asked for and its children. The answer holds at most `limit`
 /// objects: children that no longer fit are only counted, and then `truncated` is true.
 pub fn scene_tree(project: &Project, scene: &str, query: &TreeQuery) -> Result<Json, String> {
     let scene = project.find_scene(scene, "scene")?;
@@ -674,9 +696,6 @@ impl<'a> Tree<'a> {
         if !components.is_empty() {
             node["components"] = json!(components);
         }
-        if !e.graph.nodes.is_empty() {
-            node["logic_nodes"] = json!(e.graph.nodes.len());
-        }
         if !e.scripts.is_empty() {
             node["scripts"] = json!(e.scripts.iter().map(|s| &s.path).collect::<Vec<_>>());
         }
@@ -748,13 +767,12 @@ pub struct EntityQuery {
     /// Only these parts, besides ID and name: top-level keys or dotted paths such as
     /// "character3d.actions" (numbers index lists).
     pub fields: Vec<String>,
-    pub graph: Detail,
     pub geometry: Detail,
     /// Asked for with `ids`: the answer lists objects even when there is one.
     pub list: bool,
 }
 impl EntityQuery {
-    /// From the arguments `id` and/or `ids`, `fields`, `graph` and `geometry`.
+    /// From the arguments `id` and/or `ids`, `fields` and `geometry`.
     pub fn parse(args: &Json) -> Result<Self, String> {
         let one: Option<Id> = arg(args, "id")?;
         let many: Option<Vec<Id>> = arg(args, "ids")?;
@@ -790,7 +808,6 @@ impl EntityQuery {
         Ok(Self {
             ids,
             fields,
-            graph: arg(args, "graph")?.unwrap_or_default(),
             geometry: arg(args, "geometry")?.unwrap_or_default(),
             list,
         })
@@ -811,7 +828,7 @@ pub const FIELD_ALIASES: [(&str, &str); 8] = [
 ];
 
 /// Top-level parts of `entities`' answer: the object's document form, then what it adds.
-pub const ENTITY_FIELDS: [&str; 33] = [
+pub const ENTITY_FIELDS: [&str; 32] = [
     "id",
     "name",
     "parent",
@@ -833,7 +850,6 @@ pub const ENTITY_FIELDS: [&str; 33] = [
     "controller",
     "camera",
     "ui",
-    "graph",
     "scripts",
     "clips",
     "model_source",
@@ -912,7 +928,8 @@ pub fn mark_missing_scripts(answer: &mut Json, root: &std::path::Path) -> BTreeM
 /// [`crate::script::outlines`]): `callbacks`, `attributes` (the names `Module.attributes`
 /// declares), `state` (each field `Module.state` declares, with its kind), `error` when it does
 /// not load, and `warnings` for callbacks that never run on that object (see
-/// [`crate::script::unheard_callbacks`]).
+/// [`crate::script::unheard_callbacks`]) and for the attributes it declares that the object
+/// lacks or has with another type (see [`crate::script::object_gaps`]).
 pub fn describe_scripts(answer: &mut Json, project: &Project, scene: &str, root: &std::path::Path) {
     let seen = mark_missing_scripts(answer, root);
     let present: Vec<&str> = seen
@@ -929,11 +946,24 @@ pub fn describe_scripts(answer: &mut Json, project: &Project, scene: &str, root:
             .into_iter()
             .map(|(path, outline)| (path, outline.map_err(|error| error.to_string())))
             .collect();
+    let declarations =
+        crate::script::declarations(&sources, &project.surfaces, outlines.keys().copied());
     let scene = project.find_scene(scene, "scene").ok();
     for object in answer_objects(answer) {
         let entity = object["id"]
             .as_str()
             .and_then(|id| scene.and_then(|s| s.entity(id)));
+        let gaps = entity.map_or_else(Vec::new, |e| {
+            crate::script::object_gaps(e, &declarations)
+                .into_iter()
+                .map(|gap| crate::script::AttributeGap {
+                    object: e.id.clone(),
+                    scene: scene.map(|s| s.id.clone()),
+                    name: e.name.clone(),
+                    gap,
+                })
+                .collect()
+        });
         let Some(Json::Array(scripts)) = object.get_mut("scripts") else {
             continue;
         };
@@ -963,12 +993,19 @@ pub fn describe_scripts(answer: &mut Json, project: &Project, scene: &str, root:
                 script["state"] = Json::Object(state);
             }
             let path = script["path"].as_str().unwrap_or_default().to_owned();
-            let unheard = match (scene, entity) {
+            let mut unheard = match (scene, entity) {
                 (Some(scene), Some(e)) => {
                     crate::script::unheard_callbacks(e, scene.kind, &path, &outline.callbacks)
                 }
                 _ => Vec::new(),
             };
+            // The attributes it declares that the object lacks, or has with another type.
+            let own: Vec<crate::script::AttributeGap> = gaps
+                .iter()
+                .filter(|gap| gap.gap.path == path)
+                .cloned()
+                .collect();
+            unheard.extend(crate::script::gap_warnings(&own));
             if !unheard.is_empty() {
                 script["warnings"] = json!(unheard);
             }
@@ -984,14 +1021,13 @@ pub fn entity(project: &Project, scene: &str, id: &str) -> Result<Json, String> 
         &EntityQuery {
             ids: vec![id.to_owned()],
             fields: Vec::new(),
-            graph: Detail::Summary,
             geometry: Detail::Summary,
             list: false,
         },
     )
 }
 
-/// An object's document form, without its empty (null) parts, with its logic and geometry
+/// An object's document form, without its empty (null) parts, with its geometry
 /// summarized unless asked in full, plus where it is in the world, its boxes and the
 /// components it can still receive; cut down to `query.fields` when given.
 fn entity_view(
@@ -1008,9 +1044,6 @@ fn entity_view(
         .as_object_mut()
         .ok_or("Objeto sem forma de documento")?;
     map.retain(|_, part| !part.is_null());
-    if query.graph == Detail::Summary {
-        map.insert("graph".into(), graph_summary(project, scene, &e.graph));
-    }
     if query.geometry == Detail::Summary {
         for part in map.values_mut() {
             summarize_geometry(part);
@@ -1037,7 +1070,7 @@ fn entity_view(
             written["rotation_degrees"] = json!(keyframe.transform.rotation.map(f32::to_degrees));
         }
     }
-    let references = referenced_by(project, scene, id);
+    let references = referenced_by(scene, id);
     if !references.is_empty() || query.fields.iter().any(|f| f.starts_with("referenced_by")) {
         if references.len() > REFERENCES_LISTED {
             map.insert("referenced_by_total".into(), json!(references.len()));
@@ -1170,288 +1203,14 @@ fn summarize_geometry(part: &mut Json) {
     }
 }
 
-/// The name of what `value`, a parameter that names something of the project (`reference`),
-/// names in `scene`: a scene, an audio, a clip, an input action, a game variable, an object or
-/// a surface. None when it names nothing there.
-fn reference_name(
-    project: &Project,
-    scene: &Scene,
-    reference: Reference,
-    value: &Value,
-) -> Option<String> {
-    let text = match value {
-        Value::Object(Some(id)) if reference == Reference::Object => {
-            return scene.entity(id).map(|e| e.name.clone());
-        }
-        Value::Surface(Some(id)) if reference == Reference::Surface => {
-            return project
-                .surfaces
-                .iter()
-                .find(|s| s.id == *id)
-                .map(|s| s.name.clone());
-        }
-        Value::Text(text) if !text.is_empty() => text,
-        _ => return None,
-    };
-    match reference {
-        Reference::Scene => project.scene(text).map(|s| s.name.clone()),
-        Reference::Audio => project.asset(text).map(|a| a.name.clone()),
-        Reference::Clip => scene
-            .entities
-            .iter()
-            .flat_map(|e| &e.clips)
-            .find(|clip| clip.id == *text)
-            .map(|clip| clip.name.clone()),
-        Reference::InputAction => project
-            .input_bindings
-            .contains_key(text)
-            .then(|| input_actions::label(project, text).into_owned()),
-        Reference::Variable => variables::get(project, text).map(|v| v.name.clone()),
-        _ => None,
-    }
-}
-
-/// A name or text cut to 24 characters, for labels.
-fn shortened(text: &str) -> String {
-    if text.chars().count() > 24 {
-        format!("{}…", text.chars().take(23).collect::<String>())
-    } else {
-        text.to_owned()
-    }
-}
-
-/// What a node's label shows in parentheses after its operation: its first non-empty text or
-/// surface parameter (by the name of the scene, audio, clip, input action, game variable or
-/// surface it names), or its only parameter, then "→" and the object its first object
-/// parameter names, as in "action.component(visible → Resultado)". A parameter whose input of
-/// the same id is connected is left out: the game uses the input.
-fn label_detail(project: &Project, scene: &Scene, graph: &Graph, node: &Node) -> Option<String> {
-    let definition = graph::definition(&node.operation)?;
-    let used: Vec<(&ParamDef, &Value)> = definition
-        .params
-        .iter()
-        .filter(|param| !graph.input_connected(&node.id, param.id))
-        .filter_map(|param| Some((param, node.params.get(param.id)?)))
-        .collect();
-    let named = |param: &ParamDef, value: &Value| {
-        graph::reference(definition.id, param)
-            .and_then(|reference| reference_name(project, scene, reference, value))
-    };
-    // A text that is the ID of a scene, an asset or a game variable, such as a scene kept for
-    // a scene change, reads by that name too.
-    let identified = |text: &str| {
-        project
-            .scene(text)
-            .map(|s| s.name.clone())
-            .or_else(|| project.asset(text).map(|a| a.name.clone()))
-            .or_else(|| variables::get(project, text).map(|v| v.name.clone()))
-    };
-    let detail = used
-        .iter()
-        .find_map(|(param, value)| match value {
-            Value::Text(text) if !text.is_empty() => Some(
-                named(param, value)
-                    .or_else(|| identified(text))
-                    .unwrap_or_else(|| text.clone()),
-            ),
-            Value::Surface(Some(_)) => named(param, value),
-            _ => None,
-        })
-        .or_else(|| match (definition.params.as_slice(), used.as_slice()) {
-            ([_], [(_, Value::Number(n))]) => Some(n.to_string()),
-            ([_], [(_, Value::Bool(b))]) => Some(b.to_string()),
-            _ => None,
-        });
-    let object = used.iter().find_map(|(param, value)| {
-        value
-            .object()
-            .map(|_| named(param, value).unwrap_or_else(|| "objeto ausente".into()))
-    });
-    match (detail, object) {
-        (Some(detail), Some(object)) => {
-            Some(format!("{} → {}", shortened(&detail), shortened(&object)))
-        }
-        (None, Some(object)) => Some(format!("→ {}", shortened(&object))),
-        (Some(detail), None) => Some(shortened(&detail)),
-        (None, None) => None,
-    }
-}
-
-/// A parameter's value in a label: the name of what it names, a text in quotes.
-fn value_text(
-    project: &Project,
-    scene: &Scene,
-    definition: &OperationDef,
-    param: &ParamDef,
-    value: &Value,
-) -> String {
-    if let Some(name) = graph::reference(definition.id, param)
-        .and_then(|reference| reference_name(project, scene, reference, value))
-    {
-        return shortened(&name);
-    }
-    let numbers = |values: &[f32]| {
-        let numbers: Vec<String> = values.iter().map(f32::to_string).collect();
-        format!("[{}]", numbers.join(", "))
-    };
-    match value {
-        Value::Number(n) => n.to_string(),
-        Value::Text(text) => format!("\"{}\"", shortened(text)),
-        Value::Bool(b) => b.to_string(),
-        Value::Object(None) => "este objeto".into(),
-        Value::Object(Some(_)) => "objeto ausente".into(),
-        Value::Surface(None) => "nenhuma".into(),
-        Value::Surface(Some(_)) => "superfície ausente".into(),
-        Value::Vector2(v) => numbers(v),
-        Value::Vector3(v) => numbers(v),
-    }
-}
-
-/// The labels of `graph`'s nodes, in its order: the operation and, in parentheses, the detail
-/// [`label_detail`] gives. Nodes that would share a label add the first parameter they use
-/// whose value differs among them, as in "attribute.set(Aviso, value = \"3\")"; a label still
-/// repeated in the graph ends in #N, N being the node's index in the stored graph.
-pub(crate) fn node_labels(project: &Project, scene: &Scene, graph: &Graph) -> Vec<String> {
-    let mut details: Vec<Option<String>> = graph
-        .nodes
-        .iter()
-        .map(|node| label_detail(project, scene, graph, node))
-        .collect();
-    let label = |node: &Node, detail: &Option<String>| match detail {
-        Some(detail) => format!("{}({detail})", node.operation),
-        None => node.operation.clone(),
-    };
-    let mut shared: HashMap<String, Vec<usize>> = HashMap::new();
-    for (i, node) in graph.nodes.iter().enumerate() {
-        shared.entry(label(node, &details[i])).or_default().push(i);
-    }
-    for nodes in shared.into_values().filter(|nodes| nodes.len() > 1) {
-        let Some(definition) = graph::definition(&graph.nodes[nodes[0]].operation) else {
-            continue;
-        };
-        let value = |i: usize, param: &'static ParamDef| {
-            graph.nodes[i]
-                .params
-                .get(param.id)
-                .unwrap_or(&param.default)
-        };
-        let Some(param) = definition.params.iter().find(|&param| {
-            nodes
-                .iter()
-                .all(|&i| !graph.input_connected(&graph.nodes[i].id, param.id))
-                && nodes
-                    .iter()
-                    .any(|&i| value(i, param) != value(nodes[0], param))
-        }) else {
-            continue;
-        };
-        for &i in &nodes {
-            let differs = format!(
-                "{} = {}",
-                param.id,
-                value_text(project, scene, definition, param, value(i, param))
-            );
-            details[i] = Some(match details[i].take() {
-                Some(detail) => format!("{detail}, {differs}"),
-                None => differs,
-            });
-        }
-    }
-    let base: Vec<String> = graph
-        .nodes
-        .iter()
-        .zip(&details)
-        .map(|(node, detail)| label(node, detail))
-        .collect();
-    let mut repeated: HashMap<&str, usize> = HashMap::new();
-    for label in &base {
-        *repeated.entry(label).or_default() += 1;
-    }
-    base.iter()
-        .enumerate()
-        .map(|(i, label)| {
-            if repeated[label.as_str()] > 1 {
-                format!("{label}#{i}")
-            } else {
-                label.clone()
-            }
-        })
-        .collect()
-}
-
-/// A logic graph of an object of `scene` in few lines: `nodes` maps each node's label (its
-/// operation and main parameter, with the names of what it names) to its ID and the parameters
-/// that differ from the operation's defaults, a value that names something with its name, and
-/// `edges` are text, such as "event.input(Reiniciar).exec -> character.teleport.exec". Labels
-/// that would repeat tell their nodes apart as [`node_labels`] says.
-pub fn graph_summary(project: &Project, scene: &Scene, graph: &Graph) -> Json {
-    let labels = node_labels(project, scene, graph);
-    // An edge to a node that is not there shows its raw ID.
-    let label_of = |id: &str| {
-        graph
-            .nodes
-            .iter()
-            .position(|node| node.id == id)
-            .map_or_else(|| id.to_owned(), |i| labels[i].clone())
-    };
-    let nodes: Map<String, Json> = graph
-        .nodes
-        .iter()
-        .zip(&labels)
-        .map(|(node, label)| {
-            let definition = graph::definition(&node.operation);
-            let defaults = definition.map(|d| d.params.as_slice()).unwrap_or_default();
-            let changed: Map<String, Json> = node
-                .params
-                .iter()
-                .filter_map(|(key, value)| {
-                    let param = defaults.iter().find(|p| p.id == key.as_str());
-                    if param.is_some_and(|p| p.default == *value) {
-                        return None;
-                    }
-                    let mut shown = json!(value);
-                    if let (Some(definition), Some(param)) = (definition, param)
-                        && let Some(name) = graph::reference(definition.id, param)
-                            .and_then(|reference| reference_name(project, scene, reference, value))
-                    {
-                        shown["name"] = json!(name);
-                    }
-                    Some((key.clone(), shown))
-                })
-                .collect();
-            let mut entry = json!({"id": node.id});
-            if !changed.is_empty() {
-                entry["params"] = Json::Object(changed);
-            }
-            (label.clone(), entry)
-        })
-        .collect();
-    let edges: Vec<String> = graph
-        .edges
-        .iter()
-        .map(|edge| {
-            format!(
-                "{}.{} -> {}.{}",
-                label_of(&edge.from_node),
-                edge.from_port,
-                label_of(&edge.to_node),
-                edge.to_port
-            )
-        })
-        .collect();
-    json!({"nodes": nodes, "edges": edges})
-}
-
 /// References an object's `referenced_by` lists; more are only counted.
 const REFERENCES_LISTED: usize = 50;
 
 /// What names the object `id` in `scene`, each as {scene: {id, name}, entity, name, role, …}
 /// (entity and name are the object that holds the reference): role is `attribute <name>`, `ui`
 /// (the interface element shows its attribute), `camera_control` (with param `target` or
-/// `hidden`), `animation` (another object's, with clip, moves it) or the operation of a logic
-/// node, with node (its label in the graph summary) and param, unless an input connected to
-/// the param replaces it.
-fn referenced_by(project: &Project, scene: &Scene, id: &str) -> Vec<Json> {
+/// `hidden`) or `animation` (another object's, with clip, moves it).
+fn referenced_by(scene: &Scene, id: &str) -> Vec<Json> {
     let mut found = Vec::new();
     let place = json!({"id": scene.id, "name": scene.name});
     for e in &scene.entities {
@@ -1486,19 +1245,6 @@ fn referenced_by(project: &Project, scene: &Scene, id: &str) -> Vec<Json> {
                 }
             }
         }
-        let mut labels = None;
-        for (index, node) in e.graph.nodes.iter().enumerate() {
-            for (key, value) in &node.params {
-                if value.object() == Some(id) && !e.graph.input_connected(&node.id, key) {
-                    let labels =
-                        labels.get_or_insert_with(|| node_labels(project, scene, &e.graph));
-                    found.push(entry(
-                        &node.operation,
-                        json!({"node": labels[index], "param": key}),
-                    ));
-                }
-            }
-        }
     }
     found
 }
@@ -1529,58 +1275,8 @@ pub fn find(project: &Project, text: &str, page: Page) -> Json {
     Json::Object(result)
 }
 
-fn port_type(kind: PortType) -> &'static str {
-    match kind {
-        PortType::Exec => "exec",
-        PortType::Number => "number",
-        PortType::Text => "text",
-        PortType::Bool => "bool",
-        PortType::Object => "object",
-        PortType::Vector2 => "vector2",
-        PortType::Vector3 => "vector3",
-        PortType::Surface => "surface",
-        PortType::Any => "any",
-    }
-}
-
-/// Logic nodes (with ports, parameters and defaults), components and object kinds.
+/// Components, object kinds, assemblies and the names and ranges commands take.
 pub fn catalog() -> Json {
-    let nodes: Vec<Json> = graph::registry()
-        .iter()
-        .map(|op| {
-            json!({
-                "operation": op.id,
-                "label": op.label,
-                "category": op.category,
-                "description": graph::description(op.id),
-                "inputs": op.inputs.iter().map(|p| json!({
-                    "id": p.id, "label": p.label, "type": port_type(p.kind),
-                })).collect::<Vec<_>>(),
-                "outputs": op.outputs.iter().map(|p| json!({
-                    "id": p.id, "label": p.label, "type": port_type(p.kind),
-                })).collect::<Vec<_>>(),
-                "params": op.params.iter().map(|p| {
-                    let mut param = json!({"id": p.id, "label": p.label, "default": p.default});
-                    if let Some(choices) = graph::choices(op.id, p.id) {
-                        param["choices"] = choices
-                            .iter()
-                            .map(|(value, label)| json!({"value": value, "label": label}))
-                            .collect();
-                    }
-                    if let Some(reference) = graph::reference(op.id, p) {
-                        param["ref"] = json!(reference);
-                    }
-                    if let Some(range) = p.range {
-                        param["min"] = json!(range.min);
-                        if let Some(max) = range.max {
-                            param["max"] = json!(max);
-                        }
-                    }
-                    param
-                }).collect::<Vec<_>>(),
-            })
-        })
-        .collect();
     let components: Vec<Json> = ComponentKind::ALL
         .iter()
         .map(|c| {
@@ -1592,7 +1288,6 @@ pub fn catalog() -> Json {
         })
         .collect();
     json!({
-        "nodes": nodes,
         "components": components,
         "shapes": {
             "2d": ["Rectangle", "Circle", "Sprite"],
@@ -1600,18 +1295,18 @@ pub fn catalog() -> Json {
                 "Cube", "Sphere", "Cylinder", "Plane", "Pyramid", "Cone", "Tube",
                 "Torus", "Disc", "Icosphere", "BeveledCube",
             ],
-            "parameters": "A shape's size is the object's dimensions [x, y, z] and its sides segments (3 to 256); the rest is in primitive_parameters, which update_entity patches: latitude (Sphere), height_divisions (Cylinder, Cone, Tube), plane_divisions [x, z] (Plane), wall_fraction (the wall of a Tube, or the tube of a Torus, over the outer radius: a Torus stays round with dimensions y = wall_fraction × x / 2), tube_segments (sides around the tube of a Torus, 3 to 256), subdivisions (Icosphere, 1 to 5: 20 triangles, then 4 times more each step), bevel [x, y, z] (BeveledCube: the bevel's width over each dimension, under 0.5) and bevel_segments (1 is a flat chamfer, up to 16 round it). Disc is flat on the ground like Plane. The four last shapes, and the fields from tube_segments on, came after 0.7.0 without a new project format: the released 0.7.0 does not open a project that uses one of those shapes or changes one of those fields from its default.",
+            "parameters": "A shape's size is the object's dimensions [x, y, z] and its sides segments (3 to 256); the rest is in primitive_parameters, which update_entity patches: latitude (Sphere), height_divisions (Cylinder, Cone, Tube), plane_divisions [x, z] (Plane), wall_fraction (the wall of a Tube, or the tube of a Torus, over the outer radius: a Torus stays round with dimensions y = wall_fraction × x / 2), tube_segments (sides around the tube of a Torus, 3 to 256), subdivisions (Icosphere, 1 to 5: 20 triangles, then 4 times more each step), bevel [x, y, z] (BeveledCube: the bevel's width over each dimension, under 0.5) and bevel_segments (1 is a flat chamfer, up to 16 round it). Disc is flat on the ground like Plane. A Cube's material texture is an atlas of 3 columns by 2 rows, one cell per face, from the image's top left: +Z, +X, -Z on the top row, -X, +Y (top), -Y (bottom) below; the sides upright as seen from outside, the top's up towards -Z, the bottom's towards +Z (a 384 × 256 image has 128 × 128 cells). BeveledCube has the same cells in the image's upper three quarters, its bevels in the lowest quarter. The four last shapes, and the fields from tube_segments on, came after 0.7.0 without a new project format: the released 0.7.0 does not open a project that uses one of those shapes or changes one of those fields from its default.",
         },
         "ui_elements": {
             "kinds": ["Text", "Image", "Button", "Bar"],
-            "fields": "An interface element is the object's ui, which update_entity patches: kind; anchor (TopLeft, TopRight, BottomLeft, BottomRight or Center), position [x, y] (the offset from that corner) and size [width, height], in pixels of the game view; text, where {value} or {valor} shows the bound attribute; color [r, g, b, a] from 0 to 1 (an Image without texture is a panel in it); texture (an image by name, any case, by the path of its file or by ID, stored as its ID); binding_object (left out, the object itself) and binding_attribute; max_value (a Bar's full value). text_align (Left, the default, Center or Right) places each line of a Text across its width. text_size is the font size in pixels, 10 to 96, of a Text or a Button label; left out (null in a patch) it is automatic: half the height from 12 to 32 on a Text, 16 on a Button (15 on one with an image). Both stay out of the document while left at the default.",
+            "fields": "An interface element is the object's ui, which update_entity patches: kind; anchor (TopLeft, TopRight, BottomLeft, BottomRight or Center), position [x, y] (the offset from that corner) and size [width, height], in pixels of the game view; text, where {value} or {valor} shows the bound attribute; color [r, g, b, a] from 0 to 1 (an Image without texture is a panel in it); texture (an image by name, any case, by the path of its file or by ID, stored as its ID); binding_object (left out, the object itself) and binding_attribute; max_value (a Bar's full value). text_align (Left, the default, Center or Right) places each line of a Text across its width. text_size is the font size in pixels, 10 to 96, of a Text or a Button label; left out (null in a patch) it is automatic: half the height from 12 to 32 on a Text, 16 on a Button (15 on one with an image). Both stay out of the document while left at the default. An Image's texture keeps its proportions, as large as fits, centred in the element's rect and multiplied by its color (white shows it as it is); the reported rect is the element's. A Button's image goes in its upper band (6 px in from the edges, 65% of the height) by the same rule, untinted, its label below.",
         },
         "presets": presets(),
         "movement_profiles": movement_profiles(),
         "studio": crate::studio::catalog::section(),
         "surface_presets": ["common", "ice", "mud", "conveyor"],
         "input_keys": input_actions::keys().collect::<Vec<_>>(),
-        "value_format": "Attribute and node parameter values are tagged: {\"Number\": 1.0}, {\"Text\": \"...\"}, {\"Bool\": true}, {\"Object\": \"<id>\" or null}, {\"Vector2\": [x, y]}, {\"Vector3\": [x, y, z]}, {\"Surface\": \"<id>\" or null}. A node parameter may also be plain when its default above has the type: a number for Number, a text for Text, true or false for Bool. A parameter with an input of the same id of type any (attribute.set value, condition.compare a and b) takes any type: its default is only where it starts, and a plain number, text or true/false keeps that type. Data nodes (no exec input) are evaluated when the node that consumes them runs, each time, not once per event: a data chain wired to two nodes is computed twice, and after an action changes what it reads it gives the new value (attribute.get Tempo plus dt wired to attribute.set Tempo and then to text.time adds dt twice). To use a value right after setting it, read it with a fresh attribute.get or variable.get instead of reusing the expression that computed it. Events and actions store their outputs once per execution (event.step time, random.number value, query.* hit, character.teleport success, action.spawn created): the nodes after them in the same flow read those stored values.",
+        "value_format": "Attribute and game variable values are tagged: {\"Number\": 1.0}, {\"Text\": \"...\"}, {\"Bool\": true}, {\"Object\": \"<id>\" or null}, {\"Vector2\": [x, y]}, {\"Vector3\": [x, y, z]}, {\"Surface\": \"<id>\" or null}. In set_attribute and update_entity attributes, Object also takes the name of an object of the command's scene and Surface the name of a project surface (any case; a name two share is refused), stored as the ID. create_variable and update_variable also take a plain number, text or true/false; attributes do not.",
     })
 }
 
@@ -1644,7 +1339,7 @@ fn presets() -> Json {
         (
             "platform",
             MovementPreset::Platform,
-            "Plataforma móvel (não é um personagem): um bloco sólido de 3 × 0,4 × 3 m que vai e volta a partir de onde é posto, sem parar ou parando nas pontas, e pode girar, levando junto o que estiver em cima. O percurso é uma animação comum, editável com set_clip; set_transform move a plataforma com o percurso.",
+            "Plataforma móvel (não é um personagem): um bloco sólido de 3 × 0,4 × 3 m que vai e volta a partir de onde é posto, sem parar ou parando nas pontas, e pode girar, levando junto o que estiver em cima. O percurso é uma animação comum que toca ao iniciar (play_on_start), editável com set_clip; set_transform move a plataforma com o percurso.",
             json!({
                 "travel": {"default": [4., 0., 0.], "description": "Quanto a plataforma anda a partir de onde é posta, em metros, antes de voltar. [0, 0, 0] com spin faz uma plataforma que só gira (a animação se chama Giro)."},
                 "period": {"default": 4., "description": "Segundos da ida e da volta, com as paradas."},
@@ -1682,6 +1377,9 @@ fn presets() -> Json {
                 }
                 for clip in &e.clips {
                     text.push_str(&format!(", animação {}", clip.name));
+                    if clip.play_on_start {
+                        text.push_str(" (toca ao iniciar)");
+                    }
                 }
                 text
             })
@@ -1691,8 +1389,7 @@ fn presets() -> Json {
     .collect()
 }
 
-/// The movement profiles apply_movement_profile and the `character.profile` node write, with
-/// the values they set.
+/// The movement profiles apply_movement_profile writes, with the values they set.
 fn movement_profiles() -> Json {
     use crate::character::{CharacterConfig, MovementProfile, PROFILE_FIELDS};
     MovementProfile::ALL
@@ -1713,22 +1410,11 @@ fn movement_profiles() -> Json {
 /// Options of `catalog_with`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CatalogQuery {
-    /// The legacy logic nodes instead of the scripts' API; implied by `category`, `operations`
-    /// and `brief`.
-    pub nodes: bool,
-    /// Only nodes of this category (case-insensitive).
-    pub category: Option<String>,
-    /// Only these operations; an entry ending in "." (or ".*") takes every operation that
-    /// starts with it.
-    pub operations: Vec<String>,
-    /// Nodes as operation, label, category and description only. When absent, true unless
-    /// category or operations is given.
-    pub brief: Option<bool>,
     /// Only these rows of the scripts' API, in full: names or prefixes (see `api::section`).
     pub api: Vec<String>,
     /// Only the rows of this area of the scripts' API, in full.
     pub area: Option<String>,
-    /// Over the nodes, or the API's rows asked for.
+    /// Over the API's rows asked for.
     pub page: Page,
     /// Only the `studio` section: the names and ranges of the Estúdio commands.
     pub studio: bool,
@@ -1737,10 +1423,6 @@ impl Default for CatalogQuery {
     fn default() -> Self {
         Self {
             studio: false,
-            nodes: false,
-            category: None,
-            operations: Vec::new(),
-            brief: None,
             api: Vec::new(),
             area: None,
             page: Page::ALL,
@@ -1748,38 +1430,20 @@ impl Default for CatalogQuery {
     }
 }
 impl CatalogQuery {
-    /// From the arguments `nodes`, `category`, `operations`, `brief`, `api`, `area`, `offset`,
-    /// `limit` and `studio`.
+    /// From the arguments `api`, `area`, `offset`, `limit` and `studio`.
     pub fn parse(args: &Json) -> Result<Self, String> {
         let query = Self {
             studio: arg(args, "studio")?.unwrap_or(false),
-            nodes: arg(args, "nodes")?.unwrap_or(false),
-            category: arg(args, "category")?,
-            operations: arg(args, "operations")?.unwrap_or_default(),
-            brief: arg(args, "brief")?,
             api: arg(args, "api")?.unwrap_or_default(),
             area: arg(args, "area")?,
             page: Page::parse(args, usize::MAX)?,
         };
-        if query.wants_nodes() && (!query.api.is_empty() || query.area.is_some()) {
+        if query.studio && (!query.api.is_empty() || query.area.is_some()) {
             return Err(
-                "Peça a API dos scripts (api, area) ou os nós legados (nodes, category, \
-                 operations, brief), um de cada vez"
-                    .into(),
-            );
-        }
-        if query.studio && (query.wants_nodes() || !query.api.is_empty() || query.area.is_some()) {
-            return Err(
-                "studio traz só a seção do Estúdio; peça a API dos scripts e os nós legados \
-                 em outra chamada"
-                    .into(),
+                "studio traz só a seção do Estúdio; peça a API dos scripts em outra chamada".into(),
             );
         }
         Ok(query)
-    }
-    /// Whether it asks for the legacy nodes.
-    fn wants_nodes(&self) -> bool {
-        self.nodes || self.category.is_some() || !self.operations.is_empty() || self.brief.is_some()
     }
 }
 
@@ -1788,169 +1452,177 @@ pub fn catalog_query(args: &Json) -> Result<Json, String> {
     catalog_with(&CatalogQuery::parse(args)?)
 }
 
-/// What the catalog without options says of the legacy nodes.
-const LEGACY_NODES: &str = "The logic node graph is legacy (frozen since 0.7: no new nodes) and \
-still runs in projects that have it; write new logic as Luau scripts. nodes: true lists the \
-nodes in brief with their categories; category or operations gives the ones asked for in full.";
-
-/// The catalog cut down by `query`. Without options, everything but the nodes, with the scripts'
-/// API in brief (each area with its names, see `api::section`); with api or area, only those
-/// rows of the API, in full. With nodes, everything with brief nodes and the list of
-/// categories; with category or operations, only the nodes asked for, in full. With studio,
-/// only the `studio` section.
+/// The catalog cut down by `query`. Without options, everything, with the scripts' API in brief
+/// (each area with its names, see `api::section`); with api or area, only those rows of the API,
+/// in full. With studio, only the `studio` section.
 pub fn catalog_with(query: &CatalogQuery) -> Result<Json, String> {
     if query.studio {
         return Ok(json!({"studio": crate::studio::catalog::section()}));
     }
+    let api = api::section(&query.api, query.area.as_deref(), query.page)?;
+    if !query.api.is_empty() || query.area.is_some() {
+        return Ok(api);
+    }
     let Json::Object(mut sections) = catalog() else {
         return Err("Catálogo inválido".into());
     };
-    let Some(Json::Array(mut nodes)) = sections.remove("nodes") else {
-        return Err("Catálogo sem nós".into());
-    };
-    if !query.wants_nodes() {
-        let filtered = !query.api.is_empty() || query.area.is_some();
-        let api = api::section(&query.api, query.area.as_deref(), query.page)?;
-        if filtered {
-            return Ok(api);
-        }
-        sections.insert("api".into(), api);
-        sections.insert("legacy_nodes".into(), json!(LEGACY_NODES));
-        return Ok(Json::Object(sections));
-    }
-    let text = |node: &Json, key: &str| node[key].as_str().unwrap_or_default().to_owned();
-    let mut categories: Vec<String> = Vec::new();
-    for node in &nodes {
-        let category = text(node, "category");
-        if !categories.contains(&category) {
-            categories.push(category);
-        }
-    }
-    let category = match &query.category {
-        Some(asked) => Some(
-            categories
-                .iter()
-                .find(|c| c.to_lowercase() == asked.to_lowercase())
-                .cloned()
-                .ok_or_else(|| {
-                    format!(
-                        "Categoria desconhecida: {asked}. Categorias: {}",
-                        categories.join(", ")
-                    )
-                })?,
-        ),
-        None => None,
-    };
-    let in_category = |node: &Json| {
-        category
-            .as_ref()
-            .is_none_or(|c| text(node, "category") == *c)
-    };
-    if !query.operations.is_empty() {
-        // Looked up in every category first, so an operation of another category is not
-        // reported as unknown.
-        let mut wanted = Vec::new();
-        for asked in &query.operations {
-            let prefix = asked.strip_suffix('*').unwrap_or(asked);
-            let matches = |node: &&Json| {
-                let operation = text(node, "operation");
-                if prefix.ends_with('.') {
-                    operation.starts_with(prefix)
-                } else {
-                    operation == *asked
-                }
-            };
-            let found: Vec<&Json> = nodes.iter().filter(matches).collect();
-            let Some(first) = found.first() else {
-                return Err(if prefix.ends_with('.') {
-                    format!("Nenhuma operação começa com {prefix}")
-                } else {
-                    format!("Operação desconhecida: {asked}")
-                });
-            };
-            let kept: Vec<String> = found
-                .iter()
-                .filter(|n| in_category(n))
-                .map(|n| text(n, "operation"))
-                .collect();
-            if let (true, Some(category)) = (kept.is_empty(), &category) {
-                return Err(if prefix.ends_with('.') {
-                    format!("Nenhuma operação que começa com {prefix} é da categoria {category}")
-                } else {
-                    format!(
-                        "{asked} não é da categoria {category}, e sim de {}",
-                        text(first, "category")
-                    )
-                });
-            }
-            wanted.extend(kept);
-        }
-        nodes.retain(|node| wanted.contains(&text(node, "operation")));
-    }
-    nodes.retain(in_category);
-    let filtered = query.category.is_some() || !query.operations.is_empty();
-    if query.brief.unwrap_or(!filtered) {
-        for node in &mut nodes {
-            if let Json::Object(map) = node {
-                map.retain(|key, _| {
-                    matches!(
-                        key.as_str(),
-                        "operation" | "label" | "category" | "description"
-                    )
-                });
-            }
-        }
-    }
-    let (nodes, about) = query.page.cut(nodes);
-    let mut result = if filtered {
-        Map::new()
-    } else {
-        sections.insert("categories".into(), json!(categories));
-        sections
-    };
-    result.insert("nodes".into(), Json::Array(nodes));
-    result.extend(about);
-    Ok(Json::Object(result))
+    sections.insert("api".into(), api);
+    Ok(Json::Object(sections))
 }
 
 /// Where a line of the editor's console comes from, as the live console read names it: the
-/// editor, an agent's edits, the game's logs or the logic actions that ran.
+/// editor, an agent's edits or the game's logs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ConsoleOrigin {
     Editor,
     Agente,
     Jogo,
-    Logica,
 }
 
 /// Lines a console read answers when `limit` is absent.
 pub const CONSOLE_LIMIT: usize = 50;
 
 /// Options of the live console read: the lines after `since`, of `origins` (every origin when
-/// empty), the most recent `limit` of them.
+/// empty), at `level` or above, from the script `script`, the most recent `limit` of them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConsoleQuery {
     pub since: Option<u64>,
     pub origins: Vec<ConsoleOrigin>,
     pub limit: usize,
+    /// The least serious level asked for: `Warn` takes warnings and errors.
+    pub level: Option<LogLevel>,
+    /// A script's path as scripts are named, matched as Windows matches file names, case aside.
+    pub script: Option<String>,
 }
 impl ConsoleQuery {
-    /// From the arguments `since`, `limit` and `origin` (one origin or a list).
+    /// The arguments it reads, which a server that forwards them to the editor passes on.
+    pub const KEYS: [&str; 5] = ["since", "origin", "limit", "level", "script"];
+    /// From the arguments `since`, `limit`, `origin` (one origin or a list), `level` (`log`,
+    /// `warn` or `error`) and `script` (a script's path).
     pub fn parse(args: &Json) -> Result<Self, String> {
         let origins = match args.get("origin") {
             Some(Json::String(_)) => arg(args, "origin")?.into_iter().collect(),
             _ => arg(args, "origin")?.unwrap_or_default(),
         };
+        let level = match args.get("level") {
+            None | Some(Json::Null) => None,
+            Some(value) => Some(match value.as_str() {
+                Some("log") => LogLevel::Log,
+                Some("warn") => LogLevel::Warn,
+                Some("error") => LogLevel::Error,
+                _ => return Err(format!("level inválido: {value}; use log, warn ou error")),
+            }),
+        };
+        let script = match args.get("script") {
+            None | Some(Json::Null) => None,
+            Some(Json::String(path)) => Some(crate::script::normal_form(path)?),
+            Some(value) => {
+                return Err(format!(
+                    "script inválido: {value}; use o caminho de um script, como Pista/porta.luau"
+                ));
+            }
+        };
         Ok(Self {
             since: arg(args, "since")?,
             origins,
             limit: arg(args, "limit")?.unwrap_or(CONSOLE_LIMIT),
+            level,
+            script,
         })
     }
-    /// Whether a line of `origin` numbered `seq` is asked for, before the limit.
-    pub fn wants(&self, seq: u64, origin: ConsoleOrigin) -> bool {
+    /// Whether a line numbered `seq`, of `origin` and `level`, that names the script `script`,
+    /// is asked for, before the limit.
+    pub fn wants(
+        &self,
+        seq: u64,
+        origin: ConsoleOrigin,
+        level: LogLevel,
+        script: Option<&str>,
+    ) -> bool {
         self.since.is_none_or(|since| seq > since)
             && (self.origins.is_empty() || self.origins.contains(&origin))
+            && self.level.is_none_or(|least| level >= least)
+            && self.script.as_deref().is_none_or(|wanted| {
+                script.is_some_and(|path| crate::names::same_name(path, wanted))
+            })
+    }
+}
+
+#[cfg(test)]
+mod console_tests {
+    use super::*;
+
+    fn parse(args: Json) -> ConsoleQuery {
+        ConsoleQuery::parse(&args).unwrap()
+    }
+
+    #[test]
+    fn a_console_level_takes_that_level_and_the_more_serious_ones() {
+        use ConsoleOrigin::*;
+        use LogLevel::*;
+        let all = parse(json!({}));
+        assert_eq!(all.level, None);
+        assert!(all.wants(1, Agente, Log, None));
+        let problems = parse(json!({"level": "warn"}));
+        assert!(!problems.wants(1, Jogo, Log, None));
+        assert!(problems.wants(1, Jogo, Warn, None));
+        assert!(problems.wants(1, Editor, Error, None));
+        let errors = parse(json!({"level": "error"}));
+        assert!(!errors.wants(1, Jogo, Warn, None));
+        assert!(errors.wants(1, Jogo, Error, None));
+        assert!(parse(json!({"level": "log"})).wants(1, Agente, Log, None));
+        assert_eq!(parse(json!({"level": null})).level, None);
+        for bad in [json!("aviso"), json!(["warn"]), json!(2), json!("WARN")] {
+            let refused = ConsoleQuery::parse(&json!({"level": bad})).unwrap_err();
+            assert_eq!(
+                refused,
+                format!("level inválido: {bad}; use log, warn ou error")
+            );
+        }
+    }
+
+    #[test]
+    fn a_console_script_matches_its_path_as_windows_names_files() {
+        use ConsoleOrigin::*;
+        use LogLevel::*;
+        let door = parse(json!({"script": "pista\\Porta.luau"}));
+        assert_eq!(door.script.as_deref(), Some("pista/Porta.luau"));
+        assert!(door.wants(1, Jogo, Log, Some("Pista/porta.luau")));
+        assert!(door.wants(1, Editor, Warn, Some("PISTA/PORTA.LUAU")));
+        assert!(!door.wants(1, Jogo, Log, Some("Pista/porta2.luau")));
+        assert!(!door.wants(1, Jogo, Log, Some("Menu/porta.luau")));
+        assert!(!door.wants(1, Jogo, Log, None), "a line without a script");
+        for bad in [json!(""), json!("Pista/porta.txt"), json!("../porta.luau")] {
+            let refused = ConsoleQuery::parse(&json!({"script": bad})).unwrap_err();
+            assert!(
+                refused.starts_with("caminho de script inválido"),
+                "{refused}"
+            );
+        }
+        let refused = ConsoleQuery::parse(&json!({"script": 3})).unwrap_err();
+        assert!(refused.starts_with("script inválido: 3;"), "{refused}");
+    }
+
+    #[test]
+    fn console_filters_combine_with_since_origin_and_limit() {
+        use ConsoleOrigin::*;
+        use LogLevel::*;
+        let query = parse(json!({"since": 4, "origin": ["jogo", "editor"], "limit": 3,
+                                 "level": "warn", "script": "Pista/porta.luau"}));
+        assert_eq!(query.limit, 3);
+        let door = Some("Pista/porta.luau");
+        assert!(query.wants(5, Jogo, Error, door));
+        assert!(query.wants(5, Editor, Warn, door));
+        assert!(!query.wants(4, Jogo, Error, door), "not after since");
+        assert!(!query.wants(5, Agente, Error, door), "another origin");
+        assert!(!query.wants(5, Jogo, Log, door), "below the level");
+        assert!(
+            !query.wants(5, Jogo, Error, Some("Menu/menu.luau")),
+            "another script"
+        );
+        assert_eq!(parse(json!({})).limit, CONSOLE_LIMIT);
+        assert!(ConsoleQuery::parse(&json!({"limit": -1})).is_err());
+        assert!(ConsoleQuery::parse(&json!({"origin": "tudo", "level": "warn"})).is_err());
     }
 }

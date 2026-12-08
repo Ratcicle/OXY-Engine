@@ -6,6 +6,7 @@
 //! "Descartar alterações" also brings the files back to the last save.
 use super::library::Key;
 use super::*;
+use crate::studio::FILE_CHANGED;
 use oxy_core::{journal, project_tree};
 
 impl Editor {
@@ -108,8 +109,9 @@ impl Editor {
             self.log(fix);
         }
         for warning in adopted.warnings {
+            let about = self.about_file(&warning);
             self.log(warning);
-            self.notice_last(true);
+            self.notice_last_about(true, about);
         }
         for id in adopted.images {
             let Some(asset) = self.state.project.asset(&id).cloned() else {
@@ -129,6 +131,8 @@ impl Editor {
             self.state.images.configure(&root, &self.state.project);
             self.renderer.clear_texture_override(&id);
             self.play.game_ui.clear_texture_override(&id);
+            // A piece floating over the old pixels never lands on the new ones.
+            self.check_paint_piece(FILE_CHANGED);
             if self.ensure_texture(&id) {
                 self.refresh_texture(&id);
                 self.log(format!(
@@ -137,7 +141,27 @@ impl Editor {
                 ));
             }
         }
-        self.asset_ui.thumbnail = None;
+        self.asset_ui.thumbnails.clear();
+    }
+
+    /// [`Self::land_paint_piece`] before a save, a test, an export or the question about what was
+    /// not saved, with a look at the files first: an image written outside OXY is read again and
+    /// the piece given up. Landed over the old one it would be painting not saved, and the next
+    /// save would write it over that file.
+    pub(crate) fn land_paint_piece_over_files(&mut self) {
+        if !self.paint_piece_floats() || self.mesh_operation_active() {
+            return;
+        }
+        self.cancel_paint_drag();
+        let open = self.history.is_pending();
+        self.finish_history(true);
+        self.scan_project();
+        self.land_paint_piece();
+        if open && !self.history.is_pending() {
+            // What comes after it in that press still has a step to go into.
+            self.history
+                .begin("Editar projeto", &self.state.project, &self.state.images);
+        }
     }
 
     /// Takes the tree as it is now as the last walk, after OXY's own operations: they are no

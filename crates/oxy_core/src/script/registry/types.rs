@@ -2,6 +2,159 @@
 //! declare before the globals.
 use super::{ApiField, ApiType, TypeDef, View};
 
+/// The fields of `on_character`'s event, as `runtime::scripts` builds it: the properties' names
+/// first, then their old names, kept as synonyms so that scripts written with them still check.
+/// Fields that can be nil are optional.
+const CHARACTER_EVENT: &[ApiField] = &[
+    ApiField {
+        name: "kind",
+        ty: "\"jump\" | \"land\" | \"leave\" | \"surface\" | \"posture\" | \"side\"",
+        doc: "O que houve: \"jump\" (pulou), \"land\" (pousou), \"leave\" (saiu do chão), \
+              \"surface\" (a superfície sob os pés mudou), \"posture\" (a postura mudou) ou \
+              \"side\" (encostou de lado num objeto).",
+    },
+    ApiField {
+        name: "position",
+        ty: "vector",
+        doc: "A posição dos pés no mundo, em metros, como `obj.character.position`.",
+    },
+    ApiField {
+        name: "velocity",
+        ty: "vector",
+        doc: "A velocidade total, em m/s, com a do apoio.",
+    },
+    ApiField {
+        name: "own_velocity",
+        ty: "vector",
+        doc: "A velocidade própria, em m/s, sem a do apoio, como `obj.character.own_velocity`.",
+    },
+    ApiField {
+        name: "horizontal_velocity",
+        ty: "vector",
+        doc: "A velocidade total no plano, em m/s: a mesma com y = 0.",
+    },
+    ApiField {
+        name: "speed",
+        ty: "number",
+        doc: "A rapidez horizontal, em m/s.",
+    },
+    ApiField {
+        name: "grounded",
+        ty: "boolean",
+        doc: "Se o personagem está no chão.",
+    },
+    ApiField {
+        name: "rising",
+        ty: "boolean",
+        doc: "Se o personagem está no ar, subindo.",
+    },
+    ApiField {
+        name: "falling",
+        ty: "boolean",
+        doc: "Se o personagem está no ar, caindo.",
+    },
+    ApiField {
+        name: "posture",
+        ty: "\"Em pé\" | \"Agachado\" | \"Deslizando\"",
+        doc: "A postura, em português; `obj.character.posture` dá a mesma em inglês \
+              (\"standing\", \"crouched\", \"sliding\").",
+    },
+    ApiField {
+        name: "support",
+        ty: "Object?",
+        doc: "O objeto em que o personagem pisa; nil no ar.",
+    },
+    ApiField {
+        name: "surface",
+        ty: "Surface?",
+        doc: "A superfície física sob os pés; nil no ar ou na padrão.",
+    },
+    ApiField {
+        name: "support_point",
+        ty: "vector",
+        doc: "O ponto de apoio sob os pés, no mundo; zero no ar. Num evento \"side\" também é o \
+              do apoio: o do contato é `contact_point`.",
+    },
+    ApiField {
+        name: "support_normal",
+        ty: "vector",
+        doc: "Para onde o chão sob os pés aponta; zero no ar. Num evento \"side\" também é a do \
+              apoio: a do contato é `contact_normal`.",
+    },
+    ApiField {
+        name: "support_velocity",
+        ty: "vector",
+        doc: "A velocidade do apoio, em m/s; zero no ar.",
+    },
+    ApiField {
+        name: "movement_blocked",
+        ty: "boolean",
+        doc: "Se algum motivo bloqueia o movimento.",
+    },
+    ApiField {
+        name: "look_blocked",
+        ty: "boolean",
+        doc: "Se algum motivo bloqueia o olhar.",
+    },
+    ApiField {
+        name: "movement_reasons",
+        ty: "string",
+        doc: "Os motivos que bloqueiam o movimento, num texto separado por vírgulas; vazio sem \
+              bloqueio.",
+    },
+    ApiField {
+        name: "look_reasons",
+        ty: "string",
+        doc: "Os motivos que bloqueiam o olhar, num texto separado por vírgulas; vazio sem \
+              bloqueio.",
+    },
+    ApiField {
+        name: "impact",
+        ty: "number",
+        doc: "Num \"land\", a rapidez da queda no pouso, em m/s; 0 nos outros.",
+    },
+    ApiField {
+        name: "previous_surface",
+        ty: "Surface?",
+        doc: "Num \"surface\", a superfície de antes; nil nos outros ou quando era a padrão.",
+    },
+    ApiField {
+        name: "contact",
+        ty: "Object?",
+        doc: "Num \"side\", o objeto encostado; nil nos outros.",
+    },
+    ApiField {
+        name: "contact_point",
+        ty: "vector?",
+        doc: "Num \"side\", o ponto do contato, no mundo; nil nos outros.",
+    },
+    ApiField {
+        name: "contact_normal",
+        ty: "vector?",
+        doc: "Num \"side\", para onde a face encostada aponta; nil nos outros.",
+    },
+    ApiField {
+        name: "relative",
+        ty: "vector",
+        doc: "O nome antigo de `own_velocity`, que continua valendo.",
+    },
+    ApiField {
+        name: "horizontal",
+        ty: "vector",
+        doc: "O nome antigo de `horizontal_velocity`, que continua valendo.",
+    },
+    ApiField {
+        name: "point",
+        ty: "vector",
+        doc: "O nome antigo de `support_point` e, num \"side\", de `contact_point`.",
+    },
+    ApiField {
+        name: "normal",
+        ty: "vector",
+        doc: "O nome antigo de `support_normal` e, num \"side\", de `contact_normal`.",
+    },
+];
+
 /// The shared types, in the order the definitions declare them: `AnyObject` after
 /// `ScriptObject`, which the old solver needs (S2 §8).
 pub static TYPES: &[ApiType] = &[
@@ -20,10 +173,10 @@ pub static TYPES: &[ApiType] = &[
     ApiType {
         name: "CharacterEvent",
         generics: "",
-        doc: "Um evento do personagem 3D: `kind` é \"jump\", \"land\", \"leave\", \"surface\", \
-              \"posture\" ou \"side\", e os outros campos trazem os valores do nó Evento de \
-              personagem (`impact`, a velocidade do pouso, entre eles).",
-        def: TypeDef::Alias("{ kind: string, [string]: any }"),
+        doc: "Um evento do personagem 3D: o que houve (`kind`) e o estado do personagem naquele \
+              passo, com os nomes das propriedades de `obj.character`. Os nomes antigos \
+              (`relative`, `horizontal`, `point`, `normal`) continuam valendo.",
+        def: TypeDef::Table(CHARACTER_EVENT),
     },
     ApiType {
         name: "Surface",
@@ -95,7 +248,7 @@ pub static TYPES: &[ApiType] = &[
             ApiField {
                 name: "audience",
                 ty: "AnyObject?",
-                doc: "O objeto cujo jogador ouve o som, com vários jogadores, a partir da 0.8. \
+                doc: "O objeto cujo jogador ouve o som, quando houver rede e vários jogadores. \
                       Hoje não muda nada: o único jogador ouve todo som; para tocar só para ele, \
                       confira um atributo do personagem (como `Jogador local`).",
             },

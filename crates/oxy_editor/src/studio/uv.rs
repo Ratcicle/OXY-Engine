@@ -1,4 +1,3 @@
-use super::PaintTool;
 use crate::app::Editor;
 use egui::{Rect, Vec2};
 use oxy_core::{
@@ -111,9 +110,6 @@ pub(super) fn draw_faces(
 }
 
 impl Editor {
-    pub(crate) fn paint_selecting(&self) -> bool {
-        self.studio.tool == PaintTool::Select
-    }
     /// The next stamp of the stroke does not connect to the last one.
     pub(crate) fn end_stroke_line(&mut self) {
         self.studio.last_pixel = None;

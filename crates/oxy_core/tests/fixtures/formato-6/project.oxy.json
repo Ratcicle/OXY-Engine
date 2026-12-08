@@ -1,0 +1,470 @@
+{
+  "schema_version": 6,
+  "layout": "Tree",
+  "id": "ef2df42e-2d84-4959-8fe6-5a6278068367",
+  "name": "Sala com portas",
+  "start_scene": "fa375a48-d80e-47b8-90b1-2d657a83dc21",
+  "scenes": [
+    {
+      "id": "fa375a48-d80e-47b8-90b1-2d657a83dc21",
+      "name": "Sala",
+      "kind": "ThreeD",
+      "background": "Sky",
+      "entities": [
+        {
+          "id": "b9cf49c0-4f2c-40d1-92d2-15f4dac96a51",
+          "name": "Chão",
+          "parent": null,
+          "transform": {
+            "position": [
+              0.0,
+              -0.5,
+              0.0
+            ],
+            "rotation": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "scale": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "pivot": [
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "primitive": "Cube",
+          "dimensions": [
+            12.0,
+            1.0,
+            12.0
+          ],
+          "segments": 24,
+          "material": {
+            "color": [
+              0.45,
+              0.7,
+              0.8,
+              1.0
+            ],
+            "texture": null,
+            "nearest": true
+          },
+          "visible": true,
+          "layer": 0,
+          "attributes": {},
+          "collider": null,
+          "controller": null,
+          "camera": null,
+          "ui": null,
+          "graph": {
+            "nodes": [],
+            "edges": []
+          },
+          "clips": [],
+          "model_source": null
+        },
+        {
+          "id": "935b8f23-f0f3-4d73-9ce3-3d6759e674eb",
+          "name": "Porta",
+          "parent": null,
+          "transform": {
+            "position": [
+              -2.0,
+              0.0,
+              0.0
+            ],
+            "rotation": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "scale": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "pivot": [
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "primitive": "Cube",
+          "dimensions": [
+            1.5,
+            2.0,
+            0.2
+          ],
+          "segments": 24,
+          "material": {
+            "color": [
+              0.45,
+              0.7,
+              0.8,
+              1.0
+            ],
+            "texture": null,
+            "nearest": true
+          },
+          "visible": true,
+          "layer": 0,
+          "attributes": {
+            "Aberta": {
+              "Bool": false
+            }
+          },
+          "collider": null,
+          "controller": null,
+          "camera": null,
+          "ui": null,
+          "graph": {
+            "nodes": [],
+            "edges": []
+          },
+          "scripts": [
+            {
+              "path": "Sala/porta.luau"
+            }
+          ],
+          "clips": [
+            {
+              "id": "971d0a29-2b83-4465-ae1d-9ffd477dadce",
+              "name": "Abrir",
+              "duration": 0.5,
+              "looping": false,
+              "tracks": [
+                {
+                  "target": "935b8f23-f0f3-4d73-9ce3-3d6759e674eb",
+                  "keyframes": [
+                    {
+                      "time": 0.0,
+                      "transform": {
+                        "position": [
+                          -2.0,
+                          0.0,
+                          0.0
+                        ],
+                        "rotation": [
+                          0.0,
+                          0.0,
+                          0.0
+                        ],
+                        "scale": [
+                          1.0,
+                          1.0,
+                          1.0
+                        ],
+                        "pivot": [
+                          0.0,
+                          0.0,
+                          0.0
+                        ]
+                      },
+                      "interpolation": "Linear"
+                    },
+                    {
+                      "time": 0.5,
+                      "transform": {
+                        "position": [
+                          -2.0,
+                          2.0,
+                          0.0
+                        ],
+                        "rotation": [
+                          0.0,
+                          0.0,
+                          0.0
+                        ],
+                        "scale": [
+                          1.0,
+                          1.0,
+                          1.0
+                        ],
+                        "pivot": [
+                          0.0,
+                          0.0,
+                          0.0
+                        ]
+                      },
+                      "interpolation": "Linear"
+                    }
+                  ]
+                }
+              ],
+              "events": []
+            }
+          ],
+          "model_source": "f2b8579a-44e8-49aa-b31e-59141bc52c34"
+        },
+        {
+          "id": "cb631d39-d95f-464d-95e8-1580dea9d345",
+          "name": "Maçaneta",
+          "parent": "935b8f23-f0f3-4d73-9ce3-3d6759e674eb",
+          "transform": {
+            "position": [
+              0.5,
+              0.0,
+              0.15
+            ],
+            "rotation": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "scale": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "pivot": [
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "primitive": "Sphere",
+          "dimensions": [
+            0.2,
+            0.2,
+            0.2
+          ],
+          "segments": 24,
+          "material": {
+            "color": [
+              0.45,
+              0.7,
+              0.8,
+              1.0
+            ],
+            "texture": null,
+            "nearest": true
+          },
+          "visible": true,
+          "layer": 0,
+          "attributes": {},
+          "collider": null,
+          "controller": null,
+          "camera": null,
+          "ui": null,
+          "graph": {
+            "nodes": [],
+            "edges": []
+          },
+          "clips": [],
+          "model_source": "f2b8579a-44e8-49aa-b31e-59141bc52c34"
+        },
+        {
+          "id": "1c244d61-7548-450f-9733-0a18c878e4fb",
+          "name": "Porta",
+          "parent": null,
+          "transform": {
+            "position": [
+              2.0,
+              0.0,
+              0.0
+            ],
+            "rotation": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "scale": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "pivot": [
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "primitive": "Cube",
+          "dimensions": [
+            1.5,
+            2.0,
+            0.2
+          ],
+          "segments": 24,
+          "material": {
+            "color": [
+              0.45,
+              0.7,
+              0.8,
+              1.0
+            ],
+            "texture": null,
+            "nearest": true
+          },
+          "visible": true,
+          "layer": 0,
+          "attributes": {
+            "Aberta": {
+              "Bool": false
+            }
+          },
+          "collider": null,
+          "controller": null,
+          "camera": null,
+          "ui": null,
+          "graph": {
+            "nodes": [],
+            "edges": []
+          },
+          "scripts": [
+            {
+              "path": "Sala/porta.luau"
+            }
+          ],
+          "clips": [
+            {
+              "id": "a18f4965-1dab-44c8-8018-bad50af3ea0d",
+              "name": "Abrir",
+              "duration": 0.5,
+              "looping": false,
+              "tracks": [
+                {
+                  "target": "1c244d61-7548-450f-9733-0a18c878e4fb",
+                  "keyframes": [
+                    {
+                      "time": 0.0,
+                      "transform": {
+                        "position": [
+                          2.0,
+                          0.0,
+                          0.0
+                        ],
+                        "rotation": [
+                          0.0,
+                          0.0,
+                          0.0
+                        ],
+                        "scale": [
+                          1.0,
+                          1.0,
+                          1.0
+                        ],
+                        "pivot": [
+                          0.0,
+                          0.0,
+                          0.0
+                        ]
+                      },
+                      "interpolation": "Linear"
+                    },
+                    {
+                      "time": 0.5,
+                      "transform": {
+                        "position": [
+                          2.0,
+                          2.0,
+                          0.0
+                        ],
+                        "rotation": [
+                          0.0,
+                          0.0,
+                          0.0
+                        ],
+                        "scale": [
+                          1.0,
+                          1.0,
+                          1.0
+                        ],
+                        "pivot": [
+                          0.0,
+                          0.0,
+                          0.0
+                        ]
+                      },
+                      "interpolation": "Linear"
+                    }
+                  ]
+                }
+              ],
+              "events": []
+            }
+          ],
+          "model_source": "f2b8579a-44e8-49aa-b31e-59141bc52c34"
+        },
+        {
+          "id": "99170379-f5aa-4061-b1d2-84d7dd5622d0",
+          "name": "Maçaneta",
+          "parent": "1c244d61-7548-450f-9733-0a18c878e4fb",
+          "transform": {
+            "position": [
+              0.5,
+              0.0,
+              0.15
+            ],
+            "rotation": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "scale": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "pivot": [
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "primitive": "Sphere",
+          "dimensions": [
+            0.2,
+            0.2,
+            0.2
+          ],
+          "segments": 24,
+          "material": {
+            "color": [
+              0.45,
+              0.7,
+              0.8,
+              1.0
+            ],
+            "texture": null,
+            "nearest": true
+          },
+          "visible": true,
+          "layer": 0,
+          "attributes": {},
+          "collider": null,
+          "controller": null,
+          "camera": null,
+          "ui": null,
+          "graph": {
+            "nodes": [],
+            "edges": []
+          },
+          "clips": [],
+          "model_source": "f2b8579a-44e8-49aa-b31e-59141bc52c34"
+        }
+      ]
+    }
+  ],
+  "assets": [
+    {
+      "id": "346a0a56-3202-4207-943a-5c58a8f1a0bf",
+      "name": "Porta",
+      "path": "Sala/Porta.wav",
+      "kind": "Audio"
+    },
+    {
+      "id": "f2b8579a-44e8-49aa-b31e-59141bc52c34",
+      "name": "Porta",
+      "path": "Sala/Porta.modelo.json",
+      "kind": "Model"
+    }
+  ],
+  "input_bindings": {},
+  "input_labels": {}
+}

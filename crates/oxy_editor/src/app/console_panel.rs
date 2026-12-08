@@ -1,14 +1,13 @@
-//! The Console panel: the editor's messages, the agents', the test's log and its last logic
-//! actions, each marked by where it came from (Editor, Agente, Jogo, Lógica, Script). A
-//! script's lines (what it prints, its errors, the reloads) carry the Script mark or say what
-//! failed, with the file and line as a link that opens the code tab there; an error a script
-//! repeats is told once by the runtime and shows how many times it happened, and a script's
-//! lines that repeat one after the other show once with their count. "Mostrar" picks which
-//! lines show.
+//! The Console panel: the editor's messages, the agents' and the test's log, each marked by
+//! where it came from (Editor, Agente, Jogo, Script). A script's lines (what it prints, its
+//! errors, the reloads) carry the Script mark or say what failed, with the file and line as a
+//! link that opens the code tab there; an error a script repeats is told once by the runtime and
+//! shows how many times it happened, and a script's lines that repeat one after the other show
+//! once with their count. "Mostrar" picks which lines show.
 use super::*;
 use crate::theme;
 use egui::RichText;
-use oxy_core::runtime::LogLine;
+use oxy_core::runtime::{LogLevel, LogLine};
 use std::collections::{HashMap, HashSet};
 
 /// Where a line of the Console came from, or what it tells.
@@ -17,7 +16,6 @@ pub(crate) enum Mark {
     Editor,
     Agente,
     Jogo,
-    Logica,
     Script,
     Erro,
     Aviso,
@@ -29,7 +27,6 @@ impl Mark {
             Self::Editor => "Editor",
             Self::Agente => "Agente",
             Self::Jogo => "Jogo",
-            Self::Logica => "Lógica",
             Self::Script => "Script",
             Self::Erro => "Erro",
             Self::Aviso => "Aviso",
@@ -41,7 +38,7 @@ impl Mark {
             Self::Editor => theme::TEXT_MUTED,
             Self::Agente => Color32::from_rgb(190, 160, 240),
             Self::Jogo => theme::SUCCESS,
-            Self::Logica | Self::Script => theme::ACCENT_BRIGHT,
+            Self::Script => theme::ACCENT_BRIGHT,
             Self::Erro => Color32::from_rgb(240, 154, 154),
             Self::Aviso => theme::WARNING,
         }
@@ -56,17 +53,15 @@ pub(crate) enum Show {
     Scripts,
     Problems,
     Game,
-    Logic,
     Editor,
     Agents,
 }
 
-const SHOWS: [(Show, &str); 7] = [
+const SHOWS: [(Show, &str); 6] = [
     (Show::All, "Tudo"),
     (Show::Scripts, "Scripts"),
     (Show::Problems, "Erros e avisos"),
     (Show::Game, "Jogo"),
-    (Show::Logic, "Lógica"),
     (Show::Editor, "Editor"),
     (Show::Agents, "Agente"),
 ];
@@ -106,7 +101,6 @@ impl Row {
             Show::Scripts => self.script,
             Show::Problems => matches!(self.mark, Mark::Erro | Mark::Aviso),
             Show::Game => self.mark == Mark::Jogo,
-            Show::Logic => self.mark == Mark::Logica,
             Show::Editor => self.mark == Mark::Editor,
             Show::Agents => self.mark == Mark::Agente,
         }
@@ -156,9 +150,9 @@ pub(crate) fn remember_script_errors(seen: &mut ScriptErrors, runtime: &Runtime)
     }
 }
 
-/// The row of a line of the test's log: a script's error (one of `errors`), what a script
-/// printed or warned, or the game's own.
-pub(crate) fn log_row(line: &LogLine, errors: &ScriptErrors) -> Row {
+/// The row of a line of the log of the test `runtime`: a script's error (one of `errors`), what
+/// a script printed or warned, or the game's own, with names in place of its IDs.
+pub(crate) fn log_row(line: &LogLine, runtime: Option<&Runtime>, errors: &ScriptErrors) -> Row {
     let at = line.script.as_ref().map(|s| (s.path.clone(), s.line));
     if let Some((count, place)) = errors.get(line.text.as_str()) {
         let place = at.or_else(|| place.clone());
@@ -180,17 +174,17 @@ pub(crate) fn log_row(line: &LogLine, errors: &ScriptErrors) -> Row {
     }
     match at {
         Some(place) => {
-            let warns = line
-                .text
-                .split_once(" · ")
-                .is_some_and(|(_, said)| said.starts_with("aviso: "));
-            let mark = if warns { Mark::Aviso } else { Mark::Script };
+            let mark = if line.level == LogLevel::Warn {
+                Mark::Aviso
+            } else {
+                Mark::Script
+            };
             let mut row = Row::new(mark, line.text.clone());
             row.place = Some(place);
             row.script = true;
             row
         }
-        None => Row::new(Mark::Jogo, line.text.clone()),
+        None => Row::new(Mark::Jogo, oxy_core::headless::person_line(runtime, line)),
     }
 }
 
@@ -219,8 +213,7 @@ pub(crate) fn grouped(rows: Vec<Row>) -> Vec<Row> {
 }
 
 /// The Console's rows: the editor's `messages` (those also in `warnings` are warnings), then
-/// the log of the test `runtime`, whose script errors are among `errors`, and its last logic
-/// actions.
+/// the log of the test `runtime`, whose script errors are among `errors`.
 pub(crate) fn rows(
     messages: &[String],
     warnings: &HashSet<&str>,
@@ -232,22 +225,7 @@ pub(crate) fn rows(
         .map(|message| message_row(message, warnings.contains(message.as_str())))
         .collect();
     if let Some(rt) = runtime {
-        rows.extend(rt.logs.iter().map(|line| log_row(line, errors)));
-        let operations = oxy_core::graph::registry();
-        for trace in rt.traces.iter().rev().take(5).rev() {
-            let operation = operations
-                .iter()
-                .find(|op| op.id == trace.operation)
-                .map_or("Ação não reconhecida", |op| op.label);
-            let object = rt
-                .scene()
-                .entity(&trace.object)
-                .map_or(trace.object.as_str(), |e| e.name.as_str());
-            rows.push(Row::new(
-                Mark::Logica,
-                format!("{:.3} s · {object} · {operation}", trace.time),
-            ));
-        }
+        rows.extend(rt.logs.iter().map(|line| log_row(line, runtime, errors)));
     }
     grouped(rows)
 }
@@ -287,7 +265,7 @@ impl Editor {
         });
     }
 
-    /// Editor messages, game logs and the last logic actions, each marked by its source.
+    /// Editor messages and game logs, each marked by its source.
     /// Messages that also became notices are shown as warnings; a script line's link opens
     /// the code tab at it.
     pub(crate) fn console_body(&mut self, ui: &mut egui::Ui) {
@@ -450,6 +428,7 @@ fn row_ui(ui: &mut egui::Ui, row: &Row, links: bool) -> Option<(String, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use oxy_core::animation::{Clip, Interpolation, Keyframe};
     use oxy_core::runtime::{FIXED_DT, InputFrame, ScriptLocation};
     use oxy_core::script::ScriptRef;
 
@@ -460,6 +439,7 @@ mod tests {
                 path: path.into(),
                 line,
             }),
+            ..LogLine::default()
         }
     }
 
@@ -507,6 +487,7 @@ mod tests {
         let mut errors = ScriptErrors::new();
         let error = "Porta · scripts/porta.luau:6: o atributo Nada não existe";
         errors.insert(error.into(), (37, Some(("scripts/porta.luau".into(), 6))));
+        let log_row = |line: &LogLine, errors: &ScriptErrors| log_row(line, None, errors);
         let row = log_row(&log(error, Some(("scripts/porta.luau", 6))), &errors);
         assert_eq!(
             row,
@@ -538,15 +519,66 @@ mod tests {
             link_text(row.place.as_ref().unwrap(), row.mark),
             "checkpoint.luau:12"
         );
-        let warned = log("Porta · aviso: sem chave", Some(("scripts/porta.luau", 3)));
-        assert_eq!(log_row(&warned, &errors).mark, Mark::Aviso);
-        let node = log("[porta / no] Abriu", None);
-        let row = log_row(&node, &errors);
+        // A warning is told by its level, not by what its text says.
+        let warned = LogLine {
+            level: LogLevel::Warn,
+            ..log("Porta · aviso: sem chave", Some(("scripts/porta.luau", 3)))
+        };
+        let row = log_row(&warned, &errors);
+        assert_eq!(
+            (row.mark, row.text.as_str()),
+            (Mark::Aviso, "Porta · aviso: sem chave")
+        );
+        let says_aviso = log("Porta · aviso: sem chave", Some(("scripts/porta.luau", 3)));
+        assert_eq!(log_row(&says_aviso, &errors).mark, Mark::Script);
+        let engine = log("Limite de tarefas", None);
+        let row = log_row(&engine, &errors);
         assert_eq!((row.mark, row.script, row.place), (Mark::Jogo, false, None));
     }
 
     #[test]
+    fn the_games_lines_name_objects_and_never_show_an_id() {
+        // A clip that moves a character's own root: the engine says the track is left out, by
+        // the object's ID.
+        let mut project = Project::new("Console");
+        project.scenes[0].kind = SceneKind::ThreeD;
+        let mut runner = Entity::new("Corredor", None);
+        runner.character3d = Some(Default::default());
+        let mut clip = Clip::new("Andar");
+        clip.play_on_start = true;
+        clip.insert_key(
+            &runner.id,
+            Keyframe {
+                time: 0.,
+                transform: runner.transform.clone(),
+                interpolation: Interpolation::Linear,
+            },
+        );
+        runner.clips.push(clip);
+        let id = runner.id.clone();
+        project.scenes[0].entities.push(runner);
+        let mut runtime = Runtime::new(&project, &project.start_scene).unwrap();
+        runtime.advance(FIXED_DT, &InputFrame::default());
+        let written = runtime.logs.iter().find(|line| line.text.contains("Andar"));
+        assert!(written.expect("the engine's line").text.contains(&id));
+        let shown = rows(&[], &HashSet::new(), Some(&runtime), &ScriptErrors::new());
+        let game: Vec<&str> = shown
+            .iter()
+            .filter(|row| row.mark == Mark::Jogo)
+            .map(|row| row.text.as_str())
+            .collect();
+        assert_eq!(
+            game,
+            [
+                "Animação Andar: trilha de Corredor ignorada porque a raiz tem movimento físico \
+                 próprio; anime as peças filhas."
+            ]
+        );
+    }
+
+    #[test]
     fn repeats_group_and_filters_pick_lines() {
+        let log_row = |line: &LogLine, errors: &ScriptErrors| log_row(line, None, errors);
         let printed = log("Porta · passo", Some(("scripts/porta.luau", 4)));
         let rows = grouped(vec![
             message_row("Salvo.", false),

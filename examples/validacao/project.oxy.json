@@ -1,5 +1,6 @@
 {
-  "schema_version": 1,
+  "schema_version": 7,
+  "layout": "Tree",
   "id": "ffe26d59-c650-4688-a1e0-c22155f00cb1",
   "name": "OXY Engine · validação v0.1",
   "start_scene": "d6f66a12-2202-445b-96ae-06a2b6d421e9",
@@ -72,10 +73,6 @@
           "controller": null,
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
@@ -142,10 +139,6 @@
           "controller": null,
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
@@ -212,10 +205,6 @@
           "controller": null,
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
@@ -282,10 +271,6 @@
           "controller": null,
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
@@ -360,10 +345,6 @@
             "binding_object": "93f26b6f-1c8a-41ec-99bf-c36489419e52",
             "binding_attribute": "Vida",
             "max_value": 100.0
-          },
-          "graph": {
-            "nodes": [],
-            "edges": []
           },
           "clips": [],
           "model_source": null
@@ -440,10 +421,6 @@
             "binding_attribute": "Vida",
             "max_value": 100.0
           },
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
@@ -518,10 +495,6 @@
             "binding_object": null,
             "binding_attribute": "",
             "max_value": 100.0
-          },
-          "graph": {
-            "nodes": [],
-            "edges": []
           },
           "clips": [],
           "model_source": null
@@ -598,10 +571,6 @@
             "binding_attribute": "",
             "max_value": 100.0
           },
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
@@ -654,6 +623,9 @@
             "Chave": {
               "Bool": false
             },
+            "Região de acerto": {
+              "Object": "87bb641d-3424-430e-82fd-abc55be72344"
+            },
             "Vida": {
               "Number": 100.0
             }
@@ -673,6 +645,13 @@
             "enabled": true
           },
           "controller": {
+            "actions": {
+              "left": "mover_esquerda",
+              "right": "mover_direita",
+              "forward": "mover_frente",
+              "back": "mover_tras",
+              "jump": "pular"
+            },
             "speed": 5.0,
             "jump": 8.0,
             "gravity": 22.0,
@@ -680,132 +659,11 @@
           },
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [
-              {
-                "id": "3966b840-70be-4be6-88ac-8ea68f9907f4",
-                "operation": "event.input",
-                "position": [
-                  20.0,
-                  20.0
-                ],
-                "params": {
-                  "action": {
-                    "Text": "atacar"
-                  }
-                }
-              },
-              {
-                "id": "108ca68e-aaa4-4883-b001-3386fa551d8d",
-                "operation": "action.animation",
-                "position": [
-                  280.0,
-                  20.0
-                ],
-                "params": {
-                  "clip": {
-                    "Text": "d603afeb-25bd-4ed6-a334-93006f24471b"
-                  },
-                  "restart": {
-                    "Bool": false
-                  },
-                  "target": {
-                    "Object": null
-                  }
-                }
-              },
-              {
-                "id": "3e889c9b-2537-4e3c-9791-007c363c7c02",
-                "operation": "event.animation",
-                "position": [
-                  20.0,
-                  210.0
-                ],
-                "params": {
-                  "marker": {
-                    "Text": "Impacto"
-                  }
-                }
-              },
-              {
-                "id": "a66dcd32-2a8e-4b67-bc94-819914e66447",
-                "operation": "action.component",
-                "position": [
-                  280.0,
-                  210.0
-                ],
-                "params": {
-                  "component": {
-                    "Text": "collider"
-                  },
-                  "enabled": {
-                    "Bool": true
-                  },
-                  "target": {
-                    "Object": "87bb641d-3424-430e-82fd-abc55be72344"
-                  }
-                }
-              },
-              {
-                "id": "216cd362-bb22-41b4-a5ec-0288de45aba0",
-                "operation": "control.wait",
-                "position": [
-                  560.0,
-                  210.0
-                ],
-                "params": {
-                  "seconds": {
-                    "Number": 0.1
-                  }
-                }
-              },
-              {
-                "id": "830c6828-48cd-438a-8a03-fbf9a89f1122",
-                "operation": "action.component",
-                "position": [
-                  830.0,
-                  210.0
-                ],
-                "params": {
-                  "component": {
-                    "Text": "collider"
-                  },
-                  "enabled": {
-                    "Bool": false
-                  },
-                  "target": {
-                    "Object": "87bb641d-3424-430e-82fd-abc55be72344"
-                  }
-                }
-              }
-            ],
-            "edges": [
-              {
-                "from_node": "3966b840-70be-4be6-88ac-8ea68f9907f4",
-                "from_port": "exec",
-                "to_node": "108ca68e-aaa4-4883-b001-3386fa551d8d",
-                "to_port": "exec"
-              },
-              {
-                "from_node": "3e889c9b-2537-4e3c-9791-007c363c7c02",
-                "from_port": "exec",
-                "to_node": "a66dcd32-2a8e-4b67-bc94-819914e66447",
-                "to_port": "exec"
-              },
-              {
-                "from_node": "a66dcd32-2a8e-4b67-bc94-819914e66447",
-                "from_port": "exec",
-                "to_node": "216cd362-bb22-41b4-a5ec-0288de45aba0",
-                "to_port": "exec"
-              },
-              {
-                "from_node": "216cd362-bb22-41b4-a5ec-0288de45aba0",
-                "from_port": "exec",
-                "to_node": "830c6828-48cd-438a-8a03-fbf9a89f1122",
-                "to_port": "exec"
-              }
-            ]
-          },
+          "scripts": [
+            {
+              "path": "Comum/ataque.luau"
+            }
+          ],
           "clips": [
             {
               "id": "d603afeb-25bd-4ed6-a334-93006f24471b",
@@ -983,10 +841,6 @@
           "controller": null,
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
@@ -1035,7 +889,11 @@
           },
           "visible": true,
           "layer": 0,
-          "attributes": {},
+          "attributes": {
+            "Dano": {
+              "Number": 25.0
+            }
+          },
           "collider": {
             "size": [
               1.15,
@@ -1053,77 +911,11 @@
           "controller": null,
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [
-              {
-                "id": "dd2aac49-6c6b-4ad0-808a-ef606a893dbf",
-                "operation": "event.area_enter",
-                "position": [
-                  20.0,
-                  20.0
-                ],
-                "params": {}
-              },
-              {
-                "id": "4a9136c7-9902-4a08-936c-2f2600168575",
-                "operation": "action.damage",
-                "position": [
-                  290.0,
-                  20.0
-                ],
-                "params": {
-                  "amount": {
-                    "Number": 25.0
-                  },
-                  "attribute": {
-                    "Text": "Vida"
-                  },
-                  "once": {
-                    "Bool": true
-                  },
-                  "target": {
-                    "Object": null
-                  }
-                }
-              },
-              {
-                "id": "17c73e7d-d39e-4faa-aa3f-702a8e341413",
-                "operation": "action.sound",
-                "position": [
-                  580.0,
-                  20.0
-                ],
-                "params": {
-                  "asset": {
-                    "Text": "74919aec-43ac-4387-b687-81e95df22fa4"
-                  },
-                  "volume": {
-                    "Number": 0.25
-                  }
-                }
-              }
-            ],
-            "edges": [
-              {
-                "from_node": "dd2aac49-6c6b-4ad0-808a-ef606a893dbf",
-                "from_port": "exec",
-                "to_node": "4a9136c7-9902-4a08-936c-2f2600168575",
-                "to_port": "exec"
-              },
-              {
-                "from_node": "dd2aac49-6c6b-4ad0-808a-ef606a893dbf",
-                "from_port": "context",
-                "to_node": "4a9136c7-9902-4a08-936c-2f2600168575",
-                "to_port": "target"
-              },
-              {
-                "from_node": "4a9136c7-9902-4a08-936c-2f2600168575",
-                "from_port": "exec",
-                "to_node": "17c73e7d-d39e-4faa-aa3f-702a8e341413",
-                "to_port": "exec"
-              }
-            ]
-          },
+          "scripts": [
+            {
+              "path": "Comum/regiao_de_acerto.luau"
+            }
+          ],
           "clips": [],
           "model_source": null
         },
@@ -1194,10 +986,6 @@
           "controller": null,
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
@@ -1264,96 +1052,17 @@
           "controller": null,
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [
-              {
-                "id": "55cb839b-0e19-4c6c-adfd-c06dac7e10b8",
-                "operation": "event.area_enter",
-                "position": [
-                  20.0,
-                  20.0
-                ],
-                "params": {}
-              },
-              {
-                "id": "b93ad0ac-e43d-45bd-9823-5214a5a57454",
-                "operation": "attribute.set",
-                "position": [
-                  290.0,
-                  20.0
-                ],
-                "params": {
-                  "attribute": {
-                    "Text": "Chave"
-                  },
-                  "target": {
-                    "Object": null
-                  },
-                  "value": {
-                    "Bool": true
-                  }
-                }
-              },
-              {
-                "id": "3a1a4911-47e4-4616-9bcc-5ec835480c02",
-                "operation": "debug.message",
-                "position": [
-                  570.0,
-                  20.0
-                ],
-                "params": {
-                  "message": {
-                    "Text": "Chave coletada: pressione E para abrir a porta."
-                  }
-                }
-              },
-              {
-                "id": "eb0d4a53-650a-447f-ac43-b0ddc1902152",
-                "operation": "action.remove",
-                "position": [
-                  850.0,
-                  20.0
-                ],
-                "params": {
-                  "target": {
-                    "Object": null
-                  }
-                }
-              }
-            ],
-            "edges": [
-              {
-                "from_node": "55cb839b-0e19-4c6c-adfd-c06dac7e10b8",
-                "from_port": "exec",
-                "to_node": "b93ad0ac-e43d-45bd-9823-5214a5a57454",
-                "to_port": "exec"
-              },
-              {
-                "from_node": "55cb839b-0e19-4c6c-adfd-c06dac7e10b8",
-                "from_port": "context",
-                "to_node": "b93ad0ac-e43d-45bd-9823-5214a5a57454",
-                "to_port": "target"
-              },
-              {
-                "from_node": "b93ad0ac-e43d-45bd-9823-5214a5a57454",
-                "from_port": "exec",
-                "to_node": "3a1a4911-47e4-4616-9bcc-5ec835480c02",
-                "to_port": "exec"
-              },
-              {
-                "from_node": "3a1a4911-47e4-4616-9bcc-5ec835480c02",
-                "from_port": "exec",
-                "to_node": "eb0d4a53-650a-447f-ac43-b0ddc1902152",
-                "to_port": "exec"
-              }
-            ]
-          },
+          "scripts": [
+            {
+              "path": "Sala 2D/coletavel.luau"
+            }
+          ],
           "clips": [],
           "model_source": null
         },
         {
           "id": "afb6005d-a777-47f8-b849-9e5d2c194b42",
-          "name": "Porta · condição por nós",
+          "name": "Porta · abre com a chave",
           "parent": null,
           "transform": {
             "position": [
@@ -1396,7 +1105,11 @@
           },
           "visible": true,
           "layer": 0,
-          "attributes": {},
+          "attributes": {
+            "Personagem": {
+              "Object": "93f26b6f-1c8a-41ec-99bf-c36489419e52"
+            }
+          },
           "collider": {
             "size": [
               0.6,
@@ -1414,135 +1127,11 @@
           "controller": null,
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [
-              {
-                "id": "8054999b-0549-4d6c-82ef-ec9deb3cf21f",
-                "operation": "event.input",
-                "position": [
-                  20.0,
-                  20.0
-                ],
-                "params": {
-                  "action": {
-                    "Text": "interagir"
-                  }
-                }
-              },
-              {
-                "id": "a2b35ae7-97f3-42cd-9474-075dcdc20849",
-                "operation": "attribute.get",
-                "position": [
-                  20.0,
-                  220.0
-                ],
-                "params": {
-                  "attribute": {
-                    "Text": "Chave"
-                  },
-                  "target": {
-                    "Object": "93f26b6f-1c8a-41ec-99bf-c36489419e52"
-                  }
-                }
-              },
-              {
-                "id": "9ff5415a-f2ff-48cb-ad12-8e306ced5d55",
-                "operation": "condition.branch",
-                "position": [
-                  290.0,
-                  20.0
-                ],
-                "params": {
-                  "condition": {
-                    "Bool": true
-                  }
-                }
-              },
-              {
-                "id": "24fff9bb-1c7d-451d-a50b-3051645d8267",
-                "operation": "action.component",
-                "position": [
-                  580.0,
-                  20.0
-                ],
-                "params": {
-                  "component": {
-                    "Text": "collider"
-                  },
-                  "enabled": {
-                    "Bool": false
-                  },
-                  "target": {
-                    "Object": null
-                  }
-                }
-              },
-              {
-                "id": "d064bb76-71a5-405a-a82d-93a6ae28bf6e",
-                "operation": "action.component",
-                "position": [
-                  850.0,
-                  20.0
-                ],
-                "params": {
-                  "component": {
-                    "Text": "visible"
-                  },
-                  "enabled": {
-                    "Bool": false
-                  },
-                  "target": {
-                    "Object": null
-                  }
-                }
-              },
-              {
-                "id": "6068a207-deb0-41e1-b2fd-24186deac51f",
-                "operation": "debug.message",
-                "position": [
-                  570.0,
-                  220.0
-                ],
-                "params": {
-                  "message": {
-                    "Text": "A porta precisa da chave amarela."
-                  }
-                }
-              }
-            ],
-            "edges": [
-              {
-                "from_node": "8054999b-0549-4d6c-82ef-ec9deb3cf21f",
-                "from_port": "exec",
-                "to_node": "9ff5415a-f2ff-48cb-ad12-8e306ced5d55",
-                "to_port": "exec"
-              },
-              {
-                "from_node": "a2b35ae7-97f3-42cd-9474-075dcdc20849",
-                "from_port": "value",
-                "to_node": "9ff5415a-f2ff-48cb-ad12-8e306ced5d55",
-                "to_port": "condition"
-              },
-              {
-                "from_node": "9ff5415a-f2ff-48cb-ad12-8e306ced5d55",
-                "from_port": "then",
-                "to_node": "24fff9bb-1c7d-451d-a50b-3051645d8267",
-                "to_port": "exec"
-              },
-              {
-                "from_node": "24fff9bb-1c7d-451d-a50b-3051645d8267",
-                "from_port": "exec",
-                "to_node": "d064bb76-71a5-405a-a82d-93a6ae28bf6e",
-                "to_port": "exec"
-              },
-              {
-                "from_node": "9ff5415a-f2ff-48cb-ad12-8e306ced5d55",
-                "from_port": "else",
-                "to_node": "6068a207-deb0-41e1-b2fd-24186deac51f",
-                "to_port": "exec"
-              }
-            ]
-          },
+          "scripts": [
+            {
+              "path": "Sala 2D/porta.luau"
+            }
+          ],
           "clips": [],
           "model_source": null
         },
@@ -1600,10 +1189,6 @@
             "fov": 60.0
           },
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         }
@@ -1677,10 +1262,6 @@
           "controller": null,
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
@@ -1755,10 +1336,6 @@
             "binding_object": "08ee87e0-a0cd-4b3f-941b-a3a3cae6ace4",
             "binding_attribute": "Vida",
             "max_value": 150.0
-          },
-          "graph": {
-            "nodes": [],
-            "edges": []
           },
           "clips": [],
           "model_source": null
@@ -1835,10 +1412,6 @@
             "binding_attribute": "",
             "max_value": 100.0
           },
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
@@ -1888,6 +1461,9 @@
           "visible": true,
           "layer": 0,
           "attributes": {
+            "Região de acerto": {
+              "Object": "199f3800-93fc-435d-8e16-00fa4a114931"
+            },
             "Vida": {
               "Number": 100.0
             }
@@ -1907,6 +1483,13 @@
             "enabled": true
           },
           "controller": {
+            "actions": {
+              "left": "mover_esquerda",
+              "right": "mover_direita",
+              "forward": "mover_frente",
+              "back": "mover_tras",
+              "jump": "pular"
+            },
             "speed": 3.0,
             "jump": 8.0,
             "gravity": 22.0,
@@ -1914,132 +1497,11 @@
           },
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [
-              {
-                "id": "e3586c09-7d11-40a7-8cad-b5408f4f18cb",
-                "operation": "event.input",
-                "position": [
-                  20.0,
-                  20.0
-                ],
-                "params": {
-                  "action": {
-                    "Text": "atacar"
-                  }
-                }
-              },
-              {
-                "id": "05df7125-4bc1-40a3-8e62-b80d6d539f6b",
-                "operation": "action.animation",
-                "position": [
-                  280.0,
-                  20.0
-                ],
-                "params": {
-                  "clip": {
-                    "Text": "98082a3b-705a-4e42-bc88-4a8ec0fdfa33"
-                  },
-                  "restart": {
-                    "Bool": false
-                  },
-                  "target": {
-                    "Object": null
-                  }
-                }
-              },
-              {
-                "id": "48331410-7664-4040-a22d-de9b84f6f8f9",
-                "operation": "event.animation",
-                "position": [
-                  20.0,
-                  210.0
-                ],
-                "params": {
-                  "marker": {
-                    "Text": "Impacto"
-                  }
-                }
-              },
-              {
-                "id": "f311b5c1-2a49-4fb3-949f-7435fb7710bb",
-                "operation": "action.component",
-                "position": [
-                  280.0,
-                  210.0
-                ],
-                "params": {
-                  "component": {
-                    "Text": "collider"
-                  },
-                  "enabled": {
-                    "Bool": true
-                  },
-                  "target": {
-                    "Object": "199f3800-93fc-435d-8e16-00fa4a114931"
-                  }
-                }
-              },
-              {
-                "id": "ed125daa-ad2e-4b8b-8c9a-10643baab9b5",
-                "operation": "control.wait",
-                "position": [
-                  560.0,
-                  210.0
-                ],
-                "params": {
-                  "seconds": {
-                    "Number": 0.1
-                  }
-                }
-              },
-              {
-                "id": "ac18010b-88e4-4178-87c4-5da0b928f459",
-                "operation": "action.component",
-                "position": [
-                  830.0,
-                  210.0
-                ],
-                "params": {
-                  "component": {
-                    "Text": "collider"
-                  },
-                  "enabled": {
-                    "Bool": false
-                  },
-                  "target": {
-                    "Object": "199f3800-93fc-435d-8e16-00fa4a114931"
-                  }
-                }
-              }
-            ],
-            "edges": [
-              {
-                "from_node": "e3586c09-7d11-40a7-8cad-b5408f4f18cb",
-                "from_port": "exec",
-                "to_node": "05df7125-4bc1-40a3-8e62-b80d6d539f6b",
-                "to_port": "exec"
-              },
-              {
-                "from_node": "48331410-7664-4040-a22d-de9b84f6f8f9",
-                "from_port": "exec",
-                "to_node": "f311b5c1-2a49-4fb3-949f-7435fb7710bb",
-                "to_port": "exec"
-              },
-              {
-                "from_node": "f311b5c1-2a49-4fb3-949f-7435fb7710bb",
-                "from_port": "exec",
-                "to_node": "ed125daa-ad2e-4b8b-8c9a-10643baab9b5",
-                "to_port": "exec"
-              },
-              {
-                "from_node": "ed125daa-ad2e-4b8b-8c9a-10643baab9b5",
-                "from_port": "exec",
-                "to_node": "ac18010b-88e4-4178-87c4-5da0b928f459",
-                "to_port": "exec"
-              }
-            ]
-          },
+          "scripts": [
+            {
+              "path": "Comum/ataque.luau"
+            }
+          ],
           "clips": [
             {
               "id": "98082a3b-705a-4e42-bc88-4a8ec0fdfa33",
@@ -2217,10 +1679,6 @@
           "controller": null,
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
@@ -2269,7 +1727,11 @@
           },
           "visible": true,
           "layer": 0,
-          "attributes": {},
+          "attributes": {
+            "Dano": {
+              "Number": 25.0
+            }
+          },
           "collider": {
             "size": [
               1.5,
@@ -2287,77 +1749,11 @@
           "controller": null,
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [
-              {
-                "id": "08df582e-5dc2-4499-840b-f7874de25770",
-                "operation": "event.area_enter",
-                "position": [
-                  20.0,
-                  20.0
-                ],
-                "params": {}
-              },
-              {
-                "id": "6761d3bc-6068-473d-b657-365582e0c5ae",
-                "operation": "action.damage",
-                "position": [
-                  290.0,
-                  20.0
-                ],
-                "params": {
-                  "amount": {
-                    "Number": 25.0
-                  },
-                  "attribute": {
-                    "Text": "Vida"
-                  },
-                  "once": {
-                    "Bool": true
-                  },
-                  "target": {
-                    "Object": null
-                  }
-                }
-              },
-              {
-                "id": "44c76028-35af-47e6-a182-8d629113dda0",
-                "operation": "action.sound",
-                "position": [
-                  580.0,
-                  20.0
-                ],
-                "params": {
-                  "asset": {
-                    "Text": "74919aec-43ac-4387-b687-81e95df22fa4"
-                  },
-                  "volume": {
-                    "Number": 0.25
-                  }
-                }
-              }
-            ],
-            "edges": [
-              {
-                "from_node": "08df582e-5dc2-4499-840b-f7874de25770",
-                "from_port": "exec",
-                "to_node": "6761d3bc-6068-473d-b657-365582e0c5ae",
-                "to_port": "exec"
-              },
-              {
-                "from_node": "08df582e-5dc2-4499-840b-f7874de25770",
-                "from_port": "context",
-                "to_node": "6761d3bc-6068-473d-b657-365582e0c5ae",
-                "to_port": "target"
-              },
-              {
-                "from_node": "6761d3bc-6068-473d-b657-365582e0c5ae",
-                "from_port": "exec",
-                "to_node": "44c76028-35af-47e6-a182-8d629113dda0",
-                "to_port": "exec"
-              }
-            ]
-          },
+          "scripts": [
+            {
+              "path": "Comum/regiao_de_acerto.luau"
+            }
+          ],
           "clips": [],
           "model_source": null
         },
@@ -2428,10 +1824,6 @@
           "controller": null,
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
@@ -2485,10 +1877,6 @@
           "controller": null,
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
@@ -2542,10 +1930,6 @@
           "controller": null,
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
@@ -2599,10 +1983,6 @@
           "controller": null,
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
@@ -2656,10 +2036,6 @@
           "controller": null,
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
@@ -2713,10 +2089,6 @@
           "controller": null,
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
@@ -2770,10 +2142,6 @@
           "controller": null,
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
@@ -2831,10 +2199,6 @@
             "fov": 60.0
           },
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         }
@@ -2917,10 +2281,6 @@
             "binding_attribute": "Energia",
             "max_value": 3.0
           },
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
@@ -2995,10 +2355,6 @@
             "binding_object": "2aad34e7-58fc-4a9f-9022-705f5efd0b6e",
             "binding_attribute": "Vida",
             "max_value": 100.0
-          },
-          "graph": {
-            "nodes": [],
-            "edges": []
           },
           "clips": [],
           "model_source": null
@@ -3075,10 +2431,6 @@
             "binding_attribute": "",
             "max_value": 100.0
           },
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
@@ -3136,10 +2488,6 @@
           "controller": null,
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
@@ -3210,16 +2558,12 @@
           "controller": null,
           "camera": null,
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         },
         {
           "id": "00e5e6c0-2e96-4d42-a4b6-2f3e6bdeb249",
-          "name": "Carta · clique executa o grafo",
+          "name": "Carta · clique gasta energia",
           "parent": null,
           "transform": {
             "position": [
@@ -3263,11 +2607,17 @@
           "visible": true,
           "layer": 0,
           "attributes": {
+            "Alvo": {
+              "Object": "2aad34e7-58fc-4a9f-9022-705f5efd0b6e"
+            },
             "Custo": {
               "Number": 1.0
             },
             "Dano": {
               "Number": 25.0
+            },
+            "Estado": {
+              "Object": "06c8b20f-f880-4183-b03e-9f525b98801d"
             }
           },
           "collider": null,
@@ -3296,240 +2646,11 @@
             "binding_attribute": "",
             "max_value": 100.0
           },
-          "graph": {
-            "nodes": [
-              {
-                "id": "6f3466f9-bbd2-4a0d-ad79-c2b141b03c70",
-                "operation": "event.click",
-                "position": [
-                  20.0,
-                  20.0
-                ],
-                "params": {}
-              },
-              {
-                "id": "f06323c2-3583-4bbc-8a71-d1d3e5e47bf3",
-                "operation": "attribute.get",
-                "position": [
-                  20.0,
-                  220.0
-                ],
-                "params": {
-                  "attribute": {
-                    "Text": "Energia"
-                  },
-                  "target": {
-                    "Object": "06c8b20f-f880-4183-b03e-9f525b98801d"
-                  }
-                }
-              },
-              {
-                "id": "65bc9fe4-9031-4c96-9cc9-80127b2218f2",
-                "operation": "attribute.get",
-                "position": [
-                  20.0,
-                  410.0
-                ],
-                "params": {
-                  "attribute": {
-                    "Text": "Custo"
-                  },
-                  "target": {
-                    "Object": null
-                  }
-                }
-              },
-              {
-                "id": "d78d86ec-f064-4857-9dde-027a9b1c890c",
-                "operation": "condition.compare",
-                "position": [
-                  280.0,
-                  220.0
-                ],
-                "params": {
-                  "a": {
-                    "Number": 0.0
-                  },
-                  "b": {
-                    "Number": 0.0
-                  },
-                  "operator": {
-                    "Text": ">="
-                  }
-                }
-              },
-              {
-                "id": "cb783ed7-1f6c-45cd-a2ea-782d981b3cb4",
-                "operation": "condition.branch",
-                "position": [
-                  540.0,
-                  20.0
-                ],
-                "params": {
-                  "condition": {
-                    "Bool": true
-                  }
-                }
-              },
-              {
-                "id": "47e362ff-2492-40e4-9e93-9819c38a3951",
-                "operation": "math.binary",
-                "position": [
-                  540.0,
-                  260.0
-                ],
-                "params": {
-                  "a": {
-                    "Number": 0.0
-                  },
-                  "b": {
-                    "Number": 1.0
-                  },
-                  "operator": {
-                    "Text": "-"
-                  }
-                }
-              },
-              {
-                "id": "69b43487-3582-4b76-8abb-2529318e6a56",
-                "operation": "attribute.set",
-                "position": [
-                  820.0,
-                  20.0
-                ],
-                "params": {
-                  "attribute": {
-                    "Text": "Energia"
-                  },
-                  "target": {
-                    "Object": "06c8b20f-f880-4183-b03e-9f525b98801d"
-                  },
-                  "value": {
-                    "Number": 100.0
-                  }
-                }
-              },
-              {
-                "id": "cd489e55-2d12-425e-a514-7a660f976c05",
-                "operation": "attribute.get",
-                "position": [
-                  820.0,
-                  260.0
-                ],
-                "params": {
-                  "attribute": {
-                    "Text": "Dano"
-                  },
-                  "target": {
-                    "Object": null
-                  }
-                }
-              },
-              {
-                "id": "90e42b51-a6e6-458d-b5ca-835a7b052a6d",
-                "operation": "action.damage",
-                "position": [
-                  1110.0,
-                  20.0
-                ],
-                "params": {
-                  "amount": {
-                    "Number": 10.0
-                  },
-                  "attribute": {
-                    "Text": "Vida"
-                  },
-                  "once": {
-                    "Bool": true
-                  },
-                  "target": {
-                    "Object": "2aad34e7-58fc-4a9f-9022-705f5efd0b6e"
-                  }
-                }
-              },
-              {
-                "id": "b4126fc4-4e9b-4680-8733-f54c40418fcb",
-                "operation": "debug.message",
-                "position": [
-                  820.0,
-                  460.0
-                ],
-                "params": {
-                  "message": {
-                    "Text": "Energia insuficiente; o custo e o dano são atributos editáveis da carta."
-                  }
-                }
-              }
-            ],
-            "edges": [
-              {
-                "from_node": "6f3466f9-bbd2-4a0d-ad79-c2b141b03c70",
-                "from_port": "exec",
-                "to_node": "cb783ed7-1f6c-45cd-a2ea-782d981b3cb4",
-                "to_port": "exec"
-              },
-              {
-                "from_node": "f06323c2-3583-4bbc-8a71-d1d3e5e47bf3",
-                "from_port": "value",
-                "to_node": "d78d86ec-f064-4857-9dde-027a9b1c890c",
-                "to_port": "a"
-              },
-              {
-                "from_node": "65bc9fe4-9031-4c96-9cc9-80127b2218f2",
-                "from_port": "value",
-                "to_node": "d78d86ec-f064-4857-9dde-027a9b1c890c",
-                "to_port": "b"
-              },
-              {
-                "from_node": "d78d86ec-f064-4857-9dde-027a9b1c890c",
-                "from_port": "result",
-                "to_node": "cb783ed7-1f6c-45cd-a2ea-782d981b3cb4",
-                "to_port": "condition"
-              },
-              {
-                "from_node": "cb783ed7-1f6c-45cd-a2ea-782d981b3cb4",
-                "from_port": "then",
-                "to_node": "69b43487-3582-4b76-8abb-2529318e6a56",
-                "to_port": "exec"
-              },
-              {
-                "from_node": "cb783ed7-1f6c-45cd-a2ea-782d981b3cb4",
-                "from_port": "else",
-                "to_node": "b4126fc4-4e9b-4680-8733-f54c40418fcb",
-                "to_port": "exec"
-              },
-              {
-                "from_node": "f06323c2-3583-4bbc-8a71-d1d3e5e47bf3",
-                "from_port": "value",
-                "to_node": "47e362ff-2492-40e4-9e93-9819c38a3951",
-                "to_port": "a"
-              },
-              {
-                "from_node": "65bc9fe4-9031-4c96-9cc9-80127b2218f2",
-                "from_port": "value",
-                "to_node": "47e362ff-2492-40e4-9e93-9819c38a3951",
-                "to_port": "b"
-              },
-              {
-                "from_node": "47e362ff-2492-40e4-9e93-9819c38a3951",
-                "from_port": "value",
-                "to_node": "69b43487-3582-4b76-8abb-2529318e6a56",
-                "to_port": "value"
-              },
-              {
-                "from_node": "69b43487-3582-4b76-8abb-2529318e6a56",
-                "from_port": "exec",
-                "to_node": "90e42b51-a6e6-458d-b5ca-835a7b052a6d",
-                "to_port": "exec"
-              },
-              {
-                "from_node": "cd489e55-2d12-425e-a514-7a660f976c05",
-                "from_port": "value",
-                "to_node": "90e42b51-a6e6-458d-b5ca-835a7b052a6d",
-                "to_port": "amount"
-              }
-            ]
-          },
+          "scripts": [
+            {
+              "path": "Carta/carta.luau"
+            }
+          ],
           "clips": [],
           "model_source": null
         },
@@ -3587,10 +2708,6 @@
             "fov": 60.0
           },
           "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
           "clips": [],
           "model_source": null
         }
@@ -3601,892 +2718,26 @@
     {
       "id": "48e8bc75-63b7-4af3-a8c7-19f1a36ce915",
       "name": "Pintura local · pixels editáveis",
-      "path": "assets/pintura_local.png",
-      "kind": "Texture",
-      "model": null
+      "path": "Comum/Pintura local · pixels editáveis.png",
+      "kind": "Texture"
     },
     {
       "id": "517d4a4b-db88-47df-a635-51f49ea5ffec",
       "name": "Sprite placeholder local",
-      "path": "assets/sprite_placeholder_local.png",
-      "kind": "Texture",
-      "model": null
+      "path": "Sala 2D/Sprite placeholder local.png",
+      "kind": "Texture"
     },
     {
       "id": "74919aec-43ac-4387-b687-81e95df22fa4",
       "name": "Impacto sintetizado local",
-      "path": "assets/impacto_local.wav",
-      "kind": "Audio",
-      "model": null
+      "path": "Comum/Impacto sintetizado local.wav",
+      "kind": "Audio"
     },
     {
       "id": "ed048625-ec9a-4829-97d1-b6e228f84f6b",
       "name": "Boneco editável por peças",
-      "path": "",
-      "kind": "Model",
-      "model": [
-        {
-          "id": "bdf87fb7-680d-4ee6-819d-52c5f98d32be",
-          "name": "Boneco · modelo por peças",
-          "parent": null,
-          "transform": {
-            "position": [
-              -1.1,
-              1.05,
-              0.0
-            ],
-            "rotation": [
-              0.0,
-              0.0,
-              0.0
-            ],
-            "scale": [
-              1.0,
-              1.0,
-              1.0
-            ],
-            "pivot": [
-              0.0,
-              0.0,
-              0.0
-            ]
-          },
-          "primitive": null,
-          "dimensions": [
-            1.0,
-            1.0,
-            1.0
-          ],
-          "segments": 24,
-          "material": {
-            "color": [
-              0.45,
-              0.7,
-              0.8,
-              1.0
-            ],
-            "texture": null,
-            "nearest": true
-          },
-          "visible": true,
-          "layer": 0,
-          "attributes": {
-            "Vida": {
-              "Number": 100.0
-            }
-          },
-          "collider": {
-            "size": [
-              0.8,
-              2.1,
-              0.6
-            ],
-            "offset": [
-              0.0,
-              0.0,
-              0.0
-            ],
-            "is_trigger": false,
-            "enabled": true
-          },
-          "controller": {
-            "speed": 3.0,
-            "jump": 8.0,
-            "gravity": 22.0,
-            "enabled": true
-          },
-          "camera": null,
-          "ui": null,
-          "graph": {
-            "nodes": [
-              {
-                "id": "1f1a9ecd-1a29-4e0c-8f65-dbbc8c755d94",
-                "operation": "event.input",
-                "position": [
-                  20.0,
-                  20.0
-                ],
-                "params": {
-                  "action": {
-                    "Text": "atacar"
-                  }
-                }
-              },
-              {
-                "id": "2dedc036-4e22-4bc2-b9ba-13b11ebacd03",
-                "operation": "action.animation",
-                "position": [
-                  280.0,
-                  20.0
-                ],
-                "params": {
-                  "clip": {
-                    "Text": "48684203-552d-40e3-a6d3-02d72a1a4d95"
-                  },
-                  "restart": {
-                    "Bool": false
-                  },
-                  "target": {
-                    "Object": null
-                  }
-                }
-              },
-              {
-                "id": "0a9f4eab-e77f-44ad-a92c-ec43dd891a6e",
-                "operation": "event.animation",
-                "position": [
-                  20.0,
-                  210.0
-                ],
-                "params": {
-                  "marker": {
-                    "Text": "Impacto"
-                  }
-                }
-              },
-              {
-                "id": "54be43eb-8ab0-4283-be64-4efe1b056ddf",
-                "operation": "action.component",
-                "position": [
-                  280.0,
-                  210.0
-                ],
-                "params": {
-                  "component": {
-                    "Text": "collider"
-                  },
-                  "enabled": {
-                    "Bool": true
-                  },
-                  "target": {
-                    "Object": "ba8fdcb9-4cda-47d5-b07d-288056808457"
-                  }
-                }
-              },
-              {
-                "id": "89995cff-0158-4a93-98e9-511a6a40c50b",
-                "operation": "control.wait",
-                "position": [
-                  560.0,
-                  210.0
-                ],
-                "params": {
-                  "seconds": {
-                    "Number": 0.1
-                  }
-                }
-              },
-              {
-                "id": "64851a31-b5f1-4b76-974a-e84e0447a61a",
-                "operation": "action.component",
-                "position": [
-                  830.0,
-                  210.0
-                ],
-                "params": {
-                  "component": {
-                    "Text": "collider"
-                  },
-                  "enabled": {
-                    "Bool": false
-                  },
-                  "target": {
-                    "Object": "ba8fdcb9-4cda-47d5-b07d-288056808457"
-                  }
-                }
-              }
-            ],
-            "edges": [
-              {
-                "from_node": "1f1a9ecd-1a29-4e0c-8f65-dbbc8c755d94",
-                "from_port": "exec",
-                "to_node": "2dedc036-4e22-4bc2-b9ba-13b11ebacd03",
-                "to_port": "exec"
-              },
-              {
-                "from_node": "0a9f4eab-e77f-44ad-a92c-ec43dd891a6e",
-                "from_port": "exec",
-                "to_node": "54be43eb-8ab0-4283-be64-4efe1b056ddf",
-                "to_port": "exec"
-              },
-              {
-                "from_node": "54be43eb-8ab0-4283-be64-4efe1b056ddf",
-                "from_port": "exec",
-                "to_node": "89995cff-0158-4a93-98e9-511a6a40c50b",
-                "to_port": "exec"
-              },
-              {
-                "from_node": "89995cff-0158-4a93-98e9-511a6a40c50b",
-                "from_port": "exec",
-                "to_node": "64851a31-b5f1-4b76-974a-e84e0447a61a",
-                "to_port": "exec"
-              }
-            ]
-          },
-          "clips": [
-            {
-              "id": "48684203-552d-40e3-a6d3-02d72a1a4d95",
-              "name": "Ataque",
-              "duration": 0.5,
-              "looping": false,
-              "tracks": [
-                {
-                  "target": "5396d7fb-02f9-43ce-bc53-254f8df002e6",
-                  "keyframes": [
-                    {
-                      "time": 0.0,
-                      "transform": {
-                        "position": [
-                          0.48,
-                          0.55,
-                          0.0
-                        ],
-                        "rotation": [
-                          0.0,
-                          0.0,
-                          -0.65
-                        ],
-                        "scale": [
-                          1.0,
-                          1.0,
-                          1.0
-                        ],
-                        "pivot": [
-                          0.0,
-                          0.35,
-                          0.0
-                        ]
-                      },
-                      "interpolation": "Linear"
-                    },
-                    {
-                      "time": 0.12,
-                      "transform": {
-                        "position": [
-                          0.48,
-                          0.55,
-                          0.0
-                        ],
-                        "rotation": [
-                          0.0,
-                          0.0,
-                          -1.1
-                        ],
-                        "scale": [
-                          1.0,
-                          1.0,
-                          1.0
-                        ],
-                        "pivot": [
-                          0.0,
-                          0.35,
-                          0.0
-                        ]
-                      },
-                      "interpolation": "Linear"
-                    },
-                    {
-                      "time": 0.22,
-                      "transform": {
-                        "position": [
-                          0.48,
-                          0.55,
-                          0.0
-                        ],
-                        "rotation": [
-                          0.0,
-                          0.0,
-                          0.8
-                        ],
-                        "scale": [
-                          1.0,
-                          1.0,
-                          1.0
-                        ],
-                        "pivot": [
-                          0.0,
-                          0.35,
-                          0.0
-                        ]
-                      },
-                      "interpolation": "Linear"
-                    },
-                    {
-                      "time": 0.5,
-                      "transform": {
-                        "position": [
-                          0.48,
-                          0.55,
-                          0.0
-                        ],
-                        "rotation": [
-                          0.0,
-                          0.0,
-                          -0.65
-                        ],
-                        "scale": [
-                          1.0,
-                          1.0,
-                          1.0
-                        ],
-                        "pivot": [
-                          0.0,
-                          0.35,
-                          0.0
-                        ]
-                      },
-                      "interpolation": "Linear"
-                    }
-                  ]
-                }
-              ],
-              "events": [
-                {
-                  "time": 0.2,
-                  "name": "Impacto"
-                }
-              ]
-            }
-          ],
-          "model_source": null
-        },
-        {
-          "id": "fd6daa10-bde7-417d-b4d4-a21a1834de9f",
-          "name": "Espada · lâmina",
-          "parent": "5396d7fb-02f9-43ce-bc53-254f8df002e6",
-          "transform": {
-            "position": [
-              0.0,
-              -0.5,
-              0.0
-            ],
-            "rotation": [
-              0.0,
-              0.0,
-              0.0
-            ],
-            "scale": [
-              1.0,
-              1.0,
-              1.0
-            ],
-            "pivot": [
-              0.0,
-              0.0,
-              0.0
-            ]
-          },
-          "primitive": "Cube",
-          "dimensions": [
-            0.14,
-            0.9,
-            0.07
-          ],
-          "segments": 24,
-          "material": {
-            "color": [
-              0.82,
-              0.9,
-              0.93,
-              1.0
-            ],
-            "texture": null,
-            "nearest": true
-          },
-          "visible": true,
-          "layer": 0,
-          "attributes": {},
-          "collider": null,
-          "controller": null,
-          "camera": null,
-          "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
-          "clips": [],
-          "model_source": null
-        },
-        {
-          "id": "ba8fdcb9-4cda-47d5-b07d-288056808457",
-          "name": "Região de acerto 3D",
-          "parent": "bdf87fb7-680d-4ee6-819d-52c5f98d32be",
-          "transform": {
-            "position": [
-              1.15,
-              0.0,
-              0.0
-            ],
-            "rotation": [
-              0.0,
-              0.0,
-              0.0
-            ],
-            "scale": [
-              1.0,
-              1.0,
-              1.0
-            ],
-            "pivot": [
-              0.0,
-              0.0,
-              0.0
-            ]
-          },
-          "primitive": null,
-          "dimensions": [
-            1.0,
-            1.0,
-            1.0
-          ],
-          "segments": 24,
-          "material": {
-            "color": [
-              0.45,
-              0.7,
-              0.8,
-              1.0
-            ],
-            "texture": null,
-            "nearest": true
-          },
-          "visible": true,
-          "layer": 0,
-          "attributes": {},
-          "collider": {
-            "size": [
-              1.5,
-              1.35,
-              1.2
-            ],
-            "offset": [
-              0.0,
-              0.0,
-              0.0
-            ],
-            "is_trigger": true,
-            "enabled": false
-          },
-          "controller": null,
-          "camera": null,
-          "ui": null,
-          "graph": {
-            "nodes": [
-              {
-                "id": "167247cc-a569-4051-be5e-7e735bafad61",
-                "operation": "event.area_enter",
-                "position": [
-                  20.0,
-                  20.0
-                ],
-                "params": {}
-              },
-              {
-                "id": "0dd4ae1a-ae10-4b7d-b05e-f09264a053a1",
-                "operation": "action.damage",
-                "position": [
-                  290.0,
-                  20.0
-                ],
-                "params": {
-                  "amount": {
-                    "Number": 25.0
-                  },
-                  "attribute": {
-                    "Text": "Vida"
-                  },
-                  "once": {
-                    "Bool": true
-                  },
-                  "target": {
-                    "Object": null
-                  }
-                }
-              },
-              {
-                "id": "f72d9d7a-3a09-489b-80c9-2da2cc104252",
-                "operation": "action.sound",
-                "position": [
-                  580.0,
-                  20.0
-                ],
-                "params": {
-                  "asset": {
-                    "Text": "74919aec-43ac-4387-b687-81e95df22fa4"
-                  },
-                  "volume": {
-                    "Number": 0.25
-                  }
-                }
-              }
-            ],
-            "edges": [
-              {
-                "from_node": "167247cc-a569-4051-be5e-7e735bafad61",
-                "from_port": "exec",
-                "to_node": "0dd4ae1a-ae10-4b7d-b05e-f09264a053a1",
-                "to_port": "exec"
-              },
-              {
-                "from_node": "167247cc-a569-4051-be5e-7e735bafad61",
-                "from_port": "context",
-                "to_node": "0dd4ae1a-ae10-4b7d-b05e-f09264a053a1",
-                "to_port": "target"
-              },
-              {
-                "from_node": "0dd4ae1a-ae10-4b7d-b05e-f09264a053a1",
-                "from_port": "exec",
-                "to_node": "f72d9d7a-3a09-489b-80c9-2da2cc104252",
-                "to_port": "exec"
-              }
-            ]
-          },
-          "clips": [],
-          "model_source": null
-        },
-        {
-          "id": "e1971f39-dd73-4d61-b7a9-40201ad8b9dd",
-          "name": "Tronco · textura pintável",
-          "parent": "bdf87fb7-680d-4ee6-819d-52c5f98d32be",
-          "transform": {
-            "position": [
-              0.0,
-              0.2,
-              0.0
-            ],
-            "rotation": [
-              0.0,
-              0.0,
-              0.0
-            ],
-            "scale": [
-              1.0,
-              1.0,
-              1.0
-            ],
-            "pivot": [
-              0.0,
-              0.0,
-              0.0
-            ]
-          },
-          "primitive": "Cube",
-          "dimensions": [
-            0.7,
-            0.8,
-            0.4
-          ],
-          "segments": 24,
-          "material": {
-            "color": [
-              1.0,
-              1.0,
-              1.0,
-              1.0
-            ],
-            "texture": "48e8bc75-63b7-4af3-a8c7-19f1a36ce915",
-            "nearest": true
-          },
-          "visible": true,
-          "layer": 0,
-          "attributes": {},
-          "collider": null,
-          "controller": null,
-          "camera": null,
-          "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
-          "clips": [],
-          "model_source": null
-        },
-        {
-          "id": "23d6fcdf-c6fa-43d6-a262-29165a160ba8",
-          "name": "Cabeça",
-          "parent": "bdf87fb7-680d-4ee6-819d-52c5f98d32be",
-          "transform": {
-            "position": [
-              0.0,
-              0.92,
-              0.0
-            ],
-            "rotation": [
-              0.0,
-              0.0,
-              0.0
-            ],
-            "scale": [
-              1.0,
-              1.0,
-              1.0
-            ],
-            "pivot": [
-              0.0,
-              0.0,
-              0.0
-            ]
-          },
-          "primitive": "Sphere",
-          "dimensions": [
-            0.52,
-            0.52,
-            0.52
-          ],
-          "segments": 24,
-          "material": {
-            "color": [
-              0.91,
-              0.72,
-              0.48,
-              1.0
-            ],
-            "texture": null,
-            "nearest": true
-          },
-          "visible": true,
-          "layer": 0,
-          "attributes": {},
-          "collider": null,
-          "controller": null,
-          "camera": null,
-          "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
-          "clips": [],
-          "model_source": null
-        },
-        {
-          "id": "e117e358-1720-4cb2-b74a-7d3217f225d6",
-          "name": "Braço esquerdo",
-          "parent": "bdf87fb7-680d-4ee6-819d-52c5f98d32be",
-          "transform": {
-            "position": [
-              -0.48,
-              0.22,
-              0.0
-            ],
-            "rotation": [
-              0.0,
-              0.0,
-              0.0
-            ],
-            "scale": [
-              1.0,
-              1.0,
-              1.0
-            ],
-            "pivot": [
-              0.0,
-              0.0,
-              0.0
-            ]
-          },
-          "primitive": "Cylinder",
-          "dimensions": [
-            0.2,
-            0.7,
-            0.2
-          ],
-          "segments": 24,
-          "material": {
-            "color": [
-              0.33,
-              0.62,
-              0.63,
-              1.0
-            ],
-            "texture": null,
-            "nearest": true
-          },
-          "visible": true,
-          "layer": 0,
-          "attributes": {},
-          "collider": null,
-          "controller": null,
-          "camera": null,
-          "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
-          "clips": [],
-          "model_source": null
-        },
-        {
-          "id": "5396d7fb-02f9-43ce-bc53-254f8df002e6",
-          "name": "Braço direito · pivô no ombro",
-          "parent": "bdf87fb7-680d-4ee6-819d-52c5f98d32be",
-          "transform": {
-            "position": [
-              0.48,
-              0.55,
-              0.0
-            ],
-            "rotation": [
-              0.0,
-              0.0,
-              0.0
-            ],
-            "scale": [
-              1.0,
-              1.0,
-              1.0
-            ],
-            "pivot": [
-              0.0,
-              0.35,
-              0.0
-            ]
-          },
-          "primitive": "Cylinder",
-          "dimensions": [
-            0.22,
-            0.78,
-            0.22
-          ],
-          "segments": 24,
-          "material": {
-            "color": [
-              0.33,
-              0.62,
-              0.63,
-              1.0
-            ],
-            "texture": null,
-            "nearest": true
-          },
-          "visible": true,
-          "layer": 0,
-          "attributes": {},
-          "collider": null,
-          "controller": null,
-          "camera": null,
-          "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
-          "clips": [],
-          "model_source": null
-        },
-        {
-          "id": "8640a2d8-5fb6-4e9f-a57c-c6aa51a8a7f9",
-          "name": "Perna esquerda",
-          "parent": "bdf87fb7-680d-4ee6-819d-52c5f98d32be",
-          "transform": {
-            "position": [
-              -0.21,
-              -0.66,
-              0.0
-            ],
-            "rotation": [
-              0.0,
-              0.0,
-              0.0
-            ],
-            "scale": [
-              1.0,
-              1.0,
-              1.0
-            ],
-            "pivot": [
-              0.0,
-              0.0,
-              0.0
-            ]
-          },
-          "primitive": "Cube",
-          "dimensions": [
-            0.25,
-            0.78,
-            0.3
-          ],
-          "segments": 24,
-          "material": {
-            "color": [
-              0.25,
-              0.37,
-              0.47,
-              1.0
-            ],
-            "texture": null,
-            "nearest": true
-          },
-          "visible": true,
-          "layer": 0,
-          "attributes": {},
-          "collider": null,
-          "controller": null,
-          "camera": null,
-          "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
-          "clips": [],
-          "model_source": null
-        },
-        {
-          "id": "709e5ab3-3fba-4f74-b34d-5ba22e1c91b1",
-          "name": "Perna direita",
-          "parent": "bdf87fb7-680d-4ee6-819d-52c5f98d32be",
-          "transform": {
-            "position": [
-              0.21,
-              -0.66,
-              0.0
-            ],
-            "rotation": [
-              0.0,
-              0.0,
-              0.0
-            ],
-            "scale": [
-              1.0,
-              1.0,
-              1.0
-            ],
-            "pivot": [
-              0.0,
-              0.0,
-              0.0
-            ]
-          },
-          "primitive": "Cube",
-          "dimensions": [
-            0.25,
-            0.78,
-            0.3
-          ],
-          "segments": 24,
-          "material": {
-            "color": [
-              0.25,
-              0.37,
-              0.47,
-              1.0
-            ],
-            "texture": null,
-            "nearest": true
-          },
-          "visible": true,
-          "layer": 0,
-          "attributes": {},
-          "collider": null,
-          "controller": null,
-          "camera": null,
-          "ui": null,
-          "graph": {
-            "nodes": [],
-            "edges": []
-          },
-          "clips": [],
-          "model_source": null
-        }
-      ]
+      "path": "Oficina 3D/Boneco editável por peças.modelo.json",
+      "kind": "Model"
     }
   ],
   "input_bindings": {
@@ -4497,5 +2748,14 @@
     "mover_frente": "W",
     "mover_tras": "S",
     "pular": "Space"
+  },
+  "input_labels": {
+    "atacar": "Atacar",
+    "interagir": "Interagir",
+    "mover_direita": "Mover à direita",
+    "mover_esquerda": "Mover à esquerda",
+    "mover_frente": "Mover para frente",
+    "mover_tras": "Mover para trás",
+    "pular": "Pular"
   }
 }

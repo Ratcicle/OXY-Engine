@@ -1,0 +1,1043 @@
+{
+  "schema_version": 1,
+  "id": "ffe26d59-c650-4688-a1e0-c22155f00cb1",
+  "name": "Carta com nós",
+  "start_scene": "8bbb5f1b-6c4a-42c2-957f-2eb3ac72b082",
+  "scenes": [
+    {
+      "id": "8bbb5f1b-6c4a-42c2-957f-2eb3ac72b082",
+      "name": "C · Carta, custo, energia e alvo",
+      "kind": "TwoD",
+      "entities": [
+        {
+          "id": "06c8b20f-f880-4183-b03e-9f525b98801d",
+          "name": "Estado editável da interação",
+          "parent": null,
+          "transform": {
+            "position": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "rotation": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "scale": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "pivot": [
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "primitive": null,
+          "dimensions": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "segments": 24,
+          "material": {
+            "color": [
+              0.45,
+              0.7,
+              0.8,
+              1.0
+            ],
+            "texture": null,
+            "nearest": true
+          },
+          "visible": true,
+          "layer": 0,
+          "attributes": {
+            "Energia": {
+              "Number": 3.0
+            }
+          },
+          "collider": null,
+          "controller": null,
+          "camera": null,
+          "ui": null,
+          "graph": {
+            "nodes": [],
+            "edges": []
+          },
+          "clips": [],
+          "model_source": null
+        },
+        {
+          "id": "2aad34e7-58fc-4a9f-9022-705f5efd0b6e",
+          "name": "Alvo da carta",
+          "parent": null,
+          "transform": {
+            "position": [
+              2.0,
+              0.0,
+              0.0
+            ],
+            "rotation": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "scale": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "pivot": [
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "primitive": "Circle",
+          "dimensions": [
+            1.6,
+            1.6,
+            1.0
+          ],
+          "segments": 24,
+          "material": {
+            "color": [
+              0.73,
+              0.32,
+              0.38,
+              1.0
+            ],
+            "texture": null,
+            "nearest": true
+          },
+          "visible": true,
+          "layer": 0,
+          "attributes": {
+            "Vida": {
+              "Number": 100.0
+            }
+          },
+          "collider": {
+            "size": [
+              1.6,
+              1.6,
+              1.0
+            ],
+            "offset": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "is_trigger": false,
+            "enabled": true
+          },
+          "controller": null,
+          "camera": null,
+          "ui": null,
+          "graph": {
+            "nodes": [],
+            "edges": []
+          },
+          "clips": [],
+          "model_source": null
+        },
+        {
+          "id": "00e5e6c0-2e96-4d42-a4b6-2f3e6bdeb249",
+          "name": "Carta · clique executa o grafo",
+          "parent": null,
+          "transform": {
+            "position": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "rotation": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "scale": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "pivot": [
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "primitive": null,
+          "dimensions": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "segments": 24,
+          "material": {
+            "color": [
+              0.45,
+              0.7,
+              0.8,
+              1.0
+            ],
+            "texture": null,
+            "nearest": true
+          },
+          "visible": true,
+          "layer": 0,
+          "attributes": {
+            "Custo": {
+              "Number": 1.0
+            },
+            "Dano": {
+              "Number": 25.0
+            }
+          },
+          "collider": null,
+          "controller": null,
+          "camera": null,
+          "ui": {
+            "kind": "Button",
+            "anchor": "TopLeft",
+            "position": [
+              32.0,
+              150.0
+            ],
+            "size": [
+              240.0,
+              260.0
+            ],
+            "text": "FAÍSCA\nCusto: 1 energia\nDano: 25\nClique para jogar",
+            "color": [
+              0.95,
+              0.96,
+              0.98,
+              1.0
+            ],
+            "texture": null,
+            "binding_object": null,
+            "binding_attribute": "",
+            "max_value": 100.0
+          },
+          "graph": {
+            "nodes": [
+              {
+                "id": "6f3466f9-bbd2-4a0d-ad79-c2b141b03c70",
+                "operation": "event.click",
+                "position": [
+                  20.0,
+                  20.0
+                ],
+                "params": {}
+              },
+              {
+                "id": "f06323c2-3583-4bbc-8a71-d1d3e5e47bf3",
+                "operation": "attribute.get",
+                "position": [
+                  20.0,
+                  220.0
+                ],
+                "params": {
+                  "attribute": {
+                    "Text": "Energia"
+                  },
+                  "target": {
+                    "Object": "06c8b20f-f880-4183-b03e-9f525b98801d"
+                  }
+                }
+              },
+              {
+                "id": "65bc9fe4-9031-4c96-9cc9-80127b2218f2",
+                "operation": "attribute.get",
+                "position": [
+                  20.0,
+                  410.0
+                ],
+                "params": {
+                  "attribute": {
+                    "Text": "Custo"
+                  },
+                  "target": {
+                    "Object": null
+                  }
+                }
+              },
+              {
+                "id": "d78d86ec-f064-4857-9dde-027a9b1c890c",
+                "operation": "condition.compare",
+                "position": [
+                  280.0,
+                  220.0
+                ],
+                "params": {
+                  "a": {
+                    "Number": 0.0
+                  },
+                  "b": {
+                    "Number": 0.0
+                  },
+                  "operator": {
+                    "Text": ">="
+                  }
+                }
+              },
+              {
+                "id": "cb783ed7-1f6c-45cd-a2ea-782d981b3cb4",
+                "operation": "condition.branch",
+                "position": [
+                  540.0,
+                  20.0
+                ],
+                "params": {
+                  "condition": {
+                    "Bool": true
+                  }
+                }
+              },
+              {
+                "id": "47e362ff-2492-40e4-9e93-9819c38a3951",
+                "operation": "math.binary",
+                "position": [
+                  540.0,
+                  260.0
+                ],
+                "params": {
+                  "a": {
+                    "Number": 0.0
+                  },
+                  "b": {
+                    "Number": 1.0
+                  },
+                  "operator": {
+                    "Text": "-"
+                  }
+                }
+              },
+              {
+                "id": "69b43487-3582-4b76-8abb-2529318e6a56",
+                "operation": "attribute.set",
+                "position": [
+                  820.0,
+                  20.0
+                ],
+                "params": {
+                  "attribute": {
+                    "Text": "Energia"
+                  },
+                  "target": {
+                    "Object": "06c8b20f-f880-4183-b03e-9f525b98801d"
+                  },
+                  "value": {
+                    "Number": 100.0
+                  }
+                }
+              },
+              {
+                "id": "cd489e55-2d12-425e-a514-7a660f976c05",
+                "operation": "attribute.get",
+                "position": [
+                  820.0,
+                  260.0
+                ],
+                "params": {
+                  "attribute": {
+                    "Text": "Dano"
+                  },
+                  "target": {
+                    "Object": null
+                  }
+                }
+              },
+              {
+                "id": "90e42b51-a6e6-458d-b5ca-835a7b052a6d",
+                "operation": "action.damage",
+                "position": [
+                  1110.0,
+                  20.0
+                ],
+                "params": {
+                  "amount": {
+                    "Number": 10.0
+                  },
+                  "attribute": {
+                    "Text": "Vida"
+                  },
+                  "once": {
+                    "Bool": true
+                  },
+                  "target": {
+                    "Object": "2aad34e7-58fc-4a9f-9022-705f5efd0b6e"
+                  }
+                }
+              },
+              {
+                "id": "b4126fc4-4e9b-4680-8733-f54c40418fcb",
+                "operation": "debug.message",
+                "position": [
+                  820.0,
+                  460.0
+                ],
+                "params": {
+                  "message": {
+                    "Text": "Energia insuficiente; o custo e o dano são atributos editáveis da carta."
+                  }
+                }
+              }
+            ],
+            "edges": [
+              {
+                "from_node": "6f3466f9-bbd2-4a0d-ad79-c2b141b03c70",
+                "from_port": "exec",
+                "to_node": "cb783ed7-1f6c-45cd-a2ea-782d981b3cb4",
+                "to_port": "exec"
+              },
+              {
+                "from_node": "f06323c2-3583-4bbc-8a71-d1d3e5e47bf3",
+                "from_port": "value",
+                "to_node": "d78d86ec-f064-4857-9dde-027a9b1c890c",
+                "to_port": "a"
+              },
+              {
+                "from_node": "65bc9fe4-9031-4c96-9cc9-80127b2218f2",
+                "from_port": "value",
+                "to_node": "d78d86ec-f064-4857-9dde-027a9b1c890c",
+                "to_port": "b"
+              },
+              {
+                "from_node": "d78d86ec-f064-4857-9dde-027a9b1c890c",
+                "from_port": "result",
+                "to_node": "cb783ed7-1f6c-45cd-a2ea-782d981b3cb4",
+                "to_port": "condition"
+              },
+              {
+                "from_node": "cb783ed7-1f6c-45cd-a2ea-782d981b3cb4",
+                "from_port": "then",
+                "to_node": "69b43487-3582-4b76-8abb-2529318e6a56",
+                "to_port": "exec"
+              },
+              {
+                "from_node": "cb783ed7-1f6c-45cd-a2ea-782d981b3cb4",
+                "from_port": "else",
+                "to_node": "b4126fc4-4e9b-4680-8733-f54c40418fcb",
+                "to_port": "exec"
+              },
+              {
+                "from_node": "f06323c2-3583-4bbc-8a71-d1d3e5e47bf3",
+                "from_port": "value",
+                "to_node": "47e362ff-2492-40e4-9e93-9819c38a3951",
+                "to_port": "a"
+              },
+              {
+                "from_node": "65bc9fe4-9031-4c96-9cc9-80127b2218f2",
+                "from_port": "value",
+                "to_node": "47e362ff-2492-40e4-9e93-9819c38a3951",
+                "to_port": "b"
+              },
+              {
+                "from_node": "47e362ff-2492-40e4-9e93-9819c38a3951",
+                "from_port": "value",
+                "to_node": "69b43487-3582-4b76-8abb-2529318e6a56",
+                "to_port": "value"
+              },
+              {
+                "from_node": "69b43487-3582-4b76-8abb-2529318e6a56",
+                "from_port": "exec",
+                "to_node": "90e42b51-a6e6-458d-b5ca-835a7b052a6d",
+                "to_port": "exec"
+              },
+              {
+                "from_node": "cd489e55-2d12-425e-a514-7a660f976c05",
+                "from_port": "value",
+                "to_node": "90e42b51-a6e6-458d-b5ca-835a7b052a6d",
+                "to_port": "amount"
+              }
+            ]
+          },
+          "clips": [],
+          "model_source": null
+        },
+        {
+          "id": "46871269-88e2-4c21-8880-ffa5006a77ef",
+          "name": "Câmera de jogo",
+          "parent": null,
+          "transform": {
+            "position": [
+              0.0,
+              0.0,
+              10.0
+            ],
+            "rotation": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "scale": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "pivot": [
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "primitive": null,
+          "dimensions": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "segments": 24,
+          "material": {
+            "color": [
+              0.45,
+              0.7,
+              0.8,
+              1.0
+            ],
+            "texture": null,
+            "nearest": true
+          },
+          "visible": true,
+          "layer": 0,
+          "attributes": {},
+          "collider": null,
+          "controller": null,
+          "camera": {
+            "active": true,
+            "orthographic_size": 5.0,
+            "fov": 60.0
+          },
+          "ui": null,
+          "graph": {
+            "nodes": [],
+            "edges": []
+          },
+          "clips": [],
+          "model_source": null
+        }
+      ]
+    }
+  ],
+  "assets": [
+    {
+      "id": "ed048625-ec9a-4829-97d1-b6e228f84f6b",
+      "name": "Boneco",
+      "path": "",
+      "kind": "Model",
+      "model": [
+        {
+          "id": "bdf87fb7-680d-4ee6-819d-52c5f98d32be",
+          "name": "Boneco · modelo por peças",
+          "parent": null,
+          "transform": {
+            "position": [
+              -1.1,
+              1.05,
+              0.0
+            ],
+            "rotation": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "scale": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "pivot": [
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "primitive": null,
+          "dimensions": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "segments": 24,
+          "material": {
+            "color": [
+              0.45,
+              0.7,
+              0.8,
+              1.0
+            ],
+            "texture": null,
+            "nearest": true
+          },
+          "visible": true,
+          "layer": 0,
+          "attributes": {
+            "Vida": {
+              "Number": 100.0
+            }
+          },
+          "collider": {
+            "size": [
+              0.8,
+              2.1,
+              0.6
+            ],
+            "offset": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "is_trigger": false,
+            "enabled": true
+          },
+          "controller": {
+            "speed": 3.0,
+            "jump": 8.0,
+            "gravity": 22.0,
+            "enabled": true
+          },
+          "camera": null,
+          "ui": null,
+          "graph": {
+            "nodes": [
+              {
+                "id": "1f1a9ecd-1a29-4e0c-8f65-dbbc8c755d94",
+                "operation": "event.input",
+                "position": [
+                  20.0,
+                  20.0
+                ],
+                "params": {
+                  "action": {
+                    "Text": "atacar"
+                  }
+                }
+              },
+              {
+                "id": "2dedc036-4e22-4bc2-b9ba-13b11ebacd03",
+                "operation": "action.animation",
+                "position": [
+                  280.0,
+                  20.0
+                ],
+                "params": {
+                  "clip": {
+                    "Text": "48684203-552d-40e3-a6d3-02d72a1a4d95"
+                  },
+                  "restart": {
+                    "Bool": false
+                  },
+                  "target": {
+                    "Object": null
+                  }
+                }
+              },
+              {
+                "id": "0a9f4eab-e77f-44ad-a92c-ec43dd891a6e",
+                "operation": "event.animation",
+                "position": [
+                  20.0,
+                  210.0
+                ],
+                "params": {
+                  "marker": {
+                    "Text": "Impacto"
+                  }
+                }
+              },
+              {
+                "id": "54be43eb-8ab0-4283-be64-4efe1b056ddf",
+                "operation": "action.component",
+                "position": [
+                  280.0,
+                  210.0
+                ],
+                "params": {
+                  "component": {
+                    "Text": "collider"
+                  },
+                  "enabled": {
+                    "Bool": true
+                  },
+                  "target": {
+                    "Object": "ba8fdcb9-4cda-47d5-b07d-288056808457"
+                  }
+                }
+              },
+              {
+                "id": "89995cff-0158-4a93-98e9-511a6a40c50b",
+                "operation": "control.wait",
+                "position": [
+                  560.0,
+                  210.0
+                ],
+                "params": {
+                  "seconds": {
+                    "Number": 0.1
+                  }
+                }
+              },
+              {
+                "id": "64851a31-b5f1-4b76-974a-e84e0447a61a",
+                "operation": "action.component",
+                "position": [
+                  830.0,
+                  210.0
+                ],
+                "params": {
+                  "component": {
+                    "Text": "collider"
+                  },
+                  "enabled": {
+                    "Bool": false
+                  },
+                  "target": {
+                    "Object": "ba8fdcb9-4cda-47d5-b07d-288056808457"
+                  }
+                }
+              }
+            ],
+            "edges": [
+              {
+                "from_node": "1f1a9ecd-1a29-4e0c-8f65-dbbc8c755d94",
+                "from_port": "exec",
+                "to_node": "2dedc036-4e22-4bc2-b9ba-13b11ebacd03",
+                "to_port": "exec"
+              },
+              {
+                "from_node": "0a9f4eab-e77f-44ad-a92c-ec43dd891a6e",
+                "from_port": "exec",
+                "to_node": "54be43eb-8ab0-4283-be64-4efe1b056ddf",
+                "to_port": "exec"
+              },
+              {
+                "from_node": "54be43eb-8ab0-4283-be64-4efe1b056ddf",
+                "from_port": "exec",
+                "to_node": "89995cff-0158-4a93-98e9-511a6a40c50b",
+                "to_port": "exec"
+              },
+              {
+                "from_node": "89995cff-0158-4a93-98e9-511a6a40c50b",
+                "from_port": "exec",
+                "to_node": "64851a31-b5f1-4b76-974a-e84e0447a61a",
+                "to_port": "exec"
+              }
+            ]
+          },
+          "clips": [
+            {
+              "id": "48684203-552d-40e3-a6d3-02d72a1a4d95",
+              "name": "Ataque",
+              "duration": 0.5,
+              "looping": false,
+              "tracks": [
+                {
+                  "target": "5396d7fb-02f9-43ce-bc53-254f8df002e6",
+                  "keyframes": [
+                    {
+                      "time": 0.0,
+                      "transform": {
+                        "position": [
+                          0.48,
+                          0.55,
+                          0.0
+                        ],
+                        "rotation": [
+                          0.0,
+                          0.0,
+                          -0.65
+                        ],
+                        "scale": [
+                          1.0,
+                          1.0,
+                          1.0
+                        ],
+                        "pivot": [
+                          0.0,
+                          0.35,
+                          0.0
+                        ]
+                      },
+                      "interpolation": "Linear"
+                    },
+                    {
+                      "time": 0.12,
+                      "transform": {
+                        "position": [
+                          0.48,
+                          0.55,
+                          0.0
+                        ],
+                        "rotation": [
+                          0.0,
+                          0.0,
+                          -1.1
+                        ],
+                        "scale": [
+                          1.0,
+                          1.0,
+                          1.0
+                        ],
+                        "pivot": [
+                          0.0,
+                          0.35,
+                          0.0
+                        ]
+                      },
+                      "interpolation": "Linear"
+                    },
+                    {
+                      "time": 0.22,
+                      "transform": {
+                        "position": [
+                          0.48,
+                          0.55,
+                          0.0
+                        ],
+                        "rotation": [
+                          0.0,
+                          0.0,
+                          0.8
+                        ],
+                        "scale": [
+                          1.0,
+                          1.0,
+                          1.0
+                        ],
+                        "pivot": [
+                          0.0,
+                          0.35,
+                          0.0
+                        ]
+                      },
+                      "interpolation": "Linear"
+                    },
+                    {
+                      "time": 0.5,
+                      "transform": {
+                        "position": [
+                          0.48,
+                          0.55,
+                          0.0
+                        ],
+                        "rotation": [
+                          0.0,
+                          0.0,
+                          -0.65
+                        ],
+                        "scale": [
+                          1.0,
+                          1.0,
+                          1.0
+                        ],
+                        "pivot": [
+                          0.0,
+                          0.35,
+                          0.0
+                        ]
+                      },
+                      "interpolation": "Linear"
+                    }
+                  ]
+                }
+              ],
+              "events": [
+                {
+                  "time": 0.2,
+                  "name": "Impacto"
+                }
+              ]
+            }
+          ],
+          "model_source": null
+        },
+        {
+          "id": "ba8fdcb9-4cda-47d5-b07d-288056808457",
+          "name": "Região de acerto 3D",
+          "parent": "bdf87fb7-680d-4ee6-819d-52c5f98d32be",
+          "transform": {
+            "position": [
+              1.15,
+              0.0,
+              0.0
+            ],
+            "rotation": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "scale": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "pivot": [
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "primitive": null,
+          "dimensions": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "segments": 24,
+          "material": {
+            "color": [
+              0.45,
+              0.7,
+              0.8,
+              1.0
+            ],
+            "texture": null,
+            "nearest": true
+          },
+          "visible": true,
+          "layer": 0,
+          "attributes": {},
+          "collider": {
+            "size": [
+              1.5,
+              1.35,
+              1.2
+            ],
+            "offset": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "is_trigger": true,
+            "enabled": false
+          },
+          "controller": null,
+          "camera": null,
+          "ui": null,
+          "graph": {
+            "nodes": [
+              {
+                "id": "167247cc-a569-4051-be5e-7e735bafad61",
+                "operation": "event.area_enter",
+                "position": [
+                  20.0,
+                  20.0
+                ],
+                "params": {}
+              },
+              {
+                "id": "0dd4ae1a-ae10-4b7d-b05e-f09264a053a1",
+                "operation": "action.damage",
+                "position": [
+                  290.0,
+                  20.0
+                ],
+                "params": {
+                  "amount": {
+                    "Number": 25.0
+                  },
+                  "attribute": {
+                    "Text": "Vida"
+                  },
+                  "once": {
+                    "Bool": true
+                  },
+                  "target": {
+                    "Object": null
+                  }
+                }
+              }
+            ],
+            "edges": [
+              {
+                "from_node": "167247cc-a569-4051-be5e-7e735bafad61",
+                "from_port": "exec",
+                "to_node": "0dd4ae1a-ae10-4b7d-b05e-f09264a053a1",
+                "to_port": "exec"
+              },
+              {
+                "from_node": "167247cc-a569-4051-be5e-7e735bafad61",
+                "from_port": "context",
+                "to_node": "0dd4ae1a-ae10-4b7d-b05e-f09264a053a1",
+                "to_port": "target"
+              }
+            ]
+          },
+          "clips": [],
+          "model_source": null
+        },
+        {
+          "id": "5396d7fb-02f9-43ce-bc53-254f8df002e6",
+          "name": "Braço direito · pivô no ombro",
+          "parent": "bdf87fb7-680d-4ee6-819d-52c5f98d32be",
+          "transform": {
+            "position": [
+              0.48,
+              0.55,
+              0.0
+            ],
+            "rotation": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "scale": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "pivot": [
+              0.0,
+              0.35,
+              0.0
+            ]
+          },
+          "primitive": "Cylinder",
+          "dimensions": [
+            0.22,
+            0.78,
+            0.22
+          ],
+          "segments": 24,
+          "material": {
+            "color": [
+              0.33,
+              0.62,
+              0.63,
+              1.0
+            ],
+            "texture": null,
+            "nearest": true
+          },
+          "visible": true,
+          "layer": 0,
+          "attributes": {},
+          "collider": null,
+          "controller": null,
+          "camera": null,
+          "ui": null,
+          "graph": {
+            "nodes": [],
+            "edges": []
+          },
+          "clips": [],
+          "model_source": null
+        }
+      ]
+    }
+  ],
+  "input_bindings": {
+    "atacar": "J",
+    "interagir": "E",
+    "mover_direita": "D",
+    "mover_esquerda": "A",
+    "mover_frente": "W",
+    "mover_tras": "S",
+    "pular": "Space"
+  }
+}

@@ -41,6 +41,8 @@ pub(super) struct ModelState {
     source: Option<(SourceKey, EditableMesh)>,
     pub preview: Option<Preview>,
     last_operation: Option<direct::LastOperation>,
+    /// Why Enter did not apply the card in preview, as the notice told it.
+    refusal_told: Option<String>,
     pub creation: Option<Creation>,
     selection_gesture: Option<selection::BoxGesture>,
     /// Where the last click in the scene pressed and what it hit: a double click is the same
@@ -75,12 +77,13 @@ pub(super) fn close_pending_step(
     }
     Some(history.commit(project, images))
 }
-/// What the last weld did, told in the status line while its result is what the person sees:
-/// the same piece, mesh and selection.
+/// What the last weld did, or where a key that does nothing here works, told in the status
+/// line while the person sees what it was said of: the same piece, mesh and selection.
 struct Note {
     text: String,
-    entity: Id,
-    revision: u64,
+    /// The piece selected, if any, and the revision of its mesh, if it has one yet.
+    entity: Option<Id>,
+    revision: Option<u64>,
     selection: Components,
 }
 pub(super) struct Creation {
@@ -126,7 +129,13 @@ enum ComponentKey {
     MergeCenter,
     Dissolve,
     DuplicateFaces,
+    /// Ctrl+D in Edge or Vertex mode: nothing is duplicated, and the status line says where
+    /// the key works.
+    DuplicateElsewhere,
 }
+/// What the status line says after Ctrl+D in Edge or Vertex mode.
+const DUPLICATE_HINT: &str = "Ctrl+D não duplica arestas nem vértices · no modo Face (2) duplica \
+    as faces · no modo Objeto (1), a peça";
 const SWAP_REFUSAL: &str =
     "Selecione uma face dobrada no modo Face; termine ou cancele o gesto atual.";
 
@@ -285,12 +294,24 @@ fn component_key(input: &egui::InputState, mode: Mode) -> Option<ComponentKey> {
         Some(ComponentKey::MergeCenter)
     } else if command && once(Key::Delete) {
         Some(ComponentKey::Dissolve)
-    } else if command && mode == Mode::Face && once(Key::D) {
-        // In the other modes Ctrl+D is still the piece's own, as in Object mode.
-        Some(ComponentKey::DuplicateFaces)
+    } else if command && once(Key::D) {
+        // Only Object mode duplicates the piece: with edges or vertices selected, a copy of the
+        // whole piece is not what was asked for.
+        Some(if mode == Mode::Face {
+            ComponentKey::DuplicateFaces
+        } else {
+            ComponentKey::DuplicateElsewhere
+        })
     } else {
         None
     }
+}
+/// Whether Espelhar geometria welds `source`, the mesh of `original`, across `axis` until the
+/// person says otherwise: only a piece that stays on one side of the plane through its pivot.
+/// Across the plane the weld is refused, and a new shape is centred on its pivot.
+fn welds_by_default(source: &EditableMesh, original: &Entity, axis: mirror::Axis) -> bool {
+    let pivot = original.transform.pivot[axis as usize];
+    !oxy_core::studio::mesh::mirror_crosses(source, axis, pivot)
 }
 #[derive(Clone)]
 pub(super) struct Preview {
@@ -356,6 +377,9 @@ impl Preview {
         selection: Components,
         operation: Operation,
     ) -> Self {
+        // Espelhar geometria opens on X.
+        let weld =
+            operation != Operation::Mirror || welds_by_default(&source, &original, mirror::Axis::X);
         Self {
             entity: original.id.clone(),
             original,
@@ -396,7 +420,7 @@ impl Preview {
             },
             direction: direct::Direction::Normal,
             axis: mirror::Axis::X,
-            weld: true,
+            weld,
             merged: None,
             proportional: proportional::Gesture::off(),
             plan: None,
@@ -890,7 +914,10 @@ impl Editor {
             Mode::Object => match name {
                 Some(name) => (
                     theme::ACCENT_BRIGHT,
-                    format!("{name} selecionado"),
+                    match self.selection.ids.len() {
+                        0 | 1 => format!("Selecionado: {name}"),
+                        n => format!("{n} objetos selecionados"),
+                    },
                     with_segment(
                         if self.scene().kind == SceneKind::ThreeD {
                             self.view_state_hint().into()
@@ -910,10 +937,11 @@ impl Editor {
                 let n = self.modeling.selection.ids.len();
                 let folds = mesh.map_or(0, |mesh| self.selected_folds(mesh));
                 let (title, hint) = selection_status(mode, n, folds);
-                // What a weld just did, until the person selects or edits something else.
+                // What a weld just did, or where a key works, until the person selects or edits
+                // something else.
                 let note = self.modeling.note.as_ref().filter(|note| {
-                    self.selected.as_ref() == Some(&note.entity)
-                        && mesh.map(EditableMesh::revision) == Some(note.revision)
+                    self.selected == note.entity
+                        && mesh.map(EditableMesh::revision) == note.revision
                         && note.selection == self.modeling.selection
                 });
                 (
@@ -931,6 +959,22 @@ impl Editor {
                 )
             }
         }
+    }
+    /// Says `text` in the status line of a component mode, in place of its hint, while the
+    /// piece, its mesh and the selection stay as they are now.
+    fn note_selection(&mut self, text: &str) {
+        let entity = self.selected.clone();
+        let revision = entity
+            .as_deref()
+            .and_then(|id| self.scene().entity(id))
+            .and_then(|e| e.mesh.as_ref())
+            .map(EditableMesh::revision);
+        self.modeling.note = Some(Note {
+            text: text.to_owned(),
+            entity,
+            revision,
+            selection: self.modeling.selection.clone(),
+        });
     }
     fn convert_selected_mesh(&mut self) {
         if self.mesh_operation_active() {
@@ -1285,6 +1329,11 @@ impl Editor {
                     self.begin_mesh_operation(Operation::DuplicateFaces);
                     return true;
                 }
+                Some(ComponentKey::DuplicateElsewhere) if !library => {
+                    ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::D));
+                    self.note_selection(DUPLICATE_HINT);
+                    return true;
+                }
                 _ => {}
             }
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::I)) {
@@ -1312,11 +1361,9 @@ impl Editor {
                     }
                     return true;
                 }
-                // In Face mode Ctrl+D duplicated faces above: a repeat must not go on to
-                // duplicate the piece.
-                if mode == Mode::Face
-                    && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::D))
-                {
+                // Ctrl+D duplicated faces above, or said where it works: a repeat must not go
+                // on to duplicate the piece.
+                if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::D)) {
                     return true;
                 }
             }
@@ -1406,32 +1453,48 @@ pub(crate) fn mesh_card(ui: &mut egui::Ui, summary: &MeshSummary) -> bool {
     crate::widgets::header_card(ui, "mesh_info", "Malha", header, |ui| {
         ui.spacing_mut().item_spacing.y = 6.;
         let gap = 4.;
-        let width = ((ui.available_width() - 3. * gap) / 4.).max(8.);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = gap;
-            for (count, names) in summary.counts.iter().zip(MESH_PARTS) {
-                let (cell, _) = ui.allocate_exact_size(Vec2::new(width, 38.), Sense::hover());
-                let name = if *count == 1 { names.0 } else { names.1 };
-                crate::icons::register_qa(ui, &format!("Malha: {name}"), cell);
-                // Narrow cells cut their texts instead of growing the side panel.
-                let painter = ui.painter_at(cell);
-                painter.rect_filled(cell, 4., theme::VIEW_TRACK);
-                painter.text(
-                    egui::pos2(cell.center().x, cell.top() + 12.),
-                    egui::Align2::CENTER_CENTER,
-                    count,
-                    egui::FontId::monospace(13.),
-                    theme::TEXT,
-                );
-                painter.text(
-                    egui::pos2(cell.center().x, cell.bottom() - 10.),
-                    egui::Align2::CENTER_CENTER,
-                    name,
-                    egui::FontId::proportional(11.),
-                    theme::TEXT_MUTED,
-                );
-            }
+        let parts: Vec<(usize, &str)> = summary
+            .counts
+            .iter()
+            .zip(MESH_PARTS)
+            .map(|(count, names)| (*count, if *count == 1 { names.0 } else { names.1 }))
+            .collect();
+        let name_font = egui::FontId::proportional(11.);
+        let widest = parts.iter().fold(0., |widest: f32, (_, name)| {
+            let painter = ui.painter();
+            let name = painter.layout_no_wrap((*name).into(), name_font.clone(), theme::TEXT);
+            widest.max(name.size().x)
         });
+        // Two rows of two where a name does not fit a quarter of the card.
+        let quarter = (ui.available_width() - 3. * gap) / 4.;
+        let columns = if widest + 4. <= quarter { 4 } else { 2 };
+        let width = ((ui.available_width() - (columns - 1) as f32 * gap) / columns as f32).max(8.);
+        for row in parts.chunks(columns) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for (count, name) in row {
+                    let (cell, _) = ui.allocate_exact_size(Vec2::new(width, 38.), Sense::hover());
+                    crate::icons::register_qa(ui, &format!("Malha: {name}"), cell);
+                    // Narrow cells cut their texts instead of growing the side panel.
+                    let painter = ui.painter_at(cell);
+                    painter.rect_filled(cell, 4., theme::VIEW_TRACK);
+                    painter.text(
+                        egui::pos2(cell.center().x, cell.top() + 12.),
+                        egui::Align2::CENTER_CENTER,
+                        count,
+                        egui::FontId::monospace(13.),
+                        theme::TEXT,
+                    );
+                    painter.text(
+                        egui::pos2(cell.center().x, cell.bottom() - 10.),
+                        egui::Align2::CENTER_CENTER,
+                        name,
+                        name_font.clone(),
+                        theme::TEXT_MUTED,
+                    );
+                }
+            });
+        }
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.;
             let muted = |text: &str| egui::RichText::new(text).size(12.).color(theme::TEXT_MUTED);
@@ -1696,14 +1759,24 @@ mod tests {
                 None
             );
         }
-        // Ctrl+D duplicates faces in Face mode only: elsewhere it is the piece's own.
+        // Ctrl+D duplicates faces in Face mode and the piece in Object mode, where the key is
+        // not a component's. With edges or vertices it duplicates nothing and says where it
+        // works, once per press.
         assert_eq!(
             key(Key::D, ctrl, Mode::Face, false),
             Some(ComponentKey::DuplicateFaces)
         );
         assert_eq!(key(Key::D, ctrl, Mode::Face, true), None);
-        for mode in [Mode::Object, Mode::Edge, Mode::Vertex] {
-            assert_eq!(key(Key::D, ctrl, mode, false), None);
+        for mode in [Mode::Edge, Mode::Vertex] {
+            assert_eq!(
+                key(Key::D, ctrl, mode, false),
+                Some(ComponentKey::DuplicateElsewhere)
+            );
+            assert_eq!(key(Key::D, ctrl, mode, true), None);
+        }
+        assert_eq!(key(Key::D, ctrl, Mode::Object, false), None);
+        for mode in ["modo Face", "modo Objeto"] {
+            assert!(DUPLICATE_HINT.contains(mode), "{DUPLICATE_HINT}");
         }
         // Shift+D stays the diagonal swap and plain Delete the deletion.
         assert_eq!(key(Key::D, Modifiers::SHIFT, Mode::Face, false), None);
@@ -1718,8 +1791,33 @@ mod tests {
         let armed = |operation| Preview::sample(cube.clone(), selected(Mode::Object, 0), operation);
         let distance = armed(Operation::MergeDistance);
         assert_eq!(distance.values, [0.01, 0., 0.]);
+        // A new shape is centred on its pivot, across the plane of the mirror: the weld would be
+        // refused there, so Espelhar opens with it off.
         let mirrored = armed(Operation::Mirror);
-        assert!(mirrored.axis == mirror::Axis::X && mirrored.weld);
+        assert!(mirrored.axis == mirror::Axis::X && !mirrored.weld);
+        // With the pivot on the border where the halves meet, the weld is on as before.
+        let mut half = Entity::new("Metade", None);
+        half.mesh = Some(cube.clone());
+        half.transform.pivot = [-0.5, 0., 0.];
+        let welded = Preview::armed(
+            half.clone(),
+            cube.clone(),
+            selected(Mode::Object, 0),
+            Operation::Mirror,
+        );
+        assert!(welded.weld);
+        // Only the mirror's own axis counts, and only for the mirror.
+        half.transform.pivot = [0., -0.5, 0.];
+        let across = |operation| {
+            Preview::armed(
+                half.clone(),
+                cube.clone(),
+                selected(Mode::Object, 0),
+                operation,
+            )
+        };
+        assert!(!across(Operation::Mirror).weld);
+        assert!(across(Operation::Solidify).weld);
         let thickness = armed(Operation::Solidify);
         assert_eq!(thickness.values, [0.05, 0., 0.]);
         for card in [&distance, &mirrored, &thickness] {
@@ -1827,13 +1925,19 @@ mod tests {
             ] {
                 assert_eq!(drawn(&output, label), times, "{label} at {width}");
             }
-            // Four equal cells, side by side.
+            // Four equal cells, side by side or, where "triângulos" does not fit one of the four,
+            // in two rows of two.
             let cells: Vec<Rect> = cells.into_iter().map(Option::unwrap).collect();
-            for pair in cells.windows(2) {
-                assert!((pair[0].width() - pair[1].width()).abs() < 0.01);
-                assert_eq!(pair[0].top(), pair[1].top());
-                assert!(pair[1].left() > pair[0].right());
+            let columns = if width == 260. { 4 } else { 2 };
+            for row in cells.chunks(columns) {
+                for pair in row.windows(2) {
+                    assert!((pair[0].width() - pair[1].width()).abs() < 0.01);
+                    assert_eq!(pair[0].top(), pair[1].top());
+                    assert!(pair[1].left() > pair[0].right());
+                }
             }
+            assert_eq!(cells[0].top() == cells[3].top(), columns == 4, "{width}");
+            assert!(cells[3].width() > 49., "{width}: room for the longest name");
             // The card has no chevron: it is always open.
             let chevron = ["Recolher Malha", "Expandir Malha"];
             let mut found = [None, None];

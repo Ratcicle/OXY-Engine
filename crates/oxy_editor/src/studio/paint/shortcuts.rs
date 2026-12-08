@@ -2,34 +2,162 @@
 use crate::app::Editor;
 use crate::studio::PaintTool;
 use crate::{theme, widgets};
-use egui::{Key, RichText};
+use egui::{Event, Key, Modifiers, RichText};
+use oxy_core::painting::Flip;
 
 /// The name of the button that shows the list, beside Visualização.
 pub(crate) const HELP: &str = "Atalhos da pintura";
 
 /// What the keys and the mouse do in the Pintura tab, as the list tells it.
-pub(crate) const SHORTCUTS: [(&str, &str); 11] = [
+pub(crate) const SHORTCUTS: [(&str, &str); 22] = [
     ("Pincel", "B"),
     ("Borracha", "E"),
+    ("Carimbo", "S"),
     ("Preencher", "G"),
+    ("Gradiente", "D"),
+    ("Formas", "U"),
     ("Conta-gotas", "I"),
     ("Selecionar faces", "F"),
+    ("Selecionar área", "M"),
     ("Trocar as duas cores", "X"),
     ("Raio menor e maior", "[ e ]"),
     ("Linha reta até o clique", "Shift+clique"),
     ("Conta-gotas rápido", "Alt+clique"),
+    ("Origem do carimbo", "Ctrl+clique"),
+    ("Selecionar tudo", "Ctrl+A"),
+    ("Copiar, cortar e colar", "Ctrl+C, Ctrl+X, Ctrl+V"),
+    ("Apagar a área", "Delete"),
+    ("Mover 1 pixel", "Setas"),
+    ("Espelhar ↔ e ↕, girar 90°", "H, V e R"),
+    ("Pousar e desistir", "Enter e Esc"),
     ("Zoom na textura", "Roda do mouse"),
     ("Deslocar a textura", "Botão do meio"),
 ];
 
 /// The key that chooses each tool.
-const TOOL_KEYS: [(Key, PaintTool); 5] = [
+const TOOL_KEYS: [(Key, PaintTool); 9] = [
     (Key::B, PaintTool::Brush),
     (Key::E, PaintTool::Eraser),
+    (Key::S, PaintTool::Stamp),
     (Key::G, PaintTool::Fill),
+    (Key::D, PaintTool::Gradient),
+    (Key::U, PaintTool::Shapes),
     (Key::I, PaintTool::Sample),
     (Key::F, PaintTool::Select),
+    (Key::M, PaintTool::Area),
 ];
+
+/// How far an arrow with Shift takes the piece, in pixels; alone, one.
+const LONG_NUDGE: i64 = 8;
+
+/// What a key asks of the area, or of its pixels with Selecionar área.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PieceKey {
+    /// An arrow: this many pixels across and down.
+    Nudge([i64; 2]),
+    Turn,
+    Flip(Flip),
+    /// Enter.
+    Land,
+    /// The keys of the clipboard, which arrive as events of their own (see `clipboard`).
+    Copy,
+    Cut,
+    Paste,
+    /// Ctrl+A.
+    All,
+    /// Delete, with any modifier and with its repeats.
+    Erase,
+}
+
+/// What this event asks of the area or of its pixels. The letters and Enter go alone and once for
+/// each press; the arrows go alone or with Shift, and repeat while held.
+fn piece_key(event: &Event) -> Option<PieceKey> {
+    match event {
+        Event::Copy => return Some(PieceKey::Copy),
+        Event::Cut => return Some(PieceKey::Cut),
+        Event::Paste(_) => return Some(PieceKey::Paste),
+        _ => {}
+    }
+    let Event::Key {
+        key,
+        pressed: true,
+        repeat,
+        modifiers,
+        ..
+    } = event
+    else {
+        return None;
+    };
+    match key {
+        Key::Delete => return Some(PieceKey::Erase),
+        Key::A if modifiers.matches_logically(Modifiers::COMMAND) => return Some(PieceKey::All),
+        _ => {}
+    }
+    let step = match *modifiers {
+        Modifiers::NONE => 1,
+        Modifiers::SHIFT => LONG_NUDGE,
+        _ => return None,
+    };
+    let once = step == 1 && !repeat;
+    Some(match key {
+        Key::ArrowLeft => PieceKey::Nudge([-step, 0]),
+        Key::ArrowRight => PieceKey::Nudge([step, 0]),
+        Key::ArrowUp => PieceKey::Nudge([0, -step]),
+        Key::ArrowDown => PieceKey::Nudge([0, step]),
+        Key::R if once => PieceKey::Turn,
+        Key::H if once => PieceKey::Flip(Flip::Horizontal),
+        Key::V if once => PieceKey::Flip(Flip::Vertical),
+        Key::Enter if once => PieceKey::Land,
+        _ => return None,
+    })
+}
+
+/// Every press of this frame that asks something of the area or of its pixels, in order: a slow
+/// frame may hold more than one.
+pub(super) fn piece_keys(input: &egui::InputState) -> Vec<PieceKey> {
+    input.events.iter().filter_map(piece_key).collect()
+}
+
+/// Whether Enter, alone, went down this frame.
+pub(super) fn enter_pressed(input: &egui::InputState) -> bool {
+    piece_keys(input).contains(&PieceKey::Land)
+}
+
+/// Takes Enter from this frame's keys, so a control with the focus of the keyboard is not
+/// clicked by it.
+pub(super) fn take_enter(input: &mut egui::InputState) {
+    input.consume_key(Modifiers::NONE, Key::Enter);
+}
+
+/// Takes the arrows from this frame's keys, so they change no text selected in a label.
+pub(super) fn take_arrows(input: &mut egui::InputState) {
+    input.events.retain(|event| {
+        !matches!(
+            event,
+            Event::Key {
+                key: Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown,
+                pressed: true,
+                ..
+            }
+        )
+    });
+}
+
+/// Takes the repeats of Enter and of Space from this frame's keys: each would click again the
+/// control with the focus of the keyboard.
+pub(super) fn take_click_repeats(input: &mut egui::InputState) {
+    input.events.retain(|event| {
+        !matches!(
+            event,
+            Event::Key {
+                key: Key::Enter | Key::Space,
+                pressed: true,
+                repeat: true,
+                ..
+            }
+        )
+    });
+}
 
 /// What a key asks of the Pintura tab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,17 +222,29 @@ impl Editor {
     pub(crate) fn painting_shown(&self) -> bool {
         self.tab == crate::app::Tab::Studio
             && self.studio.tab == crate::studio::StudioTab::Paint
-            && !self.showing_game()
+            && !self.playing()
+    }
+    /// Whether the Pintura tab shows with Selecionar área in use.
+    pub(crate) fn marks_area(&self) -> bool {
+        self.painting_shown() && self.studio.tool == PaintTool::Area
     }
     /// The keys of the Pintura tab. The caller keeps them from text fields, dialogs and the
     /// navigation of the view.
     pub(crate) fn paint_shortcuts(&mut self, ctx: &egui::Context) {
-        // In the middle of a stroke the tool and the brush stay as they are.
-        if ctx.input(|i| i.pointer.any_down()) {
+        // In the middle of a stroke the tool and the brush stay as they are. So they do in the
+        // frame where a drag ends: the panel still has to take it.
+        if ctx.input(|i| i.pointer.any_down()) || self.paint_dragging() {
             return;
         }
         match ctx.input(paint_key) {
-            Some(PaintKey::Tool(tool)) => self.studio.tool = tool,
+            Some(PaintKey::Tool(tool)) => {
+                if tool == PaintTool::Area && self.studio.tool != tool {
+                    // Its Ctrl+C is of the pixels, and a click on a label may have left one
+                    // (see `widgets::drop_clicked_label`).
+                    widgets::drop_text_selection(ctx);
+                }
+                self.studio.tool = tool;
+            }
             Some(PaintKey::SwapColors) => self.studio.swap_colors(),
             Some(PaintKey::Radius { larger }) => self.studio.options.step_radius(larger),
             None => {}
@@ -115,7 +255,6 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui::Modifiers;
 
     /// What a key press asks; `held` looks at the frame of its first repeat.
     fn key(key: Key, modifiers: Modifiers, held: bool) -> Option<PaintKey> {
@@ -143,9 +282,13 @@ mod tests {
         for (letter, tool) in [
             (Key::B, PaintTool::Brush),
             (Key::E, PaintTool::Eraser),
+            (Key::S, PaintTool::Stamp),
             (Key::G, PaintTool::Fill),
+            (Key::D, PaintTool::Gradient),
+            (Key::U, PaintTool::Shapes),
             (Key::I, PaintTool::Sample),
             (Key::F, PaintTool::Select),
+            (Key::M, PaintTool::Area),
         ] {
             assert_eq!(
                 key(letter, Modifiers::NONE, false),
@@ -205,9 +348,13 @@ mod tests {
         for (name, tool) in [
             ("Pincel", PaintTool::Brush),
             ("Borracha", PaintTool::Eraser),
+            ("Carimbo", PaintTool::Stamp),
             ("Preencher", PaintTool::Fill),
+            ("Gradiente", PaintTool::Gradient),
+            ("Formas", PaintTool::Shapes),
             ("Conta-gotas", PaintTool::Sample),
             ("Selecionar faces", PaintTool::Select),
+            ("Selecionar área", PaintTool::Area),
         ] {
             assert_eq!(keys(name), Some(tool_key(tool)), "{name}");
         }
@@ -216,6 +363,56 @@ mod tests {
         assert_eq!(keys("Raio menor e maior"), Some("[ e ]"));
         assert_eq!(keys("Linha reta até o clique"), Some("Shift+clique"));
         assert_eq!(keys("Conta-gotas rápido"), Some("Alt+clique"));
+        assert_eq!(keys("Origem do carimbo"), Some("Ctrl+clique"));
+        assert_eq!(keys("Selecionar tudo"), Some("Ctrl+A"));
+        let clipboard = Some("Ctrl+C, Ctrl+X, Ctrl+V");
+        assert_eq!(keys("Copiar, cortar e colar"), clipboard);
+        assert_eq!(keys("Apagar a área"), Some("Delete"));
+        assert_eq!(keys("Mover 1 pixel"), Some("Setas"));
+        assert_eq!(keys("Espelhar ↔ e ↕, girar 90°"), Some("H, V e R"));
+        assert_eq!(keys("Pousar e desistir"), Some("Enter e Esc"));
+    }
+
+    #[test]
+    fn the_keys_of_the_piece_go_alone_and_only_the_arrows_repeat() {
+        let ask = |key, modifiers, repeat| {
+            piece_key(&Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat,
+                modifiers,
+            })
+        };
+        let others = [Modifiers::CTRL, Modifiers::COMMAND, Modifiers::ALT];
+        for (key, by) in [
+            (Key::ArrowLeft, [-1, 0]),
+            (Key::ArrowRight, [1, 0]),
+            (Key::ArrowUp, [0, -1]),
+            (Key::ArrowDown, [0, 1]),
+        ] {
+            for repeat in [false, true] {
+                let alone = ask(key, Modifiers::NONE, repeat);
+                assert_eq!(alone, Some(PieceKey::Nudge(by)));
+                let long = PieceKey::Nudge(by.map(|by| by * 8));
+                assert_eq!(ask(key, Modifiers::SHIFT, repeat), Some(long));
+                for modifiers in others {
+                    assert_eq!(ask(key, modifiers, repeat), None);
+                }
+            }
+        }
+        for (key, asked) in [
+            (Key::R, PieceKey::Turn),
+            (Key::H, PieceKey::Flip(Flip::Horizontal)),
+            (Key::V, PieceKey::Flip(Flip::Vertical)),
+            (Key::Enter, PieceKey::Land),
+        ] {
+            assert_eq!(ask(key, Modifiers::NONE, false), Some(asked));
+            assert_eq!(ask(key, Modifiers::NONE, true), None, "{key:?} held");
+            for modifiers in others.into_iter().chain([Modifiers::SHIFT]) {
+                assert_eq!(ask(key, modifiers, false), None, "{key:?} {modifiers:?}");
+            }
+        }
     }
 
     #[test]

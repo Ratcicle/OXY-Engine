@@ -1,63 +1,91 @@
-//! The game with a pause menu that the player's and the editor's native QA both play; only
-//! they compile this module.
+//! The game with a pause menu that the native QA of the editor and of the player plays, and an
+//! integration test without a window too; only they compile this module.
 use oxy_core::{
-    document::{Entity, Project, UiAnchor, UiElement, UiKind, Value},
-    graph::{Edge, Node},
+    document::{Entity, Primitive, Project, SceneKind, UiAnchor, UiElement, UiKind},
+    movement_presets::{self, MovementPreset},
+    persistence,
+    physics3d::{Collider3d, CollisionShape},
+    qa,
 };
+use std::path::Path;
 
-/// The guide's first-person recipe (the camera holds the mouse) with a pause menu: a hidden
-/// group that Ao pausar shows and Ao retomar hides, holding a dimmed screen, a panel (an image
+/// On Disparo: each press of the action says "disparo".
+const SHOT: &str = r#"--!strict
+local Disparo = {}
+
+function Disparo.on_input(_self: Object, action: string, phase: string)
+    if action == "Disparar" and phase == "pressed" then
+        print("disparo")
+    end
+end
+
+return Disparo
+"#;
+
+/// On the menu's group: shown while the game is paused.
+const MENU: &str = r#"--!strict
+local Menu = {}
+
+function Menu.on_pause(self: Object, paused: boolean)
+    self.visible = paused
+end
+
+return Menu
+"#;
+
+const RESUME: &str = r#"--!strict
+local Continuar = {}
+
+function Continuar.on_click(_self: Object)
+    game.resume()
+end
+
+return Continuar
+"#;
+
+const QUIT: &str = r#"--!strict
+local Sair = {}
+
+function Sair.on_click(_self: Object)
+    game.quit()
+end
+
+return Sair
+"#;
+
+/// A first-person character on a floor (the camera holds the mouse) with a pause menu: a hidden
+/// group that the pause shows and the return hides, holding a dimmed screen, a panel (an image
 /// without an image), a title, Continuar and Sair do jogo; and a see-through frame in a
 /// corner. Disparar, on the left mouse button, logs "disparo": a click that reaches the game
 /// as a mouse action shows in the logs.
 pub fn fixture() -> Project {
-    let mut project = oxy_core::guide_recipes::load(5).unwrap();
+    let mut project = Project::new("Jogo com pausa");
+    project.scenes[0].kind = SceneKind::ThreeD;
+    project.scenes[0].name = "Sala".into();
+    let start = project.start_scene.clone();
+    let preset = MovementPreset::FirstPerson;
+    movement_presets::create(&mut project, &start, preset, [0., 0.02, 0.].into()).unwrap();
     project
         .input_bindings
         .insert("disparar".into(), "MouseLeft".into());
     project
         .input_labels
         .insert("disparar".into(), "Disparar".into());
-    fn node(entity: &mut Entity, operation: &str, params: &[(&str, Value)]) -> String {
-        let mut node = Node::new(operation, [0.; 2]);
-        for (key, value) in params {
-            node.params.insert((*key).into(), value.clone());
-        }
-        let id = node.id.clone();
-        entity.graph.nodes.push(node);
-        id
-    }
-    fn link(entity: &mut Entity, from: &str, to: &str) {
-        entity.graph.edges.push(Edge {
-            from_node: from.into(),
-            from_port: "exec".into(),
-            to_node: to.into(),
-            to_port: "exec".into(),
-        });
-    }
-    let text = |value: &str| Value::Text(value.into());
+    let mut floor = Entity::new("Piso", Some(Primitive::Cube));
+    floor.transform.position = [0., -0.5, 0.];
+    floor.dimensions = [16., 1., 18.];
+    floor.material.color = [0.22, 0.26, 0.3, 1.];
+    floor.physics3d = Some(Collider3d {
+        shape: CollisionShape::Box {
+            size: floor.dimensions,
+        },
+        ..Default::default()
+    });
     let mut shooter = Entity::new("Disparo", None);
-    let input = node(&mut shooter, "event.input", &[("action", text("disparar"))]);
-    let said = node(
-        &mut shooter,
-        "debug.message",
-        &[("message", text("disparo"))],
-    );
-    link(&mut shooter, &input, &said);
+    qa::luau(&mut shooter, SHOT);
     let mut menu = Entity::new("Menu de pausa", None);
     menu.visible = false;
-    for (when, shown) in [("pause", true), ("resume", false)] {
-        let event = node(&mut menu, "event.pause", &[("when", text(when))]);
-        let show = node(
-            &mut menu,
-            "action.component",
-            &[
-                ("component", text("visible")),
-                ("enabled", Value::Bool(shown)),
-            ],
-        );
-        link(&mut menu, &event, &show);
-    }
+    qa::luau(&mut menu, MENU);
     // Named apart from what they show, so the Hierarquia never repeats a button's text.
     let element =
         |name: &str, shown: &str, kind, size: [f32; 2], y: f32, color: [f32; 4], layer| {
@@ -112,9 +140,7 @@ pub fn fixture() -> Project {
         white,
         2,
     );
-    let click = node(&mut resume, "event.click", &[]);
-    let act = node(&mut resume, "game.pause", &[("mode", text("resume"))]);
-    link(&mut resume, &click, &act);
+    qa::luau(&mut resume, RESUME);
     let mut quit = element(
         "Botão de sair",
         "Sair do jogo",
@@ -124,9 +150,7 @@ pub fn fixture() -> Project {
         white,
         2,
     );
-    let click = node(&mut quit, "event.click", &[]);
-    let act = node(&mut quit, "game.quit", &[]);
-    link(&mut quit, &click, &act);
+    qa::luau(&mut quit, QUIT);
     // A see-through frame in the corner, always shown: an image without an image as well.
     let mut frame = Entity::new("Moldura", None);
     // Under the menu's dimmed screen.
@@ -139,12 +163,17 @@ pub fn fixture() -> Project {
         color: [0.24, 0.79, 0.65, 0.35],
         ..Default::default()
     });
-    let start = project.start_scene.clone();
-    project
-        .scene_mut(&start)
-        .unwrap()
+    project.scenes[0]
         .entities
-        .extend([shooter, menu, dim, panel, title, resume, quit, frame]);
+        .extend([floor, shooter, menu, dim, panel, title, resume, quit, frame]);
     oxy_core::document::validate_project(&project).unwrap();
     project
+}
+
+/// Writes `project`, the [`fixture`], and its scripts in the folder `root`.
+pub fn save(root: &Path, project: &Project) {
+    persistence::save_project(&root.join(persistence::PROJECT_FILE), project).unwrap();
+    for (path, script) in &qa::sources(project).files {
+        persistence::write_script(root, path, &script.text, false).unwrap();
+    }
 }

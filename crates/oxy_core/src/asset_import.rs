@@ -34,7 +34,7 @@ const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 pub enum ImportKind {
     /// A PNG image, for materials, sprites and interface images.
     Texture,
-    /// A WAV sound, for action.sound nodes.
+    /// A WAV sound, which scripts play by name (audio.play).
     Audio,
 }
 impl ImportKind {
@@ -87,8 +87,9 @@ pub struct ImportRequest {
     /// The asset's name; by default the file's name without the extension.
     #[serde(default)]
     pub name: Option<String>,
-    /// An object of `scene` that shows the image: its material, or its image when it is an
-    /// interface element. A sprite takes the image's proportions, as in the editor.
+    /// An object of `scene` that shows the image, by its ID or name: its material, or its image
+    /// when it is an interface element. A sprite takes the image's proportions, as in the
+    /// editor.
     #[serde(default)]
     pub apply_to: Option<Id>,
     /// The scene of `apply_to`, by its ID or name.
@@ -160,7 +161,7 @@ impl ImportRequest {
             (Some(_), Some(_)) => return Err("Informe path ou data_base64, não os dois.".into()),
             (None, None) => {
                 return Err(
-                    "Informe path (um arquivo .png ou .wav), data_base64 ou paths \
+                    "Informe path (um arquivo .png, .wav ou .modelo.json), data_base64 ou paths \
                      (vários arquivos)."
                         .into(),
                 );
@@ -185,7 +186,10 @@ impl ImportRequest {
             }
         }
         if request.apply_to.is_some() && request.kind() == Some(ImportKind::Audio) {
-            return Err("apply_to só vale para imagens: um som toca pelo nó action.sound.".into());
+            return Err(
+                "apply_to só vale para imagens: um script toca o som pelo nome, com audio.play."
+                    .into(),
+            );
         }
         // The root is where a file goes without a folder ("" or "/" name it).
         if let Some(folder) = &request.folder
@@ -268,12 +272,15 @@ impl ImportRequest {
             ));
         }
         if self.apply_to.is_some() && found == ImportKind::Audio {
-            return Err("apply_to só vale para imagens: um som toca pelo nó action.sound.".into());
+            return Err(
+                "apply_to só vale para imagens: um script toca o som pelo nome, com audio.play."
+                    .into(),
+            );
         }
         let (image, seconds) = match found {
             ImportKind::Texture => (Some(PaintImage::from_png(&bytes)?), None),
             ImportKind::Audio => {
-                persistence::validate_wav(&bytes)?;
+                persistence::validate_wav_to_import(&bytes)?;
                 let reader = hound::WavReader::new(std::io::Cursor::new(&bytes))
                     .map_err(|e| format!("WAV inválido: {e}"))?;
                 let rate = f64::from(reader.spec().sample_rate.max(1));
@@ -534,8 +541,12 @@ pub(crate) fn overlaps(a: &Path, b: &Path) -> bool {
 /// and ending in .png or .wav. Answers the kind it gives.
 fn check_path(path: &str) -> Result<ImportKind, String> {
     let file = local_disk_path(path, false)?;
-    ImportKind::of_extension(file)
-        .ok_or_else(|| format!("Só se importam arquivos .png e .wav, não {}.", path.trim()))
+    ImportKind::of_extension(file).ok_or_else(|| {
+        format!(
+            "Só se importam arquivos .png, .wav e .modelo.json, não {}.",
+            path.trim()
+        )
+    })
 }
 
 /// The name shown in the editor: one line, no control characters, at most
@@ -572,11 +583,17 @@ pub fn apply_texture(entity: &mut Entity, asset: &str, size: Option<[u32; 2]>) {
 }
 
 /// What an import makes in the project, told right before it is made (see
-/// [`crate::journal::Creating`]): a folder, or the file of the asset `id` at `path`.
+/// [`crate::journal::Creating`]): a folder, the file of the asset `id` at `path`, or a script.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Making<'a> {
     Folder(&'a str),
-    File { path: &'a str, id: &'a str },
+    File {
+        path: &'a str,
+        id: &'a str,
+    },
+    /// A script file at the path, which no asset registers (a model brought from another
+    /// project brings the scripts its pieces attach, see [`crate::model_import`]).
+    Script(&'a str),
 }
 
 /// Why a folder of an import is refused in the old layout.
@@ -620,19 +637,24 @@ pub fn import_with(
     before: &mut dyn FnMut(Making) -> Result<(), String>,
 ) -> Result<Imported, String> {
     let found = project.find_scene(request.scene.as_deref().unwrap_or(scene), "scene")?;
-    if let Some(target) = &request.apply_to {
+    let mut target = None;
+    if let Some(given) = &request.apply_to {
         if source.kind != ImportKind::Texture {
-            return Err("apply_to só vale para imagens: um som toca pelo nó action.sound.".into());
+            return Err(
+                "apply_to só vale para imagens: um script toca o som pelo nome, com audio.play."
+                    .into(),
+            );
         }
-        let entity = found
-            .entity(target)
-            .ok_or_else(|| format!("Objeto {target} não existe na cena {}", found.name))?;
+        // By ID or by name, as oxy_apply takes objects: a name several objects of the scene
+        // share is refused with where each one is.
+        let entity = found.find_entity(given, "apply_to")?;
         if entity.ui.is_none() && !entity.has_geometry() {
             return Err(format!(
                 "{} não tem forma nem é elemento da interface: a imagem não apareceria nele.",
                 entity.name
             ));
         }
+        target = Some(entity.id.clone());
     }
     let scene = found.id.clone();
     let tree = project.layout == Layout::Tree;
@@ -690,7 +712,7 @@ pub fn import_with(
             (id, name, path, made, false)
         }
     };
-    if let Some(target) = &request.apply_to
+    if let Some(target) = &target
         && let Some(entity) = copy.scene_mut(&scene).and_then(|s| s.entity_mut(target))
     {
         apply_texture(entity, &id, size);
@@ -718,7 +740,7 @@ pub fn import_with(
         width: size.map(|s| s[0]),
         height: size.map(|s| s[1]),
         seconds: source.seconds,
-        applied_to: request.apply_to.clone(),
+        applied_to: target,
         in_place,
         made,
         warning,
@@ -806,7 +828,7 @@ fn in_place(
 /// The folder `text` of the project at `root` in the disk's case, with the folders on its way
 /// that are missing, each before those inside it; refused when a part names a file, a link or
 /// another project, where what is written would be outside the tree.
-fn folder_of(root: &Path, text: &str) -> Result<(String, Vec<String>), String> {
+pub(crate) fn folder_of(root: &Path, text: &str) -> Result<(String, Vec<String>), String> {
     let mut current = String::new();
     let mut missing: Vec<String> = Vec::new();
     for part in folder_parts(text)? {
@@ -836,7 +858,7 @@ fn folder_of(root: &Path, text: &str) -> Result<(String, Vec<String>), String> {
 
 /// Makes the folders `missing` of the project at `root`, each before those inside it, `before`
 /// told of each first. Answers them; none stays when one fails.
-fn make_folders(
+pub(crate) fn make_folders(
     root: &Path,
     missing: &[String],
     before: &mut dyn FnMut(Making) -> Result<(), String>,
@@ -858,7 +880,7 @@ fn make_folders(
 }
 
 /// Takes away the folders `made` (each before those inside it) when they are still empty.
-fn remove_folders(root: &Path, made: &[String]) {
+pub(crate) fn remove_folders(root: &Path, made: &[String]) {
     for folder in made.iter().rev() {
         if let Ok(place) = resolve_asset_path(root, folder) {
             let _ = crate::fs_ops::remove_empty_dir(&place);

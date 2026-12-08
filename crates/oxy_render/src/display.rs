@@ -210,7 +210,8 @@ impl DisplayPipelines {
         layout: &wgpu::PipelineLayout,
         shader: &wgpu::ShaderModule,
     ) -> Self {
-        let make = |depth, shape, bias| make_pipeline(device, layout, shader, depth, shape, bias);
+        let make =
+            |depth, shape, bias| make_pipeline(device, layout, shader, shader, depth, shape, bias);
         let level = wgpu::DepthBiasState::default();
         Self {
             faces_under_edges: make(DepthUse::Written, Shape::Pieces, FACES_UNDER_EDGES),

@@ -2,8 +2,7 @@
 use oxy_core::{
     document::*,
     edit_history::CommandHistory,
-    graph::{Edge, Node},
-    metrics,
+    metrics, qa,
     runtime::{FIXED_DT, InputFrame, Runtime},
     scene_view::SceneView,
     texture_cache::TextureCache,
@@ -53,41 +52,23 @@ pub(crate) fn fixture(n: usize, mode: &str) -> Project {
                 e.transform.position = [(i % 4) as f32 * 0.1, 0., 0.];
             }
         }
-        if mode.starts_with("graph") && i == 0 {
-            e.attributes.insert("Vida".into(), Value::Number(1e12));
-            let count = if mode == "graph_large" { 64 } else { 8 };
-            for j in 0..count {
-                let op = if j == 0 {
-                    "event.input"
-                } else if j == count / 2 {
-                    "control.wait"
-                } else {
-                    "action.damage"
-                };
-                let mut node = Node::new(op, [j as f32 * 10., 0.]);
-                node.id = id(10000 + j);
-                if op == "action.damage" {
-                    node.params
-                        .insert("attribute".into(), Value::Text("Vida".into()));
-                }
-                if op == "control.wait" {
-                    node.params.insert("seconds".into(), Value::Number(0.025));
-                }
-                if j > 0 {
-                    e.graph.edges.push(Edge {
-                        from_node: id(10000 + j - 1),
-                        from_port: "exec".into(),
-                        to_node: node.id.clone(),
-                        to_port: "exec".into(),
-                    });
-                }
-                e.graph.nodes.push(node);
-            }
-        }
         p.scenes[0].entities.push(e);
     }
     p
 }
+/// An attack of 10 on each press, and another 0.025 s later.
+const ATTACKS: &str = r#"local M = {}
+function M.on_input(self, action, phase)
+    if action == "Atacar" and phase == "pressed" then
+        self.attr.Vida -= 10
+        self:after(0.025, M.again)
+    end
+end
+function M.again(self)
+    self.attr.Vida -= 10
+end
+return M
+"#;
 pub(crate) fn samples(mut work: impl FnMut() -> usize, limit: Duration) -> serde_json::Value {
     for _ in 0..3 {
         black_box(work());
@@ -128,15 +109,13 @@ fn main() {
             "area_sparse",
             "area_dense",
             "hierarchy",
-            "graph_small",
-            "graph_large",
         ] {
             eprintln!("{mode} / {n}");
             let p = fixture(n, mode);
             let s = &p.scenes[0];
             let json = serde_json::to_vec(&p).unwrap();
             let limit = Duration::from_secs(3);
-            let mut row = serde_json::json!({"scenario":mode,"entities":n,"controllers":s.entities.iter().filter(|e|e.controller.is_some()).count(),"colliders":s.entities.iter().filter(|e|e.collider.is_some()).count(),"areas":s.entities.iter().filter(|e|e.collider.as_ref().is_some_and(|c|c.is_trigger)).count(),"nodes":s.entities.iter().map(|e|e.graph.nodes.len()).sum::<usize>(),"edges":s.entities.iter().map(|e|e.graph.edges.len()).sum::<usize>(),"json_bytes":json.len()});
+            let mut row = serde_json::json!({"scenario":mode,"entities":n,"controllers":s.entities.iter().filter(|e|e.controller.is_some()).count(),"colliders":s.entities.iter().filter(|e|e.collider.is_some()).count(),"areas":s.entities.iter().filter(|e|e.collider.as_ref().is_some_and(|c|c.is_trigger)).count(),"json_bytes":json.len()});
             row["create"] = samples(
                 || black_box(fixture(n, mode)).scenes[0].entities.len(),
                 limit,
@@ -206,11 +185,6 @@ fn main() {
             let input = InputFrame {
                 released: Default::default(),
                 held: ["mover_direita".into()].into(),
-                pressed: if mode.starts_with("graph") {
-                    ["atacar".into()].into()
-                } else {
-                    Default::default()
-                },
                 ..Default::default()
             };
             for (label, steps) in [("fixed_step", 1), ("accumulated_4_steps", 4)] {
@@ -233,8 +207,14 @@ fn main() {
             rows.push(row);
         }
     }
-    let p = fixture(100, "graph_large");
-    let mut runtime = Runtime::new(&p, &p.start_scene).unwrap();
+    // Timers asked on every step: they are released as they run.
+    let mut p = fixture(100, "static");
+    let attacker = &mut p.scenes[0].entities[0];
+    attacker
+        .attributes
+        .insert("Vida".into(), Value::Number(1e12));
+    qa::luau(attacker, ATTACKS);
+    let mut runtime = qa::runtime(&p);
     let mut retention = Vec::new();
     for i in 0..2000 {
         runtime.advance(
@@ -252,6 +232,11 @@ fn main() {
     for _ in 0..10 {
         runtime.advance(FIXED_DT, &InputFrame::default());
     }
+    assert!(runtime.logs.is_empty(), "{:?}", runtime.logs);
+    assert_eq!(
+        runtime.scene().entities[0].attributes["Vida"],
+        Value::Number(1e12 - 2000. * 20.)
+    );
     retention.push(serde_json::json!({"phase":"drained","retained":runtime.retained_counts()}));
     runtime.stop();
     retention.push(serde_json::json!({"phase":"stop","retained":runtime.retained_counts()}));

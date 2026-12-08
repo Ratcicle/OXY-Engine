@@ -1,29 +1,23 @@
-//! The shared operations layer: what logic does to the game and reads from it, as `Runtime`
-//! methods with plain arguments (IDs, names, numbers, vectors, values) whose error is the
-//! message the person reads. A node is a thin adapter that reads its parameters and inputs and
-//! calls one of them, and the script API calls the same ones, so both share the checks, the
-//! limits, the messages and the effects. Nothing in their signatures is a node's, so a method
-//! that a node needs differently (its parameter names, its activation) leaves that to the
-//! node. The layer is:
-//! - objects: `attribute`, `set_attribute`, `damage`, `first_hit`, `spawn_copy` (and
-//!   `script_spawn_copy`, `script_spawn_model`, `place_spawned`), `set_component_enabled`,
-//!   `logic_enabled`, `play_animation`, `animation_playing`, `object_surface`, `set_ui_text`,
-//!   `set_ui_color` (here), `remove_object` (`runtime.rs`) and `apply_surface`
-//!   (`movement_nodes/queries.rs`);
+//! The operations layer: what scripts do to the game and read from it, as `Runtime` methods with
+//! plain arguments (IDs, names, numbers, vectors, values) whose error is the message the person
+//! reads. The script API checks what a script passed and calls one of them, so the checks, the
+//! limits, the messages and the effects live here. The layer is:
+//! - objects: `attribute`, `set_attribute`, `first_hit`, `script_spawn_copy`,
+//!   `script_spawn_model`, `rewind_copy`, `place_spawned`, `set_component_enabled`,
+//!   `play_animation`, `animation_playing`, `object_surface`, `set_ui_text`, `set_ui_color`
+//!   (here), `remove_object` (`runtime.rs`) and `apply_surface` (`queries.rs`);
 //! - transforms (`transforms.rs`): `object_pose`, `world_rotation`, `write_transform`;
-//! - the game (`game_nodes.rs`): `change_scene_from_logic`, `variable`, `set_variable`,
+//! - the game (`game.rs`): `change_scene_from_logic`, `variable`, `set_variable`,
 //!   `save_progress`, `clear_progress`, `has_saved_progress`, `game_paused`,
 //!   `set_game_paused`, `toggle_game_pause`, `set_cursor_shown`, `quit_game`, `game_time`;
-//! - sound (`audio_nodes.rs`): `play_sound`, `play_sound_loop`, `stop_sounds`, `set_volume`,
-//!   `audio`;
-//! - draws and time text (`math_nodes.rs`): `random_number` (and `script_random_number`),
-//!   `set_random_seed`, `format_time`;
+//! - sound (`audio.rs`): `play_sound`, `play_sound_loop`, `stop_sounds`, `set_volume`, `audio`;
+//! - draws and time text (`random.rs`): `script_random_number`, `set_random_seed`,
+//!   `format_time`;
 //! - input (here): `input_pressed`, `input_held`, `input_released`, `input_look`,
 //!   `input_wheel`, `input_movement`;
-//! - 3D characters (`characters/`, `movement_nodes.rs`, `movement_nodes/actions.rs`), cameras
-//!   (`cameras.rs`) and scene queries (`movement_nodes/queries.rs`): their `pub` methods, such
-//!   as `inspect_character`, `character_value`, `character_parameter`, `teleport_character`,
-//!   `set_camera_mode` and `query_scene`.
+//! - 3D characters (`characters/`), cameras (`cameras.rs`) and scene queries (`queries.rs`):
+//!   their `pub` methods, such as `inspect_character`, `character_value`,
+//!   `character_parameter`, `teleport_character`, `set_camera_mode` and `query_scene`.
 use super::*;
 use glam::Vec2;
 
@@ -35,35 +29,10 @@ pub enum ObjectComponent {
     /// The 2D movement controller.
     Controller,
     Visible,
-    /// The object's own logic graph; its scripts go on.
-    Behavior,
     /// The playing of its clip.
     Animation,
     /// The moving platform.
     Platform,
-}
-impl ObjectComponent {
-    /// The component a node names: collider, controller, visible, behavior, animation or
-    /// platform.
-    pub fn from_id(id: &str) -> Option<Self> {
-        Some(match id {
-            "collider" => Self::Collider,
-            "controller" => Self::Controller,
-            "visible" => Self::Visible,
-            "behavior" => Self::Behavior,
-            "animation" => Self::Animation,
-            "platform" => Self::Platform,
-            _ => return None,
-        })
-    }
-}
-
-/// A damage `amount` is a number, 0 or more.
-pub(super) fn check_damage(amount: f64) -> Result<(), String> {
-    if !amount.is_finite() || amount < 0.0 {
-        return Err("Dano deve ser um número não negativo".into());
-    }
-    Ok(())
 }
 
 impl Runtime {
@@ -106,27 +75,11 @@ impl Runtime {
         Ok(())
     }
 
-    /// Lowers `target`'s number attribute `attribute` by `amount`, 0 or more, never below 0.
-    pub fn damage(&mut self, target: &str, attribute: &str, amount: f64) -> Result<(), String> {
-        check_damage(amount)?;
-        let entity = self.entity_mut(target).ok_or("Alvo do dano foi removido")?;
-        let value = entity
-            .attributes
-            .get_mut(attribute)
-            .ok_or("Alvo não possui o atributo de dano configurado")?;
-        let Value::Number(value) = value else {
-            return Err("Atributo de dano precisa ser numérico".into());
-        };
-        *value = (*value - amount).max(0.0);
-        Ok(())
-    }
-
     /// Whether this is the first time `target` is hit in an activation of `area`'s area, marking
-    /// it hit: the rule of Aplicar dano's "Uma vez por ativação", without the damage, over the
-    /// same hits, so a graph's damage and a script's count together. A script's call of the
-    /// area's own event counts in that event's activation, as the node's flow does, even when the
-    /// area went off since; any other call counts in the current one (an area that had none yet
-    /// starts one), and an area that is off hits nothing.
+    /// it hit: what damage given once per activation asks. A script's call of the area's own
+    /// event counts in that event's activation, even when the area went off since; any other
+    /// call counts in the current one (an area that had none yet starts one), and an area that
+    /// is off hits nothing.
     pub fn first_hit(&mut self, area: &str, target: &str) -> Result<bool, String> {
         let e = self.entity(area).ok_or("Objeto ausente")?;
         let trigger = e.collider.as_ref().filter(|c| c.is_trigger);
@@ -156,12 +109,6 @@ impl Runtime {
         Ok(first)
     }
 
-    /// Whether `id`'s logic graph runs: an error in it or Ativar / desativar componente
-    /// (behavior) stops it, and its scripts go on either way.
-    pub fn logic_enabled(&self, id: &str) -> bool {
-        !self.disabled_behaviors.contains(id)
-    }
-
     /// Plays `target`'s clip `clip` (its ID) from the start; without `restart`, a clip already
     /// playing goes on.
     pub fn play_animation(
@@ -188,6 +135,25 @@ impl Runtime {
                 .insert(target.into(), AnimationPlayer::new(clip_id));
         }
         Ok(())
+    }
+
+    /// The clips marked Tocar ao iniciar play on their objects, the ones in `copied` (the IDs of
+    /// a copy just made) or all of the scene's, before any on_start, which may play another. An
+    /// object whose file marks several plays the first.
+    pub(super) fn play_starting_animations(&mut self, copied: Option<&HashSet<Id>>) {
+        let starting: Vec<(Id, Id)> = self
+            .scene()
+            .entities
+            .iter()
+            .filter(|e| copied.is_none_or(|copied| copied.contains(&e.id)))
+            .filter_map(|e| {
+                let clip = e.clips.iter().find(|clip| clip.play_on_start)?;
+                Some((e.id.clone(), clip.id.clone()))
+            })
+            .collect();
+        for (owner, clip) in starting {
+            self.animations.insert(owner, AnimationPlayer::new(clip));
+        }
     }
 
     /// The clip `target` plays, by its ID, and whether it is playing (a paused clip keeps its
@@ -238,36 +204,11 @@ impl Runtime {
         Ok(())
     }
 
-    /// Copies `template` and everything under it into the running scene, `offset` metres from
-    /// it, and gives the copy's ID. The copies' IDs come from `caller` (the object that copies
-    /// and what in it asks, a node's ID) and from how many it made before (see `spawn_ids`), so
-    /// a run that makes the same copies gives them the same IDs. The offset is not checked: a
-    /// node's offset past the `f32` range has always made a copy at infinity, so a caller that
-    /// can pass a non-finite one, as the script API, refuses it first. The copy's objects that
-    /// attach scripts hear on_start once the tasks already queued ran.
-    pub fn spawn_copy(
-        &mut self,
-        template: &str,
-        offset: Vec3,
-        caller: (&str, &str),
-    ) -> Result<Id, String> {
-        self.physics_dirty = true;
-        self.index.take();
-        self.input_modes.take();
-        self.event_operations.take();
-        let key = (caller.0.to_owned(), caller.1.to_owned());
-        let count = self.run.spawns.get(&key).copied().unwrap_or(0);
-        let root = self
-            .scene_mut_internal()
-            .duplicate_subtree_with(template, &mut spawn_ids(b"oxy.spawn", &key, count))?;
-        self.run.spawns.insert(key, count + 1);
-        self.place_copy(&root, offset);
-        Ok(root)
-    }
-
-    /// `spawn_copy` asked by the script `script` that `owner` attaches (`obj:clone`): its copies
-    /// are counted apart from the graph's, by (owner, script), and their IDs never meet a
-    /// node's. The offset is finite.
+    /// Copies `template` and everything under it into the running scene, `offset` (finite) metres
+    /// from it, as the script `script` that `owner` attaches asks (`obj:clone`), and gives the
+    /// copy's ID. The copies' IDs come from (owner, script) and from how many it made before
+    /// (see `spawn_ids`), so a run that makes the same copies gives them the same IDs. The
+    /// copy's objects that attach scripts hear on_start once the tasks already queued ran.
     pub fn script_spawn_copy(
         &mut self,
         template: &str,
@@ -280,13 +221,12 @@ impl Runtime {
         }
         self.physics_dirty = true;
         self.index.take();
-        self.input_modes.take();
-        self.event_operations.take();
+        self.event_catalog.take();
         let key = (owner.to_owned(), script.to_owned());
         let count = self.run.script_spawns.get(&key).copied().unwrap_or(0);
         let root = self
             .scene_mut_internal()
-            .duplicate_subtree_with(template, &mut spawn_ids(b"oxy.script.spawn", &key, count))?;
+            .duplicate_subtree_with(template, &mut spawn_ids(&key, count))?;
         self.run.script_spawns.insert(key, count + 1);
         self.place_copy(&root, offset);
         Ok(root)
@@ -298,8 +238,9 @@ impl Runtime {
     /// the copy's root. Its IDs come from (owner, script) and the copies it made before, as
     /// `script_spawn_copy`'s, so a run that makes the same copies gives them the same IDs. A
     /// model of several roots comes under a group, as placing it in the editor does; a model of
-    /// shapes of the other kind (2D or 3D) than the scene is refused. The copy's objects that
-    /// attach scripts hear on_start once the tasks already queued ran.
+    /// shapes of the other kind (2D or 3D) than the scene is refused, and so is one whose piece
+    /// attaches a script the run lacks. The copy's objects that attach scripts hear on_start
+    /// once the tasks already queued ran.
     pub fn script_spawn_model(
         &mut self,
         model: &str,
@@ -336,23 +277,61 @@ impl Runtime {
             .and_then(|a| a.model.as_deref())
             .unwrap_or_default();
         crate::command::check_kind(pieces, scene.kind, &scene.name)?;
+        // A script a piece attaches that the run lacks: the run went on because no object of a
+        // scene came from the model (see `MissingScript::stops_run`), so placing it says why.
+        let sources = &self.script_sources;
+        if let Some((piece, path)) = pieces.iter().find_map(|piece| {
+            let script = piece
+                .scripts
+                .iter()
+                .find(|s| sources.get(&s.path).is_none())?;
+            Some((piece, &script.path))
+        }) {
+            let name = self.project.asset(&asset).map_or("", |a| a.name.as_str());
+            return Err(format!(
+                "O modelo \"{name}\" não pode ser colocado: a peça {} anexa um script que falta \
+                 ({}); restaure o arquivo ou remova o script do modelo",
+                piece.name,
+                sources.absent(path)
+            ));
+        }
         self.physics_dirty = true;
         self.index.take();
-        self.input_modes.take();
-        self.event_operations.take();
+        self.event_catalog.take();
         let key = (owner.to_owned(), script.to_owned());
         let count = self.run.script_spawns.get(&key).copied().unwrap_or(0);
         let scene = self.scene_id.clone();
-        let (root, _) = self.project.instantiate_model_with(
-            &asset,
-            &scene,
-            &mut spawn_ids(b"oxy.script.spawn", &key, count),
-        )?;
+        let (root, _) =
+            self.project
+                .instantiate_model_with(&asset, &scene, &mut spawn_ids(&key, count))?;
         self.run.script_spawns.insert(key, count + 1);
         let descendants: HashSet<_> = self.scene().descendants(&root).into_iter().collect();
         self.record_copy(&descendants);
+        self.play_starting_animations(Some(&descendants));
         self.start_copied_scripts(&descendants);
         Ok(root)
+    }
+
+    /// Puts the root of a copy just made where the clip that started on it (Tocar ao iniciar)
+    /// begins. A copy of an object on its way is made halfway, and its clip takes it back to
+    /// the beginning: from there, `place_spawned` puts the beginning where it is asked, whenever
+    /// the copy is made. A model's root is at rest, and goes by its rest, as in the editor.
+    pub fn rewind_copy(&mut self, root: &str) {
+        if !self.entity(root).is_some_and(animated) {
+            return;
+        }
+        // The last in scene order, as `advance_animations` leaves it.
+        let start = self.scene().entities.iter().rev().find_map(|owner| {
+            let player = self.animations.get(&owner.id).filter(|p| p.playing)?;
+            let clip = owner.clips.iter().find(|clip| clip.id == player.clip_id)?;
+            let track = clip.tracks.iter().find(|track| track.target == root)?;
+            crate::animation::sample_track(track, 0.)
+        });
+        if let (Some(start), Some(e)) = (start, self.entity_mut(root)) {
+            let pivot = e.transform.pivot;
+            e.transform = start;
+            e.transform.pivot = pivot;
+        }
     }
 
     /// Moves the root of a copy just made under `parent`, to `position` in its parent's axes
@@ -421,7 +400,6 @@ impl Runtime {
                     .map(|entity| SpawnedObject {
                         id: entity.id.clone(),
                         name: entity.name.clone(),
-                        graph: entity.graph.clone(),
                     }),
             );
             self.recording = Some(recording);
@@ -454,6 +432,7 @@ impl Runtime {
                 }
             }
         }
+        self.play_starting_animations(Some(&descendants));
         self.start_copied_scripts(&descendants);
     }
 
@@ -503,19 +482,6 @@ impl Runtime {
             }
             ObjectComponent::Visible => {
                 self.entity_mut(target).ok_or("Objeto ausente")?.visible = enabled;
-            }
-            ObjectComponent::Behavior => {
-                if self.entity(target).is_none() {
-                    return Err("Objeto ausente".into());
-                }
-                if enabled {
-                    self.disabled_behaviors.remove(target);
-                } else {
-                    self.disabled_behaviors.insert(target.into());
-                    // The graph's waits: the object's scripts are not its graph.
-                    self.waiting
-                        .retain(|task| task.owner != target || !task.is_node());
-                }
             }
             ObjectComponent::Animation => {
                 if let Some(player) = self.animations.get_mut(target) {

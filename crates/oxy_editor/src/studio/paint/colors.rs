@@ -360,9 +360,13 @@ impl Editor {
         egui::Popup::from_toggle_button_response(&response)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {
+                // The popup remembers its height, and the scroll area keeps to what it is
+                // given: a line more than before would be cut.
+                let height = below.max(160.);
+                ui.set_max_height(height);
                 egui::ScrollArea::vertical()
                     .id_salt("paint_colors")
-                    .max_height(below.max(160.))
+                    .max_height(height)
                     .show(ui, |ui| {
                         edit = popup(
                             ui,
@@ -386,9 +390,7 @@ impl Editor {
                 .texture_id()
                 .ok_or("Aplique ou crie uma textura primeiro.")?;
             let image = self
-                .state
-                .images
-                .get(&id)
+                .shown_image(&id)
                 .ok_or("Não foi possível ler os pixels desta textura.")?;
             palette::from_image(image, GENERATED)
         };

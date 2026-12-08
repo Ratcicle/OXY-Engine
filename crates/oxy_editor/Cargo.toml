@@ -23,3 +23,6 @@ winresource = "=0.1.31"
 [dev-dependencies]
 hound.workspace = true
 winit = "=0.30.13"
+# The editor without a window nor a GPU, for the tests of what its frames do (`app/headless.rs`):
+# the noop backend runs no shader and shows nothing. Pinned to the one eframe brings.
+wgpu = { version = "=27.0.1", default-features = false, features = ["noop"] }

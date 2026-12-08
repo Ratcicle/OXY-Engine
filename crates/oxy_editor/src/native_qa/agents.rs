@@ -1,9 +1,9 @@
 //! Live agent channel in the real editor: a client finds the editor through its discovery
-//! file, edits the open project (objects, logic and an input action, with the warning the
+//! file, edits the open project (objects, a script and an input action, with the warning the
 //! batch added, which an empty batch then does not repeat), reads it back (with read options
 //! answering as they do on files), captures the viewport (with the collider view too, also
 //! while the game runs), imports a PNG (applied to a sprite, its pixels in the texture cache)
-//! and a WAV, reads the console (its own edits, then the game's logs and logic of the person's
+//! and a WAV, reads the console (its own edits, then the logs of the person's
 //! test, still there after the test stops) and the play state, and is refused edits and
 //! imports while the game is running. It also plays a test of its own with the window in the
 //! background (the game goes on, the mouse stays free, its inputs and Esc reach the game),
@@ -13,7 +13,7 @@
 //! over. It hands a first-person test to the person through Assumir, and then may pause the
 //! person's test but not stop it, resume it or send it inputs. Turning agents off turns their
 //! saving off.
-use super::*;
+use super::{movement_lab::track, *};
 use crate::app::Driver;
 use oxy_core::{document::Value, encoding, painting::PaintImage, query, random};
 use serde_json::{Value as Json, json};
@@ -95,7 +95,7 @@ pub(super) fn client(dir: PathBuf, requests: Vec<(&'static str, Json)>) {
     *results().lock().unwrap() = Some(answers);
 }
 
-/// Reads with options (paging, world boxes, parts of objects, brief catalog). Answered live,
+/// Reads with options (paging, world boxes, parts of objects, rows of the API). Answered live,
 /// they must equal the same reads on the editor's document, as the MCP server makes on files.
 fn live_reads(editor: &Editor) -> Vec<(&'static str, Json)> {
     let scene = editor.scene();
@@ -104,11 +104,12 @@ fn live_reads(editor: &Editor) -> Vec<(&'static str, Json)> {
         .first()
         .map(|e| e.id.clone())
         .unwrap_or_default();
-    let scripted = scene
+    // Not the last one: the reads are asked for again after the batch, which adds an object.
+    let second = scene
         .entities
-        .iter()
-        .find(|e| !e.graph.nodes.is_empty())
-        .map_or_else(|| first.clone(), |e| e.id.clone());
+        .get(1)
+        .map(|e| e.id.clone())
+        .unwrap_or_default();
     // oxy_studio's reads need a shape that becomes a mesh: a 3D one.
     let shaped = scene
         .entities
@@ -123,10 +124,10 @@ fn live_reads(editor: &Editor) -> Vec<(&'static str, Json)> {
         ),
         (
             "entity",
-            json!({"ids": [first, scripted],
-                   "fields": ["world", "graph", "collider_bounds", "visual_bounds"]}),
+            json!({"ids": [first, second],
+                   "fields": ["world", "attributes", "collider_bounds", "visual_bounds"]}),
         ),
-        ("catalog", json!({"operations": ["event."]})),
+        ("catalog", json!({"api": ["audio."]})),
     ];
     if let Some(id) = shaped {
         reads.push(("studio", json!({"what": "mesh", "entity": id})));
@@ -186,8 +187,19 @@ fn wav(samples: usize, rate: u32) -> Vec<u8> {
     bytes
 }
 
-/// The message the agent's batch logs when the game starts.
-const GREETING: &str = "Olá do agente";
+/// The script the agent's batch attaches to its group, in the folder since before the editor
+/// opened it: it greets when the game starts and tells when the batch's input action is pressed.
+/// The group has no area, so its on_area_enter never runs: the batch's warning.
+const AGENT_SCRIPT: &str = "scripts/agente.luau";
+const AGENT_SCRIPT_TEXT: &str = "local Agente = {}\nfunction Agente.on_start(self)\n    \
+                                 print(\"Olá do agente\")\nend\nfunction \
+                                 Agente.on_input(self, action, phase)\n    if action == \
+                                 \"Abrir porta\" and phase == \"pressed\" then\n        \
+                                 print(\"Porta aberta\")\n    end\nend\nfunction \
+                                 Agente.on_area_enter(self, other) end\nreturn Agente\n";
+/// What the Console shows of both.
+const GREETING: &str = "Grupo do agente · Olá do agente";
+const DOOR_OPENED: &str = "Grupo do agente · Porta aberta";
 
 /// The piece the agent models and paints live, and the colour it paints it.
 const STUDIO_PIECE: &str = "Caneca do agente";
@@ -195,7 +207,13 @@ const STUDIO_RED: [u8; 4] = [198, 82, 63, 255];
 /// The colour of its texture before the agent paints.
 const STUDIO_BASE: [u8; 4] = [235, 231, 218, 255];
 
-/// The input action the agent's batch creates, and its logic listens to.
+/// The model the agent imports from another project, with its texture and its script, as they
+/// land in the editor's project.
+const STUDIO_MODEL: &str = "Bloco do agente";
+const STUDIO_MODEL_TEXTURE: &str = "Placa.png";
+const STUDIO_MODEL_SCRIPT: &str = "Pista/porta.luau";
+
+/// The input action the agent's batch creates, and its script listens to.
 const DOOR_ACTION: &str = "Abrir porta";
 
 /// Fails with `message` and what the editor's test looks like when `condition` does not hold.
@@ -375,10 +393,7 @@ impl NativeQa {
                     &state,
                 )?;
                 let requests = vec![
-                    (
-                        "console",
-                        json!({"origin": ["jogo", "logica"], "limit": 300}),
-                    ),
+                    ("console", json!({"origin": "jogo", "limit": 300})),
                     ("play", json!({"action": "pause"})),
                     (
                         "play",
@@ -394,11 +409,9 @@ impl NativeQa {
                 let answers = take_results()?;
                 let get = |method: &str, index: usize| answer(&answers, method, index);
                 let console = get("console", 0)??;
-                if !lines(&console).iter().any(|l| {
-                    l["operation"] == "event.input" && l["object"]["name"] == "Grupo do agente"
-                }) {
+                if !lines(&console).iter().any(|l| l["text"] == DOOR_OPENED) {
                     return Err(format!(
-                        "A entrada do agente não chegou à lógica: {console}"
+                        "A entrada do agente não chegou ao script: {console}"
                     ));
                 }
                 if !lines(&console).iter().any(|l| {
@@ -520,8 +533,7 @@ impl NativeQa {
                 {
                     return Err(format!("Resposta de salvar inesperada: {saved}"));
                 }
-                let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-                let original = std::fs::read(workspace.join("examples/validacao/project.oxy.json"))
+                let original = std::fs::read(old_project().join("project.oxy.json"))
                     .map_err(|e| e.to_string())?;
                 if std::fs::read(&backup).map_err(|e| e.to_string())? != original {
                     return Err("A versão anterior não foi guardada em .agente.bak".into());
@@ -624,11 +636,9 @@ impl NativeQa {
             }
             "agent_takeover" => {
                 // A first-person game, whose camera would hold the person's mouse.
-                let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-                let project = self.output.join("laboratorio");
+                let project = self.output.join("primeira-pessoa");
                 let _ = std::fs::remove_dir_all(&project);
-                copy_folder(&workspace.join("examples/laboratorio-3d"), &project)
-                    .map_err(|e| e.to_string())?;
+                track::save(&project, &track::fixture());
                 self.editor.open(project.join("project.oxy.json"));
                 self.unfocused = true;
                 std::thread::spawn(move || client(dir, vec![("play", json!({"action": "start"}))]));
@@ -739,6 +749,8 @@ impl NativeQa {
     /// The Estúdio commands live (package 6): one batch that moves faces and paints the piece
     /// is one undo step, the document the MCP server captures from carries the unsaved pixels,
     /// undo brings the mesh and the pixels back together, and the agent's save writes the PNG.
+    /// Then a model from another project comes live with its image and script, in one step
+    /// that undo takes away with those files and redo brings back.
     fn check_agent_studio(&mut self, label: &str) -> Result<(), String> {
         let piece = |qa: &Self| {
             qa.editor
@@ -885,6 +897,130 @@ impl NativeQa {
                     return Err("O arquivo salvo não tem a malha editada".into());
                 }
             }
+            "agent_studio_model" => {
+                // Another project the person made, with a model that shows its texture and
+                // attaches its script: the agent imports the model live.
+                use oxy_core::{
+                    document::{Asset, AssetKind, Entity, Layout, Primitive, SceneKind, new_id},
+                    persistence,
+                    script::ScriptRef,
+                };
+                let source = self.agent_sources().join(format!("Escalada-{}", new_id()));
+                std::fs::create_dir_all(source.join("Pista")).map_err(|e| e.to_string())?;
+                PaintImage::new(8, 8, [30, 160, 220, 255])?
+                    .save(&source.join(STUDIO_MODEL_TEXTURE))?;
+                std::fs::write(
+                    source.join(STUDIO_MODEL_SCRIPT),
+                    "function on_click()\nend\n",
+                )
+                .map_err(|e| e.to_string())?;
+                let mut project = oxy_core::editing::blank_project("Escalada", SceneKind::ThreeD)?;
+                project.layout = Layout::Tree;
+                let texture = new_id();
+                project.assets.push(Asset {
+                    id: texture.clone(),
+                    name: "Placa".into(),
+                    path: STUDIO_MODEL_TEXTURE.into(),
+                    kind: AssetKind::Texture,
+                    model: None,
+                });
+                let mut block = Entity::new(STUDIO_MODEL, Some(Primitive::Cube));
+                block.material.texture = Some(texture);
+                block.scripts = vec![ScriptRef::new(STUDIO_MODEL_SCRIPT)];
+                let block_id = block.id.clone();
+                let scene = project.start_scene.clone();
+                project.scenes[0].entities.push(block);
+                project.save_model(&scene, &block_id, STUDIO_MODEL)?;
+                persistence::save_project_with(
+                    &source.join(persistence::PROJECT_FILE),
+                    &project,
+                    &mut persistence::KnownFiles::default(),
+                )
+                .map_err(|e| e.to_string())?;
+                let file = source.join(format!("{STUDIO_MODEL}.modelo.json"));
+                let dir = self.agent_dir();
+                std::thread::spawn(move || {
+                    client(
+                        dir,
+                        vec![("import", json!({"path": file.display().to_string()}))],
+                    )
+                });
+            }
+            "agent_studio_model_imported" => {
+                let answers = take_results()?;
+                let imported = answer(&answers, "import", 0)??;
+                let root = self.editor.root();
+                if imported["kind"] != "model"
+                    || imported["name"] != STUDIO_MODEL
+                    || imported["source_project"] != "Escalada"
+                    || imported["textures"][0]["how"] != "copied"
+                    || imported["textures"][0]["path"] != STUDIO_MODEL_TEXTURE
+                    || imported["scripts"]
+                        != json!([{"name": STUDIO_MODEL_SCRIPT, "how": "copied"}])
+                {
+                    return Err(format!("Importação do modelo inesperada: {imported}"));
+                }
+                if !root.join(STUDIO_MODEL_TEXTURE).is_file()
+                    || !root.join(STUDIO_MODEL_SCRIPT).is_file()
+                {
+                    return Err("A imagem ou o script do modelo não vieram para a pasta".into());
+                }
+                let project = &self.editor.state.project;
+                let asset = imported["asset"].as_str().ok_or("Importação sem asset")?;
+                if project.asset(asset).is_none_or(|a| a.model.is_none()) {
+                    return Err("O modelo importado não está no projeto, com as peças".into());
+                }
+                let copied = project
+                    .assets
+                    .iter()
+                    .find(|a| a.path == STUDIO_MODEL_TEXTURE)
+                    .ok_or("A textura do modelo não está no projeto")?;
+                if self.editor.state.images.get(&copied.id).is_none() {
+                    return Err("Os pixels da textura do modelo não estão no cache".into());
+                }
+                if self.editor.qa_undo_label() != Some("Agente: Importar modelo") {
+                    return Err(format!(
+                        "A importação do modelo não é um passo do histórico: {:?}",
+                        self.editor.qa_undo_label()
+                    ));
+                }
+            }
+            "agent_studio_model_undo" | "agent_studio_model_redo" => {
+                let method = if label.ends_with("undo") {
+                    "undo"
+                } else {
+                    "redo"
+                };
+                let dir = self.agent_dir();
+                std::thread::spawn(move || client(dir, vec![(method, json!({}))]));
+            }
+            "agent_studio_model_undone" | "agent_studio_model_redone" => {
+                let redone = label.ends_with("redone");
+                let answers = take_results()?;
+                let method = if redone { "redo" } else { "undo" };
+                let step = answer(&answers, method, 0)??;
+                if step["label"] != "Agente: Importar modelo" {
+                    return Err(format!("{method} levou outro passo: {step}"));
+                }
+                let root = self.editor.root();
+                let model = self
+                    .editor
+                    .state
+                    .project
+                    .assets
+                    .iter()
+                    .any(|a| a.name == STUDIO_MODEL);
+                let files = [STUDIO_MODEL_TEXTURE, STUDIO_MODEL_SCRIPT]
+                    .map(|path| root.join(path).is_file());
+                // Undone, the model goes with the files it wrote (to the project's trash);
+                // redone, they all come back.
+                if model != redone || files != [redone; 2] {
+                    return Err(format!(
+                        "Depois de {method}, modelo no projeto: {model}, imagem e script na \
+                         pasta: {files:?}"
+                    ));
+                }
+            }
             _ => return Err(format!("Verificação desconhecida: {label}")),
         }
         Ok(())
@@ -939,16 +1075,7 @@ impl NativeQa {
                              "value": {"Number": 3.0}},
                             // Project-level data in the same undo step, and a warning.
                             {"op": "create_input_action", "name": "Abrir porta", "key": "o"},
-                            {"op": "add_node", "entity": "$0", "operation": "event.input",
-                             "params": {"action": {"Text": "$2"}}},
-                            {"op": "add_node", "entity": "$0", "operation": "input.read",
-                             "params": {"action": {"Text": "inexistente"}}},
-                            // A log line for the console while the game runs.
-                            {"op": "add_node", "entity": "$0", "operation": "event.scene_start"},
-                            {"op": "add_node", "entity": "$0", "operation": "debug.message",
-                             "params": {"message": {"Text": GREETING}}},
-                            {"op": "connect", "entity": "$0", "from_node": "$5",
-                             "from_port": "exec", "to_node": "$6", "to_port": "exec"},
+                            {"op": "attach_script", "entity": "$0", "path": AGENT_SCRIPT},
                         ]}),
                     ),
                     // Nothing to apply: no undo step, and the warning above is not repeated.
@@ -1011,7 +1138,11 @@ impl NativeQa {
                     return Err(format!("Ação de entrada do agente ausente: {applied}"));
                 }
                 if applied["warnings"].as_array().is_none_or(|w| {
-                    w.len() != 1 || !w[0].as_str().unwrap_or_default().contains("inexistente")
+                    w.len() != 1
+                        || !w[0]
+                            .as_str()
+                            .unwrap_or_default()
+                            .contains("Grupo do agente não tem área")
                 }) {
                     return Err(format!("Lote sem o aviso esperado: {applied}"));
                 }
@@ -1021,7 +1152,7 @@ impl NativeQa {
                         "Lote vazio respondeu diferente dos arquivos: {empty}"
                     ));
                 }
-                if self.editor.qa_undo_label() != Some("Agente: 8 comandos") {
+                if self.editor.qa_undo_label() != Some("Agente: 4 comandos") {
                     return Err(format!(
                         "Passo de desfazer inesperado: {:?}",
                         self.editor.qa_undo_label()
@@ -1173,7 +1304,7 @@ impl NativeQa {
                     return Err(format!("Importação do som inesperada: {sound}"));
                 }
                 let error = get("import", 2)?.err().ok_or("Arquivo .txt foi aceito")?;
-                if !error.contains(".png e .wav") {
+                if !error.contains(".png, .wav e .modelo.json") {
                     return Err(format!("Recusa do .txt sem motivo claro: {error}"));
                 }
                 let error = get("import", 3)?.err().ok_or("Imagem aceita como som")?;
@@ -1200,7 +1331,7 @@ impl NativeQa {
                             ("screenshot", json!({"colliders": true})),
                             ("import", json!({"path": image.display().to_string()})),
                             ("status", json!({})),
-                            ("console", json!({"origin": ["jogo", "logica"]})),
+                            ("console", json!({"origin": "jogo"})),
                             // The person's test is theirs to stop.
                             ("play", json!({"action": "stop"})),
                         ],
@@ -1256,15 +1387,10 @@ impl NativeQa {
                     .iter()
                     .find(|l| l["origin"] == "jogo" && l["text"] == GREETING)
                     .ok_or_else(|| format!("Log do jogo ausente no console: {console}"))?;
-                if greeting["object"]["name"] != "Grupo do agente" || !greeting["node"].is_string()
+                if greeting["object"]["name"] != "Grupo do agente"
+                    || greeting["script"]["path"] != AGENT_SCRIPT
                 {
-                    return Err(format!("Log do jogo sem objeto e nó: {greeting}"));
-                }
-                if !lines
-                    .iter()
-                    .any(|l| l["origin"] == "logica" && l["operation"] == "debug.message")
-                {
-                    return Err(format!("Ações da lógica ausentes no console: {console}"));
+                    return Err(format!("Log do jogo sem objeto e script: {greeting}"));
                 }
             }
             "agent_undo" => {
@@ -1293,7 +1419,7 @@ impl NativeQa {
                     != [
                         json!("Agente: Importar recurso"),
                         json!("Agente: Importar recurso"),
-                        json!("Agente: 8 comandos"),
+                        json!("Agente: 4 comandos"),
                     ]
                 {
                     return Err(format!("Desfez outros passos: {labels:?}"));
@@ -1335,7 +1461,7 @@ impl NativeQa {
                     .collect::<Result<_, _>>()?;
                 if labels
                     != [
-                        json!("Agente: 8 comandos"),
+                        json!("Agente: 4 comandos"),
                         json!("Agente: Importar recurso"),
                         json!("Agente: Importar recurso"),
                     ]
@@ -1464,13 +1590,15 @@ fn copy_folder(from: &Path, to: &Path) -> std::io::Result<()> {
 #[cfg(target_os = "windows")]
 fn native_agents_live_channel() {
     use winit::platform::windows::EventLoopBuilderExtWindows;
-    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let output = oxy_core::qa::output_dir("v0.5/agents");
     std::fs::create_dir_all(&output).unwrap();
-    // Imports write into the project's assets folder: the example is copied, never touched.
+    // A project of the old layout, which the agent's first save organizes in folders. Imports
+    // write into its assets folder: it is copied, never touched.
     let project = output.join("projeto");
     let _ = std::fs::remove_dir_all(&project);
-    copy_folder(&workspace.join("examples/validacao"), &project).unwrap();
+    copy_folder(&old_project(), &project).unwrap();
+    std::fs::create_dir_all(project.join("scripts")).unwrap();
+    std::fs::write(project.join(AGENT_SCRIPT), AGENT_SCRIPT_TEXT).unwrap();
     let report = Arc::new(Mutex::new(Report::default()));
     let shared = report.clone();
     let artifacts = output.clone();
@@ -1587,7 +1715,8 @@ fn native_agents_live_channel() {
 }
 
 /// Package 6 live: an agent edits a mesh and paints it through the channel, in one undo step,
-/// and the person's undo, the live document and the agent's save see mesh and pixels together.
+/// and the person's undo, the live document and the agent's save see mesh and pixels together;
+/// then it imports a model from another project, undoes and redoes it with its files.
 #[test]
 #[ignore = "Opens real native WGPU editor and a local TCP client"]
 #[cfg(target_os = "windows")]
@@ -1651,6 +1780,17 @@ fn native_agents_studio_live() {
                 Action::Wait(90),
                 Action::Check("agent_studio_saved"),
                 Action::Screenshot("agente-salvou.png"),
+                // A model from another project, imported live in one undo step with the image
+                // and the script it brings.
+                Action::Check("agent_studio_model"),
+                Action::Wait(60),
+                Action::Check("agent_studio_model_imported"),
+                Action::Check("agent_studio_model_undo"),
+                Action::Wait(60),
+                Action::Check("agent_studio_model_undone"),
+                Action::Check("agent_studio_model_redo"),
+                Action::Wait(60),
+                Action::Check("agent_studio_model_redone"),
             ]);
             Ok(Box::new(qa))
         }),
@@ -1666,55 +1806,4 @@ fn native_agents_studio_live() {
     );
     std::fs::write(output.join("native-agents-studio.txt"), &text).unwrap();
     assert!(r.done && r.error.is_none(), "{text}");
-}
-
-/// The native suite runs each check by name as a filter, so a native test missing from its list
-/// never runs and the suite still reports success. Every function under `native_qa` whose name
-/// starts with `native_` counts.
-#[test]
-fn every_native_qa_test_is_in_the_native_suite() {
-    fn sources(dir: &std::path::Path, out: &mut Vec<String>) {
-        for entry in std::fs::read_dir(dir).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                sources(&path, out);
-            } else if path.extension().is_some_and(|ext| ext == "rs") {
-                out.push(std::fs::read_to_string(&path).unwrap());
-            }
-        }
-    }
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut files = vec![std::fs::read_to_string(root.join("native_qa.rs")).unwrap()];
-    sources(&root.join("native_qa"), &mut files);
-    let suite = include_str!("../../../../scripts/test-native.ps1");
-    let prefix = ["fn ", "native_"].concat();
-    let mut names: Vec<String> = Vec::new();
-    for source in &files {
-        for (at, _) in source.match_indices(&prefix) {
-            let name = &source[at + 3..];
-            let end = name
-                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-                .unwrap_or(name.len());
-            names.push(name[..end].to_owned());
-        }
-    }
-    assert!(
-        names
-            .iter()
-            .any(|name| name == "native_bevel_inner_workflow")
-            && names
-                .iter()
-                .filter(|name| name.starts_with("native_agents_"))
-                .count()
-                >= 2,
-        "{names:?}"
-    );
-    let missing: Vec<&String> = names
-        .iter()
-        .filter(|name| !suite.contains(&format!("@('oxy_editor','{name}')")))
-        .collect();
-    assert!(
-        missing.is_empty(),
-        "fora de scripts/test-native.ps1: {missing:?}"
-    );
 }

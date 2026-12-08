@@ -1,6 +1,4 @@
-use oxy_core::{
-    document::*, edit_history::CommandHistory, editing, graph::Node, texture_cache::TextureCache,
-};
+use oxy_core::{document::*, edit_history::CommandHistory, editing, texture_cache::TextureCache};
 
 #[test]
 fn scenes_duplicate_remap_and_history_preserve_references() {
@@ -14,10 +12,6 @@ fn scenes_duplicate_remap_and_history_preserve_references() {
     parent
         .attributes
         .insert("Alvo".into(), Value::Object(Some(child.id.clone())));
-    let mut node = Node::new("action.scene", [0., 0.]);
-    node.params
-        .insert("scene".into(), Value::Text(original.clone()));
-    parent.graph.nodes.push(node);
     project.scenes[0].entities = vec![parent, child];
     let before = project.clone();
     let mut history = CommandHistory::new();
@@ -34,10 +28,6 @@ fn scenes_duplicate_remap_and_history_preserve_references() {
         scene.entities[0].attributes["Alvo"],
         Value::Object(Some(scene.entities[1].id.clone()))
     );
-    assert_eq!(
-        scene.entities[0].graph.nodes[0].params["scene"],
-        Value::Text(id.clone())
-    );
     validate_project(&project).unwrap();
     history.commit(&project, &mut textures).unwrap();
     let after = project.clone();
@@ -45,16 +35,6 @@ fn scenes_duplicate_remap_and_history_preserve_references() {
     assert_eq!(project, before);
     history.redo(&mut project, &mut textures).unwrap();
     assert_eq!(project, after);
-    assert!(
-        editing::delete_scene(&mut project, &id)
-            .unwrap_err()
-            .contains("Mudar de cena")
-    );
-    assert_eq!(project, after);
-    project.scene_mut(&id).unwrap().entities[0]
-        .graph
-        .nodes
-        .clear();
     history.begin("Excluir cena", &project, &textures);
     let before_delete = project.clone();
     editing::delete_scene(&mut project, &id).unwrap();

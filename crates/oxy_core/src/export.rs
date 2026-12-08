@@ -6,7 +6,7 @@ use crate::{
     asset_import::{self, normalized, overlaps, real},
     command,
     document::{AssetKind, Id, Project, new_id, validate_project},
-    fs_ops::{busy, move_no_replace, retrying},
+    fs_ops::{busy, move_no_replace, retrying, shown},
     headless::{self, SimulationRequest},
     names,
     persistence::{self, PROJECT_FILE},
@@ -112,8 +112,9 @@ pub struct ExportCheck {
 
 /// Checks `project` for export: it must pass validation, every image and sound must be at
 /// `source_root` and readable, unless it is in `unsaved` (painted and not saved, exported from
-/// memory), and its scripts must be there and load (see `script_errors`). The warnings are
-/// those of [`command::warnings`].
+/// memory), no sound a run may play may be longer than the player plays (see
+/// [`persistence::sound_too_long`]), and its scripts must be there and load (see
+/// `script_errors`). The warnings are those of [`command::warnings`].
 pub fn check(project: &Project, source_root: Option<&Path>, unsaved: &HashSet<Id>) -> ExportCheck {
     let mut errors = Vec::new();
     let mut warnings = Vec::new();
@@ -149,6 +150,16 @@ pub fn check(project: &Project, source_root: Option<&Path>, unsaved: &HashSet<Id
             } else {
                 warnings.push(format!(
                     "{}: {problem}; nada usa o recurso, e ele fica fora do jogo",
+                    asset.name
+                ));
+            }
+        } else if let Some(problem) = persistence::sound_too_long(root, asset) {
+            // The player refuses it when it plays, which only a run would tell.
+            if persistence::asset_used(project, asset) {
+                errors.push(format!("{}: {problem}", asset.name));
+            } else {
+                warnings.push(format!(
+                    "{}: {problem}; nada o toca agora, mas ele vai para o jogo",
                     asset.name
                 ));
             }
@@ -275,7 +286,8 @@ pub struct VerifyReport {
 
 /// Checks the game in the data folder `data`: the project loads as the player loads it (every
 /// image and sound read in full, every script its objects attach found in the tree of `data`,
-/// and every script there, all of which the export checked, checked again) and its start scene
+/// and every script there, all of which the export checked, checked again; no sound it may
+/// play longer than the player plays) and its start scene
 /// runs for `seconds` without a window, its scripts with it.
 pub fn verify(data: &Path, seconds: f64) -> VerifyReport {
     let mut report = VerifyReport {
@@ -301,6 +313,14 @@ pub fn verify(data: &Path, seconds: f64) -> VerifyReport {
                     .into_iter()
                     .map(|(line, _)| line),
             );
+            // A sound the game may play that is longer than the player plays.
+            report
+                .errors
+                .extend(project.assets.iter().filter_map(|asset| {
+                    let problem = persistence::sound_too_long(data, asset)?;
+                    persistence::asset_used(&project, asset)
+                        .then(|| format!("{}: {problem}", asset.name))
+                }));
             // The copies, which a script saved after the export's check or edited in the
             // game's folder may have changed.
             for (path, file) in &scripts.files {
@@ -397,7 +417,7 @@ pub enum ExportError {
     #[error(
         "O player dos jogos ({}) não foi encontrado em {}. Extraia o ZIP da OXY Engine inteiro: o player fica ao lado do editor.",
         PLAYER_EXE,
-        folder_of(.0).display()
+        shown(folder_of(.0))
     )]
     PlayerMissing(PathBuf),
     #[error("O projeto não pode ser exportado: {}", .0.join("; "))]
@@ -406,13 +426,13 @@ pub enum ExportError {
     UnsafeDestination(String),
     #[error(
         "Já existe uma exportação deste jogo em {}. Peça para substituí-la ou escolha outro destino.",
-        .0.display()
+        shown(.0)
     )]
     Exists(PathBuf),
     /// The game's folder, an earlier export or an empty folder, could not move aside.
     #[error(
         "A pasta {} está em uso por outro programa, como o jogo exportado aberto: feche-o e tente de novo. Nada mudou no destino.",
-        .0.display()
+        shown(.0)
     )]
     InUse(PathBuf),
     #[error("{context}: {source}. Nada mudou no destino.")]
@@ -424,7 +444,7 @@ pub enum ExportError {
     Verify(Box<VerifyReport>),
     #[error(
         "Não foi possível pôr o jogo exportado no lugar nem devolver a exportação anterior, que ficou em {}: {source}",
-        .kept.display()
+        shown(.kept)
     )]
     Restore { kept: PathBuf, source: io::Error },
 }
@@ -513,7 +533,18 @@ fn export_with(
 fn export_staged(
     request: &ExportRequest,
     run: impl FnOnce(&Path) -> Result<VerifyReport, ExportError>,
+    stage_reached: impl FnMut(ExportStage),
+) -> Result<ExportReport, ExportError> {
+    export_within(request, run, stage_reached, persistence::DOCUMENT_LIMIT)
+}
+
+/// [`export_staged`], the game's document limited to `limit` bytes: the game reads no more, so a
+/// bigger one is refused before anything is written at the destination.
+fn export_within(
+    request: &ExportRequest,
+    run: impl FnOnce(&Path) -> Result<VerifyReport, ExportError>,
     mut stage_reached: impl FnMut(ExportStage),
+    limit: u64,
 ) -> Result<ExportReport, ExportError> {
     let project = request.project;
     let unsaved: HashSet<Id> = request.unsaved_png.keys().cloned().collect();
@@ -537,8 +568,9 @@ fn export_staged(
     let name = file_name(project.game_title());
     let executable = format!("{name}{}", std::env::consts::EXE_SUFFIX);
     stage_reached(ExportStage::Copying);
+    let (exported, document) = document(request, limit)?;
     let staging = Staging::create(&destination)?;
-    stage(request, &staging.path, &executable)?;
+    stage(request, &exported, document, &staging.path, &executable)?;
     stage_reached(ExportStage::Verifying);
     let verified = verify(&staging.path.join("data"), VERIFY_SECONDS);
     if !verified.ok {
@@ -600,13 +632,13 @@ fn destination(destination: &Path) -> Result<PathBuf, ExportError> {
     if normal.parent().is_none() {
         return Err(ExportError::UnsafeDestination(format!(
             "A raiz de um disco ({}) não recebe jogos exportados; escolha uma pasta dentro dele.",
-            normal.display()
+            shown(&normal)
         )));
     }
     if normal.exists() && !normal.is_dir() {
         return Err(ExportError::UnsafeDestination(format!(
             "{} não é uma pasta; escolha uma pasta para receber o jogo.",
-            normal.display()
+            shown(&normal)
         )));
     }
     Ok(normal)
@@ -624,16 +656,18 @@ fn guard_target(
     {
         return Err(ExportError::UnsafeDestination(format!(
             "A pasta do jogo ({}) não pode ficar dentro da pasta do projeto nem contê-la; escolha outro destino.",
-            target.display()
+            shown(&target)
         )));
     }
-    if protected
+    if let Some(engine) = protected
         .iter()
-        .any(|folder| overlaps(&target, &real(folder)))
+        .find(|folder| overlaps(&target, &real(folder)))
     {
         return Err(ExportError::UnsafeDestination(format!(
-            "A pasta do jogo ({}) não pode ficar dentro da pasta da OXY Engine nem contê-la; escolha outro destino.",
-            target.display()
+            "A pasta do jogo ({}) não pode ficar dentro da pasta da OXY Engine ({}) nem contê-la; \
+             escolha outro destino.",
+            shown(&target),
+            shown(engine)
         )));
     }
     Ok(())
@@ -650,7 +684,7 @@ fn previous(target: &Path, id: &str, replace: bool) -> Result<Previous, ExportEr
     if !meta.is_dir() {
         return Err(ExportError::UnsafeDestination(format!(
             "{} já existe e não é uma pasta; escolha outro destino.",
-            target.display()
+            shown(target)
         )));
     }
     let empty = fs::read_dir(target)
@@ -673,12 +707,12 @@ fn previous(target: &Path, id: &str, replace: bool) -> Result<Previous, ExportEr
         }
         Some(marker) => Err(ExportError::UnsafeDestination(format!(
             "A pasta {} tem a exportação de outro jogo ({}); escolha outro destino.",
-            target.display(),
+            shown(target),
             marker.title
         ))),
         None => Err(ExportError::UnsafeDestination(format!(
             "A pasta {} já existe e tem outros arquivos; a exportação só usa uma pasta nova, vazia ou com uma exportação anterior deste jogo.",
-            target.display()
+            shown(target)
         ))),
     }
 }
@@ -729,21 +763,40 @@ impl Drop for Staging {
     }
 }
 
+/// The project as the game of `request` gets it (see [`exported`]) and its document, every
+/// model's pieces inside. The game reads at most `limit` bytes of it, though each of the
+/// project's own files may be under its limit: a bigger one is refused, with what weighs most.
+fn document(request: &ExportRequest, limit: u64) -> Result<(Project, Vec<u8>), ExportError> {
+    let exported = exported(request.project, request.source_root, request.unsaved_png);
+    let document = serde_json::to_vec_pretty(&exported)
+        .map_err(|e| io_context("Não foi possível gravar o projeto")(e.into()))?;
+    let length = document.len() as u64;
+    if length > limit {
+        return Err(ExportError::Invalid(vec![persistence::export_refusal(
+            &exported, length, limit,
+        )]));
+    }
+    Ok((exported, document))
+}
+
 /// Writes the game into `staging`: the player as `executable`, never a DLL lying next to it, the
-/// project and its images, sounds and scripts in data, the licenses, the note and the marker.
+/// project as the game gets it (`project`, whose document is `document`) and its images, sounds
+/// and scripts in data, the licenses, the note and the marker.
 #[expect(
     clippy::disallowed_methods,
     reason = "the staging folder is new and the export's own: nothing there is anyone's"
 )]
-fn stage(request: &ExportRequest, staging: &Path, executable: &str) -> Result<(), ExportError> {
-    let exported = exported(request.project, request.source_root, request.unsaved_png);
-    let project = &exported;
+fn stage(
+    request: &ExportRequest,
+    project: &Project,
+    document: Vec<u8>,
+    staging: &Path,
+    executable: &str,
+) -> Result<(), ExportError> {
     fs::copy(request.player, staging.join(executable))
         .map_err(io_context("Não foi possível copiar o player do jogo"))?;
     let data = staging.join("data");
     fs::create_dir(&data).map_err(io_context("Não foi possível criar a pasta data"))?;
-    let document = serde_json::to_vec_pretty(project)
-        .map_err(|e| io_context("Não foi possível gravar o projeto")(e.into()))?;
     fs::write(data.join(PROJECT_FILE), document)
         .map_err(io_context("Não foi possível gravar o projeto"))?;
     for asset in project.assets.iter().filter(|a| a.kind != AssetKind::Model) {
@@ -959,7 +1012,7 @@ fn swap(
         retrying(|| fs::remove_dir_all(&kept)).err().map(|_| {
             format!(
                 "A exportação anterior ficou em {}; apague essa pasta quando puder.",
-                kept.display()
+                shown(&kept)
             )
         })
     }))
@@ -1051,6 +1104,14 @@ mod tests {
             fs::create_dir_all(&engine).unwrap();
             let player = engine.join(PLAYER_EXE);
             fs::write(&player, b"player de teste").unwrap();
+            // What the engine's package has next to the player and never goes in a game.
+            fs::write(
+                engine.join(crate::script_types::EXECUTABLE),
+                b"luau-lsp de teste",
+            )
+            .unwrap();
+            fs::create_dir_all(engine.join("ferramentas")).unwrap();
+            fs::write(engine.join("ferramentas/LEIA-ME.txt"), b"ferramentas").unwrap();
             let unsaved = HashMap::from([(painted.clone(), png([0, 200, 0, 255]))]);
             Self {
                 base,
@@ -1082,6 +1143,33 @@ mod tests {
     /// `--verificar`.
     fn checked(exe: &Path) -> Result<VerifyReport, ExportError> {
         Ok(verify(&exe.parent().unwrap().join("data"), VERIFY_SECONDS))
+    }
+    #[test]
+    fn a_game_whose_document_passes_what_the_game_reads_is_refused_before_anything_is_written() {
+        let fixture = Fixture::new("grande");
+        let destination = fixture.base.join("Jogos");
+        let request = fixture.request(&destination, false);
+        // Every model's pieces go inside the game's one document, whatever each file weighs.
+        let (_, document) = document(&request, persistence::DOCUMENT_LIMIT).unwrap();
+        let length = document.len() as u64;
+        let error = export_within(&request, checked, |_| {}, length - 1).unwrap_err();
+        assert!(matches!(error, ExportError::Invalid(_)), "{error}");
+        let text = error.to_string();
+        // One byte past the limit still reads above it.
+        let (size, most) = persistence::sizes_apart(length, length - 1);
+        assert_ne!(size, most);
+        assert!(
+            text.starts_with(&format!(
+                "O projeto não pode ser exportado: O projeto do jogo, com todos os modelos \
+                 dentro, ficaria com {size}, acima do limite de {most} que o jogo lê; o que mais \
+                 pesa: "
+            )),
+            "{text}"
+        );
+        assert!(!text.contains(&fixture.project.id), "{text}");
+        assert!(!destination.exists(), "nothing was written");
+        // At the limit it goes.
+        export_within(&request, checked, |_| {}, length).unwrap();
     }
     /// Every file under `folder`, relative to it, with '/'.
     fn files(folder: &Path) -> Vec<String> {
@@ -1128,7 +1216,8 @@ mod tests {
         ];
         expected.extend(LICENSES.iter().map(|(name, _)| format!("licenses/{name}")));
         expected.sort();
-        // Backups, the file the project does not use and the model (in the document) stay out.
+        // Backups, the file the project does not use and the model (in the document) stay out,
+        // and so do luau-lsp and ferramentas next to the player.
         assert_eq!(files(&folder), expected);
         assert_eq!(report.files, expected.len());
         let bytes: u64 = expected
@@ -1366,6 +1455,10 @@ mod tests {
         ] {
             let error = refused(&destination, &[]);
             assert!(error.contains(expected), "{destination:?}: {error}");
+            // Paths read as people write them, without the `\\?\` of canonical ones.
+            if !expected.starts_with("dispositivo") {
+                assert!(!error.contains(r"\\?\"), "{destination:?}: {error}");
+            }
         }
         // A game folder that would be the project's, or hold it.
         let mut named = Fixture::new("destinos-nome");

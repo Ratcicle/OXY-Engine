@@ -4,8 +4,13 @@ mod uv;
 mod uv_editor;
 use crate::app::{Editor, Tab};
 pub use animation::AnimationState;
+pub(crate) use paint::{
+    AGENT_CHANGED, BANDS, ClipboardKeys, CopiedPixels, FILE_CHANGED, FloatingPiece, KeptOptions,
+    THICKNESS, check, press_event,
+};
 #[cfg(test)]
 pub(crate) use uv_editor::UvMode;
+pub(crate) use uv_editor::{UNFOLD_ANGLE, UNFOLD_ANGLES, UNFOLD_STEP};
 
 use oxy_core::document::{Entity, Id, Scene};
 use oxy_core::painting::StrokeMask;
@@ -24,9 +29,15 @@ pub enum StudioTab {
 pub(crate) enum PaintTool {
     Brush,
     Eraser,
+    /// Carimbo: copies the texture onto itself.
+    Stamp,
     Fill,
+    Gradient,
+    Shapes,
     Sample,
     Select,
+    /// Selecionar área: a rectangle of pixels the others are held to.
+    Area,
 }
 pub struct Studio {
     #[cfg(test)]
@@ -61,7 +72,8 @@ pub struct Studio {
     view: paint::TextureView,
     /// The UV tab: what a click selects, its two boxes, its points and its gesture.
     uv: uv_editor::UvState,
-    /// The current pointer gesture began while a menu was open, so it does not paint.
+    /// The button still held paints nothing more: its press closed a menu or marked the origin of
+    /// the Carimbo, or what it was doing was given up or undone. Each press starts over.
     pub(crate) stroke_blocked: bool,
     pub shared_edit: Option<Id>,
     pub hover_uv: Option<[f32; 2]>,
@@ -73,15 +85,27 @@ pub struct Studio {
     stroke_mask: Option<(Id, StrokeMask)>,
     /// What the keys held at the press ask of the gesture in progress.
     gesture: paint::Gesture,
+    /// The shape, the gradient or the area being dragged over the texture.
+    drag: Option<paint::PaintDrag>,
+    /// Ctrl+Z or Ctrl+Y gave a drag up and is still held: its repeats undo nothing.
+    undo_held: bool,
     /// Where the last stroke painted last, which a Shift+click draws a line from.
     line_anchor: Option<paint::LineAnchor>,
+    /// Where the Carimbo copies from.
+    pub(crate) stamp: paint::Stamp,
     /// The pixels of the selected faces, while painting is locked to them.
     face_lock: paint::FaceLock,
+    /// The area of the texture painting is held to, while one is marked.
+    area: paint::AreaClip,
+    /// The piece of the texture lifted or pasted, while it floats.
+    pub(crate) floating: Option<paint::FloatingPiece>,
     /// Tamanho da textura, while it is open.
     resize: Option<paint::ResizeDialog>,
     texture: Option<egui::TextureHandle>,
     pub(crate) texture_key: Option<(Id, usize)>,
     pub(crate) canvas_uploads: u64,
+    /// The part of the texture panel the image last had.
+    canvas_area: Option<egui::Rect>,
 }
 impl Default for Studio {
     fn default() -> Self {
@@ -113,16 +137,33 @@ impl Default for Studio {
             last_hit: None,
             stroke_mask: None,
             gesture: paint::Gesture::default(),
+            drag: None,
+            undo_held: false,
             line_anchor: None,
+            stamp: paint::Stamp::default(),
             face_lock: paint::FaceLock::default(),
+            area: paint::AreaClip::default(),
+            floating: None,
             resize: None,
             texture: None,
             texture_key: None,
             canvas_uploads: 0,
+            canvas_area: None,
         }
     }
 }
 impl Studio {
+    /// The Studio of a project or a scene just opened, with the options of the paint tools the
+    /// preferences keep.
+    pub(crate) fn with(kept: KeptOptions) -> Self {
+        let mut studio = Self::default();
+        studio.options.kept = kept;
+        studio
+    }
+    /// The options of the paint tools the preferences keep between sessions.
+    pub(crate) fn kept_options(&self) -> KeptOptions {
+        self.options.kept
+    }
     /// Exchanges the camera on screen with the parked one, on a change between the Studio and
     /// the other modes.
     fn swap_camera(&mut self, camera: &mut CameraState) {
@@ -267,6 +308,8 @@ impl Editor {
         if tab == self.tab {
             return;
         }
+        // Before its image can leave the memory.
+        self.land_paint_piece();
         if (tab == Tab::Studio) != (self.tab == Tab::Studio) {
             self.studio.swap_camera(&mut self.camera);
         }
@@ -290,6 +333,8 @@ impl Editor {
             ui.available_width() < 850. || ui.available_height() - context_row_height < 450.;
         self.studio_context_row(ui, compact_animation);
         if previous != self.studio.tab {
+            // The other tabs work on the image itself.
+            self.land_paint_piece();
             self.set_spatial_tool(crate::app::Tool::Object);
         }
         if self.studio.tab != StudioTab::Uv {

@@ -130,7 +130,7 @@ impl Editor {
                 .color(theme::TEXT),
             );
             ui.add_enabled_ui(dialog.can_select, |ui| {
-                ui.checkbox(&mut dialog.selection_only, "Só os quadros selecionados")
+                crate::studio::check(ui, &mut dialog.selection_only, "Só os quadros selecionados")
                     .on_disabled_hover_text("Selecione dois quadros ou mais primeiro.");
             });
             let refused = refusal(

@@ -2,10 +2,12 @@
 //!
 //! The timeline lives in [`timeline`] under the zoom of [`view`]; what can be done to the keys
 //! and the poses, each one a step of the undo, in [`keys_menu`]; the Properties cards in
-//! [`cards`]; Gravar ao mover in [`record`]; Fantasmas and Rastro in [`ghosts`] and [`trail`].
+//! [`cards`]; Gravar ao mover in [`record`], Espelhar ao vivo in [`mirror_live`]; Fantasmas and
+//! Rastro in [`ghosts`] and [`trail`].
 mod cards;
 mod ghosts;
 mod keys_menu;
+mod mirror_live;
 mod record;
 mod selection;
 mod shortcuts;
@@ -18,7 +20,6 @@ pub(super) use shortcuts::{HELP as SHORTCUTS_HELP, list as shortcuts_list};
 
 use crate::{
     app::{DockTab, Editor},
-    graph_ui::text_input_active,
     icons::{self, Icon},
     theme, widgets,
 };
@@ -27,11 +28,11 @@ use oxy_core::{
     animation::{
         Clip, SAME_INSTANT,
         keys::{CopiedKeys, KeySelection},
+        play_only_on_start,
         pose::Pose,
         sample_clip,
     },
     document::*,
-    graph::{self, Reference},
 };
 use std::collections::{BTreeMap, HashSet};
 
@@ -90,7 +91,6 @@ pub struct AnimationState {
     marker_name: String,
     event_name: Option<cards::EventName>,
     message: String,
-    references: Vec<String>,
     /// Bottom area of the Animation: `None` shows the timeline, otherwise a dock tab.
     pub bottom: Option<DockTab>,
     /// The part of the clip the lanes show, and the clip it was set for.
@@ -111,6 +111,9 @@ pub struct AnimationState {
     speed: Option<speed::SpeedDialog>,
     onion: ghosts::Onion,
     record: Option<record::RecordGesture>,
+    /// The gesture of Espelhar ao vivo, recording or not, and the model's pairing.
+    mirror: Option<mirror_live::LiveMirror>,
+    pairing: mirror_live::PairingCache,
     /// A word on what an operation did, until this time.
     flash: Option<(String, f64)>,
     /// The vertical scroll of the tracks, and one asked for by a pan.
@@ -138,7 +141,6 @@ impl Default for AnimationState {
             marker_name: "Impacto".into(),
             event_name: None,
             message: String::new(),
-            references: Vec::new(),
             bottom: None,
             view: view::TimelineView::default(),
             view_clip: None,
@@ -152,6 +154,8 @@ impl Default for AnimationState {
             speed: None,
             onion: ghosts::Onion::default(),
             record: None,
+            mirror: None,
+            pairing: mirror_live::PairingCache::default(),
             flash: None,
             scroll_y: (0., None),
             menu_at: None,
@@ -207,60 +211,6 @@ fn automatic_model(scene: &Scene, selected: Option<&str>) -> Option<Id> {
     Some(top)
 }
 
-/// The labels of the logic nodes of `entity` that name the animation `id`.
-fn animation_uses<'a>(entity: &'a Entity, id: &'a str) -> impl Iterator<Item = &'static str> + 'a {
-    entity
-        .graph
-        .nodes
-        .iter()
-        .filter(move |node| {
-            graph::node_references(node).any(|(param, reference, _)| {
-                reference == Reference::Clip && node.text(param.id) == id
-            })
-        })
-        .filter_map(|node| graph::definition(&node.operation).map(|def| def.label))
-}
-
-fn animation_references(project: &Project, animation: &str) -> Vec<String> {
-    let mut references = Vec::new();
-    for scene in &project.scenes {
-        for entity in &scene.entities {
-            for label in animation_uses(entity, animation) {
-                references.push(format!("Cena {} › {} › {label}", scene.name, entity.name));
-            }
-        }
-    }
-    for asset in &project.assets {
-        if let Some(model) = &asset.model {
-            for entity in model {
-                for label in animation_uses(entity, animation) {
-                    references.push(format!("Modelo {} › {} › {label}", asset.name, entity.name));
-                }
-            }
-        }
-    }
-    references
-}
-
-fn remove_animation(
-    project: &mut Project,
-    scene: &str,
-    model: &str,
-    animation: &str,
-) -> Result<(), Vec<String>> {
-    let references = animation_references(project, animation);
-    if !references.is_empty() {
-        return Err(references);
-    }
-    if let Some(entity) = project
-        .scene_mut(scene)
-        .and_then(|scene| scene.entity_mut(model))
-    {
-        entity.clips.retain(|clip| clip.id != animation);
-    }
-    Ok(())
-}
-
 fn preview_scene(scene: &Scene, clip: Option<&Clip>, state: &AnimationState) -> Scene {
     let mut preview = scene.clone();
     if state.preview
@@ -294,6 +244,8 @@ fn duplicate_animation(clips: &[Clip], id: &str) -> Option<Clip> {
     let mut copy = source.clone();
     copy.id = new_id();
     copy.name = unique_name(clips, &format!("{} (cópia)", source.name));
+    // One animation of the object plays on start, and it stays the original.
+    copy.play_on_start = false;
     Some(copy)
 }
 
@@ -606,6 +558,10 @@ impl Editor {
             ui.close();
         }
     }
+    #[cfg(test)]
+    pub(crate) fn qa_renaming_animation(&self) -> bool {
+        self.studio.animation.rename.is_some()
+    }
     /// Animation being edited: choose another one or create, rename, duplicate or delete.
     fn animation_clip_selector(&mut self, ui: &mut egui::Ui, width: f32) {
         let Some(model) = self.studio.owner.clone() else {
@@ -671,7 +627,8 @@ impl Editor {
         }
         if let Some((id, name)) = current
             && !self.hierarchy_ui.focus
-            && !text_input_active(ui.ctx())
+            && !oxy_render::input::text_input_active(ui.ctx())
+            && ui.memory(|m| m.top_modal_layer().is_none())
             && ui.input(|input| input.key_pressed(egui::Key::F2))
         {
             self.studio.animation.rename = Some(Rename {
@@ -727,17 +684,18 @@ impl Editor {
             return;
         };
         let scene = self.scene_id.clone();
-        match remove_animation(&mut self.state.project, &scene, &model, id) {
-            Ok(()) => {
-                self.studio.animation.selected = None;
-                self.studio.animation.selection = KeySelection::default();
-                self.studio.animation.preview = false;
-                self.studio.playing = false;
-            }
-            Err(references) => {
-                self.studio.animation.references = references;
-            }
+        if let Some(entity) = self
+            .state
+            .project
+            .scene_mut(&scene)
+            .and_then(|scene| scene.entity_mut(&model))
+        {
+            entity.clips.retain(|clip| clip.id != id);
         }
+        self.studio.animation.selected = None;
+        self.studio.animation.selection = KeySelection::default();
+        self.studio.animation.preview = false;
+        self.studio.playing = false;
     }
     /// State of the animation preview for the viewport status line.
     pub(crate) fn animation_status(&self) -> (egui::Color32, String, String) {
@@ -789,7 +747,15 @@ impl Editor {
             .selected
             .as_deref()
             .and_then(|id| self.scene().entity(id));
+        let live = |recording: bool| {
+            let entity = piece.filter(|_| self.mirror_live())?;
+            let partner = self.live_partner_seen(&entity.id);
+            mirror_live::status(recording, &entity.name, partner.as_deref())
+        };
         if self.recording() {
+            if let Some((title, hint)) = live(true) {
+                return (theme::RECORD, title, hint);
+            }
             let title = piece.map_or_else(
                 || "Gravando ao mover".to_owned(),
                 |entity| format!("Gravando ao mover · {}", entity.name),
@@ -807,11 +773,15 @@ impl Editor {
         }
         match piece {
             Some(entity) => {
-                let hint = keys_menu::long_turn_warning(clip, self.scene(), &entity.id)
+                let long_turn = keys_menu::long_turn_warning(clip, self.scene(), &entity.id);
+                if let Some((title, hint)) = live(false) {
+                    return (theme::ACCENT_BRIGHT, title, long_turn.unwrap_or(hint));
+                }
+                let hint = long_turn
                     .unwrap_or_else(|| "mova ou gire a peça para criar uma pose provisória".into());
                 (
                     theme::ACCENT_BRIGHT,
-                    format!("{} pronta para posar", entity.name),
+                    format!("Peça {} pronta para posar", entity.name),
                     hint,
                 )
             }
@@ -917,6 +887,7 @@ impl Editor {
         self.run_animation_queue();
         self.follow_timeline_focus(&ctx);
         self.end_record_gesture(&ctx);
+        self.refresh_live_pairing();
         if self.studio.animation.drafts.is_empty() {
             self.studio.animation.draft_time = None;
         } else if let Some(time) = self.studio.animation.draft_time {
@@ -1022,20 +993,20 @@ impl Editor {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show_inside(ui, |ui| self.viewport(ui, false));
-        self.animation_reference_dialog(&ctx);
         self.animation_speed_dialog(&ctx);
     }
-    /// Writes an edited copy of the chosen animation back to its model.
+    /// Writes an edited copy of the chosen animation back to its model. One that plays on start
+    /// turns the model's other animations off, in the same step of the undo.
     fn store_animation(&mut self, clip: Clip) {
         if let Some(owner) = self.studio.owner.clone()
-            && let Some(existing) = self.scene_mut().entity_mut(&owner).and_then(|entity| {
-                entity
-                    .clips
-                    .iter_mut()
-                    .find(|existing| existing.id == clip.id)
-            })
+            && let Some(entity) = self.scene_mut().entity_mut(&owner)
+            && let Some(index) = entity.clips.iter().position(|old| old.id == clip.id)
         {
-            *existing = clip;
+            let starts = clip.play_on_start.then(|| clip.id.clone());
+            entity.clips[index] = clip;
+            if let Some(id) = starts {
+                play_only_on_start(&mut entity.clips, &id);
+            }
         }
     }
     /// Timeline, Console and notices share the bottom of the Animation; the zoom of the
@@ -1059,14 +1030,23 @@ impl Editor {
             if self.studio.animation.bottom.is_none()
                 && let (Some(duration), Some(lanes)) = (duration, self.studio.animation.lanes)
             {
+                // Beside the tabs, never over them: without room for the three buttons only
+                // Ajustar stays (Ctrl+wheel zooms too), and then none.
+                let room = ui.available_width();
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 2.;
                     let view = &mut self.studio.animation.view;
+                    if room < 26. {
+                        return;
+                    }
                     if icons::small(ui, Icon::FitWidth, "Ajustar", 26.)
                         .on_hover_text("Ajustar: a animação inteira na linha do tempo.")
                         .clicked()
                     {
                         *view = view::TimelineView::default();
+                    }
+                    if room < 3. * 26. + 2. * 2. {
+                        return;
                     }
                     if icons::small(ui, Icon::ZoomIn, "Aproximar", 26.)
                         .on_hover_text("Aproximar (Ctrl+roda sobre a linha do tempo).")
@@ -1100,6 +1080,7 @@ impl Editor {
             duration: clip.duration,
             piece: self.selected.as_ref().is_some_and(|id| scope.contains(id)),
             record: self.record_on_move(),
+            mirror: self.mirror_live(),
             copied_keys: state.copied.as_ref().is_some_and(|c| !c.tracks.is_empty()),
             copied_events: state.copied.as_ref().is_some_and(|c| !c.events.is_empty()),
             copied_pose: state.copied_pose.is_some(),
@@ -1132,6 +1113,10 @@ impl Editor {
                         self.studio.animation.message = DRAFTS.into();
                     }
                 }
+                toolbar::Action::ToggleMirror => {
+                    let on = !self.mirror_live();
+                    self.set_mirror_live(on);
+                }
             }
         }
     }
@@ -1153,15 +1138,28 @@ impl Editor {
             .as_deref()
             .map(|id| self.scene().descendants(id))
             .unwrap_or_default();
-        let names: Vec<_> = self
-            .studio
-            .animation
-            .drafts
-            .keys()
+        let mut pieces: Vec<&Id> = self.studio.animation.drafts.keys().collect();
+        // A piece and the partner Espelhar ao vivo gave its pose are named, the piece first.
+        let pair = match pieces.as_slice() {
+            [a, b] => self
+                .studio
+                .owner
+                .as_deref()
+                .filter(|_| self.mirror_live())
+                .and_then(|owner| self.studio.animation.pairing.last(owner))
+                .is_some_and(|pairing| pairing.partner(a) == b.as_str()),
+            _ => false,
+        };
+        if pair && self.selected.as_ref() == Some(pieces[1]) {
+            pieces.swap(0, 1);
+        }
+        let names: Vec<_> = pieces
+            .iter()
             .filter_map(|id| self.scene().entity(id).map(|entity| entity.name.clone()))
             .collect();
         let who = match names.as_slice() {
             [one] => one.clone(),
+            [a, b] if pair => format!("{a} e {b}"),
             many => format!("{} peças", many.len()),
         };
         let time = self
@@ -1195,41 +1193,6 @@ impl Editor {
             }
         });
         ui.add_space(2.);
-    }
-    fn animation_reference_dialog(&mut self, ctx: &egui::Context) {
-        if self.studio.animation.references.is_empty() {
-            return;
-        }
-        let mut close = false;
-        let response = egui::Modal::new("animation_references".into()).show(ctx, |ui| {
-            ui.set_width((ctx.content_rect().width() - 48.).clamp(160., 520.));
-            close = widgets::dialog_header(ui, "Animação em uso");
-            widgets::hint(
-                ui,
-                "A exclusão foi bloqueada para preservar os comportamentos abaixo. Escolha \
-                 outra animação nesses nós antes de excluir.",
-            );
-            ui.add_space(4.);
-            egui::ScrollArea::vertical()
-                .max_height(280.)
-                .show(ui, |ui| {
-                    for reference in &self.studio.animation.references {
-                        // "Cena X › Objeto › Ação", as listed by animation_references.
-                        let parts: Vec<_> = reference.split(" › ").collect();
-                        let (object, detail) = match parts.as_slice() {
-                            [scope, object, action] => (*object, format!("{scope} · {action}")),
-                            _ => (reference.as_str(), String::new()),
-                        };
-                        widgets::reference_row(ui, crate::icons::Icon::Logic, object, &detail);
-                    }
-                });
-            widgets::dialog_footer(ui, |ui| {
-                close |= widgets::primary_button(ui, "Entendi", true).clicked();
-            });
-        });
-        if close || response.should_close() {
-            self.studio.animation.references.clear();
-        }
     }
 }
 
@@ -1421,7 +1384,6 @@ mod tests {
     use super::*;
     use glam::Vec3;
     use oxy_core::animation::{Interpolation, Keyframe};
-    use oxy_core::graph::Node;
 
     #[test]
     fn recording_the_altered_poses_over_a_suave_key_keeps_it_suave() {
@@ -1486,56 +1448,6 @@ mod tests {
     }
 
     #[test]
-    fn referenced_animation_deletion_lists_scene_and_asset_uses_and_preserves_document() {
-        let mut project = Project::new("Proteção de referências");
-        let mut owner = Entity::new("Modelo animado", None);
-        let clip = Clip::new("Ataque");
-        let id = clip.id.clone();
-        owner.clips.push(clip);
-        let mut node = Node::new("action.animation", [0.0; 2]);
-        node.params.insert("clip".into(), Value::Text(id.clone()));
-        owner.graph.nodes.push(node);
-        let owner_id = owner.id.clone();
-        project.scenes[0].entities.push(owner.clone());
-        let scene_id = project.scenes[0].id.clone();
-        let mut next = Scene::new("Outra cena", SceneKind::TwoD);
-        let mut other = Entity::new("Outra referência", None);
-        other.graph = owner.graph.clone();
-        next.entities.push(other);
-        project.scenes.push(next);
-        project.assets.push(Asset {
-            id: new_id(),
-            name: "Modelo guardado".into(),
-            path: String::new(),
-            kind: AssetKind::Model,
-            model: Some(vec![owner]),
-        });
-        let before = project.clone();
-        let errors = remove_animation(&mut project, &scene_id, &owner_id, &id).unwrap_err();
-        assert_eq!(errors.len(), 3);
-        assert!(errors.iter().any(|error| error.contains("Outra cena")));
-        assert!(errors.iter().any(|error| error.contains("Modelo guardado")));
-        assert_eq!(project, before);
-        for scene in &mut project.scenes {
-            for entity in &mut scene.entities {
-                entity.graph.nodes.clear();
-            }
-        }
-        project.assets[0].model.as_mut().unwrap()[0]
-            .graph
-            .nodes
-            .clear();
-        remove_animation(&mut project, &scene_id, &owner_id, &id).unwrap();
-        assert!(
-            project.scenes[0]
-                .entity(&owner_id)
-                .unwrap()
-                .clips
-                .is_empty()
-        );
-    }
-
-    #[test]
     fn duplication_and_rename_keep_targets_events_and_original_references_stable() {
         let (mut scene, root, _, piece) = rig();
         let pose = scene.entity(&piece).unwrap().transform.clone();
@@ -1561,6 +1473,62 @@ mod tests {
         duplicate.name = "Novo nome legível".into();
         assert_eq!(duplicate.tracks[0].target, piece);
         assert_eq!(scene.entity(&root).unwrap().clips[0], original);
+    }
+
+    /// The switch in the Animação card, under Repetir: turning it on in one animation turns it
+    /// off in the model's other ones, in one step of the undo.
+    #[test]
+    fn tocar_ao_iniciar_is_on_in_one_animation_at_a_time_in_one_step() {
+        use crate::app::headless::Headless;
+        let (scene, root, ..) = rig();
+        let mut project = Project::new("Ao iniciar");
+        project.start_scene = scene.id.clone();
+        project.scenes = vec![scene];
+        let model = project.scenes[0].entity_mut(&root).unwrap();
+        model.clips.push(Clip::new("Parado"));
+        model.clips[1].play_on_start = true;
+        let mut app = Headless::new(project, Default::default(), None);
+        app.editor.select(Some(root.clone()));
+        app.editor.set_tab(crate::app::Tab::Studio);
+        app.editor.studio.tab = crate::studio::StudioTab::Animation;
+        let rest = |app: &mut Headless| {
+            for _ in 0..3 {
+                app.frame(Vec::new());
+            }
+        };
+        let marks = |app: &Headless| -> Vec<bool> {
+            let model = app.editor.scene().entity(&root).unwrap();
+            model.clips.iter().map(|clip| clip.play_on_start).collect()
+        };
+        rest(&mut app);
+        assert_eq!(app.editor.chosen_animation().unwrap().name, "Ataque");
+        assert!(app.shows("Começa sozinha quando a cena abre."));
+        let switch = app.control("Tocar ao iniciar").expect("the switch");
+        assert!(switch.top() > app.control("Repetir").unwrap().bottom());
+        let click = |app: &mut Headless| {
+            app.frame(vec![egui::Event::PointerMoved(switch.center())]);
+            app.frame(vec![app.button(switch.center(), true)]);
+            app.frame(vec![app.button(switch.center(), false)]);
+            rest(app);
+        };
+        let (before, _) = app.steps();
+        click(&mut app);
+        assert_eq!(marks(&app), [true, false]);
+        assert_eq!(app.steps(), (before + 1, false));
+        // Duplicar animação leaves the original as the one that plays.
+        let clips = &app.editor.scene().entity(&root).unwrap().clips;
+        let copy = duplicate_animation(clips, &clips[0].id).unwrap();
+        assert!(!copy.play_on_start);
+        app.key(
+            egui::Key::Z,
+            egui::Modifiers::CTRL | egui::Modifiers::COMMAND,
+        );
+        assert_eq!(marks(&app), [false, true]);
+        assert_eq!(app.steps(), (before, false));
+        // On and off again leaves none.
+        click(&mut app);
+        click(&mut app);
+        assert_eq!(marks(&app), [false, false]);
     }
 
     #[test]

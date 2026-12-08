@@ -3,7 +3,8 @@ use oxy_core::{
     character::*,
     document::*,
     physics3d::*,
-    runtime::{FIXED_DT, InputFrame, Runtime},
+    qa,
+    runtime::{FIXED_DT, InputFrame, LogLevel, Runtime},
 };
 
 fn fixture() -> Project {
@@ -714,6 +715,14 @@ fn platform_discontinuity_detaches_without_launch_and_diagnostics_are_bounded() 
              plataforma girou rápido demais, mudou de escala ou saltou de posição."
         )]
     );
+    // The line comes from the character, named, as a plain line.
+    let line = &rt.logs[0];
+    assert_eq!(line.level, LogLevel::Log);
+    let object = line.object.as_ref().expect("the line names the character");
+    assert_eq!(
+        (object.id.as_str(), object.name.as_str()),
+        (BODY, "Personagem")
+    );
     // Turning faster than a platform carries (20° a step) keeps dropping it, unreported.
     for _ in 0..10 {
         rt.scene_mut().entities[0].transform.rotation[1] += 0.5;
@@ -740,23 +749,12 @@ fn a_platform_that_turns_with_nobody_on_it_reports_nothing() {
     wheel.platform = Some(TranslationPlatform::default());
     project.scenes[0].entities.push(wheel);
     // "reiniciar" restarts the scene: each start is checked too.
-    let mut restart = oxy_core::graph::Node::new("event.input", [0.; 2]);
-    restart
-        .params
-        .insert("action".into(), Value::Text("reiniciar".into()));
-    let mut change = oxy_core::graph::Node::new("action.scene", [0.; 2]);
-    change
-        .params
-        .insert("scene".into(), Value::Text(project.start_scene.clone()));
-    let body = project.scenes[0].entity_mut(BODY).unwrap();
-    body.graph.edges.push(oxy_core::graph::Edge {
-        from_node: restart.id.clone(),
-        from_port: "exec".into(),
-        to_node: change.id.clone(),
-        to_port: "exec".into(),
-    });
-    body.graph.nodes = vec![restart, change];
-    let mut rt = runtime(&project);
+    qa::on(
+        project.scenes[0].entity_mut(BODY).unwrap(),
+        "on_input",
+        "if action == \"reiniciar\" and phase == \"pressed\" then scene.restart() end",
+    );
+    let mut rt = qa::runtime(&project);
     for round in 0..2 {
         settle(&mut rt);
         // Too fast to carry anyone, a jump each step.
@@ -881,7 +879,6 @@ const TURNTABLE: &str = "turntable";
 fn turntable() -> Project {
     use oxy_core::{
         animation::{Clip, Interpolation, Keyframe},
-        graph::{Edge, Node},
         surface::{PlatformMode, TranslationPlatform},
     };
     let mut project = fixture();
@@ -903,6 +900,7 @@ fn turntable() -> Project {
     let mut clip = Clip {
         duration: 4.,
         looping: true,
+        play_on_start: true,
         ..Clip::new("Giro")
     };
     for quarter in 0..=4 {
@@ -917,17 +915,6 @@ fn turntable() -> Project {
             },
         );
     }
-    let start = Node::new("event.scene_start", [0.; 2]);
-    let mut play = Node::new("action.animation", [0.; 2]);
-    play.params
-        .insert("clip".into(), Value::Text(clip.id.clone()));
-    table.graph.edges.push(Edge {
-        from_node: start.id.clone(),
-        from_port: "exec".into(),
-        to_node: play.id.clone(),
-        to_port: "exec".into(),
-    });
-    table.graph.nodes = vec![start, play];
     table.clips.push(clip);
     let scene = &mut project.scenes[0];
     scene.entity_mut(BODY).unwrap().transform.position = [22., 1.02, 0.];
@@ -1025,7 +1012,6 @@ fn a_tilting_platform_carries_its_rider_round_its_pivot_without_turning_it() {
     // Tilted by hand about X, 1° a step, with the character on it 2 m from the centre along
     // Z, the side that rises.
     let table = scene.entity_mut(TURNTABLE).unwrap();
-    table.graph = Default::default();
     table.clips.clear();
     scene.entity_mut(BODY).unwrap().transform.position = [20., 1.02, 2.];
     let mut rt = runtime(&project);
@@ -1113,7 +1099,6 @@ fn a_box_body_keeps_position_carry_when_turning_would_penetrate() {
     let scene = &mut project.scenes[0];
     // Turned by hand, 3° a step.
     let table = scene.entity_mut(TURNTABLE).unwrap();
-    table.graph = Default::default();
     table.clips.clear();
     let config = scene
         .entity_mut(BODY)
@@ -1856,33 +1841,23 @@ fn the_game_pause_holds_the_camera_frees_the_cursor_and_keeps_a_toggled_crouch()
 }
 
 #[test]
-fn the_cursor_node_frees_the_mouse_and_turns_no_camera_while_the_game_runs() {
-    use oxy_core::graph::{Edge, Node};
+fn the_cursor_a_script_shows_frees_the_mouse_and_turns_no_camera_while_the_game_runs() {
     use oxy_core::input_timeline::{InputChange, TimedInput};
     let mut project = fixture();
-    let body = project.scenes[0].entity_mut(BODY).unwrap();
-    for (action, mode) in [("mostrar", "show"), ("esconder", "hide")] {
-        let mut input = Node::new("event.input", [0.; 2]);
-        input
-            .params
-            .insert("action".into(), Value::Text(action.into()));
-        let mut cursor = Node::new("game.cursor", [0.; 2]);
-        cursor
-            .params
-            .insert("mode".into(), Value::Text(mode.into()));
-        body.graph.edges.push(Edge {
-            from_node: input.id.clone(),
-            from_port: "exec".into(),
-            to_node: cursor.id.clone(),
-            to_port: "exec".into(),
-        });
-        body.graph.nodes.extend([input, cursor]);
-    }
+    qa::on(
+        project.scenes[0].entity_mut(BODY).unwrap(),
+        "on_input",
+        r#"if action == "mostrar" then
+    game.show_cursor()
+elseif action == "esconder" then
+    game.hide_cursor()
+end"#,
+    );
     let press = |action: &str| InputFrame {
         pressed: [action.into()].into(),
         ..Default::default()
     };
-    let mut rt = runtime(&project);
+    let mut rt = qa::runtime(&project);
     settle(&mut rt);
     assert!(rt.wants_relative_mouse() && !rt.cursor_shown());
     rt.advance(FIXED_DT, &press("mostrar"));
@@ -1892,7 +1867,7 @@ fn the_cursor_node_frees_the_mouse_and_turns_no_camera_while_the_game_runs() {
     );
     assert!(!rt.game_paused());
     // The state says so.
-    let mut twin = runtime(&project);
+    let mut twin = qa::runtime(&project);
     let before = twin.state_digest();
     twin.set_cursor_shown(true);
     let difference = before.first_difference(&twin.state_digest());
@@ -1950,7 +1925,6 @@ fn the_cursor_node_frees_the_mouse_and_turns_no_camera_while_the_game_runs() {
 fn an_animated_platform_and_its_passenger_freeze_in_the_game_pause() {
     use oxy_core::{
         animation::{Clip, Interpolation, Keyframe},
-        graph::{Edge, Node},
         surface::{PlatformMode, TranslationPlatform},
     };
     let mut project = fixture();
@@ -1970,6 +1944,7 @@ fn an_animated_platform_and_its_passenger_freeze_in_the_game_pause() {
     let mut clip = Clip {
         duration: 2.,
         looping: true,
+        play_on_start: true,
         ..Clip::new("Vaivém")
     };
     for (time, x) in [(0., 20.), (1., 24.), (2., 20.)] {
@@ -1984,17 +1959,6 @@ fn an_animated_platform_and_its_passenger_freeze_in_the_game_pause() {
             },
         );
     }
-    let start = Node::new("event.scene_start", [0.; 2]);
-    let mut play = Node::new("action.animation", [0.; 2]);
-    play.params
-        .insert("clip".into(), Value::Text(clip.id.clone()));
-    lift.graph.edges.push(Edge {
-        from_node: start.id.clone(),
-        from_port: "exec".into(),
-        to_node: play.id.clone(),
-        to_port: "exec".into(),
-    });
-    lift.graph.nodes = vec![start, play];
     lift.clips.push(clip);
     let lift_id = lift.id.clone();
     let scene = &mut project.scenes[0];

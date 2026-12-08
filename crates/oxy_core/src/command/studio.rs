@@ -235,6 +235,7 @@ pub(super) fn apply(
             entity,
             texture,
             only_faces,
+            within,
             steps,
         } => paint::paint(
             project,
@@ -242,9 +243,12 @@ pub(super) fn apply(
             ctx,
             default,
             scene,
-            entity.as_ref(),
-            texture.as_deref(),
-            only_faces.as_ref(),
+            paint::Target {
+                entity: entity.as_ref(),
+                texture: texture.as_deref(),
+                only_faces: only_faces.as_ref(),
+                within: within.as_ref(),
+            },
             steps,
             applied,
         ),

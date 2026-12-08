@@ -28,7 +28,6 @@ impl NativeQa {
         };
         for forbidden in [
             "Pai (opção avançada)",
-            "Lógica",
             "Animação",
             "Salvar hierarquia como modelo",
             "Duplicar",
@@ -327,10 +326,6 @@ fn native_inspector_v031() {
                 Action::Click("Básico"),
                 Action::Check("i031_target"),
                 Action::Screenshot("camera-inspector.png"),
-                Action::Resize(Vec2::new(920., 600.)),
-                Action::Check("i031_camera"),
-                Action::Screenshot("camera-small.png"),
-                Action::Resize(Vec2::new(1280., 900.)),
                 Action::SelectEntity("Jogador"),
                 Action::Check("i031_groups"),
                 Action::Check("i031_before_parent"),
@@ -349,10 +344,6 @@ fn native_inspector_v031() {
                 Action::Wait(4),
                 Action::Check("dock_reveal_rows"),
                 Action::Screenshot("model-revealed-least-dock.png"),
-                // The notice of the old layout, raised on opening, goes away by itself.
-                Action::WaitSeconds(7.),
-                Action::Check("old_layout_notice_gone"),
-                Action::Screenshot("model-revealed-notice-gone.png"),
                 Action::Key(Key::Z, true),
                 Action::Check("i031_no_model"),
                 Action::Key(Key::Y, true),

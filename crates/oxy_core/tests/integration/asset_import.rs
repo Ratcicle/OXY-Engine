@@ -8,8 +8,8 @@ use oxy_core::{
     document::*,
     editing, encoding,
     painting::PaintImage,
-    query,
-    runtime::Runtime,
+    qa, query,
+    script::ScriptRef,
 };
 use serde_json::{Value as Json, json};
 use std::path::{Path, PathBuf};
@@ -148,12 +148,49 @@ fn a_png_from_a_path_is_copied_into_assets_and_shown_by_the_object_asked() {
         &missing.read().unwrap(),
     )
     .unwrap_err();
-    assert!(error.contains("fantasma"), "{error}");
+    assert_eq!(
+        error,
+        "apply_to: \"fantasma\" não é o ID nem o nome de um objeto da cena Cena 2D"
+    );
     assert_eq!(project, before);
     assert_eq!(
         std::fs::read_dir(dir.join("assets")).unwrap().count(),
         files
     );
+
+    // By name too, in any case, as oxy_apply takes objects; the answer gives its ID.
+    let by_name =
+        request(json!({"path": path_arg(&source), "apply_to": " logo DO menu ", "name": "Logo 2"}))
+            .unwrap();
+    let third = asset_import::import(
+        &mut project,
+        &dir,
+        &scene,
+        &by_name,
+        &by_name.read().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(third.applied_to.as_ref(), Some(&image));
+    let element = project.scene(&scene).unwrap().entity(&image).unwrap();
+    assert_eq!(
+        element.ui.as_ref().unwrap().texture.as_ref(),
+        Some(&third.asset)
+    );
+    // A name two objects of the scene share is refused with where each one is.
+    let mut twin = Entity::new("Placa", Some(Primitive::Sprite));
+    twin.parent = Some(group.clone());
+    project.scene_mut(&scene).unwrap().entities.push(twin);
+    let before = project.clone();
+    let twins = request(json!({"path": path_arg(&source), "apply_to": "placa"})).unwrap();
+    let error = asset_import::import(&mut project, &dir, &scene, &twins, &twins.read().unwrap())
+        .unwrap_err();
+    assert!(
+        error.starts_with("apply_to: há 2 objetos chamados \"placa\" na cena Cena 2D; use o ID: ")
+            && error.contains("(em Grupo)")
+            && error.contains("(na raiz da cena)"),
+        "{error}"
+    );
+    assert_eq!(project, before);
     oxy_core::persistence::save_project(&dir.join("project.oxy.json"), &project).unwrap();
     std::fs::remove_dir_all(dir).unwrap();
     std::fs::remove_dir_all(source_dir).unwrap();
@@ -221,22 +258,115 @@ fn a_wav_sent_inline_is_found_by_its_header_and_reports_its_length() {
         project.asset(&imported.asset).unwrap().kind,
         AssetKind::Audio
     );
-    // A sound plays through action.sound; the node takes the new asset.
-    let applied = command::apply(
-        &mut project,
-        &scene,
-        &command::parse(&json!([
-            {"op": "create_entity", "kind": {"type": "group"}, "name": "Som"},
-            {"op": "add_node", "entity": "$0", "operation": "action.sound",
-             "params": {"asset": {"Text": imported.asset}}},
-        ]))
-        .unwrap(),
-    );
-    assert!(applied.is_ok(), "{applied:?}");
+    // A script plays it by its name.
+    let mut speaker = Entity::new("Som", None);
+    qa::on(&mut speaker, "on_start", "audio.play('Pulo curto')");
+    project.scene_mut(&scene).unwrap().entities.push(speaker);
+    let runtime = qa::runtime(&project);
+    let played: Vec<_> = runtime.sounds.iter().map(|s| &s.asset).collect();
+    assert_eq!(played, [&imported.asset], "{:?}", runtime.logs);
     let unnamed = request(json!({"data_base64": encoding::base64(&png(2, 2))})).unwrap();
     assert_eq!(unnamed.read().unwrap().name, "Imagem importada");
     let long = request(json!({"data_base64": data, "name": "a".repeat(200)})).unwrap();
     assert_eq!(long.read().unwrap().name.chars().count(), 80);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_wav_longer_than_the_game_plays_is_refused_warned_of_and_kept_from_the_export() {
+    let dir = folder("wav-longo");
+    let (mut project, scene, _) = project_with_targets(&dir);
+    // 10 minutes and 1 second, at 100 samples a second.
+    let long = dir.join("música.wav");
+    std::fs::write(&long, wav(601 * 100, 100)).unwrap();
+    let limit = "o som dura 10 min 1 s, mais que os 10 min que o jogo toca";
+    let asked = request(json!({"path": path_arg(&long)})).unwrap();
+    let error = asked.read().map(|_| ()).unwrap_err();
+    assert_eq!(
+        error,
+        format!("Este WAV não pode ser importado: {limit}; corte-o ou divida-o em partes menores.")
+    );
+    // The editor's own import refuses it too.
+    let before = project.assets.len();
+    let error = oxy_core::persistence::import_asset(&mut project, &dir, &long, AssetKind::Audio)
+        .unwrap_err();
+    assert!(error.to_string().contains(limit), "{error}");
+    assert_eq!(project.assets.len(), before);
+    // Exactly 10 minutes import.
+    std::fs::write(&long, wav(600 * 100, 100)).unwrap();
+    let asked = request(json!({"path": path_arg(&long)})).unwrap();
+    let read = asked.read().unwrap();
+    let imported = asset_import::import(&mut project, &dir, &scene, &asked, &read).unwrap();
+    assert_eq!(imported.seconds, Some(600.));
+    // A file made longer outside OXY: the project still opens, the validation warns, and the
+    // export refuses it while something may play it.
+    let file = dir.join(&imported.path);
+    std::fs::write(&file, wav(601 * 100, 100)).unwrap();
+    let warned = |project: &Project, tail: &str| {
+        let warning = format!(
+            "música (som): o arquivo {}: {limit}; corte o som ou divida-o em partes menores; \
+             {tail}",
+            imported.path
+        );
+        let validation = query::validation_in(project, Some(&dir));
+        assert!(
+            validation["warnings"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(warning)),
+            "{validation}"
+        );
+    };
+    // Nothing plays it yet: the validation says the export takes it, as the export does.
+    warned(
+        &project,
+        "nada o toca agora, mas ele iria para o jogo exportado",
+    );
+    let check = oxy_core::export::check(&project, Some(&dir), &Default::default());
+    assert!(check.errors.is_empty(), "{check:?}");
+    assert!(
+        check.warnings.iter().any(|w| w.contains(limit)),
+        "{check:?}"
+    );
+    // The check of an exported game's data folder lets an unplayed sound through too.
+    let project_file = dir.join(oxy_core::persistence::PROJECT_FILE);
+    oxy_core::persistence::save_project(&project_file, &project).unwrap();
+    let verified = oxy_core::export::verify(&dir, 0.1);
+    assert!(
+        !verified.errors.iter().any(|e| e.contains(limit)),
+        "{verified:?}"
+    );
+    // An object that attaches a script may play it by its name.
+    std::fs::create_dir_all(dir.join("scripts")).unwrap();
+    std::fs::write(
+        dir.join("scripts/som.luau"),
+        "local M = {}\nfunction M.on_start(self) audio.play('música') end\nreturn M\n",
+    )
+    .unwrap();
+    let mut speaker = Entity::new("Som", None);
+    speaker.scripts = vec![ScriptRef::new("scripts/som.luau")];
+    project.scene_mut(&scene).unwrap().entities.push(speaker);
+    let check = oxy_core::export::check(&project, Some(&dir), &Default::default());
+    assert_eq!(
+        check.errors,
+        [format!(
+            "música: o arquivo {}: {limit}; corte o som ou divida-o em partes menores",
+            imported.path
+        )]
+    );
+    warned(&project, "tocá-lo dá erro no jogo, e a exportação o recusa");
+    // A data folder whose sound something plays fails its check, as a WAV made longer after
+    // the export would.
+    oxy_core::persistence::save_project(&project_file, &project).unwrap();
+    let verified = oxy_core::export::verify(&dir, 0.1);
+    assert!(!verified.ok, "{verified:?}");
+    assert!(
+        verified.errors.contains(&format!(
+            "música: o arquivo {}: {limit}; corte o som ou divida-o em partes menores",
+            imported.path
+        )),
+        "{verified:?}"
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -277,7 +407,7 @@ fn sources_are_refused_by_place_type_header_and_size_before_anything_is_written(
         ),
         (
             json!({"path": path_arg(&dir.join("leia.txt"))}),
-            ".png e .wav",
+            ".png, .wav e .modelo.json",
         ),
         (
             json!({"path": path_arg(&png_file), "kind": "audio"}),
@@ -313,7 +443,8 @@ fn sources_are_refused_by_place_type_header_and_size_before_anything_is_written(
         ),
         (
             json!({"data_base64": encoding::base64(&wav(10, 8000)), "apply_to": "x"}),
-            "apply_to só vale para imagens",
+            // Points to the script API.
+            "um script toca o som pelo nome, com audio.play",
         ),
         (
             json!({"data_base64": "não é base64"}),
@@ -455,7 +586,7 @@ fn several_files_import_together_in_order_or_not_at_all() {
         ),
         (
             json!({"paths": [{"path": path_arg(&jump), "apply_to": sprite}]}),
-            "apply_to só vale para imagens",
+            "apply_to só vale para imagens: um script toca o som",
         ),
     ] {
         let error = ImportBatch::parse(&args).unwrap_err();
@@ -523,36 +654,16 @@ fn the_project_summary_lists_asset_paths_and_who_uses_them() {
 }
 
 #[test]
-fn the_runtime_counts_every_log_and_trace_it_writes() {
+fn the_runtime_counts_every_log_it_writes() {
     let mut project = editing::blank_project("Contagem", SceneKind::TwoD).unwrap();
-    let scene = project.start_scene.clone();
-    command::apply(
-        &mut project,
-        &scene,
-        &command::parse(&json!([
-            {"op": "create_entity", "kind": {"type": "group"}, "name": "Falante"},
-            {"op": "add_node", "entity": "$0", "operation": "event.scene_start"},
-            {"op": "add_node", "entity": "$0", "operation": "debug.message",
-             "params": {"message": {"Text": "Olá"}}},
-            {"op": "connect", "entity": "$0", "from_node": "$1", "from_port": "exec",
-             "to_node": "$2", "to_port": "exec"},
-        ]))
-        .unwrap(),
-    )
-    .unwrap();
-    let mut runtime = Runtime::new(&project, &scene).unwrap();
+    let mut speaker = Entity::new("Falante", None);
+    qa::on(&mut speaker, "on_start", "print('Olá')");
+    project.scenes[0].entities.push(speaker);
+    let mut runtime = qa::runtime(&project);
     assert_eq!(runtime.logs.len(), 1);
-    assert!(
-        runtime.logs[0].text.ends_with("] Olá"),
-        "{:?}",
-        runtime.logs
-    );
+    assert_eq!(runtime.logs[0].text, "Falante · Olá");
     assert_eq!(runtime.logs_written(), 1);
-    assert_eq!(runtime.traces_written(), runtime.traces.len() as u64);
-    assert!(runtime.traces_written() >= 2);
     // A host that clears or takes the lines keeps the count.
     runtime.logs.clear();
-    runtime.traces.clear();
     assert_eq!(runtime.logs_written(), 1);
-    assert!(runtime.traces_written() >= 2);
 }

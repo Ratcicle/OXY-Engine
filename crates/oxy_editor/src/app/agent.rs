@@ -1,21 +1,21 @@
-//! Edits requested by AI agents. Each batch of project commands, and each import of PNGs or WAVs,
-//! is one undo step labelled "Agente: …", logged in the console with the Agente origin, and
-//! refused while a person is in the middle of something the edit could collide with. Agents
-//! also play tests of the game without taking the mouse (see [`Driver`]), and save when the
-//! person allowed it in Preferências do editor.
+//! Edits requested by AI agents. Each batch of project commands, and each import (PNGs, WAVs or
+//! a model of another project), is one undo step labelled "Agente: …", logged in the console with
+//! the Agente origin, and refused while a person is in the middle of something the edit could
+//! collide with. Agents also play tests of the game without taking the mouse (see [`Driver`]),
+//! and save when the person allowed it in Preferências do editor.
 use super::*;
 use oxy_core::{
     asset_import::{self, ImportBatch, ImportKind},
     command::{self, Command},
     headless::{self, InputEvent},
-    script_files,
+    model_import, script_files,
 };
 use serde_json::{Value as Json, json};
 
 /// Console prefix of messages about agent edits; the console shows it as the line's origin.
 pub(crate) const AGENT_PREFIX: &str = "Agente · ";
 
-const NO_TEST: &str = "Não há teste do jogo em andamento no editor.";
+pub(super) const NO_TEST: &str = "Não há teste do jogo em andamento no editor.";
 
 /// What an agent's save says when it organized a project of the old layout in folders and the
 /// editor's undo history started over (the person's Ctrl+Z, as the Console tells them).
@@ -117,7 +117,7 @@ impl Editor {
     pub(crate) fn person_editing(&self, ctx: &egui::Context) -> bool {
         self.history.is_pending()
             || ctx.input(|i| i.pointer.any_down())
-            || crate::graph_ui::text_input_active(ctx)
+            || oxy_render::input::text_input_active(ctx)
     }
     /// Applies an agent's batch as one undo step and answers with [`command::report`], as the
     /// MCP server does on files. On failure nothing changes.
@@ -125,6 +125,7 @@ impl Editor {
         if let Some(reason) = self.agent_busy() {
             return Err(reason.into());
         }
+        self.end_paint_drag();
         if commands.is_empty() {
             // No undo step for nothing; the answer leaves out the project's warnings, as on
             // files.
@@ -184,6 +185,12 @@ impl Editor {
                     let added =
                         persistence::added_script_warnings(known, &self.state.project, root);
                     command::add_warnings(&mut report, added);
+                    // The editor does not write the project on an agent's edit: the size told
+                    // is the last save's, and the text says so.
+                    command::add_warnings(
+                        &mut report,
+                        persistence::saved_size_warnings(root, &self.state.project),
+                    );
                 }
                 let moved = !files.is_empty();
                 // The scripts whose `require` the batch rewrote on the disk are told, as an
@@ -199,7 +206,20 @@ impl Editor {
                 }
                 // What the batch painted shows at once, as an undo shows it, and a Shift+click
                 // no longer draws on from a stroke whose pixels the batch moved or resized.
-                if !self.history.last_texture_changes().is_empty() {
+                let changed = self.history.last_texture_changes();
+                if !changed.is_empty() {
+                    let carried = commands.iter().any(|command| {
+                        matches!(
+                            command,
+                            Command::UvEdit {
+                                carry_paint: true,
+                                ..
+                            }
+                        )
+                    });
+                    let images = &self.state.images;
+                    let size = |id: &str| images.get(id).map(|image| image.size());
+                    self.studio.stamp.follow_batch(changed, carried, size);
                     self.studio.forget_stroke();
                 }
                 self.refresh_changed_textures();
@@ -259,8 +279,9 @@ impl Editor {
         self.after_external_edit();
     }
     /// An agent's oxy_scripts on the project open in the editor, whose folder holds its scripts.
-    /// The disk is the truth: a write is no undo step, waits for nothing and reaches a test
-    /// running through its watcher; writes and setting VS Code up are told in the Console.
+    /// The disk is the truth: a write or an edit is no undo step, waits for nothing and reaches
+    /// a test running through its watcher; they (refusals too) and setting VS Code up are told
+    /// in the Console.
     /// Renaming and deleting a script are an agent's batch of the project's commands.
     pub(crate) fn agent_script_files(&mut self, params: &Json) -> Result<Json, String> {
         if self.home.visible {
@@ -296,7 +317,7 @@ impl Editor {
         let project = Some(&self.state.project);
         match script_files::answer(&root, project, &request, &mut self.agent_scripts_kept) {
             Ok(answer) => {
-                if let script_files::Request::Write { path, .. } = &request {
+                if let Some(path) = request.written() {
                     // The Properties, the Hierarchy and the code tab see what it wrote.
                     self.script_status.look_again();
                     // Written through OXY: undoing a move of the file takes its new stamp.
@@ -310,7 +331,7 @@ impl Editor {
                 Ok(answer.json)
             }
             Err(error) => {
-                if matches!(request, script_files::Request::Write { .. }) {
+                if request.written().is_some() {
                     self.log(format!("{AGENT_PREFIX}{error}"));
                 }
                 Err(error)
@@ -336,6 +357,7 @@ impl Editor {
                     .into(),
             );
         }
+        self.end_paint_drag();
         let sources = match batch.read() {
             Ok(sources) => sources,
             Err(error) => {
@@ -382,6 +404,8 @@ impl Editor {
                 ) {
                     self.log(error);
                 }
+                // A texture painted and not saved may have its PNG back.
+                self.check_paint_piece(AGENT_CHANGED);
                 if made {
                     self.rebase_scan();
                 }
@@ -402,6 +426,96 @@ impl Editor {
                     }
                 }
                 batch.answer(&imported)
+            }
+            Err(error) => {
+                self.history
+                    .cancel(&mut self.state.project, &mut self.state.images);
+                self.log(format!("{AGENT_PREFIX}{error}"));
+                Err(error)
+            }
+        }
+    }
+    /// Imports a model from another project's `.modelo.json` for an agent (see
+    /// `model_import`): the model, the textures, surfaces and scripts it brings, in one undo
+    /// step that carries the copied images, so the texture cache holds their pixels and undo
+    /// takes them away again. As for PNGs, the images and scripts are written at once (in a
+    /// project in folders each file and folder goes with the step); the model's file waits for
+    /// the person's save, as a model saved in the Estúdio.
+    pub(crate) fn import_model_agent(
+        &mut self,
+        mut request: model_import::ModelImportRequest,
+    ) -> Result<Json, String> {
+        if let Some(reason) = self.agent_busy() {
+            return Err(reason.into());
+        }
+        if self.path.is_none() {
+            return Err(
+                "O projeto ainda não tem pasta: peça para a pessoa salvá-lo antes de importar \
+                 recursos."
+                    .into(),
+            );
+        }
+        self.end_paint_drag();
+        let root = self.root();
+        // A texture painted and not saved is never relinked to by its file's bytes.
+        request.unsaved = self
+            .state
+            .project
+            .assets
+            .iter()
+            .filter(|asset| self.state.images.is_dirty(&asset.id))
+            .map(|asset| asset.id.clone())
+            .collect();
+        let label = "Agente: Importar modelo".to_owned();
+        // What changed outside OXY is told before the walk takes the import's files.
+        self.scan_project();
+        self.history
+            .begin(label.clone(), &self.state.project, &self.state.images);
+        let mut creating = (self.state.project.layout == Layout::Tree)
+            .then(|| oxy_core::journal::Creating::new(&root, &mut self.known_files, &label));
+        let imported =
+            model_import::import_model(&mut self.state.project, &root, &request, &mut |making| {
+                creating.as_mut().map_or(Ok(()), |c| c.before(making))
+            });
+        let files = creating
+            .map(|creating| creating.finish(imported.is_ok()))
+            .unwrap_or_default();
+        match imported {
+            Ok(mut imported) => {
+                let images = std::mem::take(&mut imported.images);
+                let copied: Vec<Id> = images.iter().map(|(id, _)| id.clone()).collect();
+                for (id, image) in images {
+                    self.state.images.insert(id, image);
+                }
+                let made = !files.is_empty();
+                if let Err(error) = self.history.commit_with_files(
+                    &self.state.project,
+                    &mut self.state.images,
+                    files,
+                ) {
+                    self.log(error);
+                }
+                if made {
+                    self.rebase_scan();
+                }
+                self.log(format!(
+                    "{AGENT_PREFIX}Modelo importado de outro projeto: {}",
+                    imported.name
+                ));
+                for warning in &imported.warnings {
+                    self.log(format!("{AGENT_PREFIX}{warning}"));
+                }
+                if !imported.scripts.is_empty() {
+                    // The Properties, the Hierarchy and the code tab see the scripts it wrote.
+                    self.script_status.look_again();
+                }
+                self.after_external_edit();
+                for id in &copied {
+                    self.refresh_texture(id);
+                }
+                // The images are the editor's now: the answer keeps only what it tells.
+                imported.images = Vec::new();
+                serde_json::to_value(&imported).map_err(|e| e.to_string())
             }
             Err(error) => {
                 self.history
@@ -440,7 +554,9 @@ impl Editor {
     /// Jogar), stop, pause, resume or input. Its test never takes the mouse or the keyboard. The
     /// agent may pause any test, but stops, resumes and sends inputs only to the one it plays:
     /// the person's, theirs from the start or since Assumir or Retomar, stays theirs. Answers
-    /// the play state, as `status` gives it.
+    /// the play state, as `status` gives it with the test's script errors (for a stop, those
+    /// the test had when it stopped), and for a start what the test goes on without in
+    /// `warnings` (see `start_with`).
     pub(crate) fn agent_play(&mut self, params: &Json) -> Result<Json, String> {
         let action = params["action"].as_str().unwrap_or_default();
         if self.home.visible {
@@ -461,6 +577,9 @@ impl Editor {
         if let Some(refusal) = refusal {
             return Err(refusal.into());
         }
+        let mut warnings = Vec::new();
+        // The runtime a stop hands back: the test is gone, its script errors are read from it.
+        let mut ended = None;
         match (action, paused) {
             ("start", Some(_)) => {
                 return Err("Já há um teste do jogo em andamento no editor.".into());
@@ -472,12 +591,12 @@ impl Editor {
                 let scene = params["scene"].as_str().unwrap_or(&self.scene_id);
                 let found = self.state.project.find_scene(scene, "scene")?;
                 let (scene, name) = (found.id.clone(), found.name.clone());
-                self.start_with(&scene, Driver::Agent)?;
+                warnings = self.start_with(&scene, Driver::Agent)?;
                 self.log(format!("{AGENT_PREFIX}Teste iniciado em {name}"));
             }
             ("stop" | "pause" | "resume" | "input", None) => return Err(NO_TEST.into()),
             ("stop", Some(_)) => {
-                self.stop();
+                ended = self.stop();
                 self.log(format!("{AGENT_PREFIX}Teste parado"));
             }
             ("pause", Some(paused)) => {
@@ -502,7 +621,14 @@ impl Editor {
                 ));
             }
         }
-        Ok(self.play_status())
+        let mut status = self.play_status(true);
+        if let Some(ended) = &ended {
+            super::agent_channel::add_script_errors(&mut status, ended);
+        }
+        if !warnings.is_empty() {
+            status["warnings"] = serde_json::json!(warnings);
+        }
+        Ok(status)
     }
     /// Why an agent may not save now, if it may not: the person did not allow it, the editor is
     /// busy, or saving would ask the person for a folder.
@@ -571,6 +697,8 @@ impl Editor {
         if label.is_none() {
             return Ok(None);
         }
+        // The agent asked for the last step, not for the shape the person drags.
+        self.end_paint_drag();
         // Moving files back can be refused (a file open in another program, one changed
         // outside OXY): the agent hears it.
         self.undo_step(redo)?;

@@ -4,8 +4,10 @@ use crate::physics3d::{ColliderOverride, PhysicsWorld, QueryOptions};
 use glam::{Mat4, Quat, Vec2};
 mod commands;
 mod motor;
+mod parameters;
 mod platforms;
 mod sensors;
+pub(super) mod state;
 mod teleport;
 pub use sensors::SensorCrossing;
 
@@ -634,7 +636,8 @@ impl Runtime {
             .carry(scene, &std::mem::take(&mut characters.turns));
         for (id, error) in std::mem::take(&mut characters.warnings) {
             if characters.reported.get(&id) != Some(&error) {
-                self.log(format!("Personagem {id}: {error}"));
+                let line = format!("Personagem {id}: {error}");
+                self.log_from(super::LogLevel::Log, line, Some(&id), None);
                 characters.reported.insert(id, error);
             }
         }

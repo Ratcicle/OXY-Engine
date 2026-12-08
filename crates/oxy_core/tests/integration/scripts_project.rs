@@ -1,6 +1,6 @@
 //! What the tools tell of scripts beyond their files (stage 5h): the names of the project a
 //! script gives counted as uses and warned of when a batch renames or deletes them, the
-//! attributes attach_script creates and the callbacks that never run on an object, clear_logic,
+//! attributes attach_script creates and the callbacks that never run on an object,
 //! the scene tree and objects with their scripts, the errors a run tells, the scripts' status,
 //! the names a conversion changed, the scripts' API in the catalog and unknown options.
 use oxy_core::{
@@ -385,51 +385,6 @@ fn attach_script_tells_the_attributes_it_created_and_the_callbacks_that_never_ru
 }
 
 #[test]
-fn clear_logic_takes_the_whole_graph_off_and_keeps_the_rest() {
-    let mut project = editing::blank_project("Limpar", SceneKind::ThreeD).unwrap();
-    let scene = project.start_scene.clone();
-    let mut door = Entity::new("Porta", Some(Primitive::Cube));
-    door.scripts.push(ScriptRef::new("Pista/porta.luau"));
-    door.attributes.insert("Vida".into(), Value::Number(3.));
-    let id = door.id.clone();
-    project.scenes[0].entities.push(door);
-    command::apply(
-        &mut project,
-        &scene,
-        &commands(json!([
-            {"op": "add_node", "entity": &id, "operation": "event.scene_start"},
-            {"op": "add_node", "entity": &id, "operation": "debug.message",
-             "links": [["$0", "exec", "exec"]]},
-        ])),
-    )
-    .unwrap();
-    assert_eq!(project.scenes[0].entities[0].graph.nodes.len(), 2);
-    let parsed = commands(json!([{"op": "clear_logic", "entity": "porta"}]));
-    assert_eq!(parsed[0].label(), "Tirar a lógica de nós");
-    let report = command::apply_and_report(&mut project, &scene, &parsed).unwrap();
-    assert_eq!(report, json!({"created": {}}));
-    let door = &project.scenes[0].entities[0];
-    assert!(door.graph.nodes.is_empty() && door.graph.edges.is_empty());
-    assert_eq!(door.scripts, [ScriptRef::new("Pista/porta.luau")]);
-    assert_eq!(door.attributes["Vida"], Value::Number(3.));
-    let report = command::apply_and_report(&mut project, &scene, &parsed).unwrap();
-    assert_eq!(
-        report["warnings"],
-        json!([
-            "Comando 0 (clear_logic, o 1º do lote): Porta não tinha lógica de nós; nada \
-                mudou nele"
-        ])
-    );
-    let error = command::apply(
-        &mut project,
-        &scene,
-        &commands(json!([{"op": "clear_logic", "entity": "Janela"}])),
-    )
-    .unwrap_err();
-    assert!(error.to_string().contains("Janela"), "{error}");
-}
-
-#[test]
 fn the_scene_tree_and_objects_tell_their_scripts() {
     let root = folder("objetos");
     put(&root, "Pista/area.luau", AREA.as_bytes());
@@ -466,12 +421,18 @@ fn the_scene_tree_and_objects_tell_their_scripts() {
     assert_eq!(scripts[0]["attributes"], json!(["Aviso", "Ordem"]));
     assert_eq!(scripts[0]["state"], json!({"vezes": "Number"}));
     let warnings = scripts[0]["warnings"].as_array().unwrap();
-    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert_eq!(warnings.len(), 3, "{warnings:?}");
     assert!(
         warnings[0]
             .as_str()
             .unwrap()
             .starts_with("Controle não tem área")
+    );
+    // The attributes it declares that the object lacks come last.
+    assert_eq!(
+        warnings[2],
+        "Controle não tem os atributos Aviso e Ordem, que Pista/area.luau declara (ler dá nil); \
+         create_missing_attributes do oxy_apply os cria com o padrão"
     );
     assert!(
         scripts[1]["error"]
@@ -509,7 +470,7 @@ fn a_run_reports_each_script_error_once_with_how_often_it_happened() {
         "local M = {}\nfunction M.on_step(self)\n    error(\"travou\")\nend\nreturn M\n",
     )]));
     let request: SimulationRequest =
-        serde_json::from_value(json!({"seconds": 0.5, "actions": "none", "ui": false})).unwrap();
+        serde_json::from_value(json!({"seconds": 0.5, "ui": false})).unwrap();
     let (report, _) = headless::run_with_scripts(&project, scripts, &request).unwrap();
     assert_eq!(report.script_errors.len(), 1, "{:?}", report.script_errors);
     let error = &report.script_errors[0];
@@ -558,7 +519,7 @@ fn a_run_reports_the_file_and_line_of_a_message_nobody_hears() {
          return M\n",
     )]));
     let request: SimulationRequest =
-        serde_json::from_value(json!({"seconds": 0.1, "actions": "none", "ui": false})).unwrap();
+        serde_json::from_value(json!({"seconds": 0.1, "ui": false})).unwrap();
     let (report, _) = headless::run_with_scripts(&project, scripts, &request).unwrap();
     assert_eq!(report.script_errors.len(), 1, "{:?}", report.script_errors);
     let error = &report.script_errors[0];
@@ -606,7 +567,7 @@ fn scene_spawn_model_finds_a_model_by_its_file_and_the_names_check_follows_it() 
     assert_eq!(model.path, "Pista/Torre.modelo.json");
     let sources = ScriptSources::from_texts([("Pista/construtor.luau", BUILDER)]);
     let request: SimulationRequest =
-        serde_json::from_value(json!({"seconds": 0.1, "actions": "none", "ui": false})).unwrap();
+        serde_json::from_value(json!({"seconds": 0.1, "ui": false})).unwrap();
     let (report, _) =
         headless::run_with_scripts(&project, Arc::new(sources.clone()), &request).unwrap();
     assert!(
@@ -703,6 +664,45 @@ fn the_status_of_the_scripts_counts_them_and_tells_what_keeps_them_from_running(
         "Porta: o script Pista/sumiu.luau não existe na pasta do projeto"
     );
     assert!(errors[1].starts_with("Pista/quebrado.luau:"), "{errors:?}");
+    assert!(status.get("warnings").is_none(), "{status}");
+    // A file only a piece of a model no object of the scene came from attaches is a warning:
+    // a run goes on without it.
+    let scene = project.start_scene.clone();
+    let mut fan = Entity::new("Ventilador", None);
+    fan.scripts = vec![ScriptRef::new("Comum/animar.luau")];
+    let fan_id = fan.id.clone();
+    project.scenes[0].entities.push(fan);
+    project.save_model(&scene, &fan_id, "Ventilador").unwrap();
+    project.scenes[0].entities.retain(|e| e.id != fan_id);
+    let line = "Modelo Ventilador, Ventilador: o script Comum/animar.luau não existe na pasta do \
+                projeto";
+    let status = query::scripts_status(&project, &root);
+    assert_eq!(status["errors"].as_array().unwrap().len(), 2, "{status}");
+    assert_eq!(
+        status["warnings"],
+        json!([format!(
+            "{line}; nenhum objeto das cenas veio do modelo: jogar e simular seguem, e um script \
+             que o colocar para com erro; exportar fica recusado até que você restaure o arquivo \
+             ou remova o script do objeto"
+        )]),
+        "{status}"
+    );
+    // Placed in the scene, the model's file is one a run needs.
+    let model = project.model_named("Ventilador").unwrap().id.clone();
+    project.instantiate_model(&model, &scene).unwrap();
+    let status = query::scripts_status(&project, &root);
+    assert!(status.get("warnings").is_none(), "{status}");
+    assert!(
+        status["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e.as_str().unwrap().ends_with(
+                "Modelo Ventilador, Ventilador: o script Comum/animar.luau não existe na pasta \
+                 do projeto"
+            )),
+        "{status}"
+    );
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -752,15 +752,11 @@ fn organizing_in_folders_tells_the_names_it_changed_that_scripts_give() {
 }
 
 #[test]
-fn the_catalog_lists_the_scripts_api_by_default_and_the_nodes_on_request() {
+fn the_catalog_lists_the_scripts_api_in_brief_and_its_rows_on_request() {
     let catalog = query::catalog_query(&json!({})).unwrap();
-    assert!(catalog.get("nodes").is_none() && catalog.get("categories").is_none());
-    assert!(
-        catalog["legacy_nodes"]
-            .as_str()
-            .unwrap()
-            .contains("nodes: true")
-    );
+    for gone in ["nodes", "categories", "legacy_nodes"] {
+        assert!(catalog.get(gone).is_none(), "{gone}");
+    }
     for section in ["components", "presets", "ui_elements", "input_keys", "api"] {
         assert!(catalog.get(section).is_some(), "{section}");
     }
@@ -773,10 +769,6 @@ fn the_catalog_lists_the_scripts_api_by_default_and_the_nodes_on_request() {
             .contains(&json!("audio.play"))
     );
     assert_eq!(catalog["api"]["types_file"], ".oxy/tipos/oxy.d.luau");
-    assert!(
-        catalog.to_string().len() * 2 < query::catalog().to_string().len(),
-        "the default is far shorter than everything"
-    );
     let rows = query::catalog_query(&json!({"api": ["audio.", "obj:after"]})).unwrap();
     let names: Vec<&str> = rows["api"]
         .as_array()
@@ -789,15 +781,12 @@ fn the_catalog_lists_the_scripts_api_by_default_and_the_nodes_on_request() {
     let character = query::catalog_query(&json!({"area": "character", "limit": 2})).unwrap();
     assert_eq!(character["api"].as_array().unwrap().len(), 2);
     assert_eq!(character["next_offset"], 2);
-    let nodes = query::catalog_query(&json!({"nodes": true})).unwrap();
-    assert!(nodes["nodes"].as_array().unwrap().len() > 50);
-    assert!(nodes.get("api").is_none());
     for (args, expected) in [
         (json!({"api": ["audio.paly"]}), "quis dizer audio.play?"),
         (json!({"area": "som"}), "Área desconhecida"),
         (
-            json!({"api": ["audio."], "operations": ["event.input"]}),
-            "um de cada vez",
+            json!({"api": ["audio."], "studio": true}),
+            "em outra chamada",
         ),
         (json!({"api": "audio.play"}), "api inválido"),
     ] {
@@ -808,7 +797,7 @@ fn the_catalog_lists_the_scripts_api_by_default_and_the_nodes_on_request() {
 
 #[test]
 fn unknown_options_are_told_with_the_nearest_known_one() {
-    let known = ["id", "ids", "fields", "graph"];
+    let known = ["id", "ids", "fields", "geometry"];
     assert!(query::unknown_options(&json!({"id": "Porta", "fields": []}), &known).is_empty());
     assert_eq!(
         query::unknown_options(&json!({"id": "Porta", "fieldz": ["x"], "modo": 1}), &known),

@@ -3,12 +3,39 @@ use image::{ImageEncoder, ImageFormat};
 use serde::{Deserialize, Serialize};
 use std::{collections::VecDeque, io::Cursor, path::Path};
 
+pub mod gradient;
 pub mod mask;
 pub mod palette;
+pub mod piece;
+pub mod pixel_box;
+pub mod preview;
 pub mod resize;
+pub mod shapes;
 pub mod uv_move;
 pub mod uv_sheet;
+pub use gradient::Gradient;
 pub use mask::PixelMask;
+pub use piece::{Flip, PasteMode, PixelPiece};
+pub use pixel_box::PixelBox;
+pub use preview::GesturePreview;
+pub use shapes::{Shape, ShapeKind};
+
+/// Why a PNG could not be read, as the person reads it: the decoder tells it in English.
+pub(crate) fn png_error(error: &image::ImageError) -> String {
+    use image::ImageError;
+    let why = match error {
+        ImageError::Limits(_) => {
+            "a imagem é grande demais (no máximo 16384 pixels de lado)".to_owned()
+        }
+        ImageError::Unsupported(_) => "a OXY não lê este tipo de PNG".to_owned(),
+        // A file cut short ends before the image does.
+        ImageError::IoError(error) if error.kind() != std::io::ErrorKind::UnexpectedEof => {
+            format!("não foi possível ler o arquivo: {error}")
+        }
+        _ => "o arquivo não é um PNG ou está danificado".to_owned(),
+    };
+    format!("PNG inválido: {why}")
+}
 
 /// Why painting refuses a clip made for an image of another size.
 const OTHER_CLIP: &str = "A área de pintura foi calculada para uma imagem de outro tamanho. \
@@ -71,6 +98,40 @@ impl StrokeMask {
         tile.coats[pixel] = coat;
         Some(tile.before[pixel])
     }
+    /// The pixel as the stroke found it, when the stroke already painted it.
+    fn before(&self, x: u32, y: u32) -> Option<[u8; 4]> {
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+        let across = self.width.div_ceil(TILE);
+        let tile = self.tiles[(y / TILE * across + x / TILE) as usize].as_ref()?;
+        let pixel = (y % TILE * TILE + x % TILE) as usize;
+        (tile.coats[pixel] > 0).then_some(tile.before[pixel])
+    }
+}
+
+/// Where a cloning stroke (the Carimbo) takes its colours: each pixel it paints gets the colour
+/// of the pixel `offset` away from it, whole pixels, as the source was when the stroke began.
+/// On the painted image itself that is read through the stroke's [`StrokeMask`]: the pixel as
+/// the stroke found it where the stroke already painted, the image elsewhere. So a stroke that
+/// runs over its own source copies the image of before the stroke and never smears what it just
+/// laid, with no copy of the image.
+#[derive(Clone, Copy, Debug)]
+pub struct StrokeSource<'a> {
+    /// From each painted pixel to the pixel whose colour it takes.
+    pub offset: [i64; 2],
+    /// Another image to read, as it is; none reads the painted image.
+    pub image: Option<&'a PaintImage>,
+}
+
+/// What a stroke lays.
+#[derive(Clone, Copy, Debug)]
+enum Ink<'a> {
+    /// One colour; the fully transparent one erases.
+    Color([u8; 4]),
+    /// The colours of a source, each laid over what is there: a transparent pixel of the source
+    /// leaves the pixel as it is, and a clone never erases.
+    Clone(StrokeSource<'a>),
 }
 
 /// The outline of the brush.
@@ -124,7 +185,7 @@ impl Brush {
 struct Part<'a> {
     brush: &'a Brush,
     radius: f32,
-    color: [u8; 4],
+    ink: Ink<'a>,
     from: [f32; 2],
     to: [f32; 2],
     clip: Option<&'a PixelMask>,
@@ -244,10 +305,7 @@ impl PaintImage {
         limits.max_image_height = Some(16384);
         limits.max_alloc = Some(300_000_000);
         reader.limits(limits);
-        let rgba = reader
-            .decode()
-            .map_err(|e| format!("PNG inválido: {e}"))?
-            .to_rgba8();
+        let rgba = reader.decode().map_err(|e| png_error(&e))?.to_rgba8();
         let result = Self {
             width: rgba.width(),
             height: rgba.height(),
@@ -331,7 +389,7 @@ impl PaintImage {
         color: [u8; 4],
         clip: Option<&PixelMask>,
     ) -> Result<bool, String> {
-        let part = self.part(center, center, brush, color, clip)?;
+        let part = self.part(center, center, brush, Ink::Color(color), clip)?;
         Ok(self.stamp(center, &part, None))
     }
     /// What lays a part of a stroke from `from` to `to`, or why it cannot be laid.
@@ -340,7 +398,7 @@ impl PaintImage {
         from: [f32; 2],
         to: [f32; 2],
         brush: &'a Brush,
-        color: [u8; 4],
+        ink: Ink<'a>,
         clip: Option<&'a PixelMask>,
     ) -> Result<Part<'a>, String> {
         brush.validate()?;
@@ -355,7 +413,7 @@ impl PaintImage {
         Ok(Part {
             brush,
             radius: brush.radius.clamp(0.5, 2048.),
-            color,
+            ink,
             from,
             to,
             clip,
@@ -397,6 +455,16 @@ impl PaintImage {
                 if coat == 0 {
                     continue;
                 }
+                let color = match part.ink {
+                    Ink::Color(color) => color,
+                    Ink::Clone(source) => {
+                        match self.source_pixel(&source, coats.as_deref(), x, y) {
+                            // Nothing to copy: the source is off its image, or transparent there.
+                            Some(color) if color[3] > 0 => color,
+                            _ => continue,
+                        }
+                    }
+                };
                 let now = self.pixel(x, y);
                 let under = match coats.as_mut() {
                     Some(coats) => match coats.stronger(x, y, coat, now) {
@@ -405,10 +473,40 @@ impl PaintImage {
                     },
                     None => now,
                 };
-                changed |= self.set_pixel(x, y, laid(part.color, coat, under));
+                let pixel = match part.ink {
+                    Ink::Color(color) => laid(color, coat, under),
+                    Ink::Clone(_) => over(
+                        color,
+                        f32::from(color[3]) / 255. * f32::from(coat) / 255.,
+                        under,
+                    ),
+                };
+                changed |= self.set_pixel(x, y, pixel);
             }
         }
         changed
+    }
+    /// The colour a cloning stroke takes for the pixel `x`, `y`; none when its source pixel is
+    /// off the source image.
+    fn source_pixel(
+        &self,
+        source: &StrokeSource<'_>,
+        coats: Option<&StrokeMask>,
+        x: u32,
+        y: u32,
+    ) -> Option<[u8; 4]> {
+        let image = source.image.unwrap_or(self);
+        let at = |v: u32, by: i64, side: u32| {
+            u32::try_from(i64::from(v) + by).ok().filter(|v| *v < side)
+        };
+        let sx = at(x, source.offset[0], image.width)?;
+        let sy = at(y, source.offset[1], image.height)?;
+        if source.image.is_none()
+            && let Some(before) = coats.and_then(|coats| coats.before(sx, sy))
+        {
+            return Some(before);
+        }
+        Some(image.pixel(sx, sy))
     }
     /// One whole stroke from `from` to `to`.
     pub fn stroke(&mut self, from: [f32; 2], to: [f32; 2], radius: f32, color: [u8; 4]) -> bool {
@@ -471,7 +569,44 @@ impl PaintImage {
         color: [u8; 4],
         clip: Option<&PixelMask>,
     ) -> Result<bool, String> {
-        let part = self.part(from, to, brush, color, clip)?;
+        self.lay_stroke_part(coats, from, to, brush, Ink::Color(color), clip)
+    }
+    /// One whole cloning stroke of `brush` from `from` to `to`: the colours of `source` (see
+    /// [`StrokeSource`]) in one coat, only on the pixels of `clip` when there is one.
+    pub fn stroke_from(
+        &mut self,
+        from: [f32; 2],
+        to: [f32; 2],
+        brush: &Brush,
+        source: StrokeSource<'_>,
+        clip: Option<&PixelMask>,
+    ) -> Result<bool, String> {
+        let mut coats = StrokeMask::new(self);
+        self.stroke_part_from(&mut coats, from, to, brush, source, clip)
+    }
+    /// One part of a cloning stroke drawn over many frames; `coats` lasts the whole stroke and
+    /// is what keeps its source as it was when the stroke began.
+    pub fn stroke_part_from(
+        &mut self,
+        coats: &mut StrokeMask,
+        from: [f32; 2],
+        to: [f32; 2],
+        brush: &Brush,
+        source: StrokeSource<'_>,
+        clip: Option<&PixelMask>,
+    ) -> Result<bool, String> {
+        self.lay_stroke_part(coats, from, to, brush, Ink::Clone(source), clip)
+    }
+    fn lay_stroke_part(
+        &mut self,
+        coats: &mut StrokeMask,
+        from: [f32; 2],
+        to: [f32; 2],
+        brush: &Brush,
+        ink: Ink<'_>,
+        clip: Option<&PixelMask>,
+    ) -> Result<bool, String> {
+        let part = self.part(from, to, brush, ink, clip)?;
         if !coats.fits(self) {
             return Err(OTHER_STROKE.into());
         }
@@ -738,6 +873,110 @@ mod tests {
         }
         assert_eq!(p, stamps);
     }
+    /// A 40 × 9 image whose every column has its own colour.
+    fn columns() -> PaintImage {
+        let mut image = PaintImage::new(40, 9, [0; 4]).unwrap();
+        for y in 0..9 {
+            for x in 0..40 {
+                image.set_pixel(x, y, [x as u8 * 6, 255 - x as u8 * 6, y as u8 * 20, 255]);
+            }
+        }
+        image
+    }
+    #[test]
+    fn a_cloned_stroke_over_its_own_source_copies_the_image_as_the_stroke_found_it() {
+        let start = columns();
+        let brush = Brush {
+            shape: BrushShape::Square,
+            ..Brush::new(1.5)
+        };
+        // Left to right, each pixel taking the one four columns to its left: the stroke runs
+        // over its source four columns after painting it.
+        let source = StrokeSource {
+            offset: [-4, 0],
+            image: None,
+        };
+        let mut image = start.clone();
+        let mut coats = StrokeMask::new(&image);
+        image
+            .stroke_part_from(&mut coats, [6.5, 4.5], [20.5, 4.5], &brush, source, None)
+            .unwrap();
+        // And back over it in another frame of the same stroke.
+        image
+            .stroke_part_from(&mut coats, [20.5, 4.5], [10.5, 4.5], &brush, source, None)
+            .unwrap();
+        for y in 0..9 {
+            for x in 0..40 {
+                let painted = (5..=21).contains(&x) && (3..=5).contains(&y);
+                let expected = if painted {
+                    start.pixel(x - 4, y)
+                } else {
+                    start.pixel(x, y)
+                };
+                assert_eq!(image.pixel(x, y), expected, "{x}, {y}");
+            }
+        }
+        // Read without the stroke's mask (each stamp a stroke of its own), the copy repeats its
+        // first four columns along it.
+        let mut smeared = start.clone();
+        for x in 6..=20 {
+            let center = [x as f32 + 0.5, 4.5];
+            smeared
+                .stroke_from(center, center, &brush, source, None)
+                .unwrap();
+        }
+        assert_eq!(smeared.pixel(13, 4), start.pixel(1, 4));
+        assert_eq!(smeared.pixel(9, 4), start.pixel(1, 4));
+        assert_ne!(image.pixel(13, 4), smeared.pixel(13, 4));
+    }
+    #[test]
+    fn a_clone_reads_another_image_lays_by_the_brush_and_skips_what_it_cannot_copy() {
+        let other = columns();
+        let base = [10, 10, 10, 255];
+        let mut image = PaintImage::new(40, 9, base).unwrap();
+        let source = StrokeSource {
+            offset: [30, 0],
+            image: Some(&other),
+        };
+        let brush = Brush {
+            shape: BrushShape::Square,
+            opacity: 0.5,
+            ..Brush::new(0.5)
+        };
+        image
+            .stroke_from([2.5, 1.5], [12.5, 1.5], &brush, source, None)
+            .unwrap();
+        // Half a coat of the other image's column x + 30; past its edge (x + 30 ≥ 40) nothing.
+        assert_eq!(
+            image.pixel(2, 1),
+            over(other.pixel(32, 1), 128. / 255., base)
+        );
+        assert_eq!(
+            image.pixel(9, 1),
+            over(other.pixel(39, 1), 128. / 255., base)
+        );
+        assert_eq!(image.pixel(10, 1), base);
+        assert_eq!(image.pixel(2, 2), base);
+        // A transparent source leaves the pixel as it is: a clone never erases.
+        let clear = PaintImage::new(40, 9, [0; 4]).unwrap();
+        let mut kept = PaintImage::new(40, 9, base).unwrap();
+        let from_clear = StrokeSource {
+            offset: [0, 0],
+            image: Some(&clear),
+        };
+        assert_eq!(
+            kept.stroke_from([5.5, 5.5], [30.5, 5.5], &Brush::new(3.), from_clear, None),
+            Ok(false)
+        );
+        // The clip holds it, as it holds the brush.
+        let mut clip = PixelMask::new([40, 9]).unwrap();
+        clip.insert(4, 1);
+        let mut held = PaintImage::new(40, 9, base).unwrap();
+        held.stroke_from([2.5, 1.5], [12.5, 1.5], &brush, source, Some(&clip))
+            .unwrap();
+        assert_eq!(held.pixel(4, 1), image.pixel(4, 1));
+        assert_eq!(held.pixel(3, 1), base);
+    }
     #[test]
     fn flood_fill_is_bounded_by_pixels() {
         let mut p = PaintImage::new(8, 8, [0, 0, 0, 255]).unwrap();
@@ -747,5 +986,21 @@ mod tests {
         p.flood_fill(0, 0, [255, 0, 0, 255]);
         assert_eq!(p.pixel(3, 7), [255, 0, 0, 255]);
         assert_eq!(p.pixel(5, 7), [0, 0, 0, 255]);
+    }
+    #[test]
+    fn what_is_wrong_with_a_png_is_told_in_portuguese() {
+        let damaged = "PNG inválido: o arquivo não é um PNG ou está danificado";
+        assert_eq!(PaintImage::from_png(b"texto").unwrap_err(), damaged);
+        let whole = PaintImage::new(8, 8, [1, 2, 3, 255]).unwrap();
+        let png = whole.to_png().unwrap();
+        for end in [20, png.len() / 2] {
+            assert_eq!(PaintImage::from_png(&png[..end]).unwrap_err(), damaged);
+        }
+        // A width past the limit, with the header's checksum right.
+        let wide = image::RgbaImage::new(20_000, 1);
+        let mut bytes = Cursor::new(Vec::new());
+        wide.write_to(&mut bytes, ImageFormat::Png).unwrap();
+        let error = PaintImage::from_png(bytes.get_ref()).unwrap_err();
+        assert!(error.contains("grande demais"), "{error}");
     }
 }
