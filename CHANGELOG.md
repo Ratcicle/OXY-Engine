@@ -4,7 +4,15 @@ Resumo de cada versão. Os relatórios completos, com testes, capturas e mediç�
 
 ## 0.7.3 — data a definir
 
-- **As pendências guardadas:** a Pintura ganha quatro ferramentas, o UV ganha o **Desdobrar**, a Biblioteca ganha a vista em ícones, e os agentes de IA passam a ver por que um script falhou e a conferir os tipos dos scripts. O formato continua `schema_version 6`.
+- **As pendências guardadas, e a OXY sem nós:** a Pintura ganha quatro ferramentas, o UV ganha o **Desdobrar**, a Biblioteca ganha a vista em ícones, e os agentes de IA passam a ver por que um script falhou e a conferir os tipos dos scripts. A lógica de nós saiu: a lógica do jogo é em scripts. O formato passa a ser `schema_version 7`.
+- **Os nós saíram.** A aba **Lógica**, o grafo de cada objeto e os nós não existem mais, no editor, no jogo e para os agentes.
+  - **Um projeto com nós não abre mais.** A OXY diz quantos nós ele tem e em quantos objetos, com a lista no Console, e não muda nenhum arquivo. **A última versão que o abre é a 0.7.2.** Vale também para o player (um jogo já exportado continua com o dele), e um modelo com nós não é importado. Para trazer o projeto, abra-o na 0.7.2, passe a lógica para scripts e apague os nós, também os dos modelos.
+  - **No lugar de cada coisa:**
+    - os nós: scripts em Luau. A API faz tudo o que eles faziam, e o Guia tem a referência das 174 funções;
+    - **Ações de entrada…** e **Variáveis do jogo…**, que ficavam na Lógica: no menu **Projeto**. Elas mostram os scripts que usam cada ação e cada variável, com as linhas, também na pergunta antes de excluir;
+    - o **Guia**: por **F1**, pelo **?** e pela tela inicial. As catorze receitas em nós saíram, e há sete em script; as sete só de movimento e câmera não têm versão nova;
+    - o par de nós da **Plataforma móvel**: **Tocar ao iniciar**.
+  - **Formato 7:** é o 6 sem os nós. Os projetos sem nós, de qualquer versão, abrem como antes. Num projeto já em pastas, o primeiro salvamento guarda o arquivo do projeto e os modelos como estavam em `.oxy/backup/formato-6-<data>/`; copiar o conteúdo dessa pasta por cima do projeto devolve o que a 0.7.2 abre. Um projeto ainda sem pastas continua a ser organizado no primeiro salvamento, com a cópia completa dele.
 - **Pintura:** quatro ferramentas novas, com as opções lembradas neste computador, fora do projeto. Na primeira linha, só a ferramenta em uso mostra o nome; as outras mostram o ícone, com o nome e a tecla na dica.
   - **Formas** (**U**): **Retângulo** ou **Elipse**, **Cheia** ou **Contorno**, com **Espessura** de 1 a 64 pixels, arrastando na textura. **Shift** faz um quadrado ou um círculo.
   - **Gradiente** (**D**): da cor do pincel até a **Segunda cor** ou até **Transparente**, liso ou em **Faixas** (2 a 256), na face onde o arrasto começa ou na peça inteira. **Shift** prende a linha a cada 45°. O Gradiente nunca apaga.
@@ -15,20 +23,21 @@ Resumo de cada versão. Os relatórios completos, com testes, capturas e mediç�
   - Ctrl+Z com o botão apertado, pintando na peça, encerra o traço sem deixar sobra. O conta-gotas funciona também com o aviso de textura compartilhada na tela, e **Alt+clique** com **Selecionar faces** copia a cor e mantém as faces selecionadas.
 - **Desdobrar**, na aba UV, depois do Auto UV: abre as faces selecionadas como uma caixa de papel. As vizinhas que dobram até o ângulo de **Dobra até** (36° no começo, com 20° e 45° à mão) ficam numa ilha só, e as dobras maiores viram corte. Com **Mover a pintura junto**, as ilhas ficam no tamanho de hoje ou, sem espaço, no maior que cabe, e um aviso diz quando a pintura estica.
 - **Animação:** **Espelhar ao vivo**, no menu **Pose**, põe no par (esquerda e direita) a mesma pose, espelhada, enquanto você move ou gira uma peça. Começa desligado e, com **Gravar ao mover**, grava os dois quadros num passo de Ctrl+Z.
-- **Tocar ao iniciar**, no cartão Animação, debaixo de **Repetir**: a animação começa sozinha quando a cena abre, sem script, e também nas cópias feitas durante o jogo. Ligar numa animação desliga nas outras do objeto. A **Plataforma móvel** de **+ Objeto** agora anda assim, sem nós.
+- **Tocar ao iniciar**, no cartão Animação, debaixo de **Repetir**: a animação começa sozinha quando a cena abre, sem script, e também nas cópias feitas durante o jogo. Ligar numa animação desliga nas outras do objeto. A **Plataforma móvel** de **+ Objeto** agora anda assim.
 - **Modelos:** **Atualizar modelo…**, no botão direito de uma cópia, põe a cópia inteira no lugar do modelo. O diálogo diz quantas peças mudam e quantas cópias já estão colocadas; elas ficam como estão.
 - **Biblioteca** em **Lista** ou em **Ícones**: as imagens com miniatura, os modelos com o cubo, e uma régua de 48 a 112 pixels. Tudo o que a lista faz vale nos dois modos.
 - **Atributos que faltam:** quando um script pede um atributo que o objeto não tem, o bloco dele fica com a borda amarela e diz quais. **Criar atributos que faltam** os cria neste objeto, e outro botão, em todos os objetos que usam o script.
 - **Tela inicial e Guia:** o OXY Parkour é o primeiro exemplo. O **Projeto de exemplo** foi refeito em scripts, em pastas, com as mesmas cenas e o mesmo jogo, e o **Laboratório 3D** saiu da tela inicial e do pacote. O Guia passa de três para sete receitas em script: entram **Primeira mensagem**, **Passagem entre cenas**, **Menu de pausa** e **Recorde salvo**.
-- **Console:** um script que escreve centenas de linhas num passo não apaga mais, de uma vez, as linhas de antes; as gravações do progresso no teste não enchem a lista; e as linhas dos nós mostram o nome do objeto, também no **F3** do jogo, no lugar do ID.
-- **Scripts:** o evento do `on_character` tem todos os campos nos tipos do VS Code, com os mesmos nomes de `obj.character` (`own_velocity`, `horizontal_velocity`, `support_point` e `support_normal`), e diz em `contact_point` e `contact_normal` onde o personagem encostou de lado. Os nomes antigos continuam valendo. Os erros de atributo e os avisos da recarga dizem como criar o que falta.
+- **Console:** um script que escreve centenas de linhas num passo não apaga mais, de uma vez, as linhas de antes; as gravações do progresso no teste não enchem a lista; e as mensagens da engine mostram o nome do objeto, também no **F3** do jogo, no lugar do ID. A origem e o filtro **Lógica** saíram.
+- **Scripts:** o evento do `on_character` tem todos os campos nos tipos do VS Code, com os mesmos nomes de `obj.character` (`own_velocity`, `horizontal_velocity`, `support_point` e `support_normal`), e diz em `contact_point` e `contact_normal` onde o personagem encostou de lado. Os nomes antigos continuam valendo. `obj.logic_enabled`, que só ligava e desligava os nós, saiu: um script que o usa recebe um erro. As recusas que mandavam usar um nó dizem a função, como `obj.character:teleport`. Os erros de atributo e os avisos da recarga dizem como criar o que falta.
 - **Projetos grandes e versões:** salvar um arquivo que a OXY não conseguiria ler de novo é recusado antes de gravar, com o que mais pesa, e há um aviso a partir da metade do limite. Um projeto salvo por uma OXY mais nova diz isso, em português, e pede para atualizar.
 - **Janela:** o editor abre maximizado. Restaurar a janela a deixa com 1440 × 900.
 - **Janelas estreitas:** textos, botões e títulos que cobriam uns aos outros ou saíam do painel agora cabem ou são cortados com reticências, e os painéis voltam à largura de antes quando a janela cresce.
 - **Para agentes:**
+  - **Sem nós:** saíram `add_node`, `remove_node`, `set_node_params`, `connect`, `disconnect`, `arrange_logic` e `clear_logic`; um pedido antigo é recusado e diz para escrever um script. Saíram também o catálogo de nós, o grafo no `oxy_entity`, `actions` no `oxy_simulate` e a origem `logica` do `oxy_console`.
   - **Erros de script:** o `oxy_simulate`, o `oxy_status`, o `oxy_play` e o `oxy_console` trazem o `traceback` (arquivo, linha e função de cada nível) e o `original`, a mensagem do Luau em inglês. Uma função local que o compilador embutiu não tem nível próprio.
   - **`oxy_console`:** cada linha traz, quando há, o nível (`level`: `warn` ou `error`), o tempo do jogo (`time`), o objeto e quantas vezes o erro se repetiu (`count`); os filtros `level` e `script` deixam só os problemas ou só um arquivo.
-  - **Estado do jogo:** o `oxy_simulate` mostra em `state` a memória e os temporizadores dos scripts, e em `step_ms` o tempo do passo por parte; a ação `inspect` do `oxy_play` lê a memória e o custo no teste aberto no editor. As entradas aceitam a roda do mouse (`wheel`).
+  - **Estado do jogo:** o `oxy_simulate` mostra em `state` a memória e os temporizadores dos scripts, e em `step_ms` o tempo do passo por parte; a ação `inspect` do `oxy_play` lê a memória e o custo no teste aberto no editor. As entradas aceitam a roda do mouse (`wheel`), e cada linha de `logs` diz o objeto que a escreveu (`object`).
   - **`oxy_scripts`:** `edit` troca só um trecho, mantém o fim de linha do arquivo e é recusado se o arquivo mudou desde a leitura; `read` aceita `lines`.
   - **Tipos:** `check`, `write`, `edit` e o `oxy_validate` conferem os tipos com o luau-lsp 1.70.1, que agora vem no pacote, ao lado do `oxy-mcp.exe`. Os achados só avisam: nada deixa de ser gravado por causa deles. Um jogo exportado nunca leva o luau-lsp.
   - **`set_clip`:** `play_on_start` faz a animação tocar ao iniciar; o `oxy_studio` e o `oxy_entity` mostram qual é.
@@ -47,10 +56,12 @@ Resumo de cada versão. Os relatórios completos, com testes, capturas e mediç�
     - Um colisor ou uma plataforma novos num Plano ou num Disco nascem com 1 mm de altura, para o personagem pisar onde a forma aparece. Os que já existem não mudam.
     - Na Biblioteca, um clique com Ctrl ou Shift só seleciona, e dois cliques rápidos em itens diferentes não abrem o segundo.
   - **Recusas novas, também para agentes:**
+    - abrir um projeto com nós, ou importar um modelo com nós;
     - salvar um projeto ou um modelo com mais de 64 MB, ou exportar um jogo cujo projeto passe disso com todos os modelos dentro;
     - importar um WAV de mais de 10 minutos, ou exportar um jogo que pode tocar um.
   - **No teste e no jogo:**
-    - Cada arquivo de script escreve até 50 linhas por passo, com `print` e `warn`; o que passa disso vira uma linha que conta quantas faltam. Os erros não entram nesse limite. Um jogo que passa do teto dá outro `state_hash` que na 0.7.2.
+    - Cada arquivo de script escreve até 50 linhas por passo, com `print` e `warn`; o que passa disso vira uma linha que conta quantas faltam. Os erros não entram nesse limite.
+    - O `state_hash` de todo jogo é outro que na 0.7.2: não compare os dois.
     - Gravar o progresso sem mudar nada não tem mais linha no Console do teste, e as gravações seguidas saem juntas, no máximo uma linha por segundo.
     - Só o `warn()` aparece como aviso no Console; um `print` que começa com "aviso:" é uma linha comum.
     - Jogar não espera mais um script que falta só num modelo sem cópia nas cenas: um aviso diz qual é (para agentes, também em `scripts.warnings` do `oxy_status`). Exportar continua esperando.
@@ -60,8 +71,8 @@ Resumo de cada versão. Os relatórios completos, com testes, capturas e mediç�
     - As linhas do `oxy_console` trazem `level` no lugar de `warning`. O `types_unavailable` do `oxy_scripts` só vem quando os tipos não puderam ser conferidos, com o motivo; antes era sempre `true`.
     - Uma gravação que encontra outra em curso espera até 3 segundos antes de ser recusada, e renomear ou excluir um script ao vivo espera a pessoa terminar o que está arrastando ou digitando.
     - As mensagens dos recursos de vários jogadores dizem "chega com a rede", e não mais "chega na 0.8".
-  - **Compatibilidade:** um projeto salvo pela 0.7.3 abre na 0.7.2. Mas um script que usa os campos novos do `on_character` (`own_velocity`, `horizontal_velocity`, `support_point`, `support_normal`, `contact_point` e `contact_normal`) precisa da 0.7.3: na 0.7.2 eles dão nil, sem erro.
-  - Depois de atualizar, abra uma conversa nova com o agente para ele carregar as descrições novas. Quem copia o `oxy-mcp.exe` para outra pasta precisa copiar o `luau-lsp.exe` junto.
+  - **Compatibilidade:** a 0.7.2 e as versões anteriores não abrem um projeto salvo pela 0.7.3; elas o recusam sem mudar o arquivo. Um script que usa os campos novos do `on_character` (`own_velocity`, `horizontal_velocity`, `support_point`, `support_normal`, `contact_point` e `contact_normal`) precisa da 0.7.3: na 0.7.2 eles dão nil, sem erro.
+  - Depois de atualizar, abra uma conversa nova com o agente para ele carregar as descrições novas. Quem copia o `oxy-mcp.exe` para outra pasta precisa trocá-lo, porque o da 0.7.2 não abre projetos do formato 7, e copiar o `luau-lsp.exe` junto.
 
 ## 0.7.2 — 2026-11-30
 

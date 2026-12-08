@@ -1,6 +1,6 @@
 # Roadmap da OXY Engine
 
-Plano combinado em 11/10/2026, depois do lançamento da 0.4.2, reordenado em 17/10/2026, quando a camada de scripts entrou antes da rede, e ampliado em 07 e 08/11/2026, com o Estúdio antes da rede e a versão Mundo depois dela, e reordenado de novo em 30/11/2026: a 0.7.3 junta as pendências, o Mundo vem antes do jogo, o FPS virou um jogo de tiro em terceira pessoa inspirado no modo Zombies, e a rede foi para a 0.10, como o modo cooperativo desse jogo. Ele guia as próximas versões a partir dos jogos que a engine precisa suportar. Atualize este arquivo quando uma etapa terminar ou a ordem mudar.
+Plano combinado em 11/10/2026, depois do lançamento da 0.4.2, reordenado em 17/10/2026, quando a camada de scripts entrou antes da rede, e ampliado em 07 e 08/11/2026, com o Estúdio antes da rede e a versão Mundo depois dela, e reordenado de novo em 30/11/2026: a 0.7.3 junta as pendências, o Mundo vem antes do jogo, o FPS virou um jogo de tiro em terceira pessoa inspirado no modo Zombies, e a rede foi para a 0.10, como o modo cooperativo desse jogo. Em 07/12/2026, a lógica de nós saiu da engine, ainda na 0.7.3. Ele guia as próximas versões a partir dos jogos que a engine precisa suportar. Atualize este arquivo quando uma etapa terminar ou a ordem mudar.
 
 ## Jogos-alvo
 
@@ -101,7 +101,7 @@ Cada jogo constrói sistemas que o seguinte reaproveita. Combate, IA e animaçã
    - **Árvore do projeto (20/10/2026):** uma árvore só, com as pastas reais do projeto; nome único por tipo no projeto inteiro; "Descartar alterações" desfaz também as operações de arquivo; um agente pode organizar sozinho um projeto antigo em pastas, com backup, contando o que mudou.
    - **Tabelas de conteúdo** como módulos Luau travados, lidos com `require`; arquivos de dados com editor só quando o Shadow Duel pedir.
    - **Rust por jogo:** decidido no porte do Shadow Duel; a 0.7 só reserva `require("@native/...")`, com um erro claro.
-   - **Grafo de nós:** escanteado, não apagado. Nenhum nó novo; os projetos com nós continuam funcionando, e as receitas em nós ficam no Guia, em "Nós (legado)".
+   - **Grafo de nós:** escanteado, não apagado. Nenhum nó novo; os projetos com nós continuam funcionando, e as receitas em nós ficam no Guia, em "Nós (legado)". **Mudou em 07/12/2026:** os nós foram retirados na 0.7.3 (item 7).
 
    **Para depois do Estúdio** (adiados quando a 0.7.1 virou a versão do Estúdio; foram para a 0.7.3): painel de código no editor, "Configurar VS Code", Console completo, inspetor da memória dos scripts no teste, Guia dividido, tela inicial com o parkour em scripts primeiro, "Tocar ao iniciar" nas animações, scripts no Desempenho, "Criar atributos que faltam", o luau-lsp no pacote para conferir os tipos e as receitas 01, 05, 13 e 14 em script.
 6. **0.7.1: Estúdio, ferramentas de criação** (lançada em 29/11/2026; decidida em 07/11/2026, com os pacotes 1 a 6 e o Arredondar refeito; o resumo está no [CHANGELOG](../CHANGELOG.md)). Antes da rede, Modelagem, Pintura, UV e Animação chegam perto das ferramentas do Blockbench, ou além delas. O Blockbench é referência de comportamento: nenhum código dele entra na OXY, porque a licença dele é GPL e a da OXY é MIT. Pacotes:
@@ -117,7 +117,7 @@ Cada jogo constrói sistemas que o seguinte reaproveita. Combate, IA e animaçã
    **0.7.2** (lançada em 30/11/2026): os atritos que um agente encontrou ao montar uma pistola pintada e animada só pelo MCP, nas capturas, na seleção, nas leituras, nas mensagens, no Arredondar e nos comandos de textura e de curva.
 
    Decidido em 10/11/2026: os pacotes 2 a 6 entram antes da rede, nesta ordem.
-7. **0.7.3: pendências guardadas** (feita em 07/12/2026 e pronta para lançar; o resumo está no [CHANGELOG](../CHANGELOG.md)). Decidida em 30/11/2026, antes do Mundo, com o que entra combinado no mesmo dia, depois de um mapa de cada pendência no código. Tudo ficou no formato `schema_version 6`, e entrou tudo o que estava na lista:
+7. **0.7.3: pendências guardadas** (feita em 07/12/2026 e pronta para lançar; o resumo está no [CHANGELOG](../CHANGELOG.md)). Decidida em 30/11/2026, antes do Mundo, com o que entra combinado no mesmo dia, depois de um mapa de cada pendência no código. Entrou tudo o que estava na lista, e, no fim, a lógica de nós saiu, o que levou ao formato `schema_version 7`:
    - **Para os agentes, sem tela nova:**
      - mensagens dos recursos de vários jogadores sem citar versão ("chega com a rede e vários jogadores");
      - consertos: recusar o salvamento de um projeto acima do limite de leitura, mensagem clara para um projeto salvo por uma OXY mais nova, trava de escrita que espera e diz quem a segura;
@@ -131,7 +131,16 @@ Cada jogo constrói sistemas que o seguinte reaproveita. Combate, IA e animaçã
      - Pintura: formas, gradiente, seleção na imagem (mover, copiar e colar pixels) e carimbo, na tela e pelo MCP;
      - UV: desdobramento automático por ângulo, com as costuras passadas por comando, e o botão na aba UV depois de um ensaio com as peças reais;
      - Animação: espelhar ao vivo.
-   - **Editor:** tela inicial com o parkour em scripts primeiro, botão "Criar atributos que faltam" no cartão do script, "Atualizar modelo" numa cópia colocada e a Biblioteca em lista ou em ícones (acrescentada em 03/12/2026: imagens com miniatura, modelos com o ícone de cubo, tamanho dos ícones ajustável).
+   - **Editor:** tela inicial com o parkour em scripts primeiro, botão "Criar atributos que faltam" no cartão do script, "Atualizar modelo" numa cópia colocada e a Biblioteca em lista ou em ícones (acrescentada em 03/12/2026: imagens com miniatura, modelos com o ícone de cubo, tamanho dos ícones ajustável); "Tocar ao iniciar" nas animações e o editor que abre maximizado (07/12/2026).
+
+   **A OXY sem nós (decidido e feito em 07/12/2026):** os scripts já faziam tudo o que os nós faziam, e a pessoa pediu para apagá-los de vez.
+   - **Na própria 0.7.3**, que só é lançada sem os nós. A **0.7.2 é a última versão que abre projetos com nós**.
+   - **Recusar e não mexer:** um projeto ou modelo com nós não é aberto, convertido nem gravado; a OXY diz quantos nós ele tem e que a 0.7.2 ainda o abre.
+   - **Formato 7** para os projetos sem nós, com cópia do arquivo do projeto e dos modelos no primeiro salvamento.
+   - **Tela:** a aba Lógica saiu. Ações de entrada e Variáveis do jogo foram para o menu Projeto, e a Plataforma móvel anda com "Tocar ao iniciar".
+   - **Exemplos:** o Projeto de exemplo foi refeito em scripts; o Laboratório 3D e as catorze receitas em nós saíram.
+   - **Janela:** a OXY é usada em tela cheia, em Full HD ou mais; o editor abre maximizado, e os testes com janela pequena saíram.
+   - **Visto no caminho, sem versão:** um limite de trocas de cena por passo (uma cena que recomeça a si mesma no `on_start` deixa o teste lento).
 
    **Decisões (30/11/2026):**
    - **"Guia dividido"** já tinha sido entregue na 0.7.0; sobra a arrumação das chaves dos tópicos.
@@ -179,7 +188,7 @@ Cada jogo constrói sistemas que o seguinte reaproveita. Combate, IA e animaçã
     - entradas por jogador (cada personagem controlado por um jogador);
     - snapshot e restauração do estado da partida, para previsão no cliente e correção (rollback), com o estado dos scripts, que já fica na engine;
     - salas, conexão e replicação de objetos, inclusive dos inimigos que o servidor conduz;
-    - scripts com vários jogadores: cada função da API já diz onde vai rodar; entram `players`, `session`, `on_player_join`, `on_player_leave` e `on_request` (nomes já reservados na 0.7), o `audience` dos sons e as corrotinas dos scripts de interface. Se o grafo de nós fica só offline se decide no desenho da 0.10.
+    - scripts com vários jogadores: cada função da API já diz onde vai rodar; entram `players`, `session`, `on_player_join`, `on_player_leave` e `on_request` (nomes já reservados na 0.7), o `audience` dos sons e as corrotinas dos scripts de interface.
 
     **Decisões (13 e 17/10/2026, tomadas para o parkour online e a revisar no desenho da 0.10, agora cooperativo e com muitos inimigos):**
     - **Previsão:** cada máquina adivinha a partida inteira e corrige quando o servidor responde. Se o protótipo medir, no PC de entrada a 100 ms com 8 jogadores, um refazer pior que 1 passo, mais de ~40 % de um núcleo ou mais de ~3 Mbit/s de subida de quem hospeda, a previsão passa a ser só do próprio personagem (troca por configuração).

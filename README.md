@@ -13,10 +13,10 @@ Editor e runtime de jogos desktop escritos em Rust, sem outra engine como núcle
 - **Pintura** direto na imagem ou na superfície da peça: pincel e borracha com opacidade, suavidade e forma, Preencher por vizinhos, face, peça ou cor, carimbo, gradiente, formas e seleção de área para mover, copiar e colar pixels, paleta salva no projeto, zoom e tamanho livre da textura.
 - **Editor de UV** com ilhas, faces e pontos, caixa de transformação, Auto UV, Desdobrar por ângulo, projeção da vista e a pintura que acompanha as faces.
 - **Animação** rígida por peças, com timeline, quadros-chave e eventos: edição de vários quadros, zoom no tempo, curva Suave, copiar, colar e espelhar a pose, gravar ao mover, espelhar ao vivo, fantasmas e rastro.
-- **Scripts em Luau**, o jeito principal de fazer a lógica: arquivos `.luau` nas pastas do projeto, escritos por você no VS Code (com a extensão luau-lsp e os tipos da API que a OXY prepara) ou por um agente de IA pelo MCP. A OXY anexa os scripts aos objetos, mostra o código e os erros com o arquivo e a linha e recarrega o script no meio do teste. Ações de entrada, variáveis do jogo, progresso salvo e menu de pausa valem para os scripts; a lógica por nós das versões anteriores continua rodando, como legado.
-- **Guia** offline: como escrever scripts, a referência das 175 funções da API e receitas prontas, em script e em nós.
+- **Scripts em Luau**, o jeito de fazer a lógica do jogo: arquivos `.luau` nas pastas do projeto, escritos por você no VS Code (com a extensão luau-lsp e os tipos da API que a OXY prepara) ou por um agente de IA pelo MCP. A OXY anexa os scripts aos objetos, mostra o código e os erros com o arquivo e a linha e recarrega o script no meio do teste. Ações de entrada, variáveis do jogo, progresso salvo e menu de pausa valem para os scripts.
+- **Guia** offline: como escrever scripts, a referência das 174 funções da API e sete receitas prontas em script.
 - **Biblioteca** em lista ou em ícones, com as pastas reais do projeto: imagens, sons, modelos e scripts juntos como você quiser, cada arquivo com o nome que você vê; renomear e mover na OXY muda o disco, com Ctrl+Z. Uma cópia de um modelo, mudada na cena, pode atualizar o modelo.
-- **Som** com mixador próprio: música e efeitos em canais, loops com transição e volumes pela lógica.
+- **Som** com mixador próprio: música e efeitos em canais, loops com transição e volumes mudados pelos scripts.
 - **Personagem 3D** com corpo de movimento configurável, câmeras em primeira/terceira pessoa e plataformas móveis que levam o personagem também quando giram.
 - **Jogos exportados** pelo editor: uma pasta com o executável do jogo (o player, `oxy_player.exe`, com o nome do jogo), os dados e as licenças, para distribuir só o jogo, sem o editor.
 - **OXY Parkour**, um jogo completo em primeira pessoa (menu, pista, cronômetro, pausa, recorde salvo e música) feito com os componentes da engine e 16 scripts em Luau, organizado nas pastas `Pista/`, `Menu/` e `Comum/`, que abre como exemplo na tela inicial.
@@ -53,7 +53,7 @@ Nesta máquina, `scripts/cargo.ps1` configura o compilador GNU preparado; passe 
 
 | Crate | Papel |
 |---|---|
-| `oxy_core` | Documentos, persistência, migração, geometria, física, runtime, scripts em Luau (pelo `mlua`) e grafo de lógica. Sem GPU nem interface. |
+| `oxy_core` | Documentos, persistência, migração, geometria, física, runtime e scripts em Luau (pelo `mlua`). Sem GPU nem interface. |
 | `oxy_render` | Renderer wgpu, seleção, interface de jogo e tema visual compartilhado. |
 | `oxy_audio` | Som do editor e do player: o dispositivo de saída (cpal) e um mixador próprio. |
 | `oxy_editor` | O editor (`OXY Engine.exe`). |
@@ -65,7 +65,7 @@ Nesta máquina, `scripts/cargo.ps1` configura o compilador GNU preparado; passe 
 ```powershell
 cargo fmt --all --check
 cargo build --workspace --locked
-cargo test --workspace --locked
+cargo test --workspace --lib --bins --tests --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
 # Testes nativos (Windows e GPU): abrem janelas. Capturas e resumo vão para target/qa/.
 # -BuildOnly só compila, -List só mostra a lista e -Suite short roda a suíte curta.
@@ -86,7 +86,11 @@ O CI (`ci.yml`) verifica formatação, build (com o Luau compilado com `/EHsc`),
 
 ## Compatibilidade
 
-O formato atual dos projetos é **schema_version 6**, da 0.7, que acrescenta a lista de scripts de cada objeto e organiza o projeto em pastas, com cada modelo num arquivo `.modelo.json`. Documentos de versões anteriores são migrados em memória sem mudar IDs; o primeiro salvamento organiza o projeto em pastas, depois de guardar uma cópia completa dele em `.oxy/backup/`. Versões futuras ou inválidas são recusadas, e a 0.6.x e versões anteriores não abrem projetos salvos pela 0.7. A 0.7.1 continua no formato 6, mas a 0.7.0 não abre um projeto que use o que veio depois dela: as formas Toro, Disco, Icosfera ou Cubo chanfrado ainda paramétricas, um quadro-chave Suave, uma paleta do projeto com cores, que impede o projeto inteiro de abrir, ou uma face dobrada, como as que ficam ao mover pontos ou, às vezes, na ponta de um degrau estreito do Arredondar (uma forma, um quadro Suave ou uma face dobrada num modelo deixam indisponível só esse modelo). Os limites de cada ferramenta estão no [guia do editor](docs/guia-do-editor.md#compatibilidade-e-domínio-suportado).
+O formato atual dos projetos é **schema_version 7**, da 0.7.3: o 6, que organiza o projeto em pastas, sem a lógica de nós. Projetos dos formatos 1 a 6 sem nós são migrados em memória, sem mudar IDs, e o primeiro salvamento guarda antes, em `.oxy/backup/`, uma cópia do que vai mudar: o arquivo do projeto e os modelos, ou o projeto inteiro quando ele ainda vai ser organizado em pastas. A 0.7.2 e as versões anteriores não abrem projetos salvos no formato 7.
+
+**Projetos com nós não abrem mais.** A lógica de nós saiu na 0.7.3; um projeto que a usa é recusado sem ser alterado, e a última versão que o abre é a [0.7.2](https://github.com/Ratcicle/OXY-Engine/releases/tag/v0.7.2). Versões futuras ou inválidas do formato também são recusadas.
+
+Os limites de cada ferramenta estão no [guia do editor](docs/guia-do-editor.md#compatibilidade-e-domínio-suportado).
 
 ## Licença
 
