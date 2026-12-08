@@ -4,7 +4,7 @@ Editor e runtime de jogos desktop escritos em Rust, sem outra engine como núcle
 
 ![Editor da OXY Engine com uma cena 3D aberta](assets/screenshots/editor.png)
 
-**Versão atual: 0.7.2.** Veja as novidades no [CHANGELOG](CHANGELOG.md), o uso detalhado no [guia do editor](docs/guia-do-editor.md) e os próximos passos no [roadmap](docs/roadmap.md).
+**Versão atual: 0.7.3.** Veja as novidades no [CHANGELOG](CHANGELOG.md), o uso detalhado no [guia do editor](docs/guia-do-editor.md) e os próximos passos no [roadmap](docs/roadmap.md).
 
 ## O que ela faz
 
@@ -73,7 +73,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 # Engine portátil: editor + player + exemplos. -SkipBuild reutiliza o release já compilado.
 # Baixa uma vez o luau-lsp 1.70.1 (scripts/fetch-luau-lsp.ps1, SHA-256 conferido) para .tools/.
 ./scripts/package-engine.ps1
-./scripts/test-portable.ps1 -Zip './dist/OXY-Engine-0.7.2-windows-x64.zip'
+./scripts/test-portable.ps1 -Zip './dist/OXY-Engine-0.7.3-windows-x64.zip'
 ```
 
 Para exportar um jogo, use o editor: **Projeto → Exportar jogo…** cria `<Destino>\<Nome do jogo>` com `<Nome do jogo>.exe`, a pasta `data`, as licenças e um `LEIA-ME.txt`, e confere o jogo (que ele abre e roda) antes de pôr a pasta no lugar; uma exportação anterior do mesmo jogo só é substituída depois disso. O título, a janela e a tela cheia do jogo ficam no projeto. `scripts/package.ps1` continua sendo o empacotador da engine, usado pelo `package-engine.ps1`, e o `test-portable.ps1` roda `oxy_player.exe --verificar` nos dados do pacote.

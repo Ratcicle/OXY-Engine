@@ -2,7 +2,7 @@
 
 Resumo de cada versão. Os relatórios completos, com testes, capturas e medições, ficam em [`docs/`](docs/); as capturas de versões anteriores continuam acessíveis pelas tags do repositório.
 
-## 0.7.3 — data a definir
+## 0.7.3 — 2026-12-08
 
 - **As pendências guardadas, e a OXY sem nós:** a Pintura ganha quatro ferramentas, o UV ganha o **Desdobrar**, a Biblioteca ganha a vista em ícones, e os agentes de IA passam a ver por que um script falhou e a conferir os tipos dos scripts. A lógica de nós saiu: a lógica do jogo é em scripts. O formato passa a ser `schema_version 7`.
 - **Os nós saíram.** A aba **Lógica**, o grafo de cada objeto e os nós não existem mais, no editor, no jogo e para os agentes.

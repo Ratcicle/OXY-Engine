@@ -117,7 +117,7 @@ Cada jogo constrói sistemas que o seguinte reaproveita. Combate, IA e animaçã
    **0.7.2** (lançada em 30/11/2026): os atritos que um agente encontrou ao montar uma pistola pintada e animada só pelo MCP, nas capturas, na seleção, nas leituras, nas mensagens, no Arredondar e nos comandos de textura e de curva.
 
    Decidido em 10/11/2026: os pacotes 2 a 6 entram antes da rede, nesta ordem.
-7. **0.7.3: pendências guardadas** (feita em 07/12/2026 e pronta para lançar; o resumo está no [CHANGELOG](../CHANGELOG.md)). Decidida em 30/11/2026, antes do Mundo, com o que entra combinado no mesmo dia, depois de um mapa de cada pendência no código. Entrou tudo o que estava na lista, e, no fim, a lógica de nós saiu, o que levou ao formato `schema_version 7`:
+7. **0.7.3: pendências guardadas** (lançada em 08/12/2026; o resumo está no [CHANGELOG](../CHANGELOG.md)). Decidida em 30/11/2026, antes do Mundo, com o que entra combinado no mesmo dia, depois de um mapa de cada pendência no código. Entrou tudo o que estava na lista, e, no fim, a lógica de nós saiu, o que levou ao formato `schema_version 7`:
    - **Para os agentes, sem tela nova:**
      - mensagens dos recursos de vários jogadores sem citar versão ("chega com a rede e vários jogadores");
      - consertos: recusar o salvamento de um projeto acima do limite de leitura, mensagem clara para um projeto salvo por uma OXY mais nova, trava de escrita que espera e diz quem a segura;
