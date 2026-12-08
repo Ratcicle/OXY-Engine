@@ -104,9 +104,10 @@ fn live_reads(editor: &Editor) -> Vec<(&'static str, Json)> {
         .first()
         .map(|e| e.id.clone())
         .unwrap_or_default();
-    let last = scene
+    // Not the last one: the reads are asked for again after the batch, which adds an object.
+    let second = scene
         .entities
-        .last()
+        .get(1)
         .map(|e| e.id.clone())
         .unwrap_or_default();
     // oxy_studio's reads need a shape that becomes a mesh: a 3D one.
@@ -123,7 +124,7 @@ fn live_reads(editor: &Editor) -> Vec<(&'static str, Json)> {
         ),
         (
             "entity",
-            json!({"ids": [first, last],
+            json!({"ids": [first, second],
                    "fields": ["world", "attributes", "collider_bounds", "visual_bounds"]}),
         ),
         ("catalog", json!({"api": ["audio."]})),
